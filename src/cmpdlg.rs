@@ -810,12 +810,17 @@ impl Cmp {
 
 /// Opens the window from the panels (the command "Vergleichen nach Inhalt").
 pub fn start(app: &mut App) {
-    let pair = pick_pair(app, app.active);
-    let mut w = Cmp::new(app);
-    if let Some((l, r)) = pair {
-        w.paths = [l.display().to_string(), r.display().to_string()];
-        w.compare(app);
+    match pick_pair(app, app.active) {
+        Some((l, r)) => start_with(app, l, r),
+        None => app.tool(Cmp::new(app)),
     }
+}
+
+/// Opens the window with these two files.
+pub fn start_with(app: &mut App, l: PathBuf, r: PathBuf) {
+    let mut w = Cmp::new(app);
+    w.paths = [l.display().to_string(), r.display().to_string()];
+    w.compare(app);
     app.tool(w);
 }
 

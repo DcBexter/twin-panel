@@ -2,8 +2,8 @@
 //! marking by touch only, and the icon beside the clock.
 
 use super::{
-    cmd_id, egui, more, mpsc, pos2, sys, tools, tr, views, Align2, App, Arc, Dlg, HashMap, Job, Ordering, Path,
-    PathBuf, Rect,
+    cmd_id, egui, more, mpsc, places, pos2, sys, tools, tr, views, Align2, App, Arc, Dlg, HashMap, Job, Key, Ordering,
+    Path, PathBuf, Rect,
 };
 use std::sync::atomic::AtomicBool;
 
@@ -18,12 +18,19 @@ pub struct Comp {
     tail: usize,
     /// where the last name of the path begins, and the names that would fit
     pub list: (usize, Vec<String>),
+    /// the list is on screen, so the arrow keys and Tab are its own
+    pub shown: bool,
+    /// the name the arrow keys stand on
+    pick: Option<usize>,
 }
 
 /// Whether the line changes the folder, and where its path begins.
 fn word_start(line: &str) -> (bool, usize) {
     let cd = line.get(..3).is_some_and(|c| c.eq_ignore_ascii_case("cd "));
-    (cd, if cd { 3 } else { line.rfind(' ').map_or(0, |i| i + 1) })
+    let open = line.matches('"').count() % 2 == 1;
+    let space = if cd { 3 } else { line.rfind(' ').map_or(0, |i| i + 1) };
+    // behind an open quote a path may hold spaces
+    (cd, line.rfind('"').filter(|_| open).map_or(space, |i| i + 1))
 }
 
 /// Where the name being typed begins in `line`, and what in the folders fits it (folders only after "cd").
@@ -38,7 +45,7 @@ pub fn completions(line: &str, dir: &Path) -> (usize, Vec<String>) {
         return (0, Vec::new());
     }
     let low = leaf.to_lowercase();
-    let mut v: Vec<String> = std::fs::read_dir(dir.join(base))
+    let mut v: Vec<String> = std::fs::read_dir(places::typed_path(dir, base))
         .into_iter()
         .flatten()
         .flatten()
@@ -64,6 +71,48 @@ impl App {
         true
     }
 
+    /// The keys of the list of names: the arrows choose, Tab takes the chosen or first name, Enter a chosen one.
+    pub fn comp_key(&mut self, key: Key) -> bool {
+        let c = &mut self.x.comp;
+        let n = c.list.1.len();
+        if !c.shown || n == 0 {
+            return false;
+        }
+        let take = match (key, c.pick) {
+            (Key::ArrowDown, k) => {
+                c.pick = Some(k.map_or(0, |k| (k + 1) % n));
+                return true;
+            }
+            (Key::ArrowUp, k) => {
+                c.pick = Some(k.unwrap_or(0).checked_sub(1).unwrap_or(n - 1));
+                return true;
+            }
+            (Key::Tab, k) => k.unwrap_or(0),
+            (Key::Enter, Some(k)) => k,
+            _ => return false,
+        };
+        self.comp_take(take);
+        true
+    }
+
+    /// The `k`-th name of the list goes into the line, a folder with a separator behind it.
+    fn comp_take(&mut self, k: usize) {
+        let c = &mut self.x.comp;
+        let Some(name) = c.list.1.get(k).cloned() else { return };
+        (c.tail, c.pick, c.shown) = (0, None, false);
+        let (cd, word) = word_start(&self.cmdline);
+        let from = places::typed_path(&self.panels[self.active].dir, &self.cmdline[word..c.list.0]);
+        self.cmdline.truncate(c.list.0);
+        self.cmdline.push_str(&name);
+        // a program would take a name with a space for two; the quote stays open while the path can go on
+        if !cd && name.contains(' ') && self.cmdline.matches('"').count().is_multiple_of(2) {
+            self.cmdline.insert(word, '"');
+        }
+        if from.join(&name).is_dir() {
+            self.cmdline.push(std::path::MAIN_SEPARATOR);
+        }
+    }
+
     /// After the command line was drawn: the list of fitting names above it, and the first one appended.
     pub fn complete(&mut self, ui: &egui::Ui, te: &egui::Response, cmd: Rect) {
         let pan = &self.panels[self.active];
@@ -75,6 +124,7 @@ impl App {
         if self.cmdline != self.x.comp.seen {
             retype(&mut self.cmdline, &mut self.x.comp, &pan.dir, &self.set, ui, te);
         }
+        self.x.comp.shown = false;
         let c = &self.x.comp;
         if c.tail > 0 && !te.has_focus() {
             tail_band(ui, te, &self.cmdline, c.tail);
@@ -88,14 +138,10 @@ impl App {
         {
             return;
         }
-        if let Some(n) = completion_popup(ui, cmd, &c.list.1) {
-            let dir = pan.dir.join(&self.cmdline[word_start(&self.cmdline).1..c.list.0]).join(&n).is_dir();
-            self.cmdline.truncate(c.list.0);
-            self.cmdline.push_str(&n);
-            if dir {
-                self.cmdline.push(std::path::MAIN_SEPARATOR);
-            }
-            self.x.comp.tail = 0;
+        let clicked = completion_popup(ui, cmd, &c.list.1, c.pick);
+        self.x.comp.shown = true;
+        if let Some(n) = clicked {
+            self.comp_take(n);
         }
     }
 }
@@ -113,7 +159,7 @@ fn retype(
     // the line without what was appended last time is what the person typed
     let typed = c.seen.len() - c.tail;
     let grown = cmdline.len() > typed && cmdline.get(..typed) == c.seen.get(..typed);
-    c.tail = 0;
+    (c.tail, c.pick) = (0, None);
     c.list = completions(cmdline, dir);
     let leaf = &cmdline[c.list.0.min(cmdline.len())..];
     let exact = c.list.1.iter().any(|n| n.eq_ignore_ascii_case(leaf));
@@ -150,8 +196,8 @@ fn tail_band(ui: &egui::Ui, te: &egui::Response, cmdline: &str, tail: usize) {
     p.rect_filled(band, 0.0, ui.visuals().selection.bg_fill.gamma_multiply(0.45));
 }
 
-/// The list of fitting names above the command line; the name clicked is returned.
-fn completion_popup(ui: &egui::Ui, cmd: Rect, names: &[String]) -> Option<String> {
+/// The list of fitting names above the command line; the number of the name clicked is returned.
+fn completion_popup(ui: &egui::Ui, cmd: Rect, names: &[String], on: Option<usize>) -> Option<usize> {
     let mut pick = None;
     egui::Area::new(egui::Id::unique("complete"))
         .order(egui::Order::Foreground)
@@ -160,9 +206,9 @@ fn completion_popup(ui: &egui::Ui, cmd: Rect, names: &[String]) -> Option<String
         .show(ui.ctx(), |ui| {
             egui::Frame::popup(ui.style()).show(ui, |ui| {
                 ui.set_min_width(cmd.width().min(320.0));
-                for n in names {
-                    if ui.selectable_label(false, n.as_str()).clicked() {
-                        pick = Some(n.clone());
+                for (k, n) in names.iter().enumerate() {
+                    if ui.selectable_label(on == Some(k), n.as_str()).clicked() {
+                        pick = Some(k);
                     }
                 }
             });

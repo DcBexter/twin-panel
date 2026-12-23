@@ -35,6 +35,7 @@ mod pack;
 mod panes;
 mod params;
 mod picks;
+mod places;
 #[rustfmt::skip]
 mod picks_data;
 mod props;
@@ -1023,6 +1024,10 @@ impl App {
         for (k, v) in &more {
             app.conf_line(k, v);
         }
+        let servers = startargs::SERVERS.get().filter(|_| app.shot.is_none());
+        for l in servers.and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default().lines() {
+            app.ftps.extend(l.strip_prefix("ftp=").and_then(ftpdlg::Entry::parse));
+        }
         app.conf_done();
         app.start_state = ([0, 1].map(|i| app.panels[i].dir.clone()), [0, 1].map(|i| app.panels[i].mode));
         for p in &app.panels {
@@ -1076,6 +1081,9 @@ impl App {
                 self.kept_dir(1).display()
             ) + &self.conf_extra();
             std::fs::write(p, s)?;
+            if let Some(p) = startargs::SERVERS.get() {
+                std::fs::write(p, self.servers_text())?;
+            }
         } else {
             return Err(std::io::Error::other("No settings directory"));
         }
@@ -1415,11 +1423,14 @@ impl App {
             match e {
                 // Alt with a key arrives as text too on Windows; the key itself is handled below
                 egui::Event::Text(_) if ctx.input(|i| i.modifiers.alt && !i.modifiers.ctrl) => {}
-                // ponytail: + - * arrive as text, so they are redefined without Ctrl and Alt only, Shift not told apart
+                // without Ctrl and Alt these three arrive as text; a layout may need Shift for them, so a command
+                // for the key with Shift counts first, then the one without
                 egui::Event::Text(s)
                     if matches!(s.as_str(), "+" | "-" | "*")
                         && self.cmdline.is_empty()
-                        && self.own_key(Some(s.as_str()), Key::Plus, Default::default()) => {}
+                        && (ctx.input(|i| i.modifiers.shift)
+                            && self.own_key(Some(s.as_str()), Key::Plus, egui::Modifiers::SHIFT)
+                            || self.own_key(Some(s.as_str()), Key::Plus, Default::default())) => {}
                 egui::Event::Text(s) => self.text_key(ctx, &s),
                 egui::Event::Copy => self.clip_set(ctx, false),
                 egui::Event::Cut => self.clip_set(ctx, true),
@@ -1458,7 +1469,7 @@ impl App {
 
     fn key(&mut self, ctx: &egui::Context, key: Key, m: egui::Modifiers) {
         let c = m.ctrl || m.command;
-        if self.own_key(None, key, m) {
+        if (m.is_none() && self.comp_key(key)) || self.own_key(None, key, m) {
             return;
         }
         if self.find_key(key, m) || (!c && !m.alt && (self.sep_key(key) || self.tree_key(key))) {
@@ -2089,7 +2100,7 @@ impl App {
                     self.start(Job::copy(title, items, false));
                 }
             }
-            Ask::Cd => self.goto(a, full(text), None, None),
+            Ask::Cd => self.open_place(a, text),
             other => self.input_more(other, text),
         }
     }
@@ -2431,6 +2442,7 @@ impl App {
                 .id(cmd_id())
                 .frame(egui::Frame::NONE)
                 .margin(egui::Margin::ZERO)
+                .lock_focus(self.x.comp.shown) // Tab belongs to the list of names then
                 .desired_width(f32::INFINITY),
         );
         self.cmd_leave(ui, &te);
@@ -2443,6 +2455,17 @@ impl App {
 
     /// The command line's own keys: Ctrl+Y clears it, Ctrl+E takes the last command, Ctrl+T cuts the word on the right.
     fn cmd_line_keys(&mut self, ui: &egui::Ui) {
+        for k in [Key::ArrowDown, Key::ArrowUp, Key::Tab, Key::Enter] {
+            if ui.input(|i| i.modifiers.is_none() && i.key_pressed(k)) && self.comp_key(k) {
+                ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, k));
+                // typing goes on behind the name
+                if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), cmd_id()) {
+                    let end = egui::text::CCursor::new(self.cmdline.chars().count());
+                    state.cursor.set_char_range(Some(egui::text::CCursorRange::one(end)));
+                    state.store(ui.ctx(), cmd_id());
+                }
+            }
+        }
         let hit = |k| ui.input_mut(|i| (i.modifiers.ctrl || i.modifiers.command) && i.consume_key(i.modifiers, k));
         if hit(Key::Y) {
             self.cmdline.clear();
@@ -3800,6 +3823,7 @@ impl eframe::App for App {
         self.sep_quick(&ctx);
         more::style(&ctx, &self.opts.m, false);
         // a command may queue further ones
+        startargs::frame(self, &ctx);
         self.x.mods = ctx.input(|i| i.modifiers);
         for _ in 0..8 {
             self.chain_next(&ctx);
@@ -3871,10 +3895,15 @@ fn main() -> eframe::Result {
         .and_then(|i| args.get(i + 1))
         .map(PathBuf::from)
         .filter(|d| d.is_dir());
-    let start = startargs::parse(&args);
+    let cwd = std::env::current_dir().unwrap_or_default();
+    let start = startargs::parse(&args, &cwd);
     if let Some(p) = start.settings.clone() {
         let _ = startargs::SETTINGS.set(p);
     }
+    if let Some(p) = start.servers.clone() {
+        let _ = startargs::SERVERS.set(p);
+    }
+    std::thread::sleep(Duration::from_secs(start.wait));
     let shot = args.iter().position(|a| a == "--screenshot").and_then(|i| args.get(i + 1)).map(PathBuf::from);
     // for pictures of the settings window: opens it on this page
     let page = args.iter().position(|a| a == "--settings").and_then(|i| args.get(i + 1)).cloned();
@@ -3886,26 +3915,20 @@ fn main() -> eframe::Result {
     // "save position": the window comes back where and as big as it was
     let conf = conf_path().filter(|_| shot.is_none()).and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
     // only one copy at a time, when the settings say so: the running one comes to the front
-    let lock = (shot.is_none() && !start.new_copy).then(wire::only_copy);
+    let lock = (shot.is_none() && !start.new_copy && start.alone.is_none()).then(wire::only_copy);
+    let first = matches!(lock, Some(Ok(_)));
     let updated = args.iter().any(|a| a == update::FLAG);
     if matches!(lock, Some(Err(true)))
         && !updated
         && search.is_none()
-        && conf.lines().any(|l| l == "set.operation.nur_1_kopie=1")
+        && (start.old_copy.is_some() || conf.lines().any(|l| l == "set.operation.nur_1_kopie=1"))
     {
+        startargs::send(&args, &cwd);
         wire::show_other();
         return Ok(());
     }
-    if updated {
-        // the version before is still closing: this one takes the lock once that is gone
-        std::thread::spawn(|| {
-            for _ in 0..60 {
-                match wire::only_copy() {
-                    Ok(lock) => return std::mem::forget(lock),
-                    Err(_) => std::thread::sleep(Duration::from_millis(500)),
-                }
-            }
-        });
+    if start.old_copy == Some(false) && first {
+        return Ok(()); // "only a copy that runs already", and there is none
     }
     viewport = saved_position(viewport, &conf);
     let mut options = eframe::NativeOptions::default();
@@ -3922,6 +3945,9 @@ fn main() -> eframe::Result {
             let mut app = App::new(shot);
             apply_args(&mut app, &args, page, search);
             startargs::apply(&mut app, &start);
+            if first || updated {
+                startargs::listen(cc.egui_ctx.clone(), first);
+            }
             Ok(Box::new(app))
         }),
     );

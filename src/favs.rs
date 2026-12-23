@@ -2,7 +2,7 @@
 //!
 //! An entry is `[title, command, folder]`. The title alone says what it is: `-` a line, `-Name` opens a
 //! submenu, `--` closes it. A `&` marks the letter that picks the entry.
-use super::{egui, marks, more, runas, tr, wire, wired, App, Dlg, Path, PathBuf};
+use super::{egui, marks, more, places, runas, tr, wire, wired, App, Dlg, Path, PathBuf};
 use wired::MenuItem;
 
 pub type Fav = [String; 3];
@@ -94,7 +94,7 @@ fn is_cd(cmd: &str) -> bool {
 pub fn folder(cmd: &str) -> Option<&str> {
     let cd = is_cd(cmd);
     let path = if cd { &cmd[3..] } else { cmd }.trim().trim_matches('"');
-    (cd || Path::new(path).is_absolute()).then_some(path)
+    (cd || Path::new(path).is_absolute() || places::is_address(path)).then_some(path)
 }
 
 /// The window that changes a list.
@@ -121,11 +121,10 @@ impl App {
         };
         let dir = wire::expand(folder(&f[2]).unwrap_or(&f[2]));
         if hot && !dir.is_empty() {
-            self.goto(1 - a, PathBuf::from(&dir), None, None);
+            self.open_place(1 - a, &dir);
         }
         match folder(&line) {
-            Some(to) if !is_cd(&line) => self.goto(a, to.into(), None, None),
-            Some(to) => self.run_line(&format!("cd {}", wire::expand(to))),
+            Some(to) => self.open_place(a, to),
             _ if line.is_empty() || self.command(&line) => {}
             _ => {
                 let at = if hot || dir.is_empty() { self.panels[a].dir.clone() } else { PathBuf::from(dir) };
@@ -141,8 +140,10 @@ impl App {
         let de = self.de;
         let a = self.active;
         *at = at.filter(|n| self.hot.get(*n).is_some_and(opens));
-        let here = self.panels[a].dir.display().to_string();
-        let plain_dir = self.panels[a].zip.is_none() && self.panels[a].remote.is_none();
+        // an archive or a server by its whole path or address
+        let p = &self.panels[a];
+        let inside = p.zip.is_some() || p.remote.is_some();
+        let here = if inside { p.shown() } else { p.dir.display().to_string() };
         let known = self.hot.iter().any(|f| folder(&f[1]) == Some(here.as_str()));
         let rows = level(&self.hot, *at);
         let typed = ctx
@@ -169,7 +170,7 @@ impl App {
             ui.separator();
             ui.horizontal(|ui| {
                 let b = egui::Button::new(tr(de, "Aktuelles Verzeichnis hinzufügen", "Add current directory"));
-                add = ui.add_enabled(plain_dir && !known && self.hot.len() < MAX, b).clicked();
+                add = ui.add_enabled(!known && self.hot.len() < MAX, b).clicked();
                 edit = ui.button(tr(de, "Bearbeiten …", "Edit …")).clicked();
                 *keep &= !more::push(ui, tr(de, "Schließen", "Close"));
             });

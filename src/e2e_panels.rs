@@ -1,6 +1,6 @@
 //! Panels and commands played through the keys: Shift with the page keys marks a range, command chains,
 //! and the panels' names in a line the command line runs.
-use super::e2e::{Rig, NONE, SHIFT};
+use super::e2e::{Rig, CTRL, NONE, SHIFT};
 use super::*;
 use egui::{Event, Modifiers as M, PointerButton, Pos2, Role};
 
@@ -51,10 +51,26 @@ fn a_typed_folder_opens_with_or_without_cd() {
 fn start_arguments_set_the_panels_folders() {
     let mut r = Rig::new("panel-args", &[("sub/", ""), ("a.txt", "1")]);
     let sub = r.p("sub");
-    let s = startargs::Start { right: Some(sub.clone()), ..Default::default() };
-    startargs::apply(&mut r.app, &s);
+    let start = |r: &mut Rig, v: &[&str]| {
+        let v: Vec<String> = std::iter::once("x").chain(v.iter().copied()).map(String::from).collect();
+        let s = startargs::parse(&v, &r.p(""));
+        startargs::apply(&mut r.app, &s);
+        r.settle();
+    };
+    start(&mut r, &["/R=sub", "/P=R"]);
+    assert_eq!((&r.app.panels[1].dir, r.app.active), (&sub, 1));
+    // the parent of the last part, for the source: the active panel
+    start(&mut r, &["/P", "/S", "sub"]);
+    assert_eq!((r.dir(1), r.cur(1)), (r.p(""), "sub"));
+    start(&mut r, &["/B", "sub"]);
+    assert_eq!((r.app.tabs[0].len(), r.app.tab[0], &r.app.tabs[0][1].dir), (2, 0, &sub), "a tab behind the open one");
+    // a list of tabs, written by this program and read again
+    r.app.run_typed("SAVETABSL t.tab");
     r.settle();
-    assert_eq!(r.app.panels[1].dir, sub);
+    start(&mut r, &["--R=t.tab"]);
+    assert_eq!(r.app.tabs[1].len(), 2);
+    start(&mut r, &["/S=L:T3", "a.txt"]);
+    assert!(matches!(&r.app.dlg, Dlg::View(v) if v.mode == 3) && r.app.x.alone);
 }
 
 /// Presses `button` at `from`, moves to `to` in steps and lets go there.
@@ -329,4 +345,52 @@ fn marks_for_parts_of_names_and_marked_files() {
     // an alias takes the words behind it where its line says
     r.app.x.alias = vec![("geh".into(), "cd %A2".into())];
     r.app.run_typed(&r.app.alias("geh x in").unwrap());
+}
+
+#[test]
+fn typed_places_and_names_completed_by_the_keyboard() {
+    let mut r = Rig::plain("panel-places", &[("sub dir/in/a.txt", "1"), ("sum.txt", "b.jpg"), ("b.jpg", "2")]);
+    // a pattern shows only what fits, and the name of a file puts the cursor on it
+    r.app.run_typed("cd *.jpg");
+    r.settle();
+    assert_eq!(r.names(0), ["..", "sub dir", "b.jpg"]);
+    r.app.run_typed("cd *.*");
+    r.app.run_typed("cd sum.txt");
+    r.settle();
+    assert_eq!(r.cur(0), "sum.txt");
+    // an archive, a folder in it, and up from there by a relative path
+    r.app.run_typed("ZIPFROMLIST z.zip sum.txt");
+    r.wait();
+    r.app.run_typed("cd z.zip");
+    r.wait();
+    assert_eq!(r.app.panels[0].zip.as_ref().map(|z| z.1.as_str()), Some(""));
+    r.app.run_typed("cd ..");
+    r.settle();
+    assert!(r.app.panels[0].zip.is_none());
+    // the arrows walk through the list of names, Tab takes one, and the quote comes by itself
+    r.set("operation.namen_automatisch_anhaengen", "0");
+    r.text("view ./su");
+    r.key(Key::ArrowDown, NONE);
+    r.key(Key::ArrowDown, NONE);
+    r.key(Key::ArrowUp, NONE);
+    r.key(Key::Tab, NONE);
+    assert_eq!(r.app.cmdline, format!("view \"./sub dir{}", std::path::MAIN_SEPARATOR));
+    r.text("i");
+    r.key(Key::Tab, NONE);
+    assert_eq!(r.app.cmdline, format!("view \"./sub dir{0}in{0}", std::path::MAIN_SEPARATOR));
+    assert_eq!(r.app.active, 0, "Tab went to the list, not to the other panel");
+    r.key(Key::Escape, NONE);
+    // the arrow keys and + may do something else
+    r.app.set.set_recs(
+        "keys",
+        &[
+            vec!["CTRL+LEFT".into(), "cm_SelectAll".into(), "".into()],
+            vec!["+".into(), "cm_ClearAll".into(), "".into()],
+        ],
+    );
+    r.app.wired_changed();
+    r.key(Key::ArrowLeft, CTRL);
+    assert!(!r.marked(0).is_empty());
+    r.text("+");
+    assert!(r.calm() && r.marked(0).is_empty());
 }

@@ -1,0 +1,99 @@
+//! What a person may type as a place: folders with variables, "~" or a file pattern, archives and folders in them,
+//! network and server addresses.
+use super::{fsops, ftpdlg, wire, App, Path, PathBuf};
+
+/// A typed folder: variables and a leading ~ (the home folder) are expanded; a relative one is taken from `dir`.
+pub fn typed_path(dir: &Path, text: &str) -> PathBuf {
+    let t = wire::expand(text.trim().trim_matches('"'));
+    // a share as other programs write it
+    let t = match t.strip_prefix("smb://").filter(|_| cfg!(windows)) {
+        Some(share) => format!("\\\\{}", share.replace('/', "\\")),
+        None => t,
+    };
+    let p = match t.strip_prefix('~') {
+        Some(rest) if rest.is_empty() || rest.starts_with(['/', '\\']) => {
+            fsops::home().unwrap_or_default().join(rest.trim_start_matches(['/', '\\']))
+        }
+        _ => PathBuf::from(t),
+    };
+    dir.join(p)
+}
+
+/// An address of a server this program connects to.
+pub fn is_address(t: &str) -> bool {
+    let t = t.trim().trim_matches('"').to_ascii_lowercase();
+    t.starts_with("ftp://") || t.starts_with("ftps://")
+}
+
+impl App {
+    /// Side `i` shows what was typed: a folder, an archive or a folder in it, the folder of a file with the cursor on
+    /// it, only the files of a pattern (`d:\x\*.jpg`), or a server.
+    pub fn open_place(&mut self, i: usize, text: &str) {
+        if is_address(text) {
+            return self.on_side(i, |app| ftpdlg::open_address(app, text.trim().trim_matches('"')));
+        }
+        // in an archive a relative path goes on from its folder
+        let base = match &self.panels[i].zip {
+            Some((z, inner)) => z.join(inner),
+            None => self.panels[i].dir.clone(),
+        };
+        let p = plain(&typed_path(&base, text));
+        if p.is_dir() {
+            return self.goto(i, p, None, None);
+        }
+        let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        if name.contains(['*', '?']) {
+            if let Some(up) = p.parent().filter(|u| u.is_dir()) {
+                let up = up.to_path_buf();
+                self.goto(i, up.clone(), None, None);
+                if self.panels[i].dir == up {
+                    self.panels[i].x.filter = if matches!(name.as_str(), "*" | "*.*") { String::new() } else { name };
+                    self.reload();
+                }
+                return;
+            }
+        }
+        // the first part of the path that is a file: an archive with the rest as a folder in it, or just a file
+        let Some(file) = p.ancestors().find(|a| a.is_file()).map(Path::to_path_buf) else {
+            return self.goto(i, p, None, None); // says what is wrong with it
+        };
+        let dir = file.parent().map(Path::to_path_buf).unwrap_or_default();
+        if self.pack_conf().kind(&file.to_string_lossy()).is_none() {
+            let name = file.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            return self.goto(i, dir, None, Some(&name));
+        }
+        let rest = p.strip_prefix(&file).unwrap_or(Path::new("")).to_string_lossy().replace('\\', "/");
+        let inner = if rest.is_empty() { rest } else { format!("{}/", rest.trim_end_matches('/')) };
+        self.arc_then(file.clone(), move |app: &mut App| app.goto(i, dir, Some((file, inner)), None));
+    }
+}
+
+/// `..` and `.` taken out of a path without looking at the disk, as shells do: in an archive there is nothing to look at.
+fn plain(p: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for c in p.components() {
+        match c {
+            std::path::Component::ParentDir => {
+                out.pop();
+            }
+            std::path::Component::CurDir => {}
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn typed_places() {
+        let dir = std::env::temp_dir();
+        assert_eq!(typed_path(&dir, " \"a b\" "), dir.join("a b"));
+        assert_eq!(typed_path(&dir, "~"), fsops::home().unwrap());
+        assert_eq!(typed_path(&dir, "~x"), dir.join("~x"), "a name that begins with ~ is a name");
+        assert!(is_address("FTP://host/x") && !is_address("c:\\ftp"));
+        assert_eq!(plain(Path::new("/a/z.zip/x/../y")), Path::new("/a/z.zip/y"));
+    }
+}

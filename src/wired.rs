@@ -1,8 +1,8 @@
 //! Settings wired last: the user's own menu, redefined keys and aliases, sounds after file operations,
 //! the history list with the often used folders, and dragging files with the mouse.
 use super::{
-    arch, cmds, conf, conf_data, conf_path, confx, egui, fsops, icon_at, marks, mech, more, picks, runas, thumbs, tr,
-    vec2, viewer, wire, App, Arc, Dlg, Key, Path, PathBuf, MENUS,
+    arch, cmds, conf, conf_data, conf_path, confx, egui, fsops, icon_at, marks, mech, more, picks, places, runas,
+    thumbs, tr, vec2, viewer, wire, App, Arc, Dlg, Key, Path, PathBuf, MENUS,
 };
 use conf::Win;
 use conf_data::Ctl;
@@ -197,7 +197,7 @@ fn combo(ctrl: bool, alt: bool, shift: bool, win: bool, key: &str) -> String {
     m.iter().filter(|m| m.0).map(|m| m.1).collect::<String>() + key
 }
 
-fn key_name(k: Key) -> Option<&'static str> {
+fn key_name(k: Key, m: egui::Modifiers) -> Option<&'static str> {
     let n = match k {
         Key::Insert => "INS",
         Key::Delete => "DEL",
@@ -208,9 +208,17 @@ fn key_name(k: Key) -> Option<&'static str> {
         Key::Space => "SPACE",
         Key::Backspace => "BACK",
         Key::Tab => "TAB",
+        Key::ArrowLeft => "LEFT",
+        Key::ArrowRight => "RIGHT",
+        Key::ArrowUp => "UP",
+        Key::ArrowDown => "DOWN",
+        // with Ctrl or Alt; alone they arrive as text. The * has no key of its own in egui
+        Key::Plus if m.ctrl || m.alt => "+",
+        Key::Minus if m.ctrl || m.alt => "-",
+        Key::Plus | Key::Minus => return None,
         k => k.name(),
     };
-    key_names().into_iter().find(|x| *x == n && !matches!(n, "+" | "-" | "*"))
+    key_names().into_iter().find(|x| *x == n)
 }
 
 /// Is a Windows (macOS: command) key held?
@@ -669,16 +677,6 @@ fn hist_row(
     r.response.clicked()
 }
 
-/// A typed folder: variables and a leading ~ (the home folder) are expanded; a relative one is taken from `dir`.
-fn typed_path(dir: &Path, text: &str) -> PathBuf {
-    let t = wire::expand(text.trim().trim_matches('"'));
-    let p = match t.strip_prefix('~') {
-        Some(rest) => fsops::home().unwrap_or_default().join(rest.trim_start_matches(['/', '\\'])),
-        None => PathBuf::from(t),
-    };
-    dir.join(p)
-}
-
 impl App {
     /// A line as the command line runs it: a command of the program, "cd", or a program to start.
     pub fn run_line(&mut self, line: &str) {
@@ -687,16 +685,21 @@ impl App {
         if self.command(line) {
             return;
         }
-        if line == "cd.." || line == "cd .." {
-            return self.parent();
+        let cd = line.get(..2).filter(|c| c.eq_ignore_ascii_case("cd")).map(|_| line[2..].trim());
+        match cd {
+            Some("..") => return self.parent(),
+            // "cd \", "cd/" and "cd x" are the command; "cdrecord" is a program
+            Some(to) if !to.is_empty() && line[2..].starts_with([' ', '/', '\\', '.', '"']) => {
+                // the system's own cd changes the drive with "/d"; here it always does
+                return self.open_place(a, to.strip_prefix("/d ").filter(|_| cfg!(windows)).unwrap_or(to));
+            }
+            _ => {}
         }
-        if let Some(arg) = line.strip_prefix("cd ") {
-            return self.goto(a, typed_path(&dir, arg), None, None);
-        }
-        // a typed absolute folder (or one with ~ or %VAR%) is opened, as if "cd" stood before it
-        let typed = typed_path(&dir, line);
-        if (line.starts_with(['~', '%']) || Path::new(line.trim_matches('"')).is_absolute()) && typed.is_dir() {
-            return self.goto(a, typed, None, None);
+        // a typed absolute folder (or one with ~ or %VAR%) or a server is opened, as if "cd" stood before it
+        let typed = places::typed_path(&dir, line);
+        let whole = line.starts_with(['~', '%']) || Path::new(line.trim_matches('"')).is_absolute();
+        if (whole && typed.is_dir()) || places::is_address(line) {
+            return self.open_place(a, line);
         }
         if let Err(e) = runas::start(&dir, line, self.de) {
             self.error(e);
@@ -723,7 +726,7 @@ impl App {
         if self.x.keys.is_empty() {
             return false;
         }
-        let Some(name) = name.or_else(|| key_name(key)) else {
+        let Some(name) = name.or_else(|| key_name(key, m)) else {
             return false;
         };
         let combo = combo(m.ctrl, m.alt, m.shift, win_key(m), name);
@@ -972,8 +975,9 @@ mod tests {
         assert_eq!((sound_for(&set, 0, false, 9.0), sound_for(&set, 0, false, 11.0)), (None, Some("copy.wav".into())));
         assert_eq!(combo(true, false, true, false, "F5"), "CTRL+SHIFT+F5");
         assert_eq!(
-            (key_name(Key::F5), key_name(Key::Num7), key_name(Key::PageUp), key_name(Key::ArrowUp)),
-            (Some("F5"), Some("7"), Some("PGUP"), None)
+            [Key::F5, Key::Num7, Key::PageUp, Key::ArrowUp, Key::Plus].map(|k| key_name(k, Default::default())),
+            [Some("F5"), Some("7"), Some("PGUP"), Some("UP"), None]
         );
+        assert_eq!(key_name(Key::Plus, egui::Modifiers::CTRL), Some("+"));
     }
 }

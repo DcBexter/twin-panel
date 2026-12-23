@@ -56,3 +56,15 @@ With :~start,length behind it a part of that: %N:~0,3 the first three characters
 Small letters give the short names of DOS.
 These count for the whole line or from their place on: %Q without quotes, %X left and right in place of source and target (%x back), %Y an empty list when nothing is marked, %y no list then, %Z archive name as folder, %a lists from both panels
 A ? at the start of the parameters asks before the start.
+
+WHAT THE PROGRAM TAKES AT ITS START
+twin-panel folder1 folder2  left and right; also an archive, file, tab file, ftp://..., FTPOPEN:name, LOADLIST:file
+/L=... /R=...  the same for left, right      /S  for source and target instead of left and right      /P=L /P=R  active panel
+/P  show the folder above, the cursor on the folder      /A  do not open an archive, only put the cursor on it
+/T  in new tabs      /B  in tabs in the background
+/N  new program window      /O  hand over to the running program      /O0  only when it runs already
+/S=L file  only the viewer, /S=L:T3 with a kind of view      /S=C file1 file2  only the comparison
+/S=F  with the search, /S=F:Lname with a saved one      /S=S:name  with the synchronisation
+/I=file  other settings      /F=file  other FTP connections
+/M=0 /M=1 /M=2  light, like the system, dark      /D=5  only after five seconds
+Instead of / you can write --, for example --L=folder.

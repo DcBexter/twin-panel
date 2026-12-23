@@ -1716,6 +1716,33 @@ impl Quick {
         false
     }
 }
+
+/// A typed `ftp://` address: the open connection changes its folder, or a new one is made.
+pub fn open_address(app: &mut App, text: &str) {
+    let mut q =
+        Quick { url: false, text: text.into(), anon: false, proxy_on: false, proxy: String::new(), err: String::new() };
+    let Some(a) = q.address(app.de) else { return app.error(q.err) };
+    let mut e = q.entry(app, a);
+    let open = app.ftp.as_ref().is_some_and(|c| c.host.eq_ignore_ascii_case(&e.host));
+    if open && !e.remote.is_empty() {
+        let i = app.ftp_panel();
+        return app.goto_remote(i, &e.remote, None);
+    }
+    // a name that is saved brings its login along
+    if e.user.is_empty() {
+        if let Some(known) =
+            app.ftps.iter().find(|k| !k.dir && k.host.eq_ignore_ascii_case(&e.host) && k.port == e.port)
+        {
+            let remote = std::mem::take(&mut e.remote);
+            e = known.clone();
+            if !remote.is_empty() {
+                e.remote = remote;
+            }
+        }
+    }
+    app.ftp_with_pass(e);
+}
+
 impl App {
     /// The panel the remote folder of a new connection goes to (the setting "ftp.neu_in").
     pub fn ftp_panel(&self) -> usize {

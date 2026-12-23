@@ -562,9 +562,21 @@ impl App {
             put_line(out, "start", s.join("\t"));
         }
         // Saved credentials are sealed by the connection editor.
-        for f in &self.ftps {
-            put_line(out, "ftp", f.line());
+        if crate::startargs::SERVERS.get().is_none() {
+            out.push_str(&self.servers_text());
         }
+        for l in &self.x.servers_kept {
+            put_line(out, "ftp", l.clone());
+        }
+    }
+
+    /// The saved connections, one a line.
+    pub fn servers_text(&self) -> String {
+        let mut out = String::new();
+        for f in &self.ftps {
+            put_line(&mut out, "ftp", f.line());
+        }
+        out
     }
 
     /// The tabs of both sides; a single tab keeps its lock and title too.
@@ -705,6 +717,8 @@ impl App {
                     self.starts.push([t, c, p.next().unwrap_or_default()]);
                 }
             }
+            // another file holds the connections in use: these are only kept
+            "ftp" if crate::startargs::SERVERS.get().is_some() => self.x.servers_kept.push(v.into()),
             "ftp" => {
                 if let Some(e) = ftpdlg::Entry::parse(v) {
                     self.ftps.push(e);

@@ -311,8 +311,10 @@ impl App {
 
     /// Bar `k` shows the buttons of a file from now on.
     pub fn bar_open(&mut self, k: usize, file: &str) -> io::Result<()> {
-        self.bars[k] = self.bar_read(file)?;
-        let path = self.bar_path(file).display().to_string();
+        // "*" is the built-in bar
+        let own = file.trim() == "*";
+        self.bars[k] = if own { standard(k) } else { self.bar_read(file)? };
+        let path = if own { String::new() } else { self.bar_path(file).display().to_string() };
         self.set.set_free(&format!("bar.file{k}"), &path);
         self.save_conf();
         Ok(())
@@ -320,7 +322,8 @@ impl App {
 
     /// The buttons of a file as a list to pick from.
     pub fn bar_menu(&mut self, file: &str) -> io::Result<()> {
-        let list: Vec<Btn> = self.bar_read(file)?.into_iter().filter(|b| !b.gap()).collect();
+        let all = if file.trim() == "*" { standard(0) } else { self.bar_read(file)? };
+        let list: Vec<Btn> = all.into_iter().filter(|b| !b.gap()).collect();
         let options = list.iter().map(|b| b.tip(self.de)).collect();
         self.choose(tr(self.de, "Symbolleiste", "Toolbar"), options, move |app, n| app.bar_run(0, &list[n]));
         Ok(())

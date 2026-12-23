@@ -56,3 +56,15 @@ Dahinter :~Anfang,Länge  ein Teil davon: %N:~0,3 die ersten drei Zeichen, %N:~-
 Kleine Buchstaben geben die kurzen DOS-Namen.
 Wirken auf die ganze Zeile oder ab ihrer Stelle: %Q ohne Anführungszeichen, %X links und rechts statt Quelle und Ziel (%x zurück), %Y leere Liste, wenn nichts markiert ist, %y dann ohne Liste, %Z Archivname als Ordner, %a Listen aus beiden Fenstern
 Ein ? am Anfang der Parameter fragt vor dem Start.
+
+ANGABEN BEIM START DES PROGRAMMS
+twin-panel Ordner1 Ordner2  links und rechts; auch Archiv, Datei, Tab-Datei, ftp://..., FTPOPEN:Name, LOADLIST:Datei
+/L=... /R=...  dasselbe für links, rechts      /S  für Quelle und Ziel statt links und rechts      /P=L /P=R  aktives Fenster
+/P  den Ordner darüber zeigen, Cursor auf dem Ordner      /A  Archiv nicht öffnen, nur den Cursor darauf setzen
+/T  in neuen Tabs      /B  in Tabs im Hintergrund
+/N  neues Programmfenster      /O  an das laufende Programm geben      /O0  nur, wenn es schon läuft
+/S=L Datei  nur der Betrachter, /S=L:T3 mit Anzeigeart      /S=C Datei1 Datei2  nur der Vergleich
+/S=F  mit der Suche, /S=F:LName mit einer gespeicherten      /S=S:Name  mit dem Abgleich
+/I=Datei  andere Einstellungen      /F=Datei  andere FTP-Verbindungen
+/M=0 /M=1 /M=2  hell, wie das System, dunkel      /D=5  erst nach fünf Sekunden
+Statt / geht auch --, zum Beispiel --L=Ordner.

@@ -301,6 +301,10 @@ pub struct AppX {
     pub chain_n: u16,
     /// the command whose text is being asked for
     pub ask_word: String,
+    /// started for one window alone: the program ends with it
+    pub alone: bool,
+    /// connections of the usual settings file while another one holds those in use
+    pub servers_kept: Vec<String>,
     /// the keys held down in this frame: Shift, Ctrl, Alt
     pub mods: egui::Modifiers,
     /// how many commands of the user's own are running one inside the other
@@ -1275,7 +1279,7 @@ impl App {
     }
 
     /// A copy of side `from`'s panel that shows `dir`, for a new tab.
-    fn tab_for(&self, from: usize, dir: PathBuf) -> Panel {
+    pub fn tab_for(&self, from: usize, dir: PathBuf) -> Panel {
         let mut p = self.panels[from].clone();
         p.hist = vec![dir.clone()];
         p.hist_pos = 0;
