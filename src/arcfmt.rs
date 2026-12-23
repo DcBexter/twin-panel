@@ -186,6 +186,85 @@ pub fn seven_write(
     w.finish().map(drop)
 }
 
+/// The format of a file by its first bytes, for a name that says nothing (or the wrong thing).
+/// Gzip and XZ streams are looked into: a TAR file inside them makes them TGZ or TAR.XZ.
+pub fn sniff(arc: &Path) -> Option<Kind> {
+    let mut head = [0u8; 512];
+    let n = fs::File::open(arc).ok()?.read(&mut head).ok()?;
+    let b = &head[..n];
+    let inner_tar = |k: Kind| {
+        let mut block = [0u8; 262];
+        let ok = decoder(k, fs::File::open(arc).ok()?).and_then(|mut d| d.read_exact(&mut block)).is_ok();
+        Some(if ok && &block[257..262] == b"ustar" { tar_of(k) } else { k })
+    };
+    let at = |i: usize, m: &[u8]| b.get(i..i + m.len()) == Some(m);
+    match b {
+        _ if b.starts_with(b"PK\x03\x04") || b.starts_with(b"PK\x05\x06") => Some(Kind::Zip),
+        _ if b.starts_with(b"7z\xBC\xAF\x27\x1C") => Some(Kind::Seven),
+        _ if b.starts_with(b"Rar!\x1A\x07") => Some(Kind::Rar),
+        _ if b.starts_with(&[0x60, 0xEA]) => Some(Kind::Arj),
+        _ if at(2, b"-lh") && b.get(5) == Some(&b'-') => Some(Kind::Lha),
+        _ if at(7, b"**ACE**") => Some(Kind::Ace),
+        _ if at(257, b"ustar") => Some(Kind::Tar),
+        _ if b.starts_with(&[0x1f, 0x8b]) => inner_tar(Kind::Gz),
+        _ if b.starts_with(b"\xFD7zXZ\0") => inner_tar(Kind::Xz),
+        _ if b.starts_with(b"BZh") && b.get(3).is_some_and(|c| (b'1'..=b'9').contains(c)) => inner_tar(Kind::Bz2),
+        _ if b.starts_with(&[0x28, 0xB5, 0x2F, 0xFD]) => inner_tar(Kind::Zst),
+        _ => None,
+    }
+}
+
+/// The TAR kind of a compressed stream kind.
+fn tar_of(k: Kind) -> Kind {
+    match k {
+        Kind::Gz => Kind::Tgz,
+        Kind::Xz => Kind::TarXz,
+        Kind::Bz2 => Kind::TarBz2,
+        _ => Kind::TarZst,
+    }
+}
+
+/// Whether an extension is "z01" to "z99".
+fn split_ext(e: &str) -> bool {
+    e.len() == 3 && e.starts_with('z') && e[1..].bytes().all(|c| c.is_ascii_digit())
+}
+
+/// The parts of a split ZIP archive, in order: "x.zip.001", "x.zip.002" ... or "x.z01" ... "x.zip".
+/// None when the file is not part of such a set.
+pub fn split_parts(arc: &Path) -> Option<Vec<PathBuf>> {
+    let base = arc.file_name()?.to_string_lossy().into_owned();
+    let dir = arc.parent()?;
+    let lower = base.to_lowercase();
+    if let Some(stem) = lower.strip_suffix(".zip.001") {
+        let orig = &base[..stem.len()];
+        let parts: Vec<PathBuf> =
+            (1..1000).map(|i| dir.join(format!("{orig}.zip.{i:03}"))).take_while(|p| p.is_file()).collect();
+        return (parts.len() > 1).then_some(parts);
+    }
+    let (stem, ext) = lower.rsplit_once('.')?;
+    if ext != "zip" && !split_ext(ext) {
+        return None;
+    }
+    let orig = &base[..stem.len()];
+    let mut parts: Vec<PathBuf> =
+        (1..100).map(|i| dir.join(format!("{orig}.z{i:02}"))).take_while(|p| p.is_file()).collect();
+    if parts.is_empty() {
+        return None;
+    }
+    parts.push(dir.join(format!("{orig}.zip")));
+    Some(parts)
+}
+
+/// The parts of a split archive joined into one file `out`.
+pub fn join_parts(parts: &[PathBuf], out: &Path, stop: &AtomicBool) -> io::Result<()> {
+    let mut w = BufWriter::new(fs::File::create(out)?);
+    for p in parts {
+        pack::stopped(stop)?;
+        io::copy(&mut fs::File::open(p)?, &mut w)?;
+    }
+    w.flush()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

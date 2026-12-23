@@ -1340,6 +1340,13 @@ pub fn resolve(arc: &Path) -> io::Result<PathBuf> {
     }
 }
 
+/// Whether a file can be opened as an archive: by its name, or by its first bytes (not for programs).
+pub fn openable(conf: &Conf, path: &Path) -> bool {
+    let name = path.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
+    let program = [".exe", ".dll", ".msi", ".com", ".appimage"].iter().any(|e| name.ends_with(e));
+    conf.kind(&name).is_some() || !program && crate::arcfmt::sniff(path).is_some()
+}
+
 /// True when `arc` can be listed right away.
 pub fn ready(arc: &Path, conf: &Conf) -> bool {
     let name = arc.file_name().unwrap_or_default().to_string_lossy().into_owned();
@@ -1356,10 +1363,11 @@ pub fn prepare(arc: &Path, conf: &Conf, stop: &AtomicBool, note: &Mutex<String>)
         return Ok(z);
     }
     let name = arc.file_name().unwrap_or_default().to_string_lossy().into_owned();
-    let Some(kind) = conf.kind(&name) else {
+    let Some(kind) = conf.kind(&name).or_else(|| crate::arcfmt::sniff(arc)) else {
         return Ok(arc.to_path_buf());
     };
-    if kind == Kind::Zip && conf.own[3] {
+    let split = kind == Kind::Zip && crate::arcfmt::split_parts(arc).is_some();
+    if kind == Kind::Zip && conf.own[3] && !split {
         match zip::ZipArchive::new(fs::File::open(arc)?) {
             Ok(_) => return Ok(arc.to_path_buf()),
             Err(e) if !conf.partial => return Err(oe(e)),
@@ -1399,6 +1407,9 @@ pub fn prepare(arc: &Path, conf: &Conf, stop: &AtomicBool, note: &Mutex<String>)
 }
 
 fn convert(arc: &Path, kind: Kind, conf: &Conf, zip: &Path, tmp: &Path, stop: &AtomicBool) -> io::Result<()> {
+    if let (Kind::Zip, Some(parts)) = (kind, crate::arcfmt::split_parts(arc)) {
+        return crate::arcfmt::join_parts(&parts, zip, stop);
+    }
     let pw = pass(arc);
     let own = match own_read(arc, kind, conf, zip, tmp, pw.as_deref(), stop) {
         Some(Ok(())) => return Ok(()),

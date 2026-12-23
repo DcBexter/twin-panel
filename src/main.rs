@@ -1184,7 +1184,7 @@ impl App {
             (Some((z, pre)), true) => self.goto(a, dir, Some((z, format!("{pre}{}/", e.name))), None),
             (Some(_), false) => self.view(true),
             (None, true) => self.goto(a, dir.join(&e.name), None, None),
-            (None, false) if self.opts.zip_dirs && self.pack_conf().kind(&e.name).is_some() => {
+            (None, false) if self.opts.zip_dirs && pack::openable(&self.pack_conf(), &dir.join(&e.name)) => {
                 let z = dir.join(&e.name);
                 self.arc_then(z.clone(), move |app: &mut App| app.goto(a, dir, Some((z, String::new())), None))
             }

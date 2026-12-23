@@ -10,7 +10,7 @@ use std::io;
 type Then = Box<dyn FnOnce(&mut App) + Send>;
 
 /// The packers of the pack window, row by row: label, the target's prefix, the ending, the format.
-pub const KINDS: [(&str, &str, &str, Kind); 9] = [
+pub const KINDS: [(&str, &str, &str, Kind); 15] = [
     ("ZIP", "zip", "zip", Kind::Zip),
     ("RAR*", "rar", "rar", Kind::Rar),
     ("TAR", "tar", "tar", Kind::Tar),
@@ -20,10 +20,19 @@ pub const KINDS: [(&str, &str, &str, Kind); 9] = [
     ("LHA*", "lha", "lzh", Kind::Lha),
     ("ACE*", "ace", "ace", Kind::Ace),
     ("TGZ", "tgz", "tgz", Kind::Tgz),
+    ("TAR.XZ", "txz", "tar.xz", Kind::TarXz),
+    ("TAR.BZ2", "tbz2", "tar.bz2", Kind::TarBz2),
+    ("TAR.ZST", "tzst", "tar.zst", Kind::TarZst),
+    ("XZ", "xz", "xz", Kind::Xz),
+    ("BZ2", "bz2", "bz2", Kind::Bz2),
+    ("ZST", "zst", "zst", Kind::Zst),
 ];
 
 /// The endings a target's name can lose when another packer is picked.
-const ENDS: [&str; 11] = ["tar.gz", "zip", "rar", "tar", "arj", "7z", "gz", "lzh", "lha", "ace", "tgz"];
+const ENDS: [&str; 17] = [
+    "tar.gz", "tar.xz", "tar.bz2", "tar.zst", "zip", "rar", "tar", "arj", "7z", "gz", "lzh", "lha", "ace", "tgz", "xz",
+    "bz2", "zst",
+];
 
 /// What the pack window holds.
 pub struct Draft {
