@@ -1,4 +1,5 @@
 //! The windows of the menu entries that extra.rs handles, the wait window and the background transfers.
+use super::more;
 use super::{conf, egui, tr, vec2, views, App, Dlg, Key, Ordering, PathBuf, Sense, Tree, ROW};
 
 /// What a waiting job asks about its file or folder, and the button that says yes.
@@ -133,7 +134,7 @@ impl App {
     ) {
         let de = self.de;
         let mut go = enter;
-        let r = egui::Modal::new(egui::Id::unique("confirm")).show(ctx, |ui| {
+        let r = more::modal(ctx, "confirm").show(ctx, |ui| {
             ui.set_max_width(520.0);
             ui.strong(title);
             egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| ui.label(text));
@@ -155,7 +156,7 @@ impl App {
     fn choice_dlg(&mut self, ctx: &egui::Context, title: &str, options: &[String], then: &mut Then, keep: &mut bool) {
         let cancel_text = tr(self.de, "Abbrechen", "Cancel");
         let mut pick = None;
-        let r = egui::Modal::new(egui::Id::unique("choice")).show(ctx, |ui| {
+        let r = more::modal(ctx, "choice").show(ctx, |ui| {
             ui.set_width(320.0);
             ui.strong(title);
             egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
@@ -199,7 +200,7 @@ impl App {
         let de = self.de;
         let hidden = self.hidden;
         let (mut go, mut open) = (enter, true);
-        let r = egui::Modal::new(egui::Id::unique("cdtree")).show(ctx, |ui| {
+        let r = more::modal(ctx, "cdtree").show(ctx, |ui| {
             ui.strong(tr(de, "Verzeichnisbaum", "Directory tree"));
             let (rect, _) = ui.allocate_exact_size(vec2(440.0, 22.0 * ROW), Sense::hover());
             let p = ui.painter().clone();
@@ -235,8 +236,8 @@ impl App {
             let here = tree.rows.get(tree.cur).map(|r| r.0.display().to_string());
             ui.add(egui::Label::new(here.unwrap_or_default()).truncate());
             ui.horizontal(|ui| {
-                go |= ui.button("   OK   ").clicked();
-                open &= !ui.button(tr(de, "Abbrechen", "Cancel")).clicked();
+                go |= more::push(ui, "OK");
+                open &= !more::push(ui, tr(de, "Abbrechen", "Cancel"));
             });
         });
         open &= !r.should_close();
@@ -254,7 +255,7 @@ impl App {
         };
         let de = self.de;
         let mut background = false;
-        egui::Modal::new(egui::Id::unique("busy")).show(ctx, |ui| {
+        more::modal(ctx, "busy").show(ctx, |ui| {
             ui.set_width(440.0);
             ui.strong(b.title.as_str());
             ui.horizontal(|ui| {
@@ -266,7 +267,7 @@ impl App {
                 if b.can_background {
                     background = ui.button(tr(de, "Hintergrund", "Background")).clicked();
                 }
-                if ui.button(tr(de, "Abbrechen", "Cancel")).clicked() {
+                if more::push(ui, tr(de, "Abbrechen", "Cancel")) {
                     b.stop.store(true, Ordering::Relaxed);
                 }
             });
