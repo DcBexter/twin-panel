@@ -50,16 +50,33 @@ struct Watch<'a> {
     note: &'a Mutex<String>,
 }
 
-fn file_name(packaged: bool) -> &'static str {
-    match () {
-        () if cfg!(windows) => "Twin-Panel.exe",
-        () if packaged => "Twin-Panel-Linux-amd64.deb",
-        () => "Twin-Panel-Linux-x86_64.tar.gz",
+/// How this program got here.
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    /// a file of the person, which the program replaces itself
+    Own,
+    Deb,
+    Rpm,
+}
+
+fn file_name(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Own if cfg!(windows) => "Twin-Panel.exe",
+        Kind::Own => "Twin-Panel-Linux-x86_64.tar.gz",
+        Kind::Deb => "Twin-Panel-Linux-amd64.deb",
+        Kind::Rpm => "Twin-Panel-Linux-x86_64.rpm",
     }
 }
 
-fn packaged(exe: &Path) -> bool {
-    cfg!(target_os = "linux") && exe == Path::new(PACKAGED)
+fn kind_of(exe: &Path) -> Kind {
+    if !cfg!(target_os = "linux") || exe != Path::new(PACKAGED) {
+        return Kind::Own;
+    }
+    // Debian can have this program too, but there it knows of no package
+    match Command::new("rpm").arg("-qf").arg(exe).output() {
+        Ok(o) if o.status.success() => Kind::Rpm,
+        _ => Kind::Deb,
+    }
 }
 
 fn due(last: i64, now: i64) -> bool {
@@ -157,7 +174,7 @@ fn look(de: bool) -> Result<Option<String>, String> {
 
 /// All versions for this system, the newest first.
 fn versions(de: bool) -> Result<Vec<Release>, String> {
-    let name = file_name(std::env::current_exe().is_ok_and(|e| packaged(&e)));
+    let name = file_name(std::env::current_exe().map_or(Kind::Own, |e| kind_of(&e)));
     let all = github(de, "releases?per_page=100")?;
     Ok(all.as_array().into_iter().flatten().filter_map(|v| release(v, name)).collect())
 }
@@ -177,8 +194,8 @@ fn sum_ok(data: &[u8], digest: &str) -> bool {
 fn install(de: bool, version: &str, watch: &Watch) -> Result<PathBuf, String> {
     // asked before the swap: Linux names a replaced program "… (deleted)"
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let packaged = packaged(&exe);
-    let r = release(&github(de, &format!("releases/tags/v{version}"))?, file_name(packaged)).ok_or_else(|| {
+    let kind = kind_of(&exe);
+    let r = release(&github(de, &format!("releases/tags/v{version}"))?, file_name(kind)).ok_or_else(|| {
         let text = tr(de, "enthält keine Datei für dieses System.", "has no file for this system.");
         format!("Version {version} {text}")
     })?;
@@ -190,7 +207,7 @@ fn install(de: bool, version: &str, watch: &Watch) -> Result<PathBuf, String> {
     if let Ok(mut note) = watch.note.lock() {
         *note = tr(de, "Das Programm startet gleich neu.", "The program starts again in a moment.").into();
     }
-    let done = if packaged { install_package(&data) } else { replace(&exe, &data) };
+    let done = if kind == Kind::Own { replace(&exe, &data) } else { install_package(kind, &data) };
     done.map_err(|e| {
         let text = tr(de, "Das Programm lässt sich nicht austauschen:", "The program cannot be replaced:");
         format!("{text} {e}\n{}", exe.display())
@@ -198,12 +215,17 @@ fn install(de: bool, version: &str, watch: &Watch) -> Result<PathBuf, String> {
     Ok(exe)
 }
 
-/// The .deb package belongs to the system: its package manager installs it once the person gave the password.
-fn install_package(data: &[u8]) -> io::Result<()> {
+/// A package belongs to the system: its package manager installs it once the person gave the password.
+fn install_package(kind: Kind, data: &[u8]) -> io::Result<()> {
+    let (name, line): (_, &[&str]) = match kind {
+        // the same on every system with such packages; what the new version needs in addition it names as an error
+        Kind::Rpm => ("twin-panel.rpm", &["rpm", "-U", "--oldpackage", "--replacepkgs"]),
+        _ => ("twin-panel.deb", &["apt-get", "install", "-y", "--allow-downgrades"]),
+    };
     let dir = tempfile::tempdir()?;
-    let deb = dir.path().join("twin-panel.deb");
-    std::fs::write(&deb, data)?;
-    let out = Command::new("pkexec").args(["apt-get", "install", "-y", "--allow-downgrades"]).arg(&deb).output()?;
+    let file = dir.path().join(name);
+    std::fs::write(&file, data)?;
+    let out = Command::new("pkexec").args(line).arg(&file).output()?;
     if out.status.success() {
         return Ok(());
     }
