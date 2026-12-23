@@ -62,6 +62,19 @@ pub fn at(base: &Path, rel: &str) -> PathBuf {
     rel.split('/').fold(base.to_path_buf(), |p, c| p.join(c))
 }
 
+/// The archive a path leads into, and what it names in there ("a/b.txt", "" = the archive itself).
+pub fn in_archive(p: &Path, kind: impl Fn(&str) -> bool) -> Option<(PathBuf, String)> {
+    // with a separator at its end a file is none
+    let text = p.to_string_lossy();
+    let p = Path::new(text.trim_end_matches(std::path::is_separator));
+    let arc = p.ancestors().find(|a| a.is_file())?;
+    if !kind(&arc.file_name()?.to_string_lossy()) {
+        return None;
+    }
+    let inner = p.strip_prefix(arc).ok()?.components().map(|c| c.as_os_str().to_string_lossy().into_owned());
+    Some((arc.into(), inner.collect::<Vec<_>>().join("/")))
+}
+
 /// The server as it stands in front of the paths on it.
 fn address(c: &ftp::Ftp) -> String {
     let host = c.endpoint();
@@ -107,13 +120,8 @@ impl Place {
         if text.is_empty() || p.is_dir() {
             return (!text.is_empty()).then(|| Place::Dir(p.into()));
         }
-        // with a separator at its end a file is none
-        let p = Path::new(text.trim_end_matches(std::path::is_separator));
-        let arc = p.ancestors().find(|a| a.is_file())?;
-        app.pack_conf().kind(&arc.file_name()?.to_string_lossy())?;
-        let inner: Vec<String> =
-            p.strip_prefix(arc).ok()?.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
-        Some(Place::Arc(arc.into(), if inner.is_empty() { String::new() } else { inner.join("/") + "/" }))
+        let (arc, inner) = in_archive(p, |n| app.pack_conf().kind(n).is_some())?;
+        Some(Place::Arc(arc, if inner.is_empty() { inner } else { inner + "/" }))
     }
 
     /// The path as the fields of the tools show it.

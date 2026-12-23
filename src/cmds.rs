@@ -230,6 +230,8 @@ pub struct AppX {
     pub pack_names: Option<u8>,
     /// windows waiting behind the one they opened (the pack window behind the settings), the last on top
     pub back: Vec<Dlg>,
+    /// finds that lay in archives, unpacked for the panel or a program; they go with this one
+    pub unpacked: Vec<tempfile::TempDir>,
     pub sync_cd: bool,
     /// a folder change that must not open a tab or pull the other panel along
     pub pass: bool,

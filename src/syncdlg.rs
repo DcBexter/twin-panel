@@ -1033,7 +1033,7 @@ impl SyncWin {
 
     /// The folder row: the saved settings, the left folder, the mask, the right folder.
     fn folder_row(&mut self, ui: &mut egui::Ui, acts: &mut Acts, f: &MainFrame) {
-        let star = ui.menu_button("★", |ui| saved_menu(ui, acts, f.de, f.sets));
+        let star = ui.menu_button("⭐", |ui| saved_menu(ui, acts, f.de, f.sets));
         star.response.on_hover_text(tr(f.de, "Gespeicherte Einstellungen", "Saved settings"));
         form::field(ui, "sync-l", &mut self.l, &f.hist[0], 200.0);
         if ui.button(">>").on_hover_text(tr(f.de, "Ordner wählen", "Choose a folder")).clicked() {
@@ -2151,7 +2151,7 @@ mod tests {
         r.wait();
         assert_eq!(list_of(&mut r.app.dlg).unwrap(), [row("gone.txt", TO_L), row("sub/b.txt", TO_R)]);
         // the star: the settings are in its menu, a new name is asked for and kept
-        r.click(Role::Button, "★", 0);
+        r.click(Role::Button, "⭐", 0);
         assert!(r.sees(Role::Button, "Paar"));
         r.click(Role::Button, "Einstellungen speichern...", 0);
         r.text("Zwei");

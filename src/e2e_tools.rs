@@ -273,3 +273,76 @@ fn compare_files_too_large_for_the_text_view() {
     cmpdlg::settle(&mut r);
     assert_eq!(cmp(&mut r).place(), row);
 }
+
+/// Runs the search of the open window for `pat`; what it finds, relative to the test folder.
+fn finds(r: &mut Rig, pat: &str) -> Vec<String> {
+    r.fill(0, pat);
+    r.click(Role::Button, "Suche starten", 0);
+    found(r)
+}
+
+fn found(r: &mut Rig) -> Vec<String> {
+    let t = Instant::now();
+    loop {
+        r.settle();
+        let base = r.base.clone();
+        let f = form::state::<find::Find>(&mut r.app.dlg).expect("the search window is open");
+        if f.complete {
+            let rel = |h: &find::Hit| h.path.strip_prefix(&base).unwrap().display().to_string().replace('\\', "/");
+            let mut v: Vec<String> = f.list.iter().map(rel).collect();
+            v.sort();
+            return v;
+        }
+        assert!(t.elapsed() < Duration::from_secs(20), "the search did not finish");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn finds_in_an_archive_are_fed_and_copied() {
+    let files = [("src/in/n.txt", "needle"), ("src/in/deep/n.txt", "other"), ("src/top.txt", "top"), ("to/", "")];
+    let mut r = Rig::plain("tools-findzip", &files);
+    let mut job = Job::pack("", &[r.p("src/in"), r.p("src/top.txt")], &r.p("z.zip")).unwrap();
+    while !job.step(Duration::from_secs(1)) {}
+    r.go(1, "to");
+    r.key(Key::F2, NONE);
+    for name in ["z.zip", "in"] {
+        r.on(name);
+        r.key(Key::Enter, NONE);
+        r.wait();
+    }
+    // from inside an archive the search goes over the folder shown there
+    r.key(Key::F7, ALT);
+    assert_eq!(finds(&mut r, "*.txt"), ["z.zip/in/deep/n.txt", "z.zip/in/n.txt"]);
+    // all of them are copied: two of the same name get along
+    r.key(Key::A, CTRL);
+    r.key(Key::F5, NONE);
+    r.key(Key::Enter, NONE);
+    waits(&mut r);
+    let mut texts = [r.read("to/n.txt"), r.read("to/n (2).txt")];
+    texts.sort();
+    assert_eq!(texts, ["needle", "other"]);
+    // and fed to the panel as files of their own
+    r.click(Role::Button, "anwenden", 0);
+    waits(&mut r);
+    assert!(r.calm());
+    let names: Vec<String> = r.names(0).iter().map(|n| n.replace('\\', "/")).collect();
+    assert!(names.contains(&"n.txt".into()) && names.contains(&"deep/n.txt".into()), "{names:?}");
+    assert!(r.app.panels[0].zip.is_none());
+}
+
+#[test]
+fn deleted_finds_leave_the_list() {
+    let mut r = Rig::plain("tools-finddel", &[("a/x1.txt", "1"), ("b/x2.txt", "2"), ("b/x3.txt", "3")]);
+    r.app.opts.trash = false;
+    r.key(Key::F7, ALT);
+    assert_eq!(finds(&mut r, "x?.txt"), ["a/x1.txt", "b/x2.txt", "b/x3.txt"]);
+    // the first two lines: the arrow picks one, with Shift the next one too
+    r.key(Key::ArrowDown, NONE);
+    r.key(Key::ArrowDown, SHIFT);
+    r.key(Key::Delete, NONE);
+    r.key(Key::Enter, NONE);
+    waits(&mut r);
+    assert_eq!(found(&mut r), ["b/x3.txt"]);
+    assert!(!r.has("a/x1.txt") && !r.has("b/x2.txt") && r.has("b/x3.txt"));
+}

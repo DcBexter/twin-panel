@@ -1841,7 +1841,7 @@ impl App {
     }
 
     fn search(&mut self) {
-        if !self.in_zip() {
+        if self.panels[self.active].remote.is_none() || !self.in_zip() {
             let f = find::Find::new(self);
             self.tool(f);
         }
