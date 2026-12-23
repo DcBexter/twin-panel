@@ -23,9 +23,9 @@ pub struct State {
 
 #[cfg(test)]
 impl State {
-    /// Files of another program that wait for the mouse.
-    pub fn waits(&self) -> Option<&Vec<PathBuf>> {
-        self.drop.as_ref().map(|d| &d.0)
+    /// Takes the files of another program that wait for the mouse; left there they would ask a moment later.
+    pub fn take_waiting(&mut self) -> Option<Vec<PathBuf>> {
+        self.drop.take().map(|d| d.0)
     }
 }
 

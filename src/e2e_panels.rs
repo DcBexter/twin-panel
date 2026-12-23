@@ -126,7 +126,7 @@ fn files_leave_the_window_and_come_back() {
     }
     let (gone, back) = (r.app.x.out.as_ref().unwrap().paths.clone(), r.p("two"));
     r.app.dropped(gone);
-    assert!(r.app.x.clip.waits().is_none());
+    assert!(r.app.x.clip.take_waiting().is_none());
     r.run(vec![], NONE);
     assert!(r.calm(), "nothing is copied while the button is down");
     r.run(press(to, false), NONE);
@@ -138,7 +138,7 @@ fn files_leave_the_window_and_come_back() {
     assert!(r.has("a.txt") && r.has("b.txt"));
     // other files are another program's
     r.app.dropped(vec![r.p("one/x.txt")]);
-    assert!(r.app.x.clip.waits().is_some());
+    assert_eq!(r.app.x.clip.take_waiting(), Some(vec![r.p("one/x.txt")]));
 
     // Escape ends a drag for good: neither outside nor over the other panel anything happens
     let n = seen.borrow().len();
