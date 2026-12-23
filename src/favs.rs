@@ -140,15 +140,10 @@ impl App {
         let de = self.de;
         let a = self.active;
         *at = at.filter(|n| self.hot.get(*n).is_some_and(opens));
-        // an archive or a server by its whole path or address
-        let p = &self.panels[a];
-        let inside = p.zip.is_some() || p.remote.is_some();
-        let here = if inside { p.shown() } else { p.dir.display().to_string() };
+        let here = self.fav_here(a);
         let known = self.hot.iter().any(|f| folder(&f[1]) == Some(here.as_str()));
         let rows = level(&self.hot, *at);
-        let typed = ctx
-            .input(|i| i.events.iter().find_map(|e| if let egui::Event::Text(t) = e { Some(t.clone()) } else { None }));
-        let mut go = typed.and_then(|t| hit(&self.hot, &rows, &t));
+        let mut go = typed_text(ctx).and_then(|t| hit(&self.hot, &rows, &t));
         let (mut back, mut add, mut edit) = (false, false, false);
         let r = more::modal(ctx, "hot").show(ctx, |ui| {
             ui.set_width(540.0);
@@ -159,14 +154,7 @@ impl App {
             if self.hot.is_empty() {
                 ui.label(tr(de, "Noch keine Favoriten.", "No favourites yet."));
             }
-            egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                for n in &rows {
-                    if hot_row(ui, &self.hot[*n]) {
-                        go = Some(*n);
-                    }
-                }
-            });
+            egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| hot_rows(ui, &self.hot, &rows, &mut go));
             ui.separator();
             ui.horizontal(|ui| {
                 let b = egui::Button::new(tr(de, "Aktuelles Verzeichnis hinzufügen", "Add current directory"));
@@ -189,14 +177,30 @@ impl App {
             *keep = false;
             self.fav_edit(true);
         }
-        match go {
-            Some(n) if opens(&self.hot[n]) => *at = Some(n),
-            Some(n) => {
-                *keep = false;
-                let f = self.hot[n].clone();
-                self.fav_run(&f, true);
-            }
-            None => {}
+        if let Some(n) = go {
+            self.fav_take(n, at, keep);
+        }
+    }
+
+    /// Where panel `a` is, as a favourite keeps it: an archive or a server by its whole path or address.
+    fn fav_here(&self, a: usize) -> String {
+        let p = &self.panels[a];
+        let inside = p.zip.is_some() || p.remote.is_some();
+        if inside {
+            p.shown()
+        } else {
+            p.dir.display().to_string()
+        }
+    }
+
+    /// Favourite `n` was picked: a submenu opens, anything else runs.
+    fn fav_take(&mut self, n: usize, at: &mut Option<usize>, keep: &mut bool) {
+        if opens(&self.hot[n]) {
+            *at = Some(n);
+        } else {
+            *keep = false;
+            let f = self.hot[n].clone();
+            self.fav_run(&f, true);
         }
     }
 
@@ -262,6 +266,21 @@ impl App {
     }
 }
 
+/// The first text typed in this frame.
+fn typed_text(ctx: &egui::Context) -> Option<String> {
+    ctx.input(|i| i.events.iter().find_map(|e| if let egui::Event::Text(t) = e { Some(t.clone()) } else { None }))
+}
+
+/// The favourites of one level; the one picked goes to `go`.
+fn hot_rows(ui: &mut egui::Ui, hot: &[Fav], rows: &[usize], go: &mut Option<usize>) {
+    ui.set_width(ui.available_width());
+    for n in rows {
+        if hot_row(ui, &hot[*n]) {
+            *go = Some(*n);
+        }
+    }
+}
+
 /// One favourite; true when it was picked.
 fn hot_row(ui: &mut egui::Ui, f: &Fav) -> bool {
     if f[0] == "-" {
@@ -278,30 +297,38 @@ fn hot_row(ui: &mut egui::Ui, f: &Fav) -> bool {
 /// The entries, submenus indented; a click picks one and loads it into the fields.
 fn edit_rows(ui: &mut egui::Ui, ed: &mut Edit) {
     more::sheet(ui, |ui| {
-        egui::ScrollArea::vertical().max_height(200.0).auto_shrink(false).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            let mut deep = 0usize;
-            for (n, f) in ed.list.iter().enumerate() {
-                if closes(f) {
-                    deep = deep.saturating_sub(1);
-                }
-                let text = match f {
-                    f if f[0] == "-" => "────────".to_string(),
-                    f if closes(f) => "‹".to_string(),
-                    f if opens(f) => format!("{}  ›", &f[0][1..]),
-                    f => format!("{}   ({})", f[0], f[1]),
-                };
-                ui.horizontal(|ui| {
-                    ui.add_space(deep as f32 * 18.0);
-                    if ui.selectable_label(ed.pick == Some(n), text).clicked() {
-                        ed.pick = Some(n);
-                        ed.f = f.clone();
-                    }
-                });
-                deep += usize::from(opens(f));
-            }
-        })
+        egui::ScrollArea::vertical().max_height(200.0).auto_shrink(false).show(ui, |ui| edit_list(ui, ed))
     });
+}
+
+/// The rows of the list to edit.
+fn edit_list(ui: &mut egui::Ui, ed: &mut Edit) {
+    ui.set_width(ui.available_width());
+    let mut deep = 0usize;
+    for (n, f) in ed.list.iter().enumerate() {
+        if closes(f) {
+            deep = deep.saturating_sub(1);
+        }
+        let text = row_text(f);
+        ui.horizontal(|ui| {
+            ui.add_space(deep as f32 * 18.0);
+            if ui.selectable_label(ed.pick == Some(n), text).clicked() {
+                ed.pick = Some(n);
+                ed.f = f.clone();
+            }
+        });
+        deep += usize::from(opens(f));
+    }
+}
+
+/// An entry as the list to edit shows it.
+fn row_text(f: &Fav) -> String {
+    match f {
+        f if f[0] == "-" => "────────".to_string(),
+        f if closes(f) => "‹".to_string(),
+        f if opens(f) => format!("{}  ›", &f[0][1..]),
+        f => format!("{}   ({})", f[0], f[1]),
+    }
 }
 
 fn edit_fields(ui: &mut egui::Ui, de: bool, ed: &mut Edit) {
@@ -325,48 +352,63 @@ fn edit_buttons(ui: &mut egui::Ui, de: bool, ed: &mut Edit) {
     let titled = !entry[0].trim_matches('-').is_empty();
     let full = titled && !entry[0].starts_with('-') && !entry[1].is_empty();
     let at = ed.pick.filter(|n| *n < ed.list.len());
-    // behind the picked one, or at the end
+    ui.horizontal(|ui| insert_buttons(ui, de, ed, &entry, full, at));
+    ui.horizontal(|ui| change_buttons(ui, de, ed, &entry, full, at));
+}
+
+/// A button of the editor, greyed while `on` is false; true when pressed.
+fn edit_button(ui: &mut egui::Ui, on: bool, de: bool, d: &str, e: &str) -> bool {
+    ui.add_enabled(on, egui::Button::new(tr(de, d, e))).clicked()
+}
+
+/// The buttons that put something new behind the picked entry `at`, or at the end.
+fn insert_buttons(ui: &mut egui::Ui, de: bool, ed: &mut Edit, entry: &Fav, full: bool, at: Option<usize>) {
+    let titled = !entry[0].trim_matches('-').is_empty();
     let next = at.map_or(ed.list.len(), |n| n + 1);
     let room = ed.list.len() + 1 < MAX;
-    let button = |ui: &mut egui::Ui, on: bool, d, e| ui.add_enabled(on, egui::Button::new(tr(de, d, e))).clicked();
-    ui.horizontal(|ui| {
-        if button(ui, full && room, "Hinzufügen", "Add") {
-            ed.list.insert(next, entry.clone());
-            ed.pick = Some(next);
+    if edit_button(ui, full && room, de, "Hinzufügen", "Add") {
+        ed.list.insert(next, entry.clone());
+        ed.pick = Some(next);
+    }
+    if edit_button(ui, titled && room, de, "Untermenü", "Submenu") {
+        let name = format!("-{}", entry[0].trim_start_matches('-'));
+        ed.list.splice(next..next, [fav(&name, "", ""), fav("--", "", "")]);
+        ed.pick = Some(next);
+    }
+    if edit_button(ui, room, de, "Trennlinie", "Line") {
+        ed.list.insert(next, fav("-", "", ""));
+        ed.pick = Some(next);
+    }
+}
+
+/// The buttons that change, remove or move the picked entry `at`.
+fn change_buttons(ui: &mut egui::Ui, de: bool, ed: &mut Edit, entry: &Fav, full: bool, at: Option<usize>) {
+    let kind = |f: &Fav| (opens(f), closes(f), f[0] == "-");
+    let same = at.is_some_and(|n| kind(&ed.list[n]) == kind(entry) && (full || opens(entry)));
+    if let (true, Some(n)) = (edit_button(ui, same, de, "Ändern", "Change"), at) {
+        ed.list[n] = entry.clone();
+    }
+    let removable = at.is_some_and(|n| !closes(&ed.list[n]));
+    if let (true, Some(n)) = (edit_button(ui, removable, de, "Entfernen", "Remove"), at) {
+        remove_entry(&mut ed.list, n);
+        ed.pick = None;
+    }
+    for (d, e, up) in [("Nach oben", "Up", true), ("Nach unten", "Down", false)] {
+        let to = at.and_then(|n| moved(&ed.list, n, up));
+        if let (true, Some(n), Some(to)) = (edit_button(ui, to.is_some(), de, d, e), at, to) {
+            ed.list.swap(n, to);
+            ed.pick = Some(to);
         }
-        if button(ui, titled && room, "Untermenü", "Submenu") {
-            let name = format!("-{}", entry[0].trim_start_matches('-'));
-            ed.list.splice(next..next, [fav(&name, "", ""), fav("--", "", "")]);
-            ed.pick = Some(next);
-        }
-        if button(ui, room, "Trennlinie", "Line") {
-            ed.list.insert(next, fav("-", "", ""));
-            ed.pick = Some(next);
-        }
-    });
-    ui.horizontal(|ui| {
-        let kind = |f: &Fav| (opens(f), closes(f), f[0] == "-");
-        let same = at.is_some_and(|n| kind(&ed.list[n]) == kind(&entry) && (full || opens(&entry)));
-        if let (true, Some(n)) = (button(ui, same, "Ändern", "Change"), at) {
-            ed.list[n] = entry.clone();
-        }
-        if let (true, Some(n)) = (button(ui, at.is_some_and(|n| !closes(&ed.list[n])), "Entfernen", "Remove"), at) {
-            // a submenu goes, its entries move up
-            let end = if opens(&ed.list[n]) { end_of(&ed.list, n) } else { ed.list.len() };
-            if end < ed.list.len() {
-                ed.list.remove(end);
-            }
-            ed.list.remove(n);
-            ed.pick = None;
-        }
-        for (d, e, up) in [("Nach oben", "Up", true), ("Nach unten", "Down", false)] {
-            let to = at.and_then(|n| moved(&ed.list, n, up));
-            if let (true, Some(n), Some(to)) = (button(ui, to.is_some(), d, e), at, to) {
-                ed.list.swap(n, to);
-                ed.pick = Some(to);
-            }
-        }
-    });
+    }
+}
+
+/// Takes entry `n` out; a submenu goes, its entries move up.
+fn remove_entry(list: &mut Vec<Fav>, n: usize) {
+    let end = if opens(&list[n]) { end_of(list, n) } else { list.len() };
+    if end < list.len() {
+        list.remove(end);
+    }
+    list.remove(n);
 }
 
 /// Where an entry goes one step up or down; a step that would turn a submenu inside out is none.
