@@ -61,6 +61,7 @@ impl Rig {
         ctx.enable_accesskit();
         app.goto(0, base.clone(), None, None);
         app.goto(1, base.clone(), None, None);
+        app.x.update.begun = true; // no look for updates on the web, its answer would change the settings mid-test
         let mut r =
             Rig { ctx, frame: eframe::Frame::_new_kittest(), app, base, nodes: vec![], copied: vec![], closed: false };
         r.settle();
