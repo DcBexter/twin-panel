@@ -139,16 +139,7 @@ impl form::Tool for Win {
         let mut close = false;
         let closed = form::window(ctx, "trash", tr(de, "Papierkorb", "Trash"), 660.0, |ui| {
             let ready = self.work.is_none();
-            if !ready {
-                ui.label(tr(de, "Einen Moment …", "One moment …"));
-            } else if self.items.is_empty() {
-                ui.label(tr(de, "Der Papierkorb ist leer.", "The trash is empty."));
-            } else {
-                let mut all = self.sel.iter().all(|s| *s);
-                if ui.checkbox(&mut all, tr(de, "Alle", "All")).changed() {
-                    self.sel.fill(all);
-                }
-            }
+            self.head(ui, ready, de);
             self.rows(ui);
             if !self.note.is_empty() {
                 ui.colored_label(ui.visuals().error_fg_color, self.note.as_str());
@@ -156,22 +147,40 @@ impl form::Tool for Win {
             if let Some(all) = self.ask {
                 return self.sure(ui, all, de);
             }
-            let some = ready && self.sel.contains(&true);
-            ui.horizontal(|ui| {
-                if more::push_if(ui, some, tr(de, "Wiederherstellen", "Restore")) {
-                    self.start(Act::Restore, self.chosen(false));
-                }
-                if more::push_if(ui, some, tr(de, "Löschen …", "Delete …")) {
-                    self.ask = Some(false);
-                }
-                if more::push_if(ui, ready && !self.items.is_empty(), tr(de, "Papierkorb leeren …", "Empty trash …"))
-                {
-                    self.ask = Some(true);
-                }
-                close = more::push(ui, tr(de, "Schließen", "Close"));
-            });
+            ui.horizontal(|ui| close = self.buttons(ui, ready, de));
         });
         !(closed || close)
+    }
+}
+
+impl Win {
+    /// Above the list: what is going on, or the box that ticks all.
+    fn head(&mut self, ui: &mut egui::Ui, ready: bool, de: bool) {
+        if !ready {
+            ui.label(tr(de, "Einen Moment …", "One moment …"));
+        } else if self.items.is_empty() {
+            ui.label(tr(de, "Der Papierkorb ist leer.", "The trash is empty."));
+        } else {
+            let mut all = self.sel.iter().all(|s| *s);
+            if ui.checkbox(&mut all, tr(de, "Alle", "All")).changed() {
+                self.sel.fill(all);
+            }
+        }
+    }
+
+    /// The buttons below the list; true when the window is to close.
+    fn buttons(&mut self, ui: &mut egui::Ui, ready: bool, de: bool) -> bool {
+        let some = ready && self.sel.contains(&true);
+        if more::push_if(ui, some, tr(de, "Wiederherstellen", "Restore")) {
+            self.start(Act::Restore, self.chosen(false));
+        }
+        if more::push_if(ui, some, tr(de, "Löschen …", "Delete …")) {
+            self.ask = Some(false);
+        }
+        if more::push_if(ui, ready && !self.items.is_empty(), tr(de, "Papierkorb leeren …", "Empty trash …")) {
+            self.ask = Some(true);
+        }
+        more::push(ui, tr(de, "Schließen", "Close"))
     }
 }
 
