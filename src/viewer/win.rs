@@ -57,13 +57,20 @@ impl App {
     /// Once a frame: the windows of the viewer.
     pub fn view_wins(&mut self, ctx: &egui::Context) {
         self.x.wins.able = !ctx.embed_viewports();
+        // with the main window all of them go
+        let ends = ctx.input(|i| i.viewport().close_requested());
         let mut left = vec![];
         for mut w in std::mem::take(&mut self.x.wins.open) {
-            if self.view_win(ctx, &mut w) {
-                left.push(w);
-            } else if let Some([x, y, wide, high]) = w.now {
+            let stays = self.view_win(ctx, &mut w);
+            if let Some([x, y, wide, high]) = w.now.filter(|_| ends || !stays) {
                 self.set.set_free("view.pos", &format!("{x},{y},{wide},{high}"));
                 self.save_conf();
+            }
+            if stays {
+                left.push(w);
+            } else {
+                // back to the panels, whatever other window lies in between
+                ctx.send_viewport_cmd_to(ViewportId::ROOT, egui::ViewportCommand::Focus);
             }
         }
         // one can have opened meanwhile

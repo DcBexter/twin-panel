@@ -116,8 +116,7 @@ impl App {
 
     /// The viewer for `src`; what was searched for in the file before is kept.
     fn quick_viewer(&self, src: Src) -> Viewer {
-        let mut v =
-            Viewer::quick(&self.set, src).unwrap_or_else(|e| Viewer { note: e.to_string(), ..Default::default() });
+        let mut v = Viewer::quick(&self.set, src);
         if let Some(old) = &self.qcache {
             v.find = old.v.find.clone();
         }
@@ -174,7 +173,7 @@ impl App {
         for e in events {
             match e {
                 egui::Event::Key { key: Key::Escape, pressed: true, .. } => keep = super::win::escape(&mut q.v, de),
-                egui::Event::Key { key: Key::Tab, pressed: true, .. } => keep = false,
+                egui::Event::Key { key: Key::Tab, pressed: true, .. } if !q.v.typing() => keep = false,
                 egui::Event::Key { key: Key::Q, pressed: true, modifiers: m, .. } if m.ctrl || m.command => {
                     self.todo.push(if self.x.sepq { Cmd::X(X::SepQuick) } else { Cmd::Quick })
                 }
@@ -197,6 +196,8 @@ impl App {
                 a => keep &= self.viewer_act(ctx, &mut q.v, a),
             }
         }
+        // a line to type in needs the keyboard
+        self.x.qfocus |= q.v.typing();
         self.qcache = Some(q);
         keep
     }

@@ -562,11 +562,11 @@ impl Viewer {
     }
 
     /// The viewer inside a panel: it takes less of an archive, and pictures always fit.
-    pub fn quick(s: &conf::Settings, src: Src) -> io::Result<Viewer> {
+    pub fn quick(s: &conf::Settings, src: Src) -> Viewer {
         let mut v = Viewer { list: vec![src], zoom: 100, quick: true, ..Default::default() };
         v.adopt(s);
-        v.load()?;
-        Ok(v)
+        v.note = told(v.load(), "");
+        v
     }
 
     /// Takes over the settings.
@@ -1393,6 +1393,8 @@ impl Viewer {
         match a {
             Act::Next | Act::Prev => self.list.len() > 1,
             Act::Reload => !matches!(self.list.get(self.at), Some(Src::Mem(..))),
+            // of some files only the beginning is here: written out it would pass for the whole
+            Act::SaveAs | Act::Print => !matches!(self.list.get(self.at), Some(Src::Mem(_, _, true))),
             Act::Copy | Act::CopyHex | Act::PrintSel => self.sel.0 != self.sel.1,
             Act::TurnR | Act::TurnL | Act::Mirror | Act::Fit | Act::FitBig | Act::Center => self.mode == 4,
             Act::Pic(_) => self.mode == 4 && self.list.len() > 1,

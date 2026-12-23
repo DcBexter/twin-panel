@@ -2535,7 +2535,7 @@ impl App {
         let (hit, name_rect) = self.list_body(ui, &pass, &geo, &mut todo);
         more::list_font(false);
         self.x.rows[i] = (self.panels[i].top, views::rows_take());
-        self.x.rects[i] = Some(geo.list);
+        self.x.rects[i] = Some(if quick { geo.area } else { geo.list });
         let (right, right_down, at) =
             ui.input(|inp| (inp.pointer.secondary_clicked(), inp.pointer.secondary_down(), inp.pointer.interact_pos()));
         let plain = idle && !quick && self.panels[i].tree.is_none();
@@ -4100,7 +4100,7 @@ impl eframe::App for App {
         }
         // only the command line may hold the keyboard while the panels are in front (Tab switches panels)
         // or the line that is typed into in the quick view
-        let typing = self.quick_active() && self.qcache.as_ref().is_some_and(|q| q.v.typing());
+        let typing = (self.quick_active() || self.x.sepq) && self.qcache.as_ref().is_some_and(|q| q.v.typing());
         if self.idle(&ctx) && self.rename.is_none() && !typing {
             if let Some(f) = ctx.memory(|m| m.focused()).filter(|f| *f != cmd_id()) {
                 ctx.memory_mut(|m| m.surrender_focus(f));
@@ -4266,6 +4266,8 @@ fn apply_args(app: &mut App, args: &[String], page: Option<String>, search: Opti
 
 #[cfg(test)]
 mod e2e;
+#[cfg(test)]
+mod e2e_viewer;
 
 #[cfg(test)]
 mod tests {
