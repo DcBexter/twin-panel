@@ -223,7 +223,7 @@ fn ago(n: u64, unit: usize) -> i64 {
     t.map_or(0, |t| t.timestamp())
 }
 
-fn parse_hex(s: &str) -> Option<Vec<u8>> {
+pub fn parse_hex(s: &str) -> Option<Vec<u8>> {
     let d: Vec<u32> = s.chars().filter(|c| !c.is_whitespace()).map(|c| c.to_digit(16)).collect::<Option<_>>()?;
     (!d.is_empty() && d.len().is_multiple_of(2)).then(|| d.chunks(2).map(|p| (p[0] * 16 + p[1]) as u8).collect())
 }

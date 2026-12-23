@@ -1,133 +1,200 @@
 //! The window that compares two files by content ("Inhalte vergleichen"): the lines side by side with
 //! the differences marked, a binary view, editing with a safe save, and a set of options.
-use super::{form, sys, tr, App, Dlg, Path, PathBuf};
+use super::{extra, find, form, ftpdlg, sys, tr, App, Dlg, Path, PathBuf};
 use crate::more;
-use crate::place::Place;
+use crate::place::{at, Place};
 use crate::tools::{self, CmpOpts, DiffRow};
 use eframe::egui::{self, text::LayoutJob, Color32, FontId, Sense, Stroke, StrokeKind};
 use std::fs;
-use std::io::{self, Read};
-use std::sync::{atomic::Ordering, mpsc};
+use std::io::{self, Read, Seek, Write};
+use std::sync::{atomic::Ordering, mpsc, Arc};
 use std::time::Duration;
 
-// ponytail: text and binary mode read the first 4 MB of each file; a longer file compares that part only and cannot be saved. Upgrade: page the rows from disk.
-const CAP: usize = 4 * 1024 * 1024;
+// ponytail: the text mode reads the first 32 MB of a file, a longer one cannot be edited; the binary mode compares all of it, page by page
+const CAP: u64 = if cfg!(test) { 1 << 20 } else { 32 << 20 };
 /// Bytes per row of the binary view.
 const HEX: usize = 16;
-// ponytail: lines longer than this are cut on the screen (layout cost); the file keeps them. Upgrade: a horizontal scroll bar per pane.
-const SHOWN: usize = 2000;
-const ENC: [&str; 4] = ["ANSI", "DOS/ASCII", "UTF-8", "UTF-16"];
+/// Characters of a line that are laid out from the left edge on: more than any window shows.
+const SHOWN: usize = 1000;
+/// A piece of a file read for the binary view.
+const PAGE: u64 = 256 << 10;
+// ponytail: a file with more places that differ shows the rest as one
+const RUNS: usize = 1_000_000;
+// The encodings are code pages; these have a number of their own.
+const AUTO: u32 = u32::MAX;
+const UTF8: u32 = 65001;
+const U16LE: u32 = 1200;
+const U16BE: u32 = 1201;
 const NUMS: [&str; 21] = [
     "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20",
 ];
 const HIST: [&str; 2] = ["cmp.left", "cmp.right"];
+/// The settings of the further options.
+const MORE: [&str; 3] = ["cmp.nospaces", "cmp.noblank", "cmp.lineends"];
+
+/// The encodings to choose from, with their names.
+fn encodings(de: bool) -> impl Iterator<Item = (u32, &'static str)> {
+    let own = [(AUTO, tr(de, "Selbst erkennen", "Detect")), (U16LE, "UTF-16"), (U16BE, "UTF-16 BE")];
+    own.into_iter().chain(ftpdlg::CODES.iter().filter_map(move |c| Some((c.2?, tr(de, c.0, c.1)))))
+}
+
+fn enc_name(enc: u32, de: bool) -> &'static str {
+    match enc {
+        AUTO => "Auto",
+        0 => "ANSI",
+        1 => "DOS",
+        _ => encodings(de).find(|e| e.0 == enc).map_or("?", |e| e.1.split(' ').next().unwrap_or(e.1)),
+    }
+}
 
 /// One file as it was read: the bytes (the saved state), how they decode, and whether its text can be written back as it is.
 #[derive(Clone, Default)]
 struct Side {
-    raw: Vec<u8>,
+    raw: Arc<Vec<u8>>,
     size: u64,
-    /// 0 ANSI, 1 DOS, 2 UTF-8, 3 UTF-16; a byte order mark decides over the chosen one
-    enc: u8,
+    /// the code page; a byte order mark decides over the chosen one
+    enc: u32,
     bom: Vec<u8>,
-    crlf: bool,
+    /// how lines end: all with CR LF, all with LF, or None = mixed (then each line keeps its own end)
+    crlf: Option<bool>,
     nl_end: bool,
     editable: bool,
 }
 
-/// Splits decoded text into lines: (lines, CR LF line ends, the last line has its end).
-fn split(text: &str) -> (Vec<String>, bool, bool) {
-    let crlf = text.find('\n').is_some_and(|i| text[..i].ends_with('\r'));
+/// Splits decoded text into lines: (lines, line ends, the last line has its end). A line keeps the CR of a CR LF.
+fn split(text: &str) -> (Vec<String>, Option<bool>, bool) {
     let nl_end = text.ends_with('\n');
-    let mut v: Vec<String> = text.split('\n').map(|l| l.strip_suffix('\r').unwrap_or(l).to_string()).collect();
+    let mut v: Vec<String> = text.split('\n').map(str::to_string).collect();
     if nl_end || text.is_empty() {
         v.pop();
     }
+    let ended = &v[..v.len() - usize::from(!nl_end && !v.is_empty())];
+    let cr = ended.iter().filter(|l| l.ends_with('\r')).count();
+    let odd = !nl_end && v.last().is_some_and(|l| l.ends_with('\r'));
+    let crlf = match cr {
+        _ if odd || ended.is_empty() => None,
+        0 => Some(false),
+        n => (n == ended.len()).then_some(true),
+    };
     (v, crlf, nl_end)
 }
 
 /// The bytes of the lines in the file's form; None = a character the encoding cannot hold.
 fn encode(lines: &[String], s: &Side) -> Option<Vec<u8>> {
-    let eol = if s.crlf { "\r\n" } else { "\n" };
-    let mut t = lines.join(eol);
-    if s.nl_end && !lines.is_empty() {
-        t.push_str(eol);
+    // lines put into an empty file end like lines
+    let nl_end = s.nl_end || s.raw.is_empty();
+    let mut t = String::new();
+    for (i, l) in lines.iter().enumerate() {
+        let last = i + 1 == lines.len() && !nl_end;
+        match s.crlf {
+            None => t += l,
+            Some(cr) => {
+                t += l.strip_suffix('\r').unwrap_or(l);
+                t += if cr && !last { "\r" } else { "" };
+            }
+        }
+        t += if last { "" } else { "\n" };
     }
     let body = match s.enc {
-        0 => tools::plain_enc(&t, false)?,
-        1 => tools::plain_enc(&t, true)?,
-        2 => t.into_bytes(),
-        _ if s.bom == [0xFE, 0xFF] => t.encode_utf16().flat_map(u16::to_be_bytes).collect(),
-        _ => t.encode_utf16().flat_map(u16::to_le_bytes).collect(),
+        UTF8 => t.into_bytes(),
+        U16BE => t.encode_utf16().flat_map(u16::to_be_bytes).collect(),
+        U16LE => t.encode_utf16().flat_map(u16::to_le_bytes).collect(),
+        _ if t.is_empty() => Vec::new(),
+        // the system may put a similar character for one the set has not: only what reads the same again counts
+        cp => {
+            [sys::encode(cp, &t), tools::plain_enc(&t, dos(cp))].into_iter().flatten().find(|b| decode(cp, b) == t)?
+        }
     };
     Some([s.bom.as_slice(), &body].concat())
 }
 
-fn decode(enc: u8, bom: &[u8], b: &[u8]) -> String {
+fn dos(cp: u32) -> bool {
+    matches!(cp, 1 | 437 | 850)
+}
+
+fn decode(enc: u32, b: &[u8]) -> String {
+    let wide = |f: fn([u8; 2]) -> u16| {
+        String::from_utf16_lossy(&b.as_chunks::<2>().0.iter().map(|&c| f(c)).collect::<Vec<_>>())
+    };
     match enc {
-        0 => sys::decode(0, b).unwrap_or_else(|| tools::plain_dec(b, false)),
-        1 => sys::decode(437, b).unwrap_or_else(|| tools::plain_dec(b, true)),
-        2 => String::from_utf8_lossy(b).into_owned(),
-        _ => {
-            let be = bom == [0xFE, 0xFF];
-            let u: Vec<u16> = b
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .map(|c| if be { u16::from_be_bytes([c[0], c[1]]) } else { u16::from_le_bytes([c[0], c[1]]) })
-                .collect();
-            String::from_utf16_lossy(&u)
-        }
+        UTF8 => String::from_utf8_lossy(b).into_owned(),
+        U16LE => wide(u16::from_le_bytes),
+        U16BE => wide(u16::from_be_bytes),
+        cp => sys::decode(cp, b).unwrap_or_else(|| tools::plain_dec(b, dos(cp))),
     }
 }
 
-/// The encoding a byte order mark names (it wins over the chosen one), and the mark itself.
-fn sniff(raw: &[u8], chosen: u8) -> (u8, Vec<u8>) {
-    if raw.starts_with(&[0xEF, 0xBB, 0xBF]) {
-        (2, raw[..3].to_vec())
-    } else if raw.starts_with(&[0xFF, 0xFE]) {
-        (3, vec![0xFF, 0xFE])
-    } else if raw.starts_with(&[0xFE, 0xFF]) {
-        (3, vec![0xFE, 0xFF])
-    } else {
-        (chosen, vec![])
+/// The encoding of a file: its byte order mark wins over the chosen one, and the mark itself.
+/// Without both the bytes tell: valid UTF-8, zeros in every other place, else the ANSI set.
+fn sniff(raw: &[u8], chosen: u32) -> (u32, Vec<u8>) {
+    let marks: [(&[u8], u32); 3] = [(&[0xEF, 0xBB, 0xBF], UTF8), (&[0xFF, 0xFE], U16LE), (&[0xFE, 0xFF], U16BE)];
+    if let Some((m, enc)) = marks.into_iter().find(|(m, _)| raw.starts_with(m)) {
+        return (enc, m.to_vec());
     }
+    if chosen != AUTO {
+        return (chosen, vec![]);
+    }
+    let head = &raw[..raw.len().min(4096)];
+    let zeros = |odd: usize| head.iter().skip(odd).step_by(2).filter(|b| **b == 0).count() * 4 > head.len();
+    let enc = match std::str::from_utf8(raw) {
+        _ if zeros(1) && !zeros(0) => U16LE,
+        _ if zeros(0) && !zeros(1) => U16BE,
+        Ok(_) => UTF8,
+        // the part that was read ends within a character
+        Err(e) if e.error_len().is_none() => UTF8,
+        Err(_) => 0,
+    };
+    (enc, vec![])
 }
 
-/// Reads the first `CAP` bytes of a file; returns the state and the lines the text mode compares.
-fn read_side(path: &Path, enc: u8) -> io::Result<(Side, Vec<String>)> {
-    let size = fs::metadata(path)?.len();
+/// Reads the first `CAP` bytes of a file.
+fn read_side(path: &Path, enc: u32, stop: &tools::Stop) -> io::Result<Side> {
+    let f = fs::File::open(path)?;
+    let size = f.metadata()?.len();
     let mut raw = Vec::new();
-    fs::File::open(path)?.take(CAP as u64).read_to_end(&mut raw)?;
+    extra::Guard(f, stop).take(CAP).read_to_end(&mut raw)?;
     let (enc, bom) = sniff(&raw, enc);
-    let (lines, crlf, nl_end) = split(&decode(enc, &bom, &raw[bom.len()..]));
-    let mut s = Side { raw, size, enc, bom, crlf, nl_end, editable: false };
-    // a file is editable only when writing its lines back gives its bytes again
-    s.editable = size <= CAP as u64 && encode(&lines, &s).is_some_and(|b| b == s.raw);
-    Ok((s, lines))
+    Ok(Side { raw: Arc::new(raw), size, enc, bom, ..Default::default() })
+}
+
+impl Side {
+    /// The lines the text mode compares; says how they end and whether they can be edited.
+    fn lines(&mut self) -> Vec<String> {
+        let (lines, crlf, nl_end) = split(&decode(self.enc, &self.raw[self.bom.len()..]));
+        (self.crlf, self.nl_end) = (crlf, nl_end);
+        // a file is editable only when writing its lines back gives its bytes again
+        self.editable = self.size <= CAP && encode(&lines, self).is_some_and(|b| b == *self.raw);
+        lines
+    }
+
+    /// Whether the bytes are no text: a zero where none belongs.
+    fn no_text(&self) -> bool {
+        !matches!(self.enc, U16LE | U16BE) && self.raw[..self.raw.len().min(8192)].contains(&0)
+    }
 }
 
 /// Writes through a file beside the target and renames it over, so a failure leaves the old file whole.
+/// The new one keeps the rights of the old one; a link stays a link.
 fn write_safe(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let tmp = path.with_file_name(format!("{name}.cmp-tmp"));
-    if let Err(e) = fs::write(&tmp, bytes) {
-        let _ = fs::remove_file(&tmp);
-        return Err(e);
+    let path = fs::canonicalize(path)?;
+    if fs::metadata(&path)?.permissions().readonly() {
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied, format!("{}: read-only", path.display())));
     }
-    fs::rename(&tmp, path).inspect_err(|_| {
-        let _ = fs::remove_file(&tmp);
-    })
+    let dir = path.parent().unwrap_or(&path);
+    let mut tmp = tempfile::Builder::new().prefix(".twin-").tempfile_in(dir)?;
+    tmp.write_all(bytes)?;
+    tmp.as_file().sync_all()?;
+    let tmp = tmp.into_temp_path();
+    sys::copy_acl(&path, &tmp)?;
+    tmp.persist(&path).map_err(|e| e.error)
 }
 
 /// Whether two rows differ under the options.
 fn differs(r: &DiffRow, o: &CmpOpts) -> bool {
     match (&r.l, &r.r) {
-        // without the case and space options a key is the line itself: nothing to copy
-        (Some(a), Some(b)) if !o.ignore_case && !o.ignore_spaces => a != b,
-        (Some(a), Some(b)) => tools::key(a, o) != tools::key(b, o),
+        (Some(a), Some(b)) => a != b && tools::key(a, o) != tools::key(b, o),
         (None, None) => false,
-        _ => true,
+        (Some(a), None) | (None, Some(a)) => !(o.ignore_blank && tools::blank(a)),
     }
 }
 
@@ -165,28 +232,47 @@ fn blocks(diff: &[bool]) -> Vec<(usize, usize)> {
     v
 }
 
+/// Part of what the panes show: the rows `s..e`, the first of them at the place `at`. Between two parts
+/// one place shows the gap.
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct Part {
+    at: usize,
+    s: usize,
+    e: usize,
+}
+
 /// The rows to show: all of them, or with "only differences" the differing blocks and `extra` rows around them.
-/// None = a gap between two shown parts.
-fn view(n: usize, blocks: &[(usize, usize)], extra: Option<usize>) -> Vec<Option<usize>> {
+fn view(n: usize, blocks: &[(usize, usize)], extra: Option<usize>) -> Vec<Part> {
     let Some(x) = extra else {
-        return (0..n).map(Some).collect();
+        return if n > 0 { vec![Part { at: 0, s: 0, e: n }] } else { vec![] };
     };
-    let mut keep = vec![false; n];
+    let mut v: Vec<Part> = vec![];
     for &(s, e) in blocks {
-        keep[s.saturating_sub(x)..(e + x).min(n)].fill(true);
-    }
-    let mut v = vec![];
-    let mut last: Option<usize> = None;
-    for (k, &kept) in keep.iter().enumerate() {
-        if kept {
-            if last.is_some_and(|l| l + 1 != k) {
-                v.push(None);
+        let (s, e) = (s.saturating_sub(x), (e + x).min(n));
+        match v.last_mut() {
+            Some(l) if l.e >= s => l.e = l.e.max(e),
+            l => {
+                let at = l.map_or(0, |l| l.at + l.e - l.s + 1);
+                v.push(Part { at, s, e });
             }
-            v.push(Some(k));
-            last = Some(k);
         }
     }
     v
+}
+
+fn view_len(v: &[Part]) -> usize {
+    v.last().map_or(0, |l| l.at + l.e - l.s)
+}
+
+/// The row at a place of the view; None = a gap.
+fn view_row(v: &[Part], pos: usize) -> Option<usize> {
+    let p = v[..v.partition_point(|p| p.at <= pos)].last()?;
+    Some(p.s + pos - p.at).filter(|k| *k < p.e)
+}
+
+/// The place where the row `k` stands, or the next one shown.
+fn view_pos(v: &[Part], k: usize) -> usize {
+    v.iter().find(|p| k < p.e).map_or(view_len(v).saturating_sub(1), |p| p.at + k.saturating_sub(p.s))
 }
 
 /// The first block after the cursor (or the last one before it).
@@ -222,53 +308,112 @@ fn add_sync(syncs: &mut Vec<(usize, usize)>, p: (usize, usize)) {
     *syncs = keep;
 }
 
-/// Copies the rows `s..e` from side `from` to the other side; returns what was there before, for undo.
-fn copy_block(rows: &mut [DiffRow], (s, e): (usize, usize), from: usize) -> Vec<(usize, usize, Option<String>)> {
+/// Copies the rows `s..e` from side `from` to the other side, with the line ends of that file when it has
+/// one kind (`crlf`); returns what was there before, for undo.
+fn copy_block(
+    rows: &mut [DiffRow],
+    (s, e): (usize, usize),
+    from: usize,
+    crlf: Option<bool>,
+) -> Vec<(usize, usize, Option<String>)> {
     let to = 1 - from;
     let mut old = vec![];
     for (k, r) in rows.iter_mut().enumerate().take(e).skip(s) {
-        let v = cell(r, from).clone();
+        let v = cell(r, from).as_deref().map(|l| with_end(l, crlf));
         old.push((k, to, std::mem::replace(cell_mut(r, to), v)));
     }
     old
 }
 
-/// The next (or previous) row whose text on one side holds `text`, from `from` and wrapping round.
-fn find_row(lines: &[Option<String>], from: usize, forward: bool, text: &str, ic: bool) -> Option<usize> {
-    let want = if ic { text.to_lowercase() } else { text.to_string() };
-    let hit = |k: usize| {
-        lines[k].as_ref().is_some_and(|l| if ic { l.to_lowercase().contains(&want) } else { l.contains(&want) })
-    };
-    let n = lines.len();
-    if n == 0 || want.is_empty() {
-        return None;
-    }
-    if forward {
-        (1..=n).map(|d| (from + d) % n).find(|&k| hit(k))
-    } else {
-        (1..=n).map(|d| (from + n - d % n) % n).find(|&k| hit(k))
+/// The line with the end its file wants; None = as it is.
+fn with_end(l: &str, crlf: Option<bool>) -> String {
+    match crlf {
+        None => l.into(),
+        Some(cr) => l.strip_suffix('\r').unwrap_or(l).to_string() + if cr { "\r" } else { "" },
     }
 }
 
-/// Rows of 16 bytes differ where a byte differs or one side has no byte there.
-fn hex_diff(a: &[u8], b: &[u8]) -> Vec<bool> {
-    (0..a.len().max(b.len()).div_ceil(HEX)).map(|k| (k * HEX..(k + 1) * HEX).any(|i| a.get(i) != b.get(i))).collect()
+/// The next of `n` rows whose text (from `line`) holds `text`, from `from` and wrapping round.
+fn find_row<'a>(n: usize, from: usize, text: &str, ic: bool, line: impl Fn(usize) -> Option<&'a str>) -> Option<usize> {
+    let want = if ic { text.to_lowercase() } else { text.to_string() };
+    let hit =
+        |k: &usize| line(*k).is_some_and(|l| if ic { l.to_lowercase().contains(&want) } else { l.contains(&want) });
+    (1..=n).map(|d| (from + d) % n).find(hit).filter(|_| !want.is_empty())
 }
+
+/// The next place of `want` in a file from the byte `from` on, then from its start; letters A-Z of both
+/// cases are the same with `ic`.
+fn find_bytes(path: &Path, from: u64, want: &[u8], ic: bool, stop: &tools::Stop) -> io::Result<Option<u64>> {
+    let mut f = fs::File::open(path)?;
+    let len = f.metadata()?.len();
+    let want = if ic { want.to_ascii_lowercase() } else { want.to_vec() };
+    // the second round goes on over the start, so a hit across it is found too
+    for (start, end) in [(from.min(len), len), (0, len.min(from + want.len() as u64))] {
+        f.seek(io::SeekFrom::Start(start))?;
+        let mut r = extra::Guard(&mut f, stop).take(end - start);
+        let (mut b, mut base) = (Vec::new(), start);
+        loop {
+            let kept = b.len();
+            r.by_ref().take(1 << 20).read_to_end(&mut b)?;
+            if b.len() == kept {
+                break;
+            }
+            if ic {
+                b[kept..].make_ascii_lowercase();
+            }
+            if let Some(i) = b.windows(want.len()).position(|w| w == want) {
+                return Ok(Some(base + i as u64));
+            }
+            // the end stays: a hit can lie across two pieces
+            let done = b.len() - (want.len() - 1).min(b.len());
+            b.drain(..done);
+            base += done as u64;
+        }
+    }
+    Ok(None)
+}
+
+/// Fills `b` as far as the source goes.
+fn fill(r: &mut impl Read, b: &mut Vec<u8>) -> io::Result<()> {
+    b.clear();
+    r.by_ref().take(1 << 20).read_to_end(b).map(|_| ())
+}
+
+/// The runs of 16-byte rows in which a byte differs or one side has no byte, as (first, end) pairs.
+fn hex_runs(mut a: impl Read, mut b: impl Read) -> io::Result<Vec<(usize, usize)>> {
+    let mut out: Vec<(usize, usize)> = vec![];
+    let (mut x, mut y, mut row) = (vec![], vec![], 0);
+    loop {
+        fill(&mut a, &mut x)?;
+        fill(&mut b, &mut y)?;
+        let n = x.len().max(y.len()).div_ceil(HEX);
+        if n == 0 {
+            return Ok(out);
+        }
+        // equal pieces need no look at their rows
+        for k in (0..n).filter(|_| x != y) {
+            if x.chunks(HEX).nth(k) == y.chunks(HEX).nth(k) {
+                continue;
+            }
+            let full = out.len() == RUNS;
+            match out.last_mut() {
+                Some(l) if l.1 == row + k || full => l.1 = row + k + 1,
+                _ => out.push((row + k, row + k + 1)),
+            }
+        }
+        row += n;
+    }
+}
+
+type Span = std::ops::Range<usize>;
 
 /// The characters at which two texts differ: the part between their common start and end.
-fn diff_span(a: &[char], b: &[char]) -> (std::ops::Range<usize>, std::ops::Range<usize>) {
-    let pre = a.iter().zip(b).take_while(|(x, y)| x == y).count();
-    let suf = a[pre..].iter().rev().zip(b[pre..].iter().rev()).take_while(|(x, y)| x == y).count();
-    (pre..a.len() - suf, pre..b.len() - suf)
-}
-
-/// What the search sees of row `k` on one side: the text, or the characters of a binary row.
-fn line_of(rows: &[DiffRow], raw: &[u8], binary: bool, k: usize, s: usize) -> Option<String> {
-    if binary {
-        let chunk = raw.get(k * HEX..((k + 1) * HEX).min(raw.len()))?;
-        return Some(chunk.iter().map(|&b| hex_char(b)).collect());
-    }
-    cell(rows.get(k)?, s).clone()
+fn diff_span(a: &str, b: &str) -> [Span; 2] {
+    let pre = a.chars().zip(b.chars()).take_while(|(x, y)| x == y).count();
+    let (n, m) = (a.chars().count(), b.chars().count());
+    let most = n.min(m) - pre;
+    let suf = a.chars().rev().zip(b.chars().rev()).take(most).take_while(|(x, y)| x == y).count();
+    [pre..n - suf, pre..m - suf]
 }
 
 fn hex_char(b: u8) -> char {
@@ -324,13 +469,21 @@ fn push(j: &mut LayoutJob, s: &str, font: &FontId, ink: Color32, back: Option<Co
     );
 }
 
-/// A line of text with the characters `marks` drawn in the difference colours.
-fn text_job(prefix: &str, text: &str, marks: std::ops::Range<usize>, font: &FontId, p: Pal) -> LayoutJob {
+/// A line of text from the character `left` on, with the characters `marks` drawn in the difference colours.
+fn text_job(
+    prefix: &str,
+    (text, left): (&str, usize),
+    marks: std::ops::Range<usize>,
+    font: &FontId,
+    p: Pal,
+) -> LayoutJob {
     let mut j = LayoutJob::default();
     j.wrap.max_width = f32::INFINITY;
     push(&mut j, prefix, font, p.same, None);
-    let chars: Vec<char> = text.chars().take(SHOWN).collect();
-    let (a, b) = (marks.start.min(chars.len()), marks.end.min(chars.len()));
+    let text = text.strip_suffix('\r').unwrap_or(text);
+    let chars: Vec<char> = text.chars().skip(left).take(SHOWN).collect();
+    let place = |n: usize| n.saturating_sub(left).min(chars.len());
+    let (a, b) = (place(marks.start), place(marks.end));
     let part = |c: &[char]| c.iter().collect::<String>().replace('\t', "    ");
     push(&mut j, &part(&chars[..a]), font, p.same, p.same_back);
     push(&mut j, &part(&chars[a..b]), font, p.diff, Some(p.diff_back));
@@ -338,15 +491,16 @@ fn text_job(prefix: &str, text: &str, marks: std::ops::Range<usize>, font: &Font
     j
 }
 
-/// One row of the binary view: offset, the bytes (differing ones marked), the characters.
-fn hex_job(raw: &[u8], other: &[u8], k: usize, font: &FontId, p: Pal) -> LayoutJob {
+/// The row `k` of the binary view: offset, the bytes (differing ones marked), the characters. `raw` and
+/// `other` hold the bytes of both files from the row `first` on.
+fn hex_job([raw, other]: [&[u8]; 2], first: usize, k: usize, font: &FontId, p: Pal) -> LayoutJob {
     let mut j = LayoutJob::default();
     j.wrap.max_width = f32::INFINITY;
-    let off = k * HEX;
-    push(&mut j, &format!("{off:08X}  "), font, p.same, None);
+    let off = (k - first) * HEX;
+    push(&mut j, &format!("{:08X}  ", k as u64 * HEX as u64), font, p.same, None);
+    let look = |i: usize| if raw.get(i) != other.get(i) { (p.diff, Some(p.diff_back)) } else { (p.same, None) };
     for i in off..off + HEX {
-        let d = raw.get(i) != other.get(i);
-        let (ink, back) = if d { (p.diff, Some(p.diff_back)) } else { (p.same, None) };
+        let (ink, back) = look(i);
         match raw.get(i) {
             Some(b) => push(&mut j, &format!("{b:02X} "), font, ink, back),
             None => push(&mut j, "   ", font, p.same, None),
@@ -354,19 +508,21 @@ fn hex_job(raw: &[u8], other: &[u8], k: usize, font: &FontId, p: Pal) -> LayoutJ
     }
     push(&mut j, " ", font, p.same, None);
     for i in off..off + HEX {
-        let d = raw.get(i) != other.get(i);
-        let (ink, back) = if d { (p.diff, Some(p.diff_back)) } else { (p.same, None) };
+        let (ink, back) = look(i);
         if let Some(b) = raw.get(i) {
             push(&mut j, &hex_char(*b).to_string(), font, ink, back);
         }
     }
     j
 }
+
 /// What the window is asked to do once unsaved changes are settled.
 #[derive(Clone, Copy, PartialEq)]
 enum Pending {
     Close,
     Reload,
+    /// the file on the disk is no longer the one that was read
+    Overwrite,
 }
 
 /// The file list behind ">>": a folder's files; a folder can be changed with the folder tree.
@@ -393,29 +549,63 @@ impl Chooser {
 
 /// The input of a comparison thread: the files, or the lines and sides the window holds.
 enum Src {
-    Disk([PathBuf; 2], [u8; 2]),
+    /// the files, their encodings, and binary or text (None = what they look like)
+    Disk([PathBuf; 2], [u32; 2], Option<bool>),
     Mem([Side; 2], Vec<DiffRow>),
 }
 
 /// What a comparison hands back.
 struct Loaded {
     sides: [Side; 2],
-    rows: Vec<DiffRow>,
-    same: bool,
+    /// the lines, None when only the bytes were looked at
+    rows: Option<Vec<DiffRow>>,
+    /// where the bytes differ, None when that was not looked at
+    runs: Option<Vec<(usize, usize)>>,
+    binary: bool,
+}
+
+/// What the thread of the window hands back.
+enum Got {
+    Files(Box<Loaded>),
+    /// the row a search in the bytes came to
+    Found(usize, Option<u64>),
 }
 
 fn work(src: Src, o: CmpOpts, syncs: &[(usize, usize)], stop: &tools::Stop) -> io::Result<Loaded> {
-    let (sides, lines): ([Side; 2], [Vec<String>; 2]) = match src {
-        Src::Disk(p, enc) => {
-            let (s0, l0) = read_side(&p[0], enc[0])?;
-            let (s1, l1) = read_side(&p[1], enc[1])?;
-            ([s0, s1], [l0, l1])
+    let (p, enc, bin) = match src {
+        Src::Disk(p, enc, bin) => (p, enc, bin),
+        Src::Mem(sides, rows) => {
+            let lines = [0, 1].map(|s| rows.iter().filter_map(|r| cell(r, s).clone()).collect::<Vec<_>>());
+            let rows = Some(tools::diff_lines(&lines[0], &lines[1], &o, syncs, stop)?);
+            return Ok(Loaded { sides, rows, runs: None, binary: false });
         }
-        Src::Mem(sides, rows) => (sides, [0, 1].map(|s| rows.iter().filter_map(|r| cell(r, s).clone()).collect())),
     };
-    let same = lines[0] == lines[1] && sides.iter().all(|s| s.size <= CAP as u64);
-    let rows = tools::diff_lines(&lines[0], &lines[1], &o, syncs, stop)?;
-    Ok(Loaded { sides, rows, same })
+    let mut sides = [read_side(&p[0], enc[0], stop)?, read_side(&p[1], enc[1], stop)?];
+    let long = sides.iter().any(|s| s.size > CAP);
+    let binary = bin.unwrap_or(long || sides.iter().any(Side::no_text));
+    let runs = if !long {
+        Some(hex_runs(&sides[0].raw[..], &sides[1].raw[..])?)
+    } else if binary {
+        let open = |i: usize| fs::File::open(&p[i]).map(|f| extra::Guard(f, stop));
+        Some(hex_runs(open(0)?, open(1)?)?)
+    } else {
+        None
+    };
+    let rows = if binary {
+        None
+    } else {
+        let lines = [sides[0].lines(), sides[1].lines()];
+        Some(tools::diff_lines(&lines[0], &lines[1], &o, syncs, stop)?)
+    };
+    Ok(Loaded { sides, rows, runs, binary })
+}
+
+/// The files of a comparison that lie in an archive or on the server were copied here.
+struct Copies {
+    /// goes with the window
+    _dir: tempfile::TempDir,
+    /// which of the two sides is a copy
+    side: [bool; 2],
 }
 
 /// The window's state. The rows are the model: each holds the line of the left and of the right file, None where a side has no line.
@@ -423,10 +613,18 @@ pub struct Cmp {
     pub(crate) paths: [String; 2],
     /// the files the last comparison read; saving writes to these
     src: [PathBuf; 2],
+    /// what the fields said then
+    src_names: [String; 2],
     sides: [Side; 2],
     pub(crate) rows: Vec<DiffRow>,
+    /// the comparison starts on the next frame
+    begin: bool,
+    copies: Option<Copies>,
     loaded: bool,
-    same: bool,
+    /// the rows hold the text of the files as they are read now
+    has_text: bool,
+    /// the 16-byte rows in which the files differ, None when not known
+    runs: Option<Vec<(usize, usize)>>,
     /// the next result starts at the first difference (set by a comparison of the files, not by an edit)
     fresh: bool,
     /// per row (per 16 bytes in binary mode): differs
@@ -434,14 +632,16 @@ pub struct Cmp {
     blocks: Vec<(usize, usize)>,
     /// line number per side and row (0 = no line)
     nums: [Vec<usize>; 2],
-    /// the rows shown (None = a gap)
-    view: Vec<Option<usize>>,
+    /// the rows shown
+    view: Vec<Part>,
     dirty: [bool; 2],
-    enc: [u8; 2],
+    enc: [u32; 2],
     /// "Groß und klein unterscheiden", "Tell capitals from small letters", "Häufige Zeilen nicht zum Ausrichten nehmen"
     case: bool,
     spaces: bool,
     often: bool,
+    /// no spaces at all, no blank lines, line ends count
+    more: [bool; 3],
     only: bool,
     extra: usize,
     binary: bool,
@@ -453,16 +653,24 @@ pub struct Cmp {
     syncs: Vec<(usize, usize)>,
     cur: usize,
     side: usize,
-    /// scroll position of the panes, in points
-    scroll: f32,
-    /// a row to scroll to in the next frame
-    want: Option<usize>,
+    /// the first place shown of the view, and what the wheel has turned below one row
+    top: usize,
+    wheel: f32,
+    /// the first character shown of the lines, and the length of the longest
+    left: usize,
+    longest: usize,
+    /// the characters in which the two lines of a row differ, kept for the row they were looked up for
+    marks: Option<(usize, [Span; 2])>,
+    /// places of the view that fit into a pane
+    page: usize,
+    /// per side: a piece of the file for the binary view, and where it starts
+    pages: [(u64, Vec<u8>); 2],
     /// side and text of the search bar
     find: Option<(usize, String)>,
     undo: Vec<Vec<(usize, usize, Option<String>)>>,
     /// the cell a run of typing goes into (one undo step per run)
     typing: Option<(usize, usize)>,
-    work: Option<(mpsc::Receiver<io::Result<Loaded>>, tools::Stop)>,
+    work: Option<(mpsc::Receiver<io::Result<Got>>, tools::Stop)>,
     pub(crate) status: String,
     ask: Option<Pending>,
     chooser: Option<Chooser>,
@@ -487,20 +695,25 @@ impl Cmp {
         Cmp {
             paths: [String::new(), String::new()],
             src: Default::default(),
+            src_names: Default::default(),
             sides: Default::default(),
             rows: vec![],
+            begin: false,
+            copies: None,
             loaded: false,
-            same: false,
+            has_text: false,
+            runs: None,
             fresh: false,
             diff: vec![],
             blocks: vec![],
             nums: Default::default(),
             view: vec![],
             dirty: [false; 2],
-            enc: [0; 2],
+            enc: [AUTO; 2],
             case: flag("cmp.case", false),
             spaces: flag("cmp.spaces", true),
             often: flag("cmp.often", true),
+            more: MORE.map(|k| flag(k, false)),
             only: false,
             extra: s.free("cmp.extra").parse().ok().filter(|n| *n <= 20).unwrap_or(2),
             binary: false,
@@ -511,8 +724,13 @@ impl Cmp {
             syncs: vec![],
             cur: 0,
             side: 0,
-            scroll: 0.0,
-            want: None,
+            top: 0,
+            wheel: 0.0,
+            left: 0,
+            longest: 0,
+            marks: None,
+            page: 1,
+            pages: Default::default(),
             find: None,
             undo: vec![],
             typing: None,
@@ -526,7 +744,14 @@ impl Cmp {
     }
 
     fn opts(&self) -> CmpOpts {
-        CmpOpts { ignore_case: !self.case, ignore_spaces: self.spaces, ignore_often: self.often }
+        CmpOpts {
+            ignore_case: !self.case,
+            ignore_spaces: self.spaces,
+            ignore_often: self.often,
+            no_spaces: self.more[0],
+            ignore_blank: self.more[1],
+            line_ends: self.more[2],
+        }
     }
 
     /// The lines of one side (the rows that have a line there).
@@ -534,15 +759,16 @@ impl Cmp {
         self.rows.iter().filter_map(|r| cell(r, s).clone()).collect()
     }
 
+    /// Whether what stands in the window is no longer what the file has.
     fn is_dirty(&self, s: usize) -> bool {
         let side = &self.sides[s];
-        self.loaded && !self.binary && side.editable && encode(&self.lines(s), side).is_none_or(|b| b != side.raw)
+        side.editable && encode(&self.lines(s), side).is_none_or(|b| b != *side.raw)
     }
 
     /// Number of rows the panes show: text rows, or 16-byte rows in binary mode.
     fn row_count(&self) -> usize {
         if self.binary {
-            self.sides[0].raw.len().max(self.sides[1].raw.len()).div_ceil(HEX)
+            self.sides[0].size.max(self.sides[1].size).div_ceil(HEX as u64) as usize
         } else {
             self.rows.len()
         }
@@ -550,88 +776,122 @@ impl Cmp {
 
     /// Recomputes what the panes show from the rows: differences, blocks, line numbers, the visible rows.
     fn rebuild(&mut self) {
-        let diff = if self.binary {
-            hex_diff(&self.sides[0].raw, &self.sides[1].raw)
-        } else {
+        if !self.binary {
             let o = self.opts();
-            self.rows.iter().map(|r| differs(r, &o)).collect()
-        };
+            self.diff = self.rows.iter().map(|r| differs(r, &o)).collect();
+        }
+        let long = |r: &DiffRow| [&r.l, &r.r].into_iter().flatten().map(|l| l.chars().count()).max();
+        self.longest = if self.binary { 5 * HEX } else { self.rows.iter().filter_map(long).max().unwrap_or(0) };
+        self.reframe();
+    }
+
+    /// The part of it that hangs on where rows differ, not on their texts.
+    fn reframe(&mut self) {
+        self.marks = None;
         let rows = &self.rows;
         self.nums = [0, 1].map(|s| {
             let mut c = 0;
-            rows.iter()
-                .map(|r| {
-                    if cell(r, s).is_some() {
-                        c += 1;
-                        c
-                    } else {
-                        0
-                    }
-                })
-                .collect()
+            let count = |r: &DiffRow| {
+                c += usize::from(cell(r, s).is_some());
+                cell(r, s).as_ref().map_or(0, |_| c)
+            };
+            rows.iter().map(count).collect()
         });
-        self.blocks = blocks(&diff);
-        self.diff = diff;
-        self.dirty = [0, 1].map(|s| self.is_dirty(s));
+        self.blocks = if self.binary { self.runs.clone().unwrap_or_default() } else { blocks(&self.diff) };
         let n = self.row_count();
         self.view = view(n, &self.blocks, self.only.then_some(self.extra));
         self.cur = self.cur.min(n.saturating_sub(1));
     }
 
+    /// The cell `k` of side `s` has a new text.
+    fn changed(&mut self, k: usize, s: usize) {
+        self.diff[k] = differs(&self.rows[k], &self.opts());
+        self.dirty[s] = true;
+        self.longest = self.longest.max(cell(&self.rows[k], s).as_ref().map_or(0, |l| l.chars().count()));
+    }
+
     fn count_text(&self, de: bool) -> String {
-        if self.same {
+        if self.runs.as_ref().is_some_and(|r| r.is_empty()) {
             return tr(de, "Die beiden Dateien haben den gleichen Inhalt!", "The two files have the same content!")
                 .into();
         }
-        format!("{} {}", self.blocks.len(), tr(de, "Abweichung(en)", "difference(s)"))
+        let mut t = format!("{} {}", self.blocks.len(), tr(de, "Abweichung(en)", "difference(s)"));
+        if !self.binary && self.sides.iter().any(|s| s.size > CAP) {
+            t += tr(
+                de,
+                " in den ersten 32 MB, „Binär“ vergleicht alles",
+                " in the first 32 MB, \"Binary\" compares all",
+            );
+        } else if self.blocks.is_empty() {
+            t += tr(
+                de,
+                " im Text; Codierung, Zeilenenden oder Übergangenes sind verschieden",
+                " in the text; the encoding, line ends or what is passed over differ",
+            );
+        }
+        t
     }
 
-    /// Starts a comparison in a thread; the window polls for the result. A running one is stopped first.
-    fn spawn(&mut self, src: Src) {
+    /// Runs `f` in a thread; the window polls for the result. A running one is stopped first.
+    fn behind(&mut self, f: impl FnOnce(&tools::Stop) -> io::Result<Got> + Send + 'static) {
         if let Some((_, stop)) = &self.work {
             stop.store(true, Ordering::Relaxed);
         }
         let (tx, rx) = mpsc::channel();
         let stop = tools::Stop::default();
-        let (s2, o, syncs) = (stop.clone(), self.opts(), self.syncs.clone());
+        let s2 = stop.clone();
         std::thread::spawn(move || {
-            let _ = tx.send(work(src, o, &syncs, &s2));
+            let _ = tx.send(f(&s2));
         });
         self.work = Some((rx, stop));
     }
 
+    fn spawn(&mut self, src: Src) {
+        let (o, syncs) = (self.opts(), self.syncs.clone());
+        self.behind(move |stop| work(src, o, &syncs, stop).map(|l| Got::Files(Box::new(l))));
+    }
+
     fn poll(&mut self, de: bool) {
-        let got = match &self.work {
-            Some((rx, _)) => rx.try_recv(),
-            None => return,
+        let Some((rx, stop)) = &self.work else { return };
+        let got = match rx.try_recv() {
+            Err(mpsc::TryRecvError::Empty) => return,
+            Err(mpsc::TryRecvError::Disconnected) => None,
+            Ok(got) => Some(got),
         };
+        let stopped = stop.load(Ordering::Relaxed);
+        self.work = None;
         match got {
-            Err(mpsc::TryRecvError::Empty) => {}
-            Ok(Ok(l)) => {
-                self.work = None;
-                self.sides = l.sides;
-                self.rows = l.rows;
-                self.loaded = true;
-                self.same = l.same;
-                self.undo.clear();
-                self.typing = None;
-                self.rebuild();
-                if std::mem::take(&mut self.fresh) {
-                    self.cur = self.blocks.first().map_or(0, |b| b.0);
-                    self.want = Some(self.cur);
-                }
-                self.status = self.count_text(de);
-            }
-            Ok(Err(e)) => {
-                self.work = None;
-                self.status = if e.kind() == io::ErrorKind::Interrupted {
-                    tr(de, "Abgebrochen", "Cancelled").into()
-                } else {
-                    e.to_string()
-                };
-            }
-            Err(mpsc::TryRecvError::Disconnected) => self.work = None,
+            None => {}
+            Some(Ok(Got::Files(l))) => self.take(*l, de),
+            Some(Ok(Got::Found(s, at))) => self.found(de, s, at.map(|b| (b / HEX as u64) as usize)),
+            Some(Err(_)) if stopped => self.status = tr(de, "Abgebrochen", "Cancelled").into(),
+            Some(Err(e)) => self.status = e.to_string(),
         }
+    }
+
+    /// Takes in the result of a comparison.
+    fn take(&mut self, l: Loaded, de: bool) {
+        self.sides = l.sides;
+        for (side, copy) in self.sides.iter_mut().zip(self.copies.as_ref().map_or([false; 2], |c| c.side)) {
+            side.editable &= !copy;
+        }
+        self.has_text = l.rows.is_some();
+        self.rows = l.rows.unwrap_or_default();
+        // a comparison of the lines alone leaves the bytes of the files as they were
+        self.runs = l.runs.or(self.runs.take().filter(|_| !self.fresh));
+        self.binary = l.binary;
+        self.edit &= !l.binary;
+        self.pages = Default::default();
+        self.loaded = true;
+        self.undo.clear();
+        self.typing = None;
+        self.rebuild();
+        self.dirty = [0, 1].map(|s| self.has_text && !self.fresh && self.is_dirty(s));
+        if std::mem::take(&mut self.fresh) {
+            self.cur = self.blocks.first().map_or(0, |b| b.0);
+            self.reveal(self.cur);
+        }
+        self.status = self.count_text(de);
     }
 
     /// Compares the two files named in the fields, read from disk. Unsaved edits are the caller's question.
@@ -642,32 +902,98 @@ impl Cmp {
             self.status = tr(de, "Bitte zwei Dateien angeben.", "Please give two files.").into();
             return;
         }
-        if let Some(p) = paths.iter().find(|p| !Path::new(p).is_file()) {
-            self.status = format!("{} {p}", tr(de, "Keine Datei:", "No file:"));
-            return;
-        }
+        let places = match [locate(app, &paths[0]), locate(app, &paths[1])] {
+            [Some(l), Some(r)] => [l, r],
+            [l, _] => {
+                let p = &paths[usize::from(l.is_some())];
+                self.status = format!("{} {p}", tr(de, "Keine Datei:", "No file:"));
+                return;
+            }
+        };
         for (s, p) in paths.iter().enumerate() {
             form::remember(&mut app.set, HIST[s], p);
         }
+        app.save_conf();
+        // other files: text or bytes, as they look
+        let bin = (self.loaded && self.src_names == paths).then_some(self.binary);
+        self.src_names = paths.clone();
         self.paths = paths;
-        self.src = [PathBuf::from(&self.paths[0]), PathBuf::from(&self.paths[1])];
+        if places.iter().all(|p| p.0.is_dir()) {
+            self.copies = None;
+            self.src = self.paths.clone().map(PathBuf::from);
+            return self.load(bin, de);
+        }
+        self.fetch(app, places, bin);
+    }
+
+    /// Reads the files, which lie on this computer by now.
+    fn load(&mut self, bin: Option<bool>, de: bool) {
         self.syncs.clear();
         self.undo.clear();
         self.typing = None;
         self.fresh = true;
+        self.dirty = [false; 2];
         self.status = tr(de, "Vergleiche ...", "Comparing ...").into();
-        self.spawn(Src::Disk(self.src.clone(), self.enc));
-        app.save_conf();
+        self.spawn(Src::Disk(self.src.clone(), self.enc, bin));
     }
 
-    /// One of the three boxes changed: it is kept, and the rows are compared again.
+    /// Copies the files that lie in an archive or on the server to a folder of their own, then reads them.
+    fn fetch(&mut self, app: &mut App, places: [(Place, String); 2], bin: Option<bool>) {
+        let ftp = places.iter().any(|p| matches!(p.0, Place::Ftp(_)));
+        let title = tr(app.de, "Datei lesen", "Reading the file");
+        self.status.clear();
+        app.with_places(&places.clone().map(|p| p.0), move |app: &mut App| {
+            let side = [0, 1].map(|i| !places[i].0.is_dir());
+            let get = move |desk: &mut crate::place::Desk| {
+                let dir = tempfile::Builder::new().prefix("twin-panel-").tempdir()?;
+                let mut src: [PathBuf; 2] = Default::default();
+                for (i, (p, rel)) in places.iter().enumerate() {
+                    src[i] = at(&p.local(&[rel], &dir.path().join(["l", "r"][i]), desk)?, rel);
+                }
+                Ok((dir, src))
+            };
+            app.at_desk(title, ftp, get, move |app, res: io::Result<_>| {
+                let de = app.de;
+                let Some(w) = app.window::<Cmp>() else { return };
+                match res {
+                    Ok((dir, src)) => {
+                        w.copies = Some(Copies { _dir: dir, side });
+                        w.src = src;
+                        w.load(bin, de);
+                    }
+                    Err(e) => w.status = e.to_string(),
+                }
+            });
+        });
+    }
+
+    /// One of the boxes changed: it is kept, and the rows are compared again.
     fn options_changed(&mut self, app: &mut App) {
-        app.set.set_free("cmp.case", if self.case { "1" } else { "0" });
-        app.set.set_free("cmp.spaces", if self.spaces { "1" } else { "0" });
-        app.set.set_free("cmp.often", if self.often { "1" } else { "0" });
+        let boxes = [("cmp.case", self.case), ("cmp.spaces", self.spaces), ("cmp.often", self.often)];
+        for (k, on) in boxes.into_iter().chain(MORE.into_iter().zip(self.more)) {
+            app.set.set_free(k, if on { "1" } else { "0" });
+        }
         app.save_conf();
-        if self.loaded && self.work.is_none() {
+        if self.has_text && self.work.is_none() {
             self.spawn(Src::Mem(self.sides.clone(), self.rows.clone()));
+        }
+    }
+
+    /// Shows the bytes or the text; what was not read yet is read now.
+    fn set_binary(&mut self, app: &mut App, on: bool) {
+        if if on { self.runs.is_some() } else { self.has_text } {
+            self.binary = on;
+            self.edit &= !on;
+            self.rebuild();
+            self.reveal(self.cur);
+            self.status = self.count_text(app.de);
+        } else if self.dirty.contains(&true) {
+            self.status = tr(app.de, "Bitte zuerst speichern.", "Please save first.").into();
+        } else {
+            self.binary = on;
+            self.compare(app);
+            // until the result is there the window shows what it has
+            self.binary = !on;
         }
     }
 
@@ -688,8 +1014,9 @@ impl Cmp {
         }
     }
 
-    /// Writes every changed side. False = something failed (the error is shown).
-    fn save(&mut self, app: &mut App) -> bool {
+    /// Writes every changed side. False = something failed (the error is shown), or a question came up:
+    /// `anyway` = also over a file that another program has changed since.
+    fn save(&mut self, app: &mut App, anyway: bool) -> bool {
         let de = app.de;
         for s in 0..2 {
             if !self.dirty[s] {
@@ -703,15 +1030,23 @@ impl Cmp {
                 ));
                 return false;
             };
+            if !anyway && !fs::read(&self.src[s]).is_ok_and(|b| b == *self.sides[s].raw) {
+                self.ask = Some(Pending::Overwrite);
+                return false;
+            }
             if let Err(e) = write_safe(&self.src[s], &bytes) {
                 app.error(e);
                 return false;
             }
             self.sides[s].size = bytes.len() as u64;
-            self.sides[s].raw = bytes;
+            self.sides[s].raw = Arc::new(bytes);
+            self.dirty[s] = false;
         }
         self.typing = None;
-        self.rebuild();
+        // only files that were read whole can be changed: comparing their bytes again takes no time
+        self.runs = hex_runs(&self.sides[0].raw[..], &self.sides[1].raw[..])
+            .ok()
+            .filter(|_| self.sides.iter().all(|s| s.size <= CAP));
         self.status = tr(de, "Gespeichert.", "Saved.").into();
         true
     }
@@ -728,20 +1063,46 @@ impl Cmp {
         let Some(group) = self.undo.pop() else { return };
         for (k, s, old) in group {
             *cell_mut(&mut self.rows[k], s) = old;
+            self.changed(k, s);
         }
         self.typing = None;
-        self.rebuild();
+        self.dirty = [0, 1].map(|s| self.is_dirty(s));
+        self.reframe();
     }
 
     /// Moves the cursor to the next or previous difference.
     fn jump(&mut self, de: bool, forward: bool) {
         match next_block(&self.blocks, self.cur, forward) {
-            Some(k) => {
-                self.cur = k;
-                self.want = Some(k);
-            }
+            Some(k) => self.reveal(k),
             None => self.status = tr(de, "Kein weiterer Unterschied.", "No further difference.").into(),
         }
+    }
+
+    /// Puts the cursor on the row `k` and brings it into view, with the place where a long line differs.
+    fn reveal(&mut self, k: usize) {
+        self.cur = k;
+        let pos = view_pos(&self.view, k);
+        if pos < self.top || pos >= self.top + self.page {
+            self.top = pos.saturating_sub(self.page / 3);
+        }
+        let at = if self.binary || self.rows.is_empty() { 0 } else { self.span(k)[0].start };
+        // ponytail: 40 characters are taken for the least a pane shows
+        self.left = if at < 40 { 0 } else { at - 20 };
+    }
+
+    /// What differs in the lines of the row `k`.
+    fn span(&mut self, k: usize) -> [Span; 2] {
+        if let Some((_, m)) = self.marks.as_ref().filter(|m| m.0 == k) {
+            return m.clone();
+        }
+        let marks = match self.rows.get(k).filter(|_| self.diff[k]) {
+            Some(DiffRow { l: Some(l), r: Some(r) }) => diff_span(l, r),
+            // the whole line
+            Some(_) => [0..usize::MAX, 0..usize::MAX],
+            None => [0..0, 0..0],
+        };
+        self.marks = Some((k, marks.clone()));
+        marks
     }
 
     /// "Sync: 1": the rows under the cursor on both sides become a pair that the comparison keeps.
@@ -761,7 +1122,7 @@ impl Cmp {
         self.spawn(Src::Mem(self.sides.clone(), self.rows.clone()));
     }
 
-    fn set_enc(&mut self, app: &mut App, s: usize, e: u8) {
+    fn set_enc(&mut self, app: &mut App, s: usize, e: u32) {
         if self.enc[s] == e {
             return;
         }
@@ -771,15 +1132,28 @@ impl Cmp {
         }
     }
 
-    /// Finds the next row whose text on `side` holds `text`, from the cursor; moves the cursor there.
+    /// Goes to the next row that holds `text` on `side`, from the cursor on. In the binary view the text can
+    /// also be bytes in hex ("4D 5A").
     fn search(&mut self, de: bool, side: usize, text: &str) {
-        let lines: Vec<Option<String>> =
-            (0..self.row_count()).map(|k| line_of(&self.rows, &self.sides[side].raw, self.binary, k, side)).collect();
-        match find_row(&lines, self.cur, true, text, !self.case) {
+        if !self.binary {
+            let hit = find_row(self.rows.len(), self.cur, text, !self.case, |k| cell(&self.rows[k], side).as_deref());
+            return self.found(de, side, hit);
+        }
+        let hex = Some(text).filter(|t| t.contains(' ')).and_then(find::parse_hex);
+        let plain = |s: &Self| encode(&[text.into()], &Side { nl_end: false, bom: vec![], ..s.sides[side].clone() });
+        let ic = hex.is_none() && !self.case;
+        let Some(want) = hex.or_else(|| plain(self)).filter(|w| !w.is_empty()) else {
+            return self.found(de, side, None);
+        };
+        let (path, from) = (self.src[side].clone(), (self.cur as u64 + 1) * HEX as u64);
+        self.behind(move |stop| Ok(Got::Found(side, find_bytes(&path, from, &want, ic, stop)?)));
+    }
+
+    fn found(&mut self, de: bool, side: usize, hit: Option<usize>) {
+        match hit {
             Some(k) => {
-                self.cur = k;
                 self.side = side;
-                self.want = Some(k);
+                self.reveal(k);
             }
             None => self.status = tr(de, "Nicht gefunden.", "Not found.").into(),
         }
@@ -804,18 +1178,59 @@ impl Cmp {
         self.chooser = Some(Chooser::open(s, dir));
     }
 
-    fn view_pos(&self, k: usize) -> usize {
-        self.view.iter().position(|v| *v == Some(k)).unwrap_or(0)
+    /// The bytes of the binary rows `first..first + n` of side `s`; none where the file ends or cannot be read.
+    fn bytes(&mut self, s: usize, first: usize, n: usize) -> &[u8] {
+        let side = &self.sides[s];
+        let off = (first as u64 * HEX as u64).min(side.size);
+        let end = (off + (n * HEX) as u64).min(side.size);
+        if side.raw.len() as u64 == side.size {
+            return &side.raw[off as usize..end as usize];
+        }
+        let (at, page) = &self.pages[s];
+        if off < *at || end > at + page.len() as u64 {
+            let at = off.saturating_sub(PAGE / 2);
+            let mut b = Vec::new();
+            let read = fs::File::open(&self.src[s]).and_then(|mut f| {
+                f.seek(io::SeekFrom::Start(at))?;
+                f.take(PAGE).read_to_end(&mut b)
+            });
+            if let Err(e) = read {
+                self.status = e.to_string();
+            }
+            // the file can have become shorter: what is missing is not asked for again and again
+            b.resize(PAGE.min(side.size - at) as usize, 0);
+            self.pages[s] = (at, b);
+        }
+        let (at, page) = &self.pages[s];
+        &page[(off - at) as usize..(end - at) as usize]
     }
+}
+
+#[cfg(test)]
+impl Cmp {
+    /// The row the cursor is on.
+    pub fn place(&self) -> usize {
+        self.cur
+    }
+}
+
+/// The place and the file a path names; None = there is no such file.
+fn locate(app: &App, text: &str) -> Option<(Place, String)> {
+    if Path::new(text).is_file() {
+        return Some((Place::Dir(PathBuf::new()), text.into()));
+    }
+    let i = text.rfind(std::path::is_separator)?;
+    // the root of a server keeps its slash
+    let up = Place::parse(app, &text[..i + 1])?;
+    (!up.is_dir()).then(|| (up, text[i + 1..].to_string())).filter(|x| !x.1.is_empty())
 }
 
 /// Opens the window from the panels (the command "Vergleichen nach Inhalt").
 pub fn start(app: &mut App) {
-    let pair = pick_pair(app, app.active);
     let mut w = Cmp::new(app);
-    if let Some((l, r)) = pair {
-        w.paths = [l.display().to_string(), r.display().to_string()];
-        w.compare(app);
+    if let Some(pair) = pick_pair(app, app.active) {
+        w.paths = pair;
+        w.begin = true;
     }
     app.tool(w);
 }
@@ -824,30 +1239,27 @@ pub fn start(app: &mut App) {
 pub fn open_places(app: &mut App, l: (Place, String), r: (Place, String)) {
     let mut w = Cmp::new(app);
     w.paths = [l.0.text(app, &l.1), r.0.text(app, &r.1)];
-    w.compare(app);
+    w.begin = true;
     app.over_tool(Dlg::Tool(Box::new(w)));
 }
 
 /// The two files a comparison from the panels starts with: two marked files, else the cursor file and the
-/// file of the same name (or the cursor file) in the other panel. Local folders only.
-fn pick_pair(app: &App, a: usize) -> Option<(PathBuf, PathBuf)> {
-    let p = &app.panels[a];
-    let dir = p.dir.clone();
-    let marked: Vec<PathBuf> =
-        p.entries.iter().filter(|e| e.selected && !e.is_dir).map(|e| dir.join(&e.name)).collect();
+/// file of the same name (or the cursor file) in the other panel. A panel can show an archive or a server.
+fn pick_pair(app: &App, a: usize) -> Option<[String; 2]> {
+    let (p, q) = (&app.panels[a], &app.panels[1 - a]);
+    let here = |n: &str| Place::of(app, a).text(app, n);
+    let marked: Vec<&str> = p.entries.iter().filter(|e| e.selected && !e.is_dir).map(|e| e.name.as_str()).collect();
     if let [l, r] = marked.as_slice() {
-        return Some((l.clone(), r.clone()));
+        return Some([here(l), here(r)]);
     }
-    let file = p.cur().filter(|e| !e.is_dir).map(|e| dir.join(&e.name)).filter(|f| f.is_file())?;
-    let q = &app.panels[1 - a];
-    if q.zip.is_some() || q.remote.is_some() {
-        return None;
-    }
-    let odir = q.dir.clone();
-    let twin = file.file_name().map(|n| odir.join(n)).filter(|t| t.is_file() && *t != file);
-    let ocur = q.cur().filter(|e| !e.is_dir).map(|e| odir.join(&e.name));
-    Some((file.clone(), twin.or(ocur)?))
+    let file = p.cur().filter(|e| !e.is_dir)?;
+    let there = |n: &str| Place::of(app, 1 - a).text(app, n);
+    let twin = q.entries.iter().find(|e| !e.is_dir && e.name == file.name).map(|e| there(&e.name));
+    let twin = twin.filter(|t| *t != here(&file.name));
+    let other = twin.or_else(|| q.cur().filter(|e| !e.is_dir).map(|e| there(&e.name)))?;
+    Some([here(&file.name), other])
 }
+
 /// The files of the folder: a click picks one, a double click takes it.
 fn chooser_list(ui: &mut egui::Ui, c: &mut Chooser, done: &mut Option<PathBuf>) {
     egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
@@ -877,7 +1289,7 @@ fn chooser_buttons(ui: &mut egui::Ui, de: bool, c: &mut Chooser, done: &mut Opti
 
 /// What `Cmp::area` draws in: the pane's place and size, the side and the file's own colours.
 struct AreaSpec<'a> {
-    id: &'a str,
+    id: &'static str,
     both: bool,
     side: usize,
     h: f32,
@@ -888,32 +1300,19 @@ struct AreaSpec<'a> {
 
 /// The rows as the panes show them, borrowed from the comparison.
 struct Grid<'a> {
-    view: &'a [Option<usize>],
     nums: &'a [Vec<usize>; 2],
     diff: &'a [bool],
     rows: &'a [DiffRow],
-    files: &'a [Side; 2],
-    editing: bool,
-    editable: [bool; 2],
-    binary: bool,
+    editing: [bool; 2],
+    /// in the binary view: the first row read, and the bytes of both files from there on
+    hex: Option<(usize, [&'a [u8]; 2])>,
+    left: usize,
     cur: usize,
     cur_side: usize,
     font: &'a FontId,
+    /// the width of a character, for the field a line is edited in
+    cw: f32,
     p: Pal,
-    w: f32,
-}
-
-/// The cells of one line side by side, one per side shown; a click on a cell picks it.
-fn line_cells(ui: &mut egui::Ui, g: &Grid, k: usize, sides: &[usize], rh: f32, picked: &mut AreaOut) {
-    ui.horizontal(|ui| {
-        for &s in sides {
-            let (rect, resp) = ui.allocate_exact_size(egui::vec2(g.w, rh), Sense::click());
-            if resp.clicked() {
-                picked.0 = Some((k, s));
-            }
-            draw_cell(ui, g, k, s, rect, picked);
-        }
-    });
 }
 
 /// A cell being edited: a field in which the text is typed; the focus and the change are reported.
@@ -926,48 +1325,91 @@ fn edit_cell(
     picked: &mut AreaOut,
 ) {
     let before = cell(&g.rows[k], s).clone();
-    let mut tmp = before.clone().unwrap_or_default();
+    let end = if before.as_ref().is_some_and(|l| l.ends_with('\r')) { "\r" } else { "" };
+    let mut tmp = before.as_ref().map_or("", |l| l.strip_suffix('\r').unwrap_or(l)).to_string();
+    // the field begins left of the pane by what is scrolled away
+    let shift = g.left as f32 * g.cw;
+    let wide = egui::Rect::from_min_max(rect.min - egui::vec2(shift, 0.0), rect.max);
     let te = egui::TextEdit::singleline(&mut tmp)
         .font(g.font.clone())
         .text_color(ink)
         .frame(egui::Frame::NONE)
-        .desired_width(g.w)
+        .desired_width(wide.width())
         .id_salt((k, s));
-    let r = ui.put(rect, te);
+    let r = ui
+        .scope(|ui| {
+            ui.set_clip_rect(rect.intersect(ui.clip_rect()));
+            ui.put(wide, te)
+        })
+        .inner;
     if r.gained_focus() {
         picked.0 = Some((k, s));
     }
     if r.changed() {
-        picked.1 = Some((k, s, before, tmp));
+        picked.1 = Some((k, s, before, tmp + end));
     }
 }
 
 /// One cell of a pane: the hex or text it shows, the field to type in when editing, and the cursor's frame.
-/// `picked` gets the cell clicked (set by the caller) or focused, and the edit made.
-fn draw_cell(ui: &mut egui::Ui, g: &Grid, k: usize, s: usize, rect: egui::Rect, picked: &mut AreaOut) {
+/// `picked` gets the cell clicked or focused, and the edit made.
+fn draw_cell(ui: &mut egui::Ui, g: &Grid, (k, s): (usize, usize), rect: egui::Rect, picked: &mut AreaOut) {
     let p = g.p;
-    if g.binary {
-        let job = hex_job(&g.files[s].raw, &g.files[1 - s].raw, k, g.font, p);
+    if ui.interact(rect, ui.scope_id().with(("cmp-cell", k, s)), Sense::click()).clicked() {
+        picked.0 = Some((k, s));
+    }
+    let paint = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
+    if let Some((first, hex)) = g.hex {
+        let job = hex_job([hex[s], hex[1 - s]], first, k, g.font, p);
         let galley = ui.fonts_mut(|f| f.layout_job(job));
-        ui.painter().with_clip_rect(rect).galley(rect.min, galley, p.same);
+        let shift = egui::vec2(g.left as f32 * g.cw, 0.0);
+        paint.galley(rect.min - shift, galley, p.same);
     } else {
         let (ink, back) = if g.diff[k] { (p.diff, Some(p.diff_back)) } else { (p.same, p.same_back) };
         if let Some(b) = back {
-            ui.painter().rect_filled(rect, 0.0, b);
+            paint.rect_filled(rect, 0.0, b);
         }
-        if g.editing && g.editable[s] {
+        if g.editing[s] {
             edit_cell(ui, g, (k, s), ink, rect, picked);
         } else {
             let text = cell(&g.rows[k], s).as_deref().unwrap_or("");
             let pal = Pal { same: ink, same_back: None, ..p };
-            let job = text_job(&num(g.nums[s][k]), text, 0..0, g.font, pal);
+            let job = text_job(&num(g.nums[s][k]), (text, g.left), 0..0, g.font, pal);
             let galley = ui.fonts_mut(|f| f.layout_job(job));
-            ui.painter().with_clip_rect(rect).galley(rect.min, galley, ink);
+            paint.galley(rect.min, galley, ink);
         }
     }
     if k == g.cur && s == g.cur_side {
-        ui.painter().rect_stroke(rect.shrink(0.5), 0.0, Stroke::new(1.0, p.same), StrokeKind::Inside);
+        paint.rect_stroke(rect.shrink(0.5), 0.0, Stroke::new(1.0, p.same), StrokeKind::Inside);
     }
+}
+
+/// Width of a scroll bar.
+const BAR: f32 = 12.0;
+
+/// A scroll bar in `r` over `total` places of which `page` are in view; a drag or a click on it moves `pos`.
+/// The bar of a file with millions of rows needs whole numbers, which the scroll area of the toolkit lacks.
+fn bar(ui: &mut egui::Ui, id: &str, r: egui::Rect, pos: &mut usize, (total, page): (usize, usize)) {
+    let max = total.saturating_sub(page);
+    *pos = (*pos).min(max);
+    if max == 0 {
+        return;
+    }
+    let along = r.height() > r.width();
+    let (start, len) = if along { (r.top(), r.height()) } else { (r.left(), r.width()) };
+    let thumb = (len * (page as f64 / total as f64) as f32).clamp(24.0_f32.min(len), len);
+    let resp = ui.interact(r, ui.scope_id().with(id), Sense::click_and_drag());
+    if let Some(p) = resp.interact_pointer_pos().filter(|_| resp.dragged() || resp.clicked()) {
+        let p = if along { p.y } else { p.x };
+        let part = ((p - start - thumb / 2.0) / (len - thumb).max(1.0)).clamp(0.0, 1.0);
+        *pos = (part as f64 * max as f64).round() as usize;
+    }
+    let at = start + (len - thumb) * (*pos as f64 / max as f64) as f32;
+    let knob = if along {
+        egui::Rect::from_min_size(egui::pos2(r.left() + 2.0, at), egui::vec2(r.width() - 4.0, thumb))
+    } else {
+        egui::Rect::from_min_size(egui::pos2(at, r.top() + 2.0), egui::vec2(thumb, r.height() - 4.0))
+    };
+    ui.painter().rect_filled(knob, 3.0, ui.style().interact(&resp).fg_stroke.color.gamma_multiply(0.5));
 }
 
 /// The cell clicked and the edit made, see `Cmp::area`.
@@ -977,84 +1419,133 @@ impl Cmp {
     /// The rows of the pane(s): side by side (`both`), or the one pane `side`. Returns the cell clicked and the edit made.
     fn area(&mut self, ui: &mut egui::Ui, spec: AreaSpec) -> AreaOut {
         let AreaSpec { id, both, side, h, font, rh, p } = spec;
-        let w_all = ui.available_width();
-        let w = if both { (w_all - 6.0) / 2.0 } else { w_all };
-        if let Some(k) = self.want.take() {
-            self.scroll = self.view_pos(k) as f32 * rh;
+        let (all, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), h), Sense::hover());
+        let rect = egui::Rect::from_min_max(all.min, all.max - egui::vec2(BAR, BAR));
+        let cw = ui.fonts_mut(|f| f.glyph_width(font, '0')).max(1.0);
+        let total = view_len(&self.view);
+        let sides: &[usize] = if both { &[0, 1] } else { &[side] };
+        let w = if both { (rect.width() - 6.0) / 2.0 } else { rect.width() };
+        self.page = ((rect.height() / rh) as usize).max(1);
+        if ui.rect_contains_pointer(rect) {
+            self.turn(ui, rh);
         }
-        let editing = self.edit && !self.binary && self.work.is_none();
-        let editable = [self.sides[0].editable, self.sides[1].editable];
-        let sides: Vec<usize> = if both { vec![0, 1] } else { vec![side] };
-        let g = Grid {
-            view: &self.view,
-            nums: &self.nums,
-            diff: &self.diff,
-            rows: &self.rows,
-            files: &self.sides,
-            editing,
-            editable,
-            binary: self.binary,
-            cur: self.cur,
-            cur_side: self.side,
-            font,
-            p,
-            w,
-        };
+        let down = egui::Rect::from_min_max(rect.right_top(), all.max - egui::vec2(0.0, BAR));
+        bar(ui, &format!("{id}-v"), down, &mut self.top, (total, self.page));
+        let across = egui::Rect::from_min_max(rect.left_bottom(), all.max - egui::vec2(BAR, 0.0));
+        // a few places more: the number in front of a line takes some
+        bar(ui, &format!("{id}-h"), across, &mut self.left, (self.longest + 8, (w / cw) as usize));
+        // the last row can stand there in part
+        let shown: Vec<Option<usize>> =
+            (self.top..total.min(self.top + self.page + 1)).map(|v| view_row(&self.view, v)).collect();
+        let hex = self.binary.then(|| {
+            let mut ks = shown.iter().flatten().copied();
+            let first = ks.next().unwrap_or(0);
+            // with gaps the rows lie apart: each is read on its own then
+            (first, ks.last().unwrap_or(first) + 1 - first)
+        });
+        let on = self.edit && !self.binary && self.work.is_none();
         let mut picked: AreaOut = (None, None);
-        let out = egui::ScrollArea::vertical()
-            .id_salt(id)
-            .auto_shrink([false, false])
-            .max_height(h)
-            .min_scrolled_height(h)
-            .vertical_scroll_offset(self.scroll)
-            .show_rows(ui, rh, g.view.len(), |ui, range| {
-                for v in range {
-                    let Some(k) = g.view[v] else {
-                        let (r, _) = ui.allocate_exact_size(egui::vec2(w_all, rh / 2.0), Sense::hover());
-                        ui.painter().hline(r.x_range(), r.center().y, Stroke::new(1.0, p.diff_back));
-                        continue;
-                    };
-                    line_cells(ui, &g, k, &sides, rh, &mut picked);
-                }
-            });
-        self.scroll = out.state.clamped_offset().y;
+        for (i, k) in shown.into_iter().enumerate() {
+            let line =
+                egui::Rect::from_min_size(rect.min + egui::vec2(0.0, i as f32 * rh), egui::vec2(rect.width(), rh));
+            let line = line.intersect(rect);
+            let Some(k) = k else {
+                ui.painter().hline(line.x_range(), line.center().y, Stroke::new(1.0, p.diff_back));
+                continue;
+            };
+            let (first, n) = hex.filter(|h| h.1 <= 2 * self.page).unwrap_or((k, 1));
+            let raw = self.binary.then(|| [0, 1].map(|s| self.bytes(s, first, n).to_vec()));
+            let g = Grid {
+                nums: &self.nums,
+                diff: &self.diff,
+                rows: &self.rows,
+                editing: [on && self.sides[0].editable, on && self.sides[1].editable],
+                hex: raw.as_ref().map(|r| (first, [&r[0][..], &r[1][..]])),
+                left: self.left,
+                cur: self.cur,
+                cur_side: self.side,
+                font,
+                cw,
+                p,
+            };
+            for (n, &s) in sides.iter().enumerate() {
+                let x = line.left() + n as f32 * (w + 6.0);
+                let r = egui::Rect::from_min_max(egui::pos2(x, line.top()), egui::pos2(x + w, line.bottom()));
+                draw_cell(ui, &g, (k, s), r, &mut picked);
+            }
+        }
         let line = ui.visuals().widgets.noninteractive.bg_stroke;
-        ui.painter().rect_stroke(out.inner_rect, 0.0, line, StrokeKind::Outside);
+        ui.painter().rect_stroke(all, 0.0, line, StrokeKind::Outside);
         if both {
-            ui.painter().vline(out.inner_rect.center().x, out.inner_rect.y_range(), line);
+            ui.painter().vline(rect.center().x, rect.y_range(), line);
         }
         picked
     }
 
+    /// The wheel over the panes: down and up by rows, sideways (or with Shift) by characters.
+    fn turn(&mut self, ui: &egui::Ui, rh: f32) {
+        let d = ui.input_mut(|i| std::mem::take(&mut i.smooth_scroll_delta));
+        self.wheel -= d.y;
+        let rows = (self.wheel / rh).trunc();
+        self.wheel -= rows * rh;
+        self.top = self.top.saturating_add_signed(rows as isize);
+        self.left = self.left.saturating_add_signed((-d.x / 4.0).round() as isize);
+    }
+
+    /// The keys of the panes while no field is typed in.
+    fn keys(&mut self, ctx: &egui::Context, de: bool) {
+        use egui::Key;
+        if ctx.memory(|m| m.focused().is_some()) || self.view.is_empty() {
+            return;
+        }
+        let hit = |k: Key| ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, k));
+        let (page, last) = (self.page as isize, view_len(&self.view) - 1);
+        let steps = [
+            (Key::ArrowDown, 1),
+            (Key::ArrowUp, -1),
+            (Key::PageDown, page),
+            (Key::PageUp, -page),
+            (Key::End, isize::MAX),
+            (Key::Home, isize::MIN),
+        ];
+        for (key, by) in steps {
+            if hit(key) {
+                let to = view_pos(&self.view, self.cur).saturating_add_signed(by).min(last);
+                // a gap is stepped over
+                let next = if by > 0 { to + 1 } else { to.saturating_sub(1) };
+                if let Some(k) = view_row(&self.view, to).or_else(|| view_row(&self.view, next)) {
+                    let left = self.left;
+                    self.reveal(k);
+                    self.left = left;
+                }
+            }
+        }
+        let side = i32::from(hit(Key::ArrowRight)) - i32::from(hit(Key::ArrowLeft));
+        self.left = self.left.saturating_add_signed(side as isize * 8);
+        if hit(Key::F3) {
+            if let Some((s, text)) = self.find.clone().filter(|f| !f.1.is_empty() && self.work.is_none()) {
+                self.search(de, s, &text);
+            }
+        }
+    }
+
     /// The two lines under the cursor, one above the other, with the differing characters marked.
-    fn strip(&self, ui: &mut egui::Ui, font: &FontId, rh: f32, p: Pal) {
+    fn strip(&mut self, ui: &mut egui::Ui, font: &FontId, rh: f32, p: Pal) {
         let w = ui.available_width();
         let k = self.cur;
-        for s in 0..2 {
+        let raw = self.binary.then(|| [0, 1].map(|s| self.bytes(s, k, 1).to_vec()));
+        let marks = if self.binary || self.rows.is_empty() { [0..0, 0..0] } else { self.span(k) };
+        for (s, marks) in marks.into_iter().enumerate() {
             let (rect, _) = ui.allocate_exact_size(egui::vec2(w, rh), Sense::hover());
-            if self.binary {
-                let g = ui.fonts_mut(|f| f.layout_job(hex_job(&self.sides[s].raw, &self.sides[1 - s].raw, k, font, p)));
-                ui.painter().with_clip_rect(rect).galley(rect.min, g, p.same);
-                continue;
-            }
-            let Some(r) = self.rows.get(k) else { continue };
-            let text = cell(r, s).as_deref().unwrap_or("");
-            let marks = match (&r.l, &r.r) {
-                _ if !self.diff.get(k).copied().unwrap_or(false) => 0..0,
-                (Some(a), Some(b)) => {
-                    let (x, y): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
-                    let (mx, my) = diff_span(&x, &y);
-                    if s == 0 {
-                        mx
-                    } else {
-                        my
-                    }
+            let job = match (&raw, self.rows.get(k)) {
+                (Some(r), _) => hex_job([&r[s], &r[1 - s]], k, k, font, p),
+                (None, None) => continue,
+                (None, Some(r)) => {
+                    let text = cell(r, s).as_deref().unwrap_or("");
+                    text_job(&num(self.nums[s][k]), (text, self.left), marks, font, p)
                 }
-                _ => 0..text.chars().count(),
             };
-            let g = ui.fonts_mut(|f| {
-                f.layout_job(text_job(&num(self.nums[s].get(k).copied().unwrap_or(0)), text, marks, font, p))
-            });
+            let g = ui.fonts_mut(|f| f.layout_job(job));
             ui.painter().with_clip_rect(rect).galley(rect.min, g, p.same);
         }
     }
@@ -1063,6 +1554,9 @@ impl Cmp {
 impl form::Tool for Cmp {
     fn show(&mut self, app: &mut App, ctx: &egui::Context, enter: bool) -> bool {
         let de = app.de;
+        if std::mem::take(&mut self.begin) {
+            self.compare(app);
+        }
         self.poll(de);
         if self.work.is_some() {
             ctx.request_repaint_after(Duration::from_millis(50));
@@ -1076,6 +1570,9 @@ impl form::Tool for Cmp {
         }
         let sub = self.chooser.is_some() || self.pick.is_open() || self.ask.is_some() || self.font_ui.is_some();
         let enter = enter && !sub;
+        if !sub {
+            self.keys(ctx, de);
+        }
         let width = ctx.content_rect().width().min(960.0) - 20.0;
         let esc = form::window(ctx, "cmp", tr(de, "Inhalte vergleichen", "Compare contents"), width, |ui| {
             self.body(ui, app, enter)
@@ -1098,6 +1595,10 @@ impl Cmp {
     fn question(&mut self, app: &mut App, ctx: &egui::Context, p: Pending) -> bool {
         let de = app.de;
         let mut choice = None;
+        if p == Pending::Overwrite {
+            self.overwrite_ui(app, ctx);
+            return true;
+        }
         let esc = form::window(ctx, "cmp-ask", tr(de, "Änderungen", "Changes"), 420.0, |ui| {
             ui.label(tr(de, "Es gibt ungespeicherte Änderungen. Speichern?", "There are unsaved changes. Save them?"));
             ui.horizontal(|ui| {
@@ -1117,15 +1618,38 @@ impl Cmp {
         };
         self.ask = None;
         match c {
-            0 if !self.save(app) => true,
+            0 if !self.save(app, false) => true,
             0 | 1 => match p {
                 Pending::Close => false,
-                Pending::Reload => {
+                _ => {
                     self.compare(app);
                     true
                 }
             },
             _ => true,
+        }
+    }
+
+    /// The question before a file is replaced that another program has changed since it was read.
+    fn overwrite_ui(&mut self, app: &mut App, ctx: &egui::Context) {
+        let de = app.de;
+        let (mut yes, mut no) = (false, false);
+        let esc = form::window(ctx, "cmp-over", tr(de, "Änderungen", "Changes"), 420.0, |ui| {
+            ui.label(tr(
+                de,
+                "Die Datei auf dem Datenträger ist nicht mehr die, die hier gelesen wurde. Trotzdem ersetzen?",
+                "The file on the disk is no longer the one that was read here. Replace it anyway?",
+            ));
+            ui.horizontal(|ui| {
+                yes = more::push(ui, tr(de, "Ersetzen", "Replace"));
+                no = more::push(ui, tr(de, "Abbrechen", "Cancel"));
+            });
+        });
+        if yes || no || esc {
+            self.ask = None;
+        }
+        if yes {
+            self.save(app, true);
         }
     }
 
@@ -1212,7 +1736,7 @@ impl Cmp {
                 self.option_row(ui, app, idle);
             });
             ui.vertical(|ui| {
-                let before = (self.case, self.spaces, self.often);
+                let before = (self.case, self.spaces, self.often, self.more);
                 ui.checkbox(&mut self.case, tr(de, "Groß und klein unterscheiden", "Tell capitals from small letters"));
                 ui.checkbox(
                     &mut self.spaces,
@@ -1222,7 +1746,17 @@ impl Cmp {
                     &mut self.often,
                     tr(de, "Häufige Zeilen nicht zum Ausrichten nehmen", "Do not align by frequent lines"),
                 );
-                if before != (self.case, self.spaces, self.often) {
+                ui.menu_button(tr(de, "Weitere Regeln", "More rules"), |ui| {
+                    let names = [
+                        tr(de, "Leerzeichen ganz übergehen", "Pass over all spaces"),
+                        tr(de, "Leere Zeilen übergehen", "Pass over blank lines"),
+                        tr(de, "Zeilenenden beachten (CR LF / LF)", "Look at the line ends (CR LF / LF)"),
+                    ];
+                    for (on, name) in self.more.iter_mut().zip(names) {
+                        ui.checkbox(on, name);
+                    }
+                });
+                if before != (self.case, self.spaces, self.often, self.more) {
                     self.options_changed(app);
                 }
             });
@@ -1268,9 +1802,7 @@ impl Cmp {
             self.search_buttons(ui, de);
             let mut bin = self.binary;
             if ui.checkbox(&mut bin, tr(de, "Binär", "Binary")).changed() {
-                self.binary = bin;
-                self.edit &= !bin;
-                self.rebuild();
+                self.set_binary(app, bin);
             }
         });
     }
@@ -1339,7 +1871,7 @@ impl Cmp {
             let unsaved = idle && self.dirty.iter().any(|d| *d);
             let tip = tr(de, "Geänderte Dateien speichern", "Save the changed files");
             if ui.add_enabled(unsaved, egui::Button::new("💾")).on_hover_text(tip).clicked() {
-                self.save(app);
+                self.save(app, false);
             }
             self.encoding_menu(ui, app, de);
         });
@@ -1347,19 +1879,21 @@ impl Cmp {
 
     /// The encodings of both panes, as one menu button.
     fn encoding_menu(&mut self, ui: &mut egui::Ui, app: &mut App, de: bool) {
-        let label = format!("{}<->{}", ENC[self.enc[0] as usize], ENC[self.enc[1] as usize]);
-        ui.menu_button(label, |ui| {
+        // once a file is read the button tells what it was read as
+        let name = |s: usize| enc_name(if self.loaded { self.sides[s].enc } else { self.enc[s] }, de);
+        ui.menu_button(format!("{}<->{}", name(0), name(1)), |ui| {
             for s in 0..2 {
-                ui.label(tr(de, if s == 0 { "Links" } else { "Rechts" }, if s == 0 { "Left" } else { "Right" }));
-                self.encoding_entries(ui, app, s);
+                ui.menu_button(tr(de, ["Links", "Rechts"][s], ["Left", "Right"][s]), |ui| {
+                    self.encoding_entries(ui, app, s);
+                });
             }
         });
     }
 
     /// The encodings to pick for side `s`; a pick sets it at once.
     fn encoding_entries(&mut self, ui: &mut egui::Ui, app: &mut App, s: usize) {
-        for e in 0..4u8 {
-            if ui.selectable_label(self.enc[s] == e, ENC[e as usize]).clicked() {
+        for (e, name) in encodings(app.de) {
+            if ui.selectable_label(self.enc[s] == e, name).clicked() {
                 self.set_enc(app, s, e);
                 ui.close();
             }
@@ -1371,7 +1905,7 @@ impl Cmp {
         let rh = ui.fonts_mut(|f| f.row_height(&font)) + 2.0;
         let p = pal(ui);
         let screen = ui.ctx().content_rect().height();
-        let h = (screen * 0.85 - 170.0 - if self.find.is_some() { 30.0 } else { 0.0 }).max(120.0);
+        let h = (screen * 0.85 - 195.0 - if self.find.is_some() { 30.0 } else { 0.0 }).max(120.0);
         let area_h = (h - (2.0 * rh + 8.0)).max(60.0);
         let (hit, edit) = if self.vertical {
             let each = (area_h - 6.0) / 2.0;
@@ -1387,9 +1921,12 @@ impl Cmp {
             self.side = s;
         }
         if let Some((k, s, before, now)) = edit {
+            // a line typed where none was gets the end of the others
+            let now = if before.is_none() { with_end(&now, self.sides[s].crlf) } else { now };
             *cell_mut(&mut self.rows[k], s) = Some(now);
             self.remember(k, s, before);
-            self.rebuild();
+            self.changed(k, s);
+            self.reframe();
         }
         ui.separator();
         self.strip(ui, &font, rh, p);
@@ -1478,10 +2015,20 @@ impl Cmp {
     fn copy_cursor_block(&mut self, de: bool, from: usize) {
         match self.blocks.iter().find(|b| b.0 <= self.cur && self.cur < b.1).copied() {
             Some(b) => {
-                let old = copy_block(&mut self.rows, b, from);
+                let to = 1 - from;
+                if !self.sides[to].editable {
+                    self.status =
+                        tr(de, "Diese Datei kann hier nicht geändert werden.", "This file cannot be changed here.")
+                            .into();
+                    return;
+                }
+                // where line ends count, the block brings its own
+                let crlf = self.sides[to].crlf.filter(|_| !self.more[2]);
+                let old = copy_block(&mut self.rows, b, from, crlf);
                 self.undo.push(old);
                 self.typing = None;
-                self.rebuild();
+                (b.0..b.1).for_each(|k| self.changed(k, to));
+                self.reframe();
             }
             None => {
                 self.status =
@@ -1495,7 +2042,7 @@ impl Cmp {
 #[cfg(test)]
 pub fn settle(r: &mut crate::e2e::Rig) {
     let t = std::time::Instant::now();
-    while form::state::<Cmp>(&mut r.app.dlg).is_some_and(|c| c.work.is_some()) {
+    while r.app.busy.is_some() || form::state::<Cmp>(&mut r.app.dlg).is_some_and(|c| c.begin || c.work.is_some()) {
         assert!(t.elapsed() < Duration::from_secs(20), "the comparison did not finish");
         std::thread::sleep(Duration::from_millis(5));
         r.run(vec![], crate::e2e::NONE);
@@ -1522,7 +2069,7 @@ mod tests {
     }
 
     fn opts(ic: bool, sp: bool, of: bool) -> CmpOpts {
-        CmpOpts { ignore_case: ic, ignore_spaces: sp, ignore_often: of }
+        CmpOpts { ignore_case: ic, ignore_spaces: sp, ignore_often: of, ..Default::default() }
     }
 
     fn blocks_of(rows: &[DiffRow], o: &CmpOpts) -> Vec<(usize, usize)> {
@@ -1560,6 +2107,37 @@ mod tests {
         // the rows keep the texts as they are
         assert_eq!(pairs(&diff(&["a   b"], &["a b"], sp)), [("a   b", "a b")]);
         assert_eq!(tools::key(" a \t b  ", &sp), " a b ");
+    }
+
+    #[test]
+    fn spaces_blank_lines_and_line_ends_can_be_passed_over() {
+        let plain = CmpOpts::default();
+        let none = CmpOpts { no_spaces: true, ..plain };
+        assert!(blocks_of(&diff(&["a b  c"], &["abc "], none), &none).is_empty());
+        // the blank line stands alone, the lines after it still face each other
+        let (a, b) = (["x", "", "old", "y"], ["x", "new", "y", "  "]);
+        let skip = CmpOpts { ignore_blank: true, ..plain };
+        let rows = diff(&a, &b, skip);
+        assert_eq!(pairs(&rows), [("x", "x"), ("", "-"), ("old", "new"), ("y", "y"), ("-", "  ")]);
+        assert_eq!(blocks_of(&rows, &skip), [(2, 3)]);
+        // a line keeps the CR of its end: it counts only when asked for
+        assert!(blocks_of(&diff(&["a\r"], &["a"], plain), &plain).is_empty());
+        let ends = CmpOpts { line_ends: true, ..plain };
+        assert_eq!(blocks_of(&diff(&["a\r"], &["a"], ends), &ends).len(), 1);
+    }
+
+    #[test]
+    fn long_texts_are_split_at_the_lines_that_occur_once() {
+        // more pairs of lines than the table takes, with something new at the start, in the middle and at the end
+        let a: Vec<String> = (0..6000).map(|n| format!("line {n}")).collect();
+        let mut b = a.clone();
+        b.insert(0, "first".into());
+        b[3000] = "changed".into();
+        b.remove(5000);
+        b.push("last".into());
+        let o = opts(false, false, true);
+        let rows = tools::diff_lines(&a, &b, &o, &[], &tools::Stop::default()).unwrap();
+        assert_eq!(blocks_of(&rows, &o), [(0, 1), (3000, 3001), (5000, 5001), (6001, 6002)]);
     }
 
     #[test]
@@ -1611,9 +2189,16 @@ mod tests {
             diff(&["1", "2", "3", "4", "5", "6", "7", "8", "9"], &["1", "2", "X", "4", "5", "6", "7", "Y", "9"], o);
         let b = blocks_of(&rows, &o);
         assert_eq!(b, [(2, 3), (7, 8)]);
-        assert_eq!(view(rows.len(), &b, None).len(), 9);
-        assert_eq!(view(rows.len(), &b, Some(0)), [Some(2), None, Some(7)]);
-        assert_eq!(view(rows.len(), &b, Some(1)), [Some(1), Some(2), Some(3), None, Some(6), Some(7), Some(8)]);
+        let seen = |extra: Option<usize>| {
+            let v = view(rows.len(), &b, extra);
+            (0..view_len(&v)).map(|pos| view_row(&v, pos)).collect::<Vec<_>>()
+        };
+        assert_eq!(seen(None).len(), 9);
+        assert_eq!(seen(Some(0)), [Some(2), None, Some(7)]);
+        assert_eq!(seen(Some(1)), [Some(1), Some(2), Some(3), None, Some(6), Some(7), Some(8)]);
+        // and back: the place of a row, also of one that is not shown
+        let v = view(rows.len(), &b, Some(1));
+        assert_eq!([1, 3, 5, 8].map(|k| view_pos(&v, k)), [0, 2, 4, 6]);
         assert!(view(rows.len(), &blocks(&[false; 4]), Some(2)).is_empty());
     }
 
@@ -1634,13 +2219,19 @@ mod tests {
         let mut x: Vec<u8> = (0..40).collect();
         let mut y = x.clone();
         y[17] = 99;
-        assert_eq!(hex_diff(&x, &y), [false, true, false]);
+        let runs = |a: &[u8], b: &[u8]| hex_runs(a, b).unwrap();
+        assert_eq!(runs(&x, &y), [(1, 2)]);
         // a longer file: its extra bytes differ
         y.extend([1, 2]);
         x.truncate(16);
-        assert_eq!(hex_diff(&x, &y), [false, true, true]);
-        assert!(hex_diff(&[], &[]).is_empty());
-        let job = hex_job(&[65, 0, 66], &[65, 1], 0, &FontId::monospace(12.0), pal_for_test());
+        assert_eq!(runs(&x, &y), [(1, 3)]);
+        assert!(runs(&[], &[]).is_empty());
+        // over the pieces the files are read in
+        let (a, mut b) = (vec![7u8; (2 << 20) + 5], vec![7u8; (2 << 20) + 5]);
+        b[1 << 20] = 0;
+        b[2 << 20] = 0;
+        assert_eq!(runs(&a, &b), [(65536, 65537), (131072, 131073)]);
+        let job = hex_job([&[65, 0, 66], &[65, 1]], 0, 0, &FontId::monospace(12.0), pal_for_test());
         assert!(job.text.starts_with("00000000  41 00 42"), "{}", job.text);
         assert_eq!((hex_char(65), hex_char(0)), ('A', '.'));
     }
@@ -1651,10 +2242,9 @@ mod tests {
 
     #[test]
     fn the_differing_characters_are_marked() {
-        let (a, b): (Vec<char>, Vec<char>) = ("3:three".chars().collect(), "3:".chars().collect());
-        assert_eq!(diff_span(&a, &b), (2..7, 2..2));
-        let (a, b): (Vec<char>, Vec<char>) = ("abXcd".chars().collect(), "abYcd".chars().collect());
-        assert_eq!(diff_span(&a, &b), (2..3, 2..3));
+        assert_eq!(diff_span("3:three", "3:"), [2..7, 2..2]);
+        assert_eq!(diff_span("abXcd", "abYcd"), [2..3, 2..3]);
+        assert_eq!(diff_span("aa", "aaa"), [2..2, 2..3]);
     }
 
     #[test]
@@ -1662,7 +2252,7 @@ mod tests {
         let o = opts(false, false, false);
         let mut rows = diff(&["a", "x", "b"], &["a", "y", "z", "b"], o);
         let b = blocks_of(&rows, &o)[0];
-        let old = copy_block(&mut rows, b, 0);
+        let old = copy_block(&mut rows, b, 0, None);
         // the right side now has the left lines of the block
         assert_eq!(rows.iter().filter_map(|r| r.r.clone()).collect::<Vec<_>>(), ["a", "x", "b"]);
         assert_eq!(old.len(), b.1 - b.0);
@@ -1672,81 +2262,131 @@ mod tests {
         }
         assert_eq!(rows.iter().filter_map(|r| r.r.clone()).collect::<Vec<_>>(), ["a", "y", "z", "b"]);
         // and the other direction: the right block to the left
-        let old = copy_block(&mut rows, (1, 3), 1);
+        let old = copy_block(&mut rows, (1, 3), 1, None);
         assert_eq!(rows.iter().filter_map(|r| r.l.clone()).collect::<Vec<_>>(), ["a", "y", "z", "b"]);
         assert_eq!(old.len(), 2);
+        // into a file whose lines end with CR LF the lines come with that end
+        copy_block(&mut rows, (1, 2), 0, Some(true));
+        assert_eq!(rows[1].r.as_deref(), Some("y\r"));
     }
 
     #[test]
     fn search_finds_the_next_line_and_wraps() {
-        let lines = vec![Some("alpha".to_string()), None, Some("Beta".to_string()), Some("beta two".to_string())];
-        assert_eq!(find_row(&lines, 0, true, "beta", true), Some(2));
-        assert_eq!(find_row(&lines, 2, true, "beta", true), Some(3));
-        assert_eq!(find_row(&lines, 3, true, "alpha", true), Some(0));
-        assert_eq!(find_row(&lines, 0, false, "beta", false), Some(3));
-        assert_eq!(find_row(&lines, 0, true, "gamma", true), None);
+        let lines = [Some("alpha"), None, Some("Beta"), Some("beta two")];
+        let find = |from: usize, text: &str, ic: bool| find_row(4, from, text, ic, |k| lines[k]);
+        assert_eq!(find(0, "beta", true), Some(2));
+        assert_eq!(find(2, "beta", true), Some(3));
+        assert_eq!(find(3, "alpha", true), Some(0));
+        assert_eq!(find(0, "beta", false), Some(3));
+        assert_eq!(find(0, "gamma", true), None);
+        assert_eq!(find(0, "", true), None);
+    }
+
+    #[test]
+    fn bytes_are_found_across_the_pieces_of_a_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("big.bin");
+        let mut b = vec![b'.'; (2 << 20) + 100];
+        b[(1 << 20) - 2..(1 << 20) + 2].copy_from_slice(b"Word");
+        fs::write(&p, &b).unwrap();
+        let find = |from: u64, want: &[u8], ic: bool| find_bytes(&p, from, want, ic, &tools::Stop::default()).unwrap();
+        assert_eq!(find(0, b"word", true), Some((1 << 20) - 2));
+        assert_eq!(find(0, b"word", false), None);
+        // from behind the hit, and from within it, the search goes on at the start
+        assert_eq!(find(2 << 20, b"Word", false), Some((1 << 20) - 2));
+        assert_eq!(find(1 << 20, b"Word", false), Some((1 << 20) - 2));
     }
 
     #[test]
     fn reading_and_writing_keeps_the_bytes() {
-        let dir = std::env::temp_dir().join(format!("twin-cmp-enc-{}", std::process::id()));
-        fs::create_dir_all(&dir).unwrap();
-        let cases: [(&str, &[u8], u8); 6] = [
-            ("plain.txt", b"one\r\ntwo\r\n", 0),
-            ("noend.txt", b"one\ntwo", 0),
-            ("empty.txt", b"", 2),
-            ("utf8.txt", "gr\u{fc}\u{df}e\n".as_bytes(), 2),
-            ("bom8.txt", b"\xEF\xBB\xBFhi\n", 0),
-            ("dos.txt", b"\x82x\n", 1),
-        ];
-        for (name, bytes, enc) in cases {
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
+        let read = |name: &str, bytes: &[u8], enc: u32| {
             let p = dir.join(name);
             fs::write(&p, bytes).unwrap();
-            let (side, lines) = read_side(&p, enc).unwrap();
-            assert!(side.editable, "{name}");
+            let mut side = read_side(&p, enc, &tools::Stop::default()).unwrap();
+            let lines = side.lines();
+            (side, lines)
+        };
+        let wide = |s: &str, f: fn(u16) -> [u8; 2]| s.encode_utf16().flat_map(f).collect::<Vec<u8>>();
+        let be = [vec![0xFE, 0xFF], wide("ab\n", u16::to_be_bytes)].concat();
+        let cases: [(&str, &[u8], u32, u32); 11] = [
+            ("plain.txt", b"one\r\ntwo\r\n", 0, 0),
+            ("noend.txt", b"one\ntwo", 0, 0),
+            ("empty.txt", b"", UTF8, UTF8),
+            ("utf8.txt", "gr\u{fc}\u{df}e\n".as_bytes(), AUTO, UTF8),
+            ("ansi.txt", b"gr\xFC\xDFe\n", AUTO, 0),
+            ("bom8.txt", b"\xEF\xBB\xBFhi\n", 0, UTF8),
+            ("dos.txt", b"\x82x\n", 1, 1),
+            ("le.txt", &wide("ab cd ef\r\n", u16::to_le_bytes), AUTO, U16LE),
+            // a big-endian mark: the byte order is kept
+            ("be.txt", &be, 0, U16BE),
+            // both kinds of line ends, and one within the last line
+            ("mixed.txt", b"a\r\nb\n", AUTO, UTF8),
+            ("odd.txt", b"a\r\nb\r", AUTO, UTF8),
+        ];
+        for (name, bytes, asked, enc) in cases {
+            let (side, lines) = read(name, bytes, asked);
+            assert!(side.editable && side.enc == enc, "{name}: {}", side.enc);
             assert_eq!(encode(&lines, &side).unwrap(), bytes, "{name}");
         }
-        // UTF-16 with a big-endian mark: the byte order is kept
-        let mut be = vec![0xFE, 0xFF];
-        be.extend("ab\n".encode_utf16().flat_map(u16::to_be_bytes));
-        let p = dir.join("be.txt");
-        fs::write(&p, &be).unwrap();
-        let (side, lines) = read_side(&p, 0).unwrap();
-        assert_eq!((side.enc, lines.clone()), (3, vec!["ab".to_string()]));
-        assert_eq!(encode(&lines, &side).unwrap(), be);
+        // a line without its end gets the one of the file, the last line has none
+        let (side, mut lines) = read("add.txt", b"a\r\nb", AUTO);
+        lines.push("c".into());
+        assert_eq!(encode(&lines, &side).unwrap(), b"a\r\nb\r\nc");
         // invalid UTF-8 is shown, but the file is read-only: writing it back would change it
-        let p = dir.join("bad.txt");
-        fs::write(&p, b"ok \xFF\n").unwrap();
-        assert!(!read_side(&p, 2).unwrap().0.editable);
-        // mixed line ends are read-only as well
-        let p = dir.join("mixed.txt");
-        fs::write(&p, b"a\r\nb\n").unwrap();
-        assert!(!read_side(&p, 0).unwrap().0.editable);
+        assert!(!read("bad.txt", b"ok \xFF\n", UTF8).0.editable);
         // a character the encoding cannot hold: no bytes for it
-        let side = Side { enc: 1, editable: true, nl_end: true, ..Default::default() };
+        let side = Side { enc: 1, editable: true, nl_end: true, crlf: Some(false), ..Default::default() };
         assert!(encode(&s(&["\u{4e2d}"]), &side).is_none());
         // a file over the size ceiling is read-only
         let big = dir.join("big.txt");
-        fs::write(&big, vec![b'a'; CAP + 1]).unwrap();
-        let (side, _) = read_side(&big, 0).unwrap();
-        assert!(!side.editable && side.size == CAP as u64 + 1);
-        // the save goes through a file beside the target
-        let target = dir.join("save.txt");
-        fs::write(&target, b"old").unwrap();
-        write_safe(&target, b"new").unwrap();
-        assert_eq!(fs::read(&target).unwrap(), b"new");
-        assert!(!dir.join("save.txt.cmp-tmp").exists());
-        fs::remove_dir_all(&dir).unwrap();
+        fs::File::create(&big).unwrap().set_len(CAP + 1).unwrap();
+        let mut side = read_side(&big, 0, &tools::Stop::default()).unwrap();
+        side.lines();
+        assert!(!side.editable && side.size == CAP + 1);
+    }
+
+    #[test]
+    fn saving_replaces_the_file_in_one_step() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("save.txt");
+        fs::write(&p, b"old").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{symlink, PermissionsExt};
+            fs::set_permissions(&p, fs::Permissions::from_mode(0o750)).unwrap();
+            let link = dir.path().join("link");
+            symlink(&p, &link).unwrap();
+            // through a link the file behind it is written, and it keeps its rights
+            write_safe(&link, b"new").unwrap();
+            assert!(link.is_symlink() && fs::metadata(&p).unwrap().permissions().mode() & 0o777 == 0o750);
+            fs::remove_file(&link).unwrap();
+        }
+        write_safe(&p, b"new").unwrap();
+        assert_eq!(fs::read(&p).unwrap(), b"new");
+        let mut lock = fs::metadata(&p).unwrap().permissions();
+        lock.set_readonly(true);
+        fs::set_permissions(&p, lock.clone()).unwrap();
+        assert!(write_safe(&p, b"x").is_err(), "a locked file stays");
+        assert_eq!((fs::read(&p).unwrap(), fs::read_dir(dir.path()).unwrap().count()), (b"new".to_vec(), 1));
+        #[cfg(windows)]
+        #[allow(clippy::permissions_set_readonly_false)]
+        {
+            lock.set_readonly(false);
+            fs::set_permissions(&p, lock).unwrap();
+        }
     }
 
     #[test]
     fn decoding_follows_the_byte_order_mark_first() {
-        assert_eq!(sniff(b"\xEF\xBB\xBFx", 0), (2, vec![0xEF, 0xBB, 0xBF]));
-        assert_eq!(sniff(b"\xFF\xFEx\0", 0).0, 3);
-        assert_eq!(sniff(b"x", 2), (2, vec![]));
-        assert_eq!(decode(3, &[0xFF, 0xFE], &[b'a', 0, b'b', 0]), "ab");
-        // without a mark UTF-16 is little endian
-        assert_eq!(decode(3, &[], &[b'a', 0]), "a");
+        assert_eq!(sniff(b"\xEF\xBB\xBFx", 0), (UTF8, vec![0xEF, 0xBB, 0xBF]));
+        assert_eq!(sniff(b"\xFF\xFEx\0", 0).0, U16LE);
+        assert_eq!(sniff(b"x", 1250), (1250, vec![]));
+        assert_eq!(sniff(b"\0a\0b", AUTO).0, U16BE);
+        // the part of a long file ends within a character
+        assert_eq!(sniff(b"gr\xC3", AUTO).0, UTF8);
+        assert_eq!(decode(U16LE, &[b'a', 0, b'b', 0]), "ab");
     }
 
     fn cmp_of(r: &mut Rig) -> &mut Cmp {
@@ -1772,7 +2412,7 @@ mod tests {
         assert_eq!(cmp_of(&mut r).cur, 1);
         // only the differences, and the lines around them
         r.click(Role::CheckBox, "Gleiches ausblenden, Zeilen drumherum:", 0);
-        assert_eq!(cmp_of(&mut r).view, [Some(0), Some(1), Some(2)]);
+        assert_eq!(cmp_of(&mut r).view, [Part { at: 0, s: 0, e: 3 }]);
         // nothing changed: closing asks nothing
         r.click(Role::Button, "Schließen", 0);
         assert!(form::state::<Cmp>(&mut r.app.dlg).is_none());

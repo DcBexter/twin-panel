@@ -197,3 +197,79 @@ fn sync_rows_by_key_and_in_the_background() {
     }
     assert!(r.has("l/c.txt"));
 }
+
+fn cmp(r: &mut Rig) -> &mut cmpdlg::Cmp {
+    form::state(&mut r.app.dlg).expect("the comparison window is open")
+}
+
+#[test]
+fn compare_with_a_file_in_an_archive_and_save() {
+    let mut r =
+        Rig::plain("tools-cmpzip", &[("src/in/a.txt", "one\r\n2\r\nthree\r\n"), ("dir/a.txt", "one\ntwo\nthree\n")]);
+    let mut job = Job::pack("", &[r.p("src/in")], &r.p("z.zip")).unwrap();
+    while !job.step(Duration::from_secs(1)) {}
+    // the left panel stands in the archive, the right one in the folder
+    r.key(Key::F2, NONE);
+    for name in ["z.zip", "in"] {
+        r.on(name);
+        r.key(Key::Enter, NONE);
+        r.wait();
+    }
+    r.on("a.txt");
+    r.go(1, "dir");
+    r.menu("Dateien", "Vergleich nach Inhalt...");
+    cmpdlg::settle(&mut r);
+    // the line ends differ too, but do not count
+    assert_eq!(cmp(&mut r).status, "1 Abweichung(en)");
+    r.click(Role::Button, "Editiermodus", 0);
+    // nothing goes into the archive; the other way the line gets the line end of its new file
+    r.click(Role::Button, "Block nach links", 0);
+    assert_eq!(cmp(&mut r).status, "Diese Datei kann hier nicht geändert werden.");
+    r.click(Role::Button, "Block nach rechts", 0);
+    r.click(Role::Button, "💾", 0);
+    assert_eq!(r.read("dir/a.txt"), "one\n2\nthree\n");
+    assert_eq!(cmp(&mut r).status, "Gespeichert.");
+    // a file that somebody else has changed since is not replaced without a question
+    r.click(Role::Button, "Rückgängig", 0);
+    std::fs::write(r.p("dir/a.txt"), "other\n").unwrap();
+    r.click(Role::Button, "💾", 0);
+    assert_eq!(r.read("dir/a.txt"), "other\n");
+    r.click(Role::Button, "Ersetzen", 0);
+    assert_eq!(r.read("dir/a.txt"), "one\ntwo\nthree\n");
+    r.click(Role::Button, "Schließen", 0);
+    assert!(r.calm());
+}
+
+#[test]
+fn compare_files_too_large_for_the_text_view() {
+    use std::io::{Seek, SeekFrom, Write};
+    let mut r = Rig::plain("tools-cmpbig", &[("a.bin", ""), ("b.bin", "")]);
+    let len = 3u64 << 20;
+    for (name, word) in [("a.bin", "same"), ("b.bin", "Late")] {
+        let mut f = std::fs::File::create(r.p(name)).unwrap();
+        f.set_len(len).unwrap();
+        f.seek(SeekFrom::Start(len - 20)).unwrap();
+        f.write_all(word.as_bytes()).unwrap();
+    }
+    r.mark(&["a.bin", "b.bin"]);
+    r.menu("Dateien", "Vergleich nach Inhalt...");
+    cmpdlg::settle(&mut r);
+    // the whole files are compared, and the window stands at the end of them, where they differ
+    assert_eq!(cmp(&mut r).status, "1 Abweichung(en)");
+    let row = (len / 16) as usize - 2;
+    assert_eq!(cmp(&mut r).place(), row);
+    // the text goes as far as it is read
+    r.click(Role::CheckBox, "Binär", 0);
+    cmpdlg::settle(&mut r);
+    assert!(cmp(&mut r).status.contains("in den ersten 32 MB"), "{}", cmp(&mut r).status);
+    r.click(Role::CheckBox, "Binär", 0);
+    cmpdlg::settle(&mut r);
+    // the search runs over the file, not over what is shown
+    r.key(Key::Home, NONE);
+    assert_eq!(cmp(&mut r).place(), 0);
+    r.click(Role::Button, "🔎", 0);
+    r.fill(2, "late");
+    r.click(Role::Button, "Weitersuchen", 0);
+    cmpdlg::settle(&mut r);
+    assert_eq!(cmp(&mut r).place(), row);
+}

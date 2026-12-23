@@ -1,6 +1,6 @@
 //! Where the tool windows find files: in a folder, inside an archive or on the FTP server. A tool
 //! lists a place, takes files out of it into a folder of its own, and carries files between two places.
-use super::{arch, extra, fsops, ftp, pack, tools, viewer, App, Dlg, Path, PathBuf};
+use super::{arch, extra, form, fsops, ftp, pack, tools, viewer, App, Dlg, Path, PathBuf};
 use extra::rjoin;
 use fsops::{Entry, Job};
 use std::collections::HashSet;
@@ -380,6 +380,14 @@ impl Haul {
 }
 
 impl App {
+    /// The open window of type `T`, be it in front or behind a message.
+    pub fn window<T: form::Tool>(&mut self) -> Option<&mut T> {
+        if form::state::<T>(&mut self.dlg).is_some() {
+            return form::state(&mut self.dlg);
+        }
+        self.x.back.iter_mut().rev().find_map(form::state)
+    }
+
     /// Puts a window in front of the tool, which is back when it closes.
     pub fn over_tool(&mut self, d: Dlg) {
         match std::mem::replace(&mut self.dlg, d) {

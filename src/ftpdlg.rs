@@ -17,7 +17,7 @@ const ANON_PASS: &str = "anonymous@twin-panel.example";
 /// The commands the keep-alive can send (the drop-down order).
 const KEEP_CMDS: [&str; 3] = ["NOOP", "PWD", "SYST"];
 /// The code pages of the names: (German, English, number). None = automatic; the last entry takes a number typed in.
-const CODES: [(&str, &str, Option<u32>); 22] = [
+pub const CODES: [(&str, &str, Option<u32>); 22] = [
     ("Selbst erkennen, bevorzugt UTF-8", "Detect, UTF-8 preferred", None),
     ("ANSI dieses Systems", "ANSI of this system", Some(0)),
     ("DOS dieses Systems", "DOS of this system", Some(1)),

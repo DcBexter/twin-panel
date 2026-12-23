@@ -586,7 +586,7 @@ impl Run {
                 move |desk| hauls.iter().flat_map(|h| h.run(desk)).collect::<Vec<String>>(),
                 |app, errors| {
                     app.reload();
-                    if let Some(w) = window(app) {
+                    if let Some(w) = app.window::<SyncWin>() {
                         w.again = true;
                     }
                     if !errors.is_empty() {
@@ -839,14 +839,6 @@ fn look_ok(x: &Row, k: Look) -> bool {
         }
 }
 
-/// The window, be it in front or behind a message.
-fn window(app: &mut App) -> Option<&mut SyncWin> {
-    if form::state::<SyncWin>(&mut app.dlg).is_some() {
-        return form::state(&mut app.dlg);
-    }
-    app.x.back.iter_mut().rev().find_map(form::state)
-}
-
 impl SyncWin {
     /// The window with the two folders of the panels.
     pub fn new(app: &App) -> SyncWin {
@@ -968,7 +960,7 @@ impl SyncWin {
                     })
                 },
                 |app, res| {
-                    if let Some(w) = window(app) {
+                    if let Some(w) = app.window::<SyncWin>() {
                         w.finish(res);
                     }
                 },
@@ -1358,7 +1350,7 @@ impl SyncWin {
             },
             move |app, err| {
                 app.reload();
-                let Some(w) = window(app) else { return };
+                let Some(w) = app.window::<SyncWin>() else { return };
                 match err {
                     Some(e) => w.err = e,
                     None => w.rows[i].rel = rel,
