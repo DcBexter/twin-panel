@@ -16,7 +16,7 @@ PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 SetupIconFile=icon.ico
-UninstallDisplayIcon={app}\icon.ico
+UninstallDisplayIcon={app}\Twin Panel.exe
 OutputDir=..\dist
 OutputBaseFilename=Twin-Panel-Setup
 Compression=lzma2
@@ -32,13 +32,12 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"
 
 [Files]
 Source: "..\target\release\twin-panel.exe"; DestDir: "{app}"; DestName: "Twin Panel.exe"; Flags: ignoreversion
-Source: "icon.ico"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreversion
 Source: "..\target\LIZENZEN.txt"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
-Name: "{autoprograms}\Twin Panel"; Filename: "{app}\Twin Panel.exe"; IconFilename: "{app}\icon.ico"
-Name: "{autodesktop}\Twin Panel"; Filename: "{app}\Twin Panel.exe"; IconFilename: "{app}\icon.ico"; Tasks: desktopicon
+Name: "{autoprograms}\Twin Panel"; Filename: "{app}\Twin Panel.exe"
+Name: "{autodesktop}\Twin Panel"; Filename: "{app}\Twin Panel.exe"; Tasks: desktopicon
 
 [Run]
 Filename: "{app}\Twin Panel.exe"; Description: "{cm:LaunchProgram,Twin Panel}"; Flags: nowait postinstall skipifsilent

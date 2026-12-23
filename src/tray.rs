@@ -461,7 +461,9 @@ mod tests {
         }
         assert_eq!(rx.try_iter().collect::<Vec<_>>(), [Act::Quit, Act::Show]);
         let p = &pictures()[0];
-        assert_eq!((p.2.len() as i32, p.2[0]), (p.0 * p.1 * 4, 255));
+        // the alpha comes first: the round corner is clear, the middle is not
+        let middle = ((p.1 / 2 * p.0 + p.0 / 2) * 4) as usize;
+        assert_eq!((p.2.len() as i32, p.2[0], p.2[middle]), (p.0 * p.1 * 4, 0, 255));
     }
 
     /// A desktop's list of icons, as far as it matters here.

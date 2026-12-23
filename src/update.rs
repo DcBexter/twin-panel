@@ -314,9 +314,25 @@ fn start_with(exe: &Path, tries: u32, pause: Duration) -> Result<(), String> {
     Err(last)
 }
 
+/// Up to 0.4.1 the setup put the icon beside the program, where the shortcuts still look for it, and an update
+/// replaces the program only. Any other icon.ico stays as it is.
+#[cfg(windows)]
+fn renew_icon(exe: &Path) {
+    let file = exe.with_file_name("icon.ico");
+    let old = "sha256:1631b1bd725270fc5ddfb904ed6b6d6f03ccd1b591b40b13133959f5e4a28fd5";
+    if std::fs::read(&file).is_ok_and(|data| sum_ok(&data, old))
+        && std::fs::write(&file, include_bytes!("../packaging/icon.ico")).is_ok()
+    {
+        super::sys::assoc_changed(); // Explorer draws its icons anew
+    }
+}
+
 /// Removes the program file before; right after the new start it can still be held for a moment.
 fn clean_up() {
-    let Ok(old) = std::env::current_exe().map(|e| with_ending(&e, ".alt")) else { return };
+    let Ok(exe) = std::env::current_exe() else { return };
+    #[cfg(windows)]
+    renew_icon(&exe);
+    let old = with_ending(&exe, ".alt");
     if old.exists() {
         std::thread::spawn(move || {
             for _ in 0..20 {
@@ -683,9 +699,9 @@ pub struct About(Option<egui::TextureHandle>);
 impl About {
     fn icon(&mut self, ctx: &egui::Context) -> egui::TextureId {
         let load = || {
-            let png = image::load_from_memory(include_bytes!("../packaging/icon.png")).unwrap_or_default().to_rgba8();
-            let size = [png.width() as usize, png.height() as usize];
-            ctx.load_texture("about", egui::ColorImage::from_rgba_unmultiplied(size, &png), Default::default())
+            let i = super::app_icon();
+            let size = [i.width as usize, i.height as usize];
+            ctx.load_texture("about", egui::ColorImage::from_rgba_unmultiplied(size, &i.rgba), Default::default())
         };
         self.0.get_or_insert_with(load).id()
     }
@@ -784,6 +800,18 @@ mod tests {
             assert!(!newer(old, "1.0.1"), "{old}");
         }
         assert!(due(0, 1_800_000_000) && !due(1000, 1000 + PAUSE - 1) && due(1000, 1000 + PAUSE) && due(2000, 1000));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_foreign_icon_beside_the_program_stays() {
+        let dir = tempfile::tempdir().unwrap();
+        let (exe, file) = (dir.path().join("Twin Panel.exe"), dir.path().join("icon.ico"));
+        renew_icon(&exe);
+        assert!(!file.exists());
+        std::fs::write(&file, "mine").unwrap();
+        renew_icon(&exe);
+        assert_eq!(std::fs::read(&file).unwrap(), b"mine");
     }
 
     #[test]
