@@ -662,6 +662,7 @@ impl Panel {
     }
 
     fn load(&mut self, hidden: bool, focus: Option<&str>) -> std::io::Result<()> {
+        self.x.read_at = Some(std::time::SystemTime::now());
         if self.tree.is_some() {
             // ponytail: the tree is rebuilt down to the folder; other opened branches close on a reread
             self.tree = Some(Tree::new(&self.dir, hidden));

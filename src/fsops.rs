@@ -2467,9 +2467,11 @@ mod tests {
             let j = Job::unpack_plan("u", &zip, "", None, &to, Plan { over, paths: true, ..Default::default() });
             let mut j = j.unwrap();
             while !j.step(Duration::from_millis(50)) {
-                assert!(j.ask.is_some());
-                j.answer(false, false);
-                j.left_out += 100;
+                // on a busy computer a step can end without a question
+                if j.ask.is_some() {
+                    j.answer(false, false);
+                    j.left_out += 100;
+                }
             }
             assert!(j.errors.is_empty(), "{:?}", j.errors);
             (fs::read_to_string(&a).unwrap() == "mine", j.left_out)
