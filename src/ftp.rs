@@ -4,6 +4,9 @@
 mod transport;
 pub use transport::{crypto, BadCert, Trust, Why};
 use transport::{Channel, Security};
+#[path = "ftp_fxp.rs"]
+mod fxp;
+pub use fxp::direct;
 
 use crate::sys;
 use std::collections::BTreeMap;
@@ -231,6 +234,8 @@ pub struct Ftp {
     no_time: (bool, bool),
     /// all lines of the last answer
     said: String,
+    /// this program ended the connection itself (see `fxp`)
+    gone: bool,
 }
 
 /// The data connection: made already, or one the server still has to come to.
@@ -277,6 +282,17 @@ fn parse_pasv(l: &str) -> Option<u16> {
     match n[..] {
         [_, _, _, _, a, b] if a < 256 && b < 256 => Some((a * 256 + b) as u16),
         _ => None,
+    }
+}
+
+/// The command that sends a server to this address for the data.
+fn port_line(ip: IpAddr, port: u16) -> String {
+    match ip {
+        IpAddr::V4(v) => {
+            let o = v.octets();
+            format!("PORT {},{},{},{},{},{}", o[0], o[1], o[2], o[3], port >> 8, port & 255)
+        }
+        IpAddr::V6(v) => format!("EPRT |2|{v}|{port}|"),
     }
 }
 
@@ -477,6 +493,7 @@ impl Ftp {
             no_mlsd: false,
             no_time: (false, false),
             said: String::new(),
+            gone: false,
         };
         if implicit {
             if let Some(tls) = &f.security {
@@ -604,8 +621,16 @@ impl Ftp {
         Ok((code, l))
     }
 
-    /// The one place that sends a command (and reads its reply).
+    /// Sends a command and reads its reply.
     fn cmd(&mut self, line: &str) -> io::Result<(u16, String)> {
+        self.say(line)?;
+        let r = self.reply();
+        self.last = Instant::now();
+        r
+    }
+
+    /// Sends a command; its reply is to be read.
+    fn say(&mut self, line: &str) -> io::Result<()> {
         if line.contains(['\r', '\n']) {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "line break in FTP command"));
         }
@@ -620,10 +645,7 @@ impl Ftp {
             cp => sys::encode(cp, &text).unwrap_or_else(|| text.into_bytes()),
         };
         self.ctl.get_mut().write_all(&bytes)?;
-        self.ctl.get_mut().flush()?;
-        let r = self.reply();
-        self.last = Instant::now();
-        r
+        self.ctl.get_mut().flush()
     }
 
     /// Sends the keep-alive command of the settings when the connection has been idle for its time.
@@ -692,13 +714,7 @@ impl Ftp {
             _ => TcpListener::bind((me, 0))?,
         };
         let port = l.local_addr()?.port();
-        let line = match self.outer()?.unwrap_or(me) {
-            IpAddr::V4(v) => {
-                let o = v.octets();
-                format!("PORT {},{},{},{},{},{}", o[0], o[1], o[2], o[3], port >> 8, port & 255)
-            }
-            IpAddr::V6(v) => format!("EPRT |2|{v}|{port}|"),
-        };
+        let line = port_line(self.outer()?.unwrap_or(me), port);
         self.ok(&line, 2)?;
         Ok(l)
     }
@@ -1671,6 +1687,10 @@ impl FakeSession {
     }
 
     fn port(&mut self, arg: &str) -> String {
+        // "/.noport": this server goes nowhere it is sent
+        if self.fs.lock().unwrap().contains_key("/.noport") {
+            return "500 illegal PORT".into();
+        }
         let n: Vec<u16> = arg.split(',').filter_map(|x| x.parse().ok()).collect();
         match n[..] {
             [a, b, c, d, hi, lo] => {

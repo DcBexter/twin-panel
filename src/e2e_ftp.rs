@@ -428,6 +428,48 @@ fn server_folders_stay_in_the_history_and_in_tabs_without_passwords() {
     assert_eq!(r.app.cmd_hist[0], format!("cd ftp://me@127.0.0.1:{port}/pub"));
 }
 
+#[test]
+fn files_go_from_server_to_server_when_that_is_wanted() {
+    let (one, a) = ftp::fake_server(&[("/pub/x.bin", b"from one"), ("/pub/y.bin", b"y"), ("/pub/z.bin", b"z")]);
+    let (two, b) = ftp::fake_server(&[("/in/keep", b"k")]);
+    let mut r = Rig::plain("ftpfxp", &[]);
+    r.app.set.set("ftp.standardmaessig_den_passivmo", "1");
+    connect(&mut r, one);
+    enter(&mut r, "pub");
+    r.key(Key::Tab, NONE);
+    connect(&mut r, two);
+    enter(&mut r, "in");
+    r.key(Key::Tab, NONE);
+    let send = |r: &mut Rig, name: &str| {
+        for fs in [&a, &b] {
+            fs.lock().unwrap().insert("/.seen".into(), Some(vec![]));
+        }
+        r.mark(&[name]);
+        copy(r);
+        r.wait();
+        assert!(r.calm());
+        [&a, &b].map(|fs| on_server(fs, "/.seen").unwrap())
+    };
+    // the ports the servers were told to come to: without the setting only ones of this program
+    let direct = |s: &[String; 2]| s[0].contains("PASV") && s[1].contains("PORT") && s[1].contains("SIZE /in/");
+    r.app.set.set("ftp.direkt", "0");
+    assert!(!send(&mut r, "x.bin")[1].contains("PORT"));
+    r.app.set.set("ftp.direkt", "1");
+    let said = send(&mut r, "y.bin");
+    assert!(direct(&said), "{said:?}");
+    assert_eq!(
+        (on_server(&b, "/in/x.bin").unwrap(), on_server(&b, "/in/y.bin").unwrap()),
+        ("from one".into(), "y".into())
+    );
+    assert!(on_server(&b, "/.time/in/y.bin").is_some());
+
+    // a byte is lost between the servers, and neither notices: it goes once more, through here
+    mark_on(&b, "/.lose");
+    let said = send(&mut r, "z.bin");
+    assert_eq!(said[1].matches("STOR /in/z.bin").count(), 2);
+    assert_eq!(on_server(&b, "/in/z.bin").unwrap(), "z");
+}
+
 /// A web server for a few files (path -> content). It knows ranges unless the path has "whole" in it.
 /// The second value collects the head of every request.
 fn web(files: &[(&str, &str)]) -> (u16, Arc<Mutex<String>>) {

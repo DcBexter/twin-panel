@@ -82,6 +82,8 @@ pub struct Kit {
     pub mv: bool,
     /// uploads get their name only when they are whole
     stage: bool,
+    /// from server to server without a detour through this computer
+    fxp: bool,
 }
 
 /// What to do with a file that exists.
@@ -596,7 +598,7 @@ impl Flow<'_> {
     /// One file of this computer to the server path `to`; a move deletes it once the server has all of it.
     fn up_file(&mut self, link: &Link, from: &Path, new: Side, to: String) -> io::Result<()> {
         let before = extra::stamp(from);
-        let sent = self.send(link, (&from.display().to_string(), new), to, &mut |_| File::open(from))?;
+        let sent = self.send(link, (&from.display().to_string(), new), to, None, &mut |_| File::open(from))?;
         let Some(sure) = sent.filter(|_| self.kit.mv) else { return Ok(()) };
         // written to while it was on its way: the server has something else
         let same = before.is_some() && extra::stamp(from) == before;
@@ -695,8 +697,9 @@ impl Flow<'_> {
         Ok(())
     }
 
-    /// One file to the server path `to`; `open` gives its content once that is needed. Returns whether the server
-    /// named the size that was sent, None = the file was left out.
+    /// One file to the server path `to`; `open` gives its content once that is needed, unless the server `other` that
+    /// has the file can send it itself. Returns whether the server named the size that was sent, None = the file was
+    /// left out.
     // By default the server's old file is replaced in place: that keeps its owner and rights, and a broken upload can
     // be resumed. Writing beside it first (`stage`) is a choice of the page "FTP".
     fn send(
@@ -704,31 +707,27 @@ impl Flow<'_> {
         link: &Link,
         (from, new): (&str, Side),
         to: String,
+        other: Option<&Link>,
         open: &mut dyn FnMut(&mut Self) -> io::Result<File>,
     ) -> io::Result<Option<bool>> {
         self.make_parents(link, &to)?;
         let mut file = None;
         let Some((to, have)) = self.settle(link, (from, new), to, &mut file, open)? else { return Ok(None) };
-        let mut f = match file {
-            Some(f) => f,
-            None => open(self)?,
-        };
-        self.done.set(self.done.get() + have);
         let (at, old) = self.stage(link, &to, have)?;
-        let res = link.run(self.stop, |c| {
-            let sent = c.put_at(&at, &mut self.meter(&mut f, from), have)?;
-            // a server that tells no sizes is believed; a move keeps its source then
-            let sure = match c.size(&at) {
-                Ok(n) if n != sent && !c.as_text(&at) => {
-                    return Err(io::Error::new(io::ErrorKind::UnexpectedEof, format!("{n} != {sent}")))
-                }
-                n => n.is_ok_and(|n| n == sent),
-            };
-            if new.time != 0 {
+        let past = match other {
+            Some(a) if have == 0 => self.straight(a, link, (from, new.size), &at)?,
+            _ => false,
+        };
+        let res = match past {
+            true => Ok(Some(true)),
+            false => self.pour(link, from, (&at, have), file, open),
+        };
+        if new.time != 0 && res.is_ok() {
+            link.run(self.stop, |c| {
                 c.set_time(&at, new.time);
-            }
-            Ok(Some(sure))
-        });
+                Ok(())
+            })?;
+        }
         let res = if at == to { res } else { self.publish(link, &at, &to, old, res) };
         let (dir, name) = split_path(&to);
         match (&res, self.here.get_mut(dir)) {
@@ -741,6 +740,71 @@ impl Flow<'_> {
         }
         wire::log(4, res.is_err() as usize, &format!("FTP upload: {from} -> {to}"));
         res
+    }
+
+    /// The bytes of `file` (else of what `open` gives) behind the first `have` go to `at`. Returns whether the server
+    /// has as many as were sent.
+    fn pour(
+        &mut self,
+        link: &Link,
+        from: &str,
+        (at, have): (&str, u64),
+        file: Option<File>,
+        open: &mut dyn FnMut(&mut Self) -> io::Result<File>,
+    ) -> io::Result<Option<bool>> {
+        let mut f = match file {
+            Some(f) => f,
+            None => open(self)?,
+        };
+        self.done.set(self.done.get() + have);
+        link.run(self.stop, |c| {
+            let sent = c.put_at(at, &mut self.meter(&mut f, from), have)?;
+            // a server that tells no sizes is believed; a move keeps its source then
+            let sure = match c.size(at) {
+                Ok(n) if n != sent && !c.as_text(at) => {
+                    return Err(io::Error::new(io::ErrorKind::UnexpectedEof, format!("{n} != {sent}")))
+                }
+                n => n.is_ok_and(|n| n == sent),
+            };
+            Ok(Some(sure))
+        })
+    }
+
+    /// Lets the server `a` send its file straight to `at` on the server `b`. False = it has to go through this
+    /// computer: that is so unless the page "FTP" says otherwise, and from the first time on that the two servers do
+    /// not do it or nobody can tell whether all of it arrived.
+    fn straight(&mut self, a: &Link, b: &Link, (from, size): (&str, u64), at: &str) -> io::Result<bool> {
+        // the speed limit only counts for what comes through here; one connection cannot play both servers
+        if !self.kit.fxp || self.kit.rate.load(Relaxed) > 0 || std::ptr::eq(a, b) {
+            return Ok(false);
+        }
+        extra::say(
+            self.note,
+            format!("{from}  ({})", tr(self.kit.de, "von Server zu Server", "from server to server")),
+        );
+        let res = a.run(self.stop, |x| {
+            b.run(self.stop, |y| {
+                ftp::direct(x, y, (from, at), self.stop)?;
+                let (there, here) = (y.size(at)?, x.size(from).unwrap_or(size));
+                match there == here {
+                    true => Ok(()),
+                    false => Err(io::Error::other(format!("{there} != {here}"))),
+                }
+            })
+        });
+        if self.stop.load(Relaxed) {
+            return Err(cancelled());
+        }
+        if let Err(e) = res {
+            if a.is_closed() || b.is_closed() {
+                return Err(e);
+            }
+            self.kit.fxp = false;
+            wire::log(4, 1, &format!("FTP {} -> {}: {e}", a.end, b.end));
+            return Ok(false);
+        }
+        self.done.set(self.done.get() + size * 2);
+        Ok(true)
     }
 
     /// The name an upload is written under, and the file it replaces: `to` itself, or a name beside it. It stays `to`
@@ -880,8 +944,7 @@ impl Flow<'_> {
         })
     }
 
-    /// Copies from one server to another (or the same) by way of a file on this computer.
-    // ponytail: every byte goes through this computer; servers that talk to each other (FXP) are switched off nearly everywhere
+    /// Copies from one server to another (or the same) by way of a file on this computer, or directly (`straight`).
     pub fn across(&mut self, a: &Link, b: &Link, items: Vec<(String, Item, String)>) -> io::Result<()> {
         let mut work = Vec::new();
         for (from, it, to) in items {
@@ -916,7 +979,7 @@ impl Flow<'_> {
             Ok(c.time(from, &it))
         })?;
         let text = a.run(self.stop, |c| Ok(c.as_text(from)))?;
-        self.send(b, (from, Side { size: it.size, time }), to, &mut |f| {
+        self.send(b, (from, Side { size: it.size, time }), to, Some(a), &mut |f| {
             let between = tempfile::NamedTempFile::new()?;
             f.fetch(a, from, between.path(), 0)?;
             let got = len(between.path());
@@ -1051,6 +1114,7 @@ impl App {
             only: only.to_string(),
             mv: false,
             stage: self.set.on("ftp.zwischenname"),
+            fxp: self.set.on("ftp.direkt"),
         }
     }
 
