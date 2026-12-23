@@ -444,6 +444,8 @@ impl Ftp {
         let implicit = conf.implicit.unwrap_or(port == 990);
         let (s, peer) = match &conf.proxy {
             Some(p) if p.kind.by_login() => {
+                // such a server reads along to pass on the data connections: once TLS hides PASV and PORT from it, no
+                // listing and no file gets through. Without TLS nobody asked to go on.
                 if conf.tls {
                     return Err(invalid("FTPS does not work through a firewall server of this type"));
                 }

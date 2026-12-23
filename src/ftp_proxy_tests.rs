@@ -143,6 +143,16 @@ fn firewall_servers_with_a_login_get_the_server_named() {
             ["USER fw", "PASS gate", &format!("{word} files.example:2121"), "USER me", "PASS secret"]
         );
     }
+    // what is to be encrypted does not go this way, and the firewall does not even hear of it
+    for kind in [ProxyKind::User, ProxyKind::Site, ProxyKind::Open] {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        listener.set_nonblocking(true).unwrap();
+        let proxy = Proxy { kind, host: "127.0.0.1".into(), port, user: "fw".into(), pass: "gate".into() };
+        let conf = Conf { tls: true, proxy: Some(proxy), ..Default::default() };
+        assert!(Ftp::connect("127.0.0.1", 21, "me", "secret", conf, &AtomicBool::new(false)).is_err());
+        assert!(listener.accept().is_err());
+    }
     // the firewall does not go there: the server's login stays here
     let (ok, said) = told_to_proxy(ProxyKind::Site, &["331 pass", "230 in", "500 no"]);
     assert!(!ok && !said.iter().any(|l| l.contains("secret") || l == "USER me"), "{said:?}");
