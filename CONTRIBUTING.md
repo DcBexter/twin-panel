@@ -21,7 +21,7 @@ Für Bilder der Oberfläche: `twin-panel --screenshot bild.png`, wahlweise mit `
 
 ## Release
 
-1. `version` in `Cargo.toml` erhöhen, `cargo check` ausführen (aktualisiert `Cargo.lock`), committen und pushen.
-2. `git tag vX.Y.Z` und `git push origin vX.Y.Z`.
+1. `version` in `Cargo.toml` erhöhen, `cargo check` ausführen (aktualisiert `Cargo.lock`), per PR nach `main` bringen.
+2. Auf dem neuen Stand von `main`: `git tag vX.Y.Z` und `git push origin vX.Y.Z`.
 
 `release.yml` testet, baut, probiert die Installation aus und veröffentlicht. Installierte Programme bieten die neue Version danach von selbst an. Von Hand gestartet baut der Workflow nur die Pakete.
