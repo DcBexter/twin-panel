@@ -10,8 +10,9 @@ use std::io::{self, Read, Seek, Write};
 use std::sync::{atomic::Ordering, mpsc, Arc};
 use std::time::Duration;
 
-// ponytail: the text mode reads the first 32 MB of a file, a longer one cannot be edited; the binary mode compares all of it, page by page
-const CAP: u64 = if cfg!(test) { 1 << 20 } else { 32 << 20 };
+// ponytail: the text mode reads the first 64 MB of a file, a longer one cannot be edited; the binary mode compares all
+// of it, page by page. Two such files with short lines take four seconds and 1 GB: more needs rows without texts of their own
+const CAP: u64 = if cfg!(test) { 1 << 20 } else { 64 << 20 };
 /// Bytes per row of the binary view.
 const HEX: usize = 16;
 /// Characters of a line that are laid out from the left edge on: more than any window shows.
@@ -145,6 +146,13 @@ fn sniff(raw: &[u8], chosen: u32) -> (u32, Vec<u8>) {
         Err(_) => 0,
     };
     (enc, vec![])
+}
+
+/// The beginning of a file as text, in whatever encoding its bytes tell; None = it is no text.
+pub fn head_text(b: &[u8]) -> Option<String> {
+    let (enc, bom) = sniff(b, AUTO);
+    let text = decode(enc, &b[bom.len()..]);
+    (!text.is_empty() && !text.contains('\0')).then_some(text)
 }
 
 /// Reads the first `CAP` bytes of a file.
@@ -817,11 +825,9 @@ impl Cmp {
         }
         let mut t = format!("{} {}", self.blocks.len(), tr(de, "Abweichung(en)", "difference(s)"));
         if !self.binary && self.sides.iter().any(|s| s.size > CAP) {
-            t += tr(
-                de,
-                " in den ersten 32 MB, „Binär“ vergleicht alles",
-                " in the first 32 MB, \"Binary\" compares all",
-            );
+            let (first, all) = (tr(de, "in den ersten", "in the first"), tr(de, "„Binär“", "\"Binary\""));
+            let rest = tr(de, "vergleicht alles", "compares all");
+            t += &format!(" {first} {} MB, {all} {rest}", CAP >> 20);
         } else if self.blocks.is_empty() {
             t += tr(
                 de,

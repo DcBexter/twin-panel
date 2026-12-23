@@ -175,6 +175,8 @@ extern "system" {
         used: *mut i32,
     ) -> i32;
     fn GetACP() -> u32;
+    #[cfg_attr(test, allow(dead_code))]
+    fn GetOEMCP() -> u32;
     fn LocalFree(mem: *mut std::ffi::c_void) -> *mut std::ffi::c_void;
     fn GetDriveTypeW(root: *const u16) -> u32;
     fn GetShortPathNameW(long: *const u16, short: *mut u16, cap: u32) -> u32;
@@ -762,6 +764,27 @@ pub fn run_keep(dir: &Path, line: &str) -> io::Result<()> {
     c.current_dir(dir).spawn().map(|_| ())
 }
 
+/// The number of the code page behind 0 and 1, the system's Windows and DOS sets.
+pub fn page(cp: u32) -> u32 {
+    #[cfg(all(windows, not(test)))]
+    // SAFETY: the calls take nothing
+    return match cp {
+        0 => unsafe { GetACP() },
+        1 => unsafe { GetOEMCP() },
+        n => n,
+    };
+    #[cfg(any(not(windows), test))]
+    cp
+}
+
+/// Like `decode`, for bytes some of which may be no letters: those are left out or come as a sign for "unknown".
+pub fn decode_loose(cp: u32, b: &[u8]) -> Option<String> {
+    #[cfg(windows)]
+    return decode(cp, b);
+    #[cfg(not(windows))]
+    iconv(&format!("CP{cp}"), "UTF-8", b, true).map(|o| String::from_utf8_lossy(&o).into_owned())
+}
+
 /// Bytes of code page `cp` as text; 0, 1 and 2 are the system's Windows, DOS and Mac sets.
 /// None = the system cannot tell; for 0 and 1 the callers then use the Western tables of their own.
 pub fn decode(cp: u32, b: &[u8]) -> Option<String> {
@@ -791,7 +814,7 @@ pub fn decode(cp: u32, b: &[u8]) -> Option<String> {
             20866 => "KOI8-R".to_string(),
             n => format!("CP{n}"),
         };
-        iconv(&name, "UTF-8", b).map(|o| String::from_utf8_lossy(&o).into_owned())
+        iconv(&name, "UTF-8", b, false).map(|o| String::from_utf8_lossy(&o).into_owned())
     }
 }
 
@@ -827,15 +850,17 @@ pub fn encode(cp: u32, s: &str) -> Option<Vec<u8>> {
             20866 => "KOI8-R".to_string(),
             n => format!("CP{n}"),
         };
-        iconv("UTF-8", &name, s.as_bytes())
+        iconv("UTF-8", &name, s.as_bytes(), false)
     }
 }
 
 /// Runs the system's iconv from one set to another; None when it is missing or fails.
+/// `loose`: it leaves out what is no letter, and says at the end that it did.
 #[cfg(not(windows))]
-fn iconv(from: &str, to: &str, data: &[u8]) -> Option<Vec<u8>> {
+fn iconv(from: &str, to: &str, data: &[u8], loose: bool) -> Option<Vec<u8>> {
     use std::process::Stdio;
     let mut child = Command::new("iconv")
+        .args(loose.then_some("-c"))
         .args(["-f", from, "-t", to])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -851,7 +876,7 @@ fn iconv(from: &str, to: &str, data: &[u8]) -> Option<Vec<u8>> {
     });
     let o = child.wait_with_output().ok()?;
     let _ = t.join();
-    o.status.success().then_some(o.stdout)
+    (o.status.success() || loose && !o.stdout.is_empty()).then_some(o.stdout)
 }
 
 #[cfg(windows)]

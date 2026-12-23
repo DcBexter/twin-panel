@@ -1,8 +1,8 @@
 //! Thumbnails: who makes the small picture of a file, the store that keeps the pictures, the
 //! lines below them, and the buttons of their settings pages.
 use super::{
-    cmds, conf, confx, egui, fsops, hash, mech, modes, sys, tr, viewer, views, wire, Duration, Instant, Opts, Path,
-    PathBuf,
+    cmds, cmpdlg, conf, confx, egui, fsops, hash, mech, modes, sys, tr, viewer, views, wire, Duration, Instant, Opts,
+    Path, PathBuf,
 };
 use image::DynamicImage;
 use std::fs;
@@ -404,12 +404,9 @@ pub fn system(path: &Path, size: u32) -> Option<DynamicImage> {
 
 fn head_text(path: &Path) -> Option<String> {
     let b = fsops::read_head(path, None, 1024).ok()?;
-    // ponytail: text in two-byte letters has zero bytes and gets no preview
-    if b.is_empty() || b.contains(&0) {
-        return None;
-    }
+    let text = cmpdlg::head_text(&b)?;
     let line = |l: &str| l.chars().take(40).collect::<String>().replace('\t', "    ");
-    Some(String::from_utf8_lossy(&b).lines().take(14).map(line).collect::<Vec<_>>().join("\n"))
+    Some(text.lines().take(14).map(line).collect::<Vec<_>>().join("\n"))
 }
 
 fn color(im: image::RgbaImage) -> egui::ColorImage {
@@ -663,6 +660,14 @@ mod tests {
         assert!(matches!(make(&raw, 96, Some(&c)), Got::Pic(im, None) if im.size == [96, 48]));
         assert!(matches!(make(&pic, 96, Some(&c)), Got::Pic(_, Some((40, 20)))));
         assert!(matches!(make(&txt, 96, Some(&c)), Got::Text(t) if t == "hello\nworld"));
+        // letters of two bytes, with the mark in front and without; zeros all over are no text
+        for (mark, text) in [("\u{feff}", "grün\nВаня"), ("", "plain\ntext")] {
+            let wide: Vec<u8> = format!("{mark}{text}\n").encode_utf16().flat_map(u16::to_le_bytes).collect();
+            fs::write(base.join("wide.txt"), wide).unwrap();
+            assert!(matches!(make(&base.join("wide.txt"), 96, Some(&c)), Got::Text(t) if t == text));
+        }
+        fs::write(base.join("wide.txt"), b"a\0\0\0b\0\0\0").unwrap();
+        assert!(matches!(make(&base.join("wide.txt"), 96, Some(&c)), Got::None));
         // the quick view knows the picture formats only
         assert!(matches!(make(&raw, 96, None), Got::None) && matches!(make(&txt, 96, None), Got::None));
         s.set("miniatur.interne_vorschaubilder_aus", "0");
