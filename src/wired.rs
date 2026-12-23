@@ -540,6 +540,10 @@ pub fn play(path: PathBuf) {
 // ---- the history list and the often used folders ----
 
 fn local_data() -> Option<PathBuf> {
+    // the tests never touch the person's own list
+    if cfg!(test) {
+        return Some(std::env::temp_dir().join(format!("twin-panel-test-data-{}", std::process::id())));
+    }
     match std::env::var_os("LOCALAPPDATA") {
         Some(a) => Some(PathBuf::from(a).join("TwinPanel")),
         None => fsops::home().map(|h| h.join(".local").join("share").join("twin-panel")),
