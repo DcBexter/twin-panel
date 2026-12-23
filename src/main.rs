@@ -1057,6 +1057,56 @@ fn cmd_id() -> egui::Id {
     egui::Id::unique("cmdline")
 }
 
+/// The files the viewer steps through and where it starts: the marked ones, or all with the one under the cursor.
+fn view_names(p: &Panel, cur_only: bool) -> Option<(Vec<String>, usize)> {
+    let files =
+        |marked: bool| p.entries.iter().filter(move |e| !e.is_dir && (!marked || e.selected)).map(|e| e.name.clone());
+    match p.cur().filter(|e| !e.is_dir) {
+        _ if !cur_only && files(true).next().is_some() => Some((files(true).collect(), 0)),
+        Some(c) => Some((files(false).collect(), files(false).position(|n| n == c.name).unwrap_or(0))),
+        None => None,
+    }
+}
+
+/// Where the viewer reads the files `names` of the panel from.
+fn view_sources(p: &Panel, names: Vec<String>) -> Vec<viewer::Src> {
+    names
+        .into_iter()
+        .map(|n| match &p.zip {
+            Some((z, pre)) => viewer::Src::Zip(z.clone(), format!("{pre}{n}")),
+            None => viewer::Src::File(p.dir.join(n)),
+        })
+        .collect()
+}
+
+/// The path line as text: the folder and what is shown of it.
+fn path_text(pan: &Panel) -> String {
+    let mut shown = pan.shown();
+    let sep = if pan.remote.is_some() { '/' } else { std::path::MAIN_SEPARATOR };
+    if !shown.ends_with(sep) {
+        shown.push(sep);
+    }
+    shown += if pan.x.filter.is_empty() { "*.*" } else { &pan.x.filter };
+    shown
+}
+
+/// The buttons of the job window; `free` = the job may go beside the panels, `queue` = others are waiting.
+fn job_buttons(ui: &mut egui::Ui, de: bool, job: &mut Job, free: bool, queue: bool) -> Option<JobAct> {
+    let mut act = None;
+    let pause = if job.paused { tr(de, "Fortsetzen", "Resume") } else { tr(de, "Pause", "Pause") };
+    job.paused ^= more::push(ui, pause);
+    if more::push_if(ui, free, tr(de, "Im Hintergrund", "Background")) {
+        act = Some(JobAct::Beside);
+    }
+    if queue && more::push_if(ui, free, tr(de, "Hinten einreihen", "To the queue")) {
+        act = Some(JobAct::Queue);
+    }
+    if more::push(ui, tr(de, "Abbrechen", "Cancel")) {
+        act = Some(JobAct::Cancel);
+    }
+    act
+}
+
 /// What the window of a running job does with it.
 #[derive(PartialEq)]
 enum JobAct {
@@ -1389,13 +1439,8 @@ impl App {
     /// neighbours to step through.
     fn view(&mut self, cur_only: bool) {
         let p = &self.panels[self.active];
-        let files = |marked: bool| {
-            p.entries.iter().filter(move |e| !e.is_dir && (!marked || e.selected)).map(|e| e.name.clone())
-        };
-        let (names, at): (Vec<String>, usize) = match p.cur().filter(|e| !e.is_dir) {
-            _ if !cur_only && files(true).next().is_some() => (files(true).collect(), 0),
-            Some(c) => (files(false).collect(), files(false).position(|n| n == c.name).unwrap_or(0)),
-            None => return,
+        let Some((names, at)) = view_names(p, cur_only) else {
+            return;
         };
         let (ext, path) = (mech::split_name(&names[at]).1.to_lowercase(), p.dir.join(&names[at]));
         let on = |k: &str| viewer::val(&self.set, k) == "1";
@@ -1415,13 +1460,12 @@ impl App {
             }
             _ => None,
         };
-        let list = names
-            .into_iter()
-            .map(|n| match &p.zip {
-                Some((z, pre)) => viewer::Src::Zip(z.clone(), format!("{pre}{n}")),
-                None => viewer::Src::File(p.dir.join(n)),
-            })
-            .collect();
+        let list = view_sources(p, names);
+        self.view_open(handed, list, at);
+    }
+
+    /// Opens the internal viewer, unless a program was handed the file already.
+    fn view_open(&mut self, handed: Option<std::io::Result<()>>, list: Vec<viewer::Src>, at: usize) {
         match handed {
             Some(Ok(())) => {}
             Some(Err(e)) => self.error(e),
@@ -2978,16 +3022,11 @@ impl App {
         });
     }
 
-    /// Linux: below the drives those that are not mounted, and the way out for the ones that can be taken away.
+    /// Linux: a button for every drive that is not mounted; true = one was chosen.
     #[cfg(all(unix, not(target_os = "macos")))]
-    fn mount_items(&mut self, ui: &mut egui::Ui, i: usize) {
+    fn mount_buttons(&mut self, ui: &mut egui::Ui, i: usize, free: Vec<disks::Block>) -> bool {
         let de = self.de;
         let mut picked = false;
-        let (free, gone) = (disks::unmounted(), self.drives.iter().filter(|d| App::disk_can_go(d)).cloned());
-        let gone: Vec<PathBuf> = gone.collect();
-        if !free.is_empty() || !gone.is_empty() {
-            ui.separator();
-        }
         for b in free {
             let name = if b.label.is_empty() { &b.dev } else { &b.label };
             let size = mech::size_text(b.size, self.opts.size_fmt, &self.opts.fmt);
@@ -2997,6 +3036,14 @@ impl App {
                 picked = true;
             }
         }
+        picked
+    }
+
+    /// Linux: a button to eject or disconnect every drive that can be taken away; true = one was chosen.
+    #[cfg(all(unix, not(target_os = "macos")))]
+    fn unmount_buttons(&mut self, ui: &mut egui::Ui, gone: Vec<PathBuf>) -> bool {
+        let de = self.de;
+        let mut picked = false;
         for d in gone {
             let name = drive_caption(&d.display().to_string());
             let eject = sys::removable(&d) || sys::optical(&d);
@@ -3006,6 +3053,19 @@ impl App {
                 picked = true;
             }
         }
+        picked
+    }
+
+    /// Linux: below the drives those that are not mounted, and the way out for the ones that can be taken away.
+    #[cfg(all(unix, not(target_os = "macos")))]
+    fn mount_items(&mut self, ui: &mut egui::Ui, i: usize) {
+        let (free, gone) = (disks::unmounted(), self.drives.iter().filter(|d| App::disk_can_go(d)).cloned());
+        let gone: Vec<PathBuf> = gone.collect();
+        if !free.is_empty() || !gone.is_empty() {
+            ui.separator();
+        }
+        let mut picked = self.mount_buttons(ui, i, free);
+        picked |= self.unmount_buttons(ui, gone);
         if picked {
             ui.close();
         }
@@ -3106,12 +3166,7 @@ impl App {
         p.rect_filled(bar.shrink(1.0), 0.0, bar_fill);
         triangle(p, pos2(bar.left() + 7.0, bar.center().y), 4.0, bar_ink);
         let pan = &self.panels[i];
-        let mut shown = pan.shown();
-        let sep = if pan.remote.is_some() { '/' } else { std::path::MAIN_SEPARATOR };
-        if !shown.ends_with(sep) {
-            shown.push(sep);
-        }
-        shown += if pan.x.filter.is_empty() { "*.*" } else { &pan.x.filter };
+        let shown = path_text(pan);
         let crumbs_on = o.crumbs && pan.zip.is_none() && pan.remote.is_none();
         let inner = p.with_clip_rect(bar.shrink(1.0));
         text(&inner, bar.left() + 14.0, bar.center().y - 1.0, Align2::LEFT_CENTER, &shown, bar_ink);
@@ -3537,19 +3592,7 @@ impl App {
             // ids of their own: lines that come and go above must not take a click away from these
             ui.scope_builder(egui::UiBuilder::new().scope_id(egui::Id::unique("job.controls")), |ui| {
                 copydlg::speed_row(ui, de, &mut now);
-                ui.horizontal(|ui| {
-                    let pause = if job.paused { tr(de, "Fortsetzen", "Resume") } else { tr(de, "Pause", "Pause") };
-                    job.paused ^= more::push(ui, pause);
-                    if more::push_if(ui, free, tr(de, "Im Hintergrund", "Background")) {
-                        act = Some(JobAct::Beside);
-                    }
-                    if queue && more::push_if(ui, free, tr(de, "Hinten einreihen", "To the queue")) {
-                        act = Some(JobAct::Queue);
-                    }
-                    if more::push(ui, tr(de, "Abbrechen", "Cancel")) {
-                        act = Some(JobAct::Cancel);
-                    }
-                });
+                ui.horizontal(|ui| act = job_buttons(ui, de, job, free, queue));
             });
         });
         copydlg::set_limit(self, limit, now);
