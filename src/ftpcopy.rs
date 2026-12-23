@@ -133,6 +133,28 @@ pub fn unix(t: io::Result<std::time::SystemTime>) -> i64 {
     t.map_or(0, |t| chrono::DateTime::<chrono::Utc>::from(t).timestamp())
 }
 
+/// One entry of the folder `path` (`rel` below the root of the walk): noted, and a folder is walked later.
+fn take(
+    it: Item,
+    (path, rel, depth): (&str, &str, usize),
+    todo: &mut Vec<(String, usize)>,
+    found: &mut Vec<(String, Item)>,
+    errs: &mut Vec<String>,
+) {
+    if !server_name(&it.name) {
+        errs.push(format!("{path}: {:?}", it.name));
+        return;
+    }
+    let rel = if rel.is_empty() { it.name.clone() } else { format!("{rel}/{}", it.name) };
+    if it.is_dir && it.link.is_none() {
+        match depth < DEPTH {
+            true => todo.push((rel.clone(), depth + 1)),
+            false => errs.push(format!("{path}: > {DEPTH}")),
+        }
+    }
+    found.push((rel, it));
+}
+
 /// Everything below the folder `root` of a server: paths relative to it, parents before what is in them.
 /// Links are listed but not followed, so the walk ends and stays where it began. What could not be read comes
 /// back as messages. This is also what searching or comparing a server needs.
@@ -152,18 +174,7 @@ pub fn tree(link: &Link, root: &str, stop: &tools::Stop, note: &Mutex<String>) -
             Ok(v) => v,
         };
         for it in items {
-            if !server_name(&it.name) {
-                errs.push(format!("{path}: {:?}", it.name));
-                continue;
-            }
-            let rel = if rel.is_empty() { it.name.clone() } else { format!("{rel}/{}", it.name) };
-            if it.is_dir && it.link.is_none() {
-                match depth < DEPTH {
-                    true => todo.push((rel.clone(), depth + 1)),
-                    false => errs.push(format!("{path}: > {DEPTH}")),
-                }
-            }
-            found.push((rel, it));
+            take(it, (&path, &rel, depth), &mut todo, &mut found, &mut errs);
         }
     }
     Ok((found, errs))
@@ -438,33 +449,15 @@ impl Flow<'_> {
     ) -> io::Result<Option<(PathBuf, PathBuf, u64)>> {
         let de = self.kit.de;
         let mut why = "";
-        if let Some(dir) = to.parent() {
-            fs::create_dir_all(dir)?;
-        }
+        to.parent().map(fs::create_dir_all).transpose()?;
         loop {
             let part = part_of(&to);
             let there = fs::symlink_metadata(&to).ok();
             if there.is_none() && fs::symlink_metadata(&part).is_err() {
                 return Ok(Some((to, part, 0)));
             }
-            if to.is_dir() || part.is_dir() {
-                return Err(io::Error::other(is_folder(de)));
-            }
-            // a whole piece only lacks its name; a whole file needs nothing
-            let fits = |p: &PathBuf| p.is_file() && len(p) > 0 && len(p) < new.size + (*p == part) as u64;
-            let piece = [&part, &to].into_iter().find(|p| p.is_file()).filter(|p| fits(p)).cloned();
-            let shown = if there.is_some() { &to } else { &part };
-            let m = fs::metadata(shown);
-            let old = m.map_or(Side::default(), |m| Side { size: m.len(), time: unix(m.modified()) });
-            let clash = Clash {
-                from: from.to_string(),
-                to: shown.display().to_string(),
-                new,
-                old,
-                part: there.is_none(),
-                resume: resume && piece.is_some(),
-                why,
-            };
+            let there = there.is_some();
+            let (clash, piece) = download_clash(de, (from, new), (&to, &part), there, (resume, why))?;
             match (self.clash(clash)?, piece) {
                 (Step::Skip, _) => return Ok(None),
                 (Step::Resume, Some(p)) => {
@@ -697,47 +690,80 @@ impl Flow<'_> {
         let mut resume = !link.run(self.stop, |c| Ok(c.as_text(&to)))?;
         loop {
             let Some(mut old) = self.there(link, &to)? else { return Ok(Some((to, 0))) };
-            if old.is_dir {
-                return Err(io::Error::other(is_folder(de)));
-            }
-            let time = link.run(self.stop, |c| {
-                if old.link.is_some() {
-                    old.size = c.size(&to).unwrap_or(0);
-                }
-                Ok(c.time(&to, &old))
-            })?;
-            let clash = Clash {
-                from: from.to_string(),
-                to: to.clone(),
-                new,
-                old: Side { size: old.size, time },
-                part: false,
-                resume: resume && (1..new.size).contains(&old.size),
-                why,
-            };
+            let clash = self.upload_clash(link, (from, new), &to, &mut old, (resume, why))?;
             match self.clash(clash)? {
                 Step::Skip => return Ok(None),
                 Step::Over => return Ok(Some((to, 0))),
                 Step::Resume => {
-                    if file.is_none() {
-                        *file = Some(open(self)?);
-                    }
-                    let Some(f) = file.as_mut() else { continue };
-                    if self.joins(link, &to, f, old.size)? {
+                    if self.joins_opened(link, &to, old.size, file, open)? {
                         return Ok(Some((to, old.size)));
                     }
                     (resume, why) = (false, no_fit(de));
                 }
-                Step::Rename(n) if !server_name(&n) => why = tr(de, "Ungültiger Name", "Invalid name"),
-                Step::Rename(n) => {
-                    let other = extra::rjoin(split_path(&to).0, &n);
-                    match self.there(link, &other)? {
-                        Some(_) => why = taken(de),
-                        None => to = other,
-                    }
-                }
+                Step::Rename(n) => match self.free_name_there(link, &to, &n)? {
+                    Ok(other) => to = other,
+                    Err(e) => why = e,
+                },
             }
         }
+    }
+
+    /// What stands in the way of an upload to `to`: `old` is what the server has there.
+    fn upload_clash(
+        &mut self,
+        link: &Link,
+        (from, new): (&str, Side),
+        to: &str,
+        old: &mut Item,
+        (resume, why): (bool, &'static str),
+    ) -> io::Result<Clash> {
+        if old.is_dir {
+            return Err(io::Error::other(is_folder(self.kit.de)));
+        }
+        let time = link.run(self.stop, |c| {
+            if old.link.is_some() {
+                old.size = c.size(to).unwrap_or(0);
+            }
+            Ok(c.time(to, old))
+        })?;
+        Ok(Clash {
+            from: from.to_string(),
+            to: to.to_string(),
+            new,
+            old: Side { size: old.size, time },
+            part: false,
+            resume: resume && (1..new.size).contains(&old.size),
+            why,
+        })
+    }
+
+    /// Whether the `have` bytes at `to` are the start of the source, which is opened for this once.
+    fn joins_opened(
+        &mut self,
+        link: &Link,
+        to: &str,
+        have: u64,
+        file: &mut Option<File>,
+        open: &mut dyn FnMut(&mut Self) -> io::Result<File>,
+    ) -> io::Result<bool> {
+        let f = match file {
+            Some(f) => f,
+            None => file.insert(open(self)?),
+        };
+        self.joins(link, to, f, have)
+    }
+
+    /// The path for the new name `n` beside `to`; the inner error says why that name will not do.
+    fn free_name_there(&mut self, link: &Link, to: &str, n: &str) -> io::Result<Result<String, &'static str>> {
+        let de = self.kit.de;
+        if !server_name(n) {
+            return Ok(Err(tr(de, "Ungültiger Name", "Invalid name")));
+        }
+        let other = extra::rjoin(split_path(to).0, n);
+        Ok(match self.there(link, &other)? {
+            Some(_) => Err(taken(de)),
+            None => Ok(other),
+        })
     }
 
     /// Copies from one server to another (or the same) by way of a file on this computer.
@@ -786,6 +812,36 @@ impl Flow<'_> {
             between.reopen()
         })
     }
+}
+
+/// What stands in the way of a download to `to`, and the piece it could go on with. `there`: the file itself
+/// lies there, not only its unfinished form.
+fn download_clash(
+    de: bool,
+    (from, new): (&str, Side),
+    (to, part): (&Path, &PathBuf),
+    there: bool,
+    (resume, why): (bool, &'static str),
+) -> io::Result<(Clash, Option<PathBuf>)> {
+    if to.is_dir() || part.is_dir() {
+        return Err(io::Error::other(is_folder(de)));
+    }
+    // a whole piece only lacks its name; a whole file needs nothing
+    let fits = |p: &Path| p.is_file() && len(p) > 0 && len(p) < new.size + (p == part.as_path()) as u64;
+    let piece = [part.as_path(), to].into_iter().find(|p| p.is_file()).filter(|p| fits(p)).map(Path::to_path_buf);
+    let shown = if there { to } else { part.as_path() };
+    let m = fs::metadata(shown);
+    let old = m.map_or(Side::default(), |m| Side { size: m.len(), time: unix(m.modified()) });
+    let clash = Clash {
+        from: from.to_string(),
+        to: shown.display().to_string(),
+        new,
+        old,
+        part: !there,
+        resume: resume && piece.is_some(),
+        why,
+    };
+    Ok((clash, piece))
 }
 
 /// The end of a download: a complete file gets its time and its name; an empty rest of a failed one goes.
@@ -873,58 +929,9 @@ fn question_ui(ctx: &egui::Context, de: bool, q: &mut Question, fmt: &mech::Fmt)
     let mut answer = None;
     let r = more::modal(ctx, "ftpask").show(ctx, |ui| {
         ui.set_width(460.0);
-        more::title(
-            ui,
-            match c.part {
-                true => tr(de, "Ein angefangener Download liegt schon da", "A started download lies there already"),
-                false => tr(de, "Die Datei existiert bereits", "The file already exists"),
-            },
-        );
-        let side = |s: Side| format!("{} Bytes   {}", mech::thousands(s.size, fmt), ftp::date_text(s.time));
-        for (what, name, s) in
-            [(tr(de, "Vorhanden:", "Existing:"), &c.to, c.old), (tr(de, "Neu:", "New:"), &c.from, c.new)]
-        {
-            ui.label(what);
-            ui.add(egui::Label::new(name.as_str()).truncate());
-            ui.label(side(s));
-        }
-        if !c.why.is_empty() {
-            ui.colored_label(egui::Color32::RED, c.why);
-        }
-        let times = !c.part && c.new.time != 0 && c.old.time != 0;
-        let rows = [
-            [
-                (true, tr(de, "Überschreiben", "Overwrite"), Answer::Over(false)),
-                (true, tr(de, "Alle überschreiben", "Overwrite all"), Answer::Over(true)),
-                (times, tr(de, "Nur neuere", "Newer only"), Answer::Newer),
-            ],
-            [
-                (true, tr(de, "Überspringen", "Skip"), Answer::Skip(false)),
-                (true, tr(de, "Alle überspringen", "Skip all"), Answer::Skip(true)),
-                (c.resume, tr(de, "Fortsetzen", "Resume"), Answer::Resume(false)),
-            ],
-        ];
-        for row in rows {
-            ui.horizontal(|ui| {
-                for (on, text, a) in row {
-                    if more::push_if(ui, on, text) {
-                        answer = Some(a);
-                    }
-                }
-            });
-        }
-        ui.horizontal(|ui| {
-            if more::push_if(ui, c.resume, tr(de, "Alle fortsetzen", "Resume all")) {
-                answer = Some(Answer::Resume(true));
-            }
-        });
-        ui.horizontal(|ui| {
-            ui.label(tr(de, "Neuer Name:", "New name:"));
-            ui.add(egui::TextEdit::singleline(&mut q.name).desired_width(220.0));
-            if more::push(ui, tr(de, "Umbenennen", "Rename")) {
-                answer = Some(Answer::Rename(q.name.trim().to_string()));
-            }
-        });
+        clash_files(ui, de, c, fmt);
+        clash_buttons(ui, de, c, &mut answer);
+        clash_rename(ui, de, &mut q.name, &mut answer);
         ui.separator();
         if more::push(ui, tr(de, "Abbrechen", "Cancel")) {
             answer = Some(Answer::Cancel);
@@ -934,6 +941,69 @@ fn question_ui(ctx: &egui::Context, de: bool, q: &mut Question, fmt: &mech::Fmt)
         answer = Some(Answer::Cancel);
     }
     answer
+}
+
+/// What is asked about: the two files, and why the last answer did not work.
+fn clash_files(ui: &mut egui::Ui, de: bool, c: &Clash, fmt: &mech::Fmt) {
+    more::title(
+        ui,
+        match c.part {
+            true => tr(de, "Ein angefangener Download liegt schon da", "A started download lies there already"),
+            false => tr(de, "Die Datei existiert bereits", "The file already exists"),
+        },
+    );
+    let side = |s: Side| format!("{} Bytes   {}", mech::thousands(s.size, fmt), ftp::date_text(s.time));
+    for (what, name, s) in [(tr(de, "Vorhanden:", "Existing:"), &c.to, c.old), (tr(de, "Neu:", "New:"), &c.from, c.new)]
+    {
+        ui.label(what);
+        ui.add(egui::Label::new(name.as_str()).truncate());
+        ui.label(side(s));
+    }
+    if !c.why.is_empty() {
+        ui.colored_label(egui::Color32::RED, c.why);
+    }
+}
+
+/// The answers that are one click.
+fn clash_buttons(ui: &mut egui::Ui, de: bool, c: &Clash, answer: &mut Option<Answer>) {
+    let times = !c.part && c.new.time != 0 && c.old.time != 0;
+    let rows = [
+        [
+            (true, tr(de, "Überschreiben", "Overwrite"), Answer::Over(false)),
+            (true, tr(de, "Alle überschreiben", "Overwrite all"), Answer::Over(true)),
+            (times, tr(de, "Nur neuere", "Newer only"), Answer::Newer),
+        ],
+        [
+            (true, tr(de, "Überspringen", "Skip"), Answer::Skip(false)),
+            (true, tr(de, "Alle überspringen", "Skip all"), Answer::Skip(true)),
+            (c.resume, tr(de, "Fortsetzen", "Resume"), Answer::Resume(false)),
+        ],
+    ];
+    for row in rows {
+        ui.horizontal(|ui| {
+            for (on, text, a) in row {
+                if more::push_if(ui, on, text) {
+                    *answer = Some(a);
+                }
+            }
+        });
+    }
+    ui.horizontal(|ui| {
+        if more::push_if(ui, c.resume, tr(de, "Alle fortsetzen", "Resume all")) {
+            *answer = Some(Answer::Resume(true));
+        }
+    });
+}
+
+/// The field for another name.
+fn clash_rename(ui: &mut egui::Ui, de: bool, name: &mut String, answer: &mut Option<Answer>) {
+    ui.horizontal(|ui| {
+        ui.label(tr(de, "Neuer Name:", "New name:"));
+        ui.add(egui::TextEdit::singleline(name).desired_width(220.0));
+        if more::push(ui, tr(de, "Umbenennen", "Rename")) {
+            *answer = Some(Answer::Rename(name.trim().to_string()));
+        }
+    });
 }
 
 #[cfg(test)]
