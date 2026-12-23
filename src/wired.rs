@@ -1,8 +1,8 @@
 //! Settings wired last: the user's own menu, redefined keys and aliases, sounds after file operations,
 //! the history list with the often used folders, and dragging files with the mouse.
 use super::{
-    arch, cmds, conf, conf_data, conf_path, confx, egui, fsops, icon_at, mech, more, picks, runas, thumbs, tr, vec2,
-    viewer, wire, App, Arc, Dlg, Key, Path, PathBuf, MENUS,
+    arch, cmds, conf, conf_data, conf_path, confx, egui, fsops, icon_at, marks, mech, more, picks, runas, thumbs, tr,
+    vec2, viewer, wire, App, Arc, Dlg, Key, Path, PathBuf, MENUS,
 };
 use conf::Win;
 use conf_data::Ctl;
@@ -715,7 +715,7 @@ impl App {
     pub fn alias(&self, line: &str) -> Option<String> {
         let (first, rest) = line.split_once(' ').unwrap_or((line, ""));
         let a = self.x.alias.iter().find(|a| a.0.eq_ignore_ascii_case(first))?;
-        Some(format!("{} {rest}", a.1).trim().to_string())
+        Some(marks::with_args(&a.1, rest).unwrap_or_else(|| format!("{} {rest}", a.1).trim().to_string()))
     }
 
     /// A key the settings give another command. False = not one of them.

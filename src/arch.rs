@@ -555,7 +555,7 @@ impl App {
     }
 
     /// OK in the pack window: the packing runs it asks for. An error text keeps the window open.
-    fn pack_go(&mut self, d: &Draft) -> Result<(), String> {
+    pub fn pack_go(&mut self, d: &Draft) -> Result<(), String> {
         let de = self.de;
         let conf = self.pack_conf();
         let (pre, rest) = split_target(d.target.trim());

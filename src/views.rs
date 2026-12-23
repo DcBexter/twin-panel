@@ -1,7 +1,7 @@
 //! The list styles besides the full one, the folder tree, the quick view, and the parts all lists share.
 use super::{
-    arrow, ctl, dnd, drive_caption, drive_name, egui, icon, icon_at, modes, more, mpsc, pos2, rgb, text, thumbs, tr,
-    vec2, Align2, Arc, Cmd, Color32, Duration, Entry, FontId, HashMap, Opts, Panel, Path, PathBuf, Quick, Rect, Sense,
+    ctl, dnd, drive_caption, drive_name, egui, icon, icon_at, modes, more, mpsc, pos2, rgb, text, thumbs, tr, vec2,
+    Align2, Arc, Cmd, Color32, Duration, Entry, FontId, HashMap, Opts, Panel, Path, PathBuf, Quick, Rect, Sense,
     Stroke, StrokeKind, Tree, RED,
 };
 use egui::Role;
@@ -443,18 +443,12 @@ fn alt_header(cx: &AltCx, head: Rect, pan: &Panel, todo: &mut Vec<Cmd>) {
     if (sorted && cx.active) || resp.hovered() {
         p.rect_filled(b, 0.0, if sorted { more::pal().sorted } else { more::pal().hot });
     }
-    let mut tx = b.left() + 2.0;
-    if sorted {
-        arrow(p, pos2(b.left() + 5.5, head.top() + 9.0), pan.sort.1);
-        tx += 8.0;
-    }
+    let tx = b.left() + 2.0 + crate::modes::sort_mark(p, b.min, pan, 0);
     text(&p.with_clip_rect(b), tx, head.top() + 10.0, Align2::LEFT_CENTER, "Name", black);
     if cx.opts.m.raised {
         more::raise(p, b);
     }
-    if resp.clicked() {
-        todo.push(Cmd::Sort(0));
-    }
+    crate::modes::sort_clicks(cx.ui, &resp, cx.de, 0, pan, todo);
     if cx.mode == 2 {
         p.vline(cx.split - 0.5, (head.top() + 1.0)..=(head.bottom() - 2.0), Stroke::new(1.0, more::pal().soft));
         text(p, cx.split + 2.0, head.top() + 10.0, Align2::LEFT_CENTER, tr(cx.de, "Kommentar", "Comment"), black);

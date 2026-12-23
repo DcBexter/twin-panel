@@ -1,9 +1,9 @@
 //! Every built-in command under its name (command line, start menu, buttons), the commands that have
 //! no menu entry of their own, and their keys.
 use super::{
-    bars, cmd_id, conf_path, copydlg, drive_index, drive_name, egui, find, fsops, mech, more, ops, pack, picks, sys,
-    thumbs, tools, tr, watch, wired, App, Arc, Ask, Busy, Cmd, Dlg, Duration, Entry, HashMap, Instant, Job, Key, Out,
-    Panel, Path, PathBuf, Rect, Tree, KEYS_DE, KEYS_EN,
+    bars, cmd_id, conf_path, copydlg, drive_index, drive_name, egui, find, fsops, mech, more, ops, pack, params, picks,
+    sys, thumbs, tools, tr, watch, wired, App, Arc, Ask, Busy, Cmd, Dlg, Entry, HashMap, Instant, Job, Key, Out, Panel,
+    Path, PathBuf, Rect, Tree, CMDS_DE, CMDS_EN, KEYS_DE, KEYS_EN,
 };
 use std::collections::HashSet;
 use std::sync::atomic::Ordering::Relaxed;
@@ -56,7 +56,8 @@ pub enum X {
     Focus(u8),
     /// 0 minimize, 1 maximize, 2 restore
     Win(u8),
-    Zoom(i8),
+    /// ten per cent more or less (1, -1), or from 50 on the per cent themselves
+    Zoom(i16),
     /// width of the left panel in percent
     Split(u8),
     /// trees beside the panels, see `App::sep_cmd`
@@ -95,6 +96,8 @@ pub enum X {
     ArcEnc,
     SyncCd,
     Help,
+    /// what may stand behind commands, and the marks for the panels' names
+    HelpCmds,
     Browser,
     SearchAlone,
     QuickOff,
@@ -125,6 +128,8 @@ pub enum X {
     VMode(u8),
     /// order by column n of the list; 99 = the last one
     SortCol(u8),
+    /// a further order by this column where the ones before leave names equal; 99 = none any more
+    SortMore(u8),
     /// values that cost a look at each file: 0 read all, 1 for the marked files, 2 stop
     Fields(u8),
 }
@@ -140,7 +145,12 @@ pub enum Q {
     TabName,
     /// the parameters of a button that asks for them
     BarPar,
+    /// the text behind the command in `AppX::ask_word`
+    Text,
 }
+
+/// A column to sort by, and whether downwards.
+pub type Order = (u8, bool);
 
 /// What a panel remembers for these commands.
 #[derive(Clone, Default)]
@@ -157,6 +167,11 @@ pub struct PanelX {
     pub branch_of: Vec<String>,
     /// a list of files from elsewhere (the hits of a search): only these are listed, as a branch
     pub feed: Vec<String>,
+    /// further orders where the panel's own leaves names equal: column, downwards; and the orders to come back to
+    pub more: Vec<Order>,
+    pub sort_kept: Option<(Order, Vec<Order>)>,
+    /// the file filter to come back to
+    pub filter_kept: Option<(String, bool)>,
     /// the folder `quick`, `only` and `branch_of` belong to
     pub at: PathBuf,
     /// tab: 0 free, 1 locked, 2 locked but folder changes allowed
@@ -280,6 +295,14 @@ pub struct AppX {
     /// a button cut or copied on a bar, and per bar the ones it showed before, each with its file
     pub bar_clip: Option<bars::Btn>,
     pub bar_back: [Vec<(String, Vec<bars::Btn>)>; 2],
+    /// commands that wait for the one before them, until when, and how many ran in this row
+    pub chain: std::collections::VecDeque<String>,
+    pub wake: Option<Instant>,
+    pub chain_n: u16,
+    /// the command whose text is being asked for
+    pub ask_word: String,
+    /// the keys held down in this frame: Shift, Ctrl, Alt
+    pub mods: egui::Modifiers,
     /// how many commands of the user's own are running one inside the other
     pub own_deep: u8,
     /// pictures of buttons by the file they come from; None = that file gives none
@@ -897,6 +920,7 @@ pub fn remote_ok(c: Cmd) -> bool {
             | X::Find(_)
             | X::FtpDo(_)
             | X::Help
+            | X::HelpCmds
             | X::Browser
             | X::QuickOff
             | X::SepQuick
@@ -904,6 +928,7 @@ pub fn remote_ok(c: Cmd) -> bool {
             | X::ConfFile
             | X::SaveAll
             | X::Dark(_)
+            | X::SortMore(_)
             | X::Note(_)
             | X::Update(_)
             | X::TabN(_)
@@ -911,7 +936,7 @@ pub fn remote_ok(c: Cmd) -> bool {
     )
 }
 
-fn fits(what: u8, is_dir: bool, cfg: bool) -> bool {
+pub fn fits(what: u8, is_dir: bool, cfg: bool) -> bool {
     match what {
         0 => !is_dir || cfg,
         1 => !is_dir,
@@ -1030,15 +1055,91 @@ fn differing_tops(rows: Vec<tools::SyncRow>) -> [HashSet<String>; 2] {
     sets
 }
 
-/// A command with text after its name: the upper-case name, the text, the file the text names,
+/// A command with text after its name: the upper-case name, the letters behind it, the text, the file the text names,
 /// the folder and side it runs on, and the language.
 struct TextCmd<'a> {
     up: &'a str,
+    mods: &'a str,
     arg: &'a str,
     file: &'a Path,
     dir: &'a Path,
     a: usize,
     de: bool,
+}
+
+/// Letters a command with text takes right behind its name: L R T the side, S either the source or Shift, B both,
+/// D folders, U unmark, A W the letters of the file, H a header row.
+const MODS: &[(&str, &str)] = &[
+    ("SELECTFILES", "DBULRTS"),
+    ("OPENTABS", "LR"),
+    ("APPENDTABS", "LR"),
+    ("OPENCUSTOMVIEW", "LRSTB"),
+    ("SAVESELECTION", "AW"),
+    ("SAVEDETAILS", "AWH"),
+];
+
+/// The command with text that `up` names, and the letters behind it.
+fn text_word(up: &str) -> Option<(&'static str, &str)> {
+    let whole = PARAMS.iter().find(|p| p.0 == up).map(|p| (p.0, ""));
+    whole.or_else(|| {
+        MODS.iter().find_map(|(base, letters)| {
+            let rest = up.strip_prefix(base)?;
+            rest.chars().all(|c| letters.contains(c)).then_some((*base, rest))
+        })
+    })
+}
+
+/// A line that begins with a command of this program.
+fn ours(line: &str) -> bool {
+    let word = line.split_whitespace().next().unwrap_or("").to_ascii_uppercase();
+    word.starts_with("CM_") || word.starts_with("EM_") || text_word(&word).is_some()
+}
+
+/// A list file as text: UTF-16 with its mark, UTF-8, or the letters of the system.
+pub fn list_text(b: &[u8]) -> String {
+    if b.starts_with(&[0xFF, 0xFE]) || b.starts_with(&[0xFE, 0xFF]) {
+        return find::utf16(b);
+    }
+    let b = b.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(b);
+    match std::str::from_utf8(b) {
+        Ok(s) => s.to_string(),
+        Err(_) => sys::decode(0, b).unwrap_or_else(|| String::from_utf8_lossy(b).into_owned()),
+    }
+}
+
+/// The text of a list in the letters asked for: 0 UTF-8, 1 the system's, 2 UTF-16.
+fn list_bytes(s: &str, enc: u8) -> Vec<u8> {
+    match enc {
+        1 => sys::ansi(s),
+        2 => sys::utf16(s),
+        _ => s.as_bytes().to_vec(),
+    }
+}
+
+/// The files and folders a list names, one a line; the last part of a line may have wildcards.
+fn list_paths(b: &[u8], dir: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for l in list_text(b).lines().map(|l| l.trim().trim_matches('"')).filter(|l| !l.is_empty()) {
+        let p = dir.join(l);
+        let mask = p.file_name().map(|n| n.to_string_lossy().into_owned()).filter(|n| n.contains(['*', '?']));
+        match (mask, p.parent()) {
+            (Some(mask), Some(from)) => {
+                let found = fs::read_dir(from).into_iter().flatten().flatten();
+                out.extend(found.filter(|e| mech::wild_one(&mask, &e.file_name().to_string_lossy())).map(|e| e.path()));
+            }
+            _ if p.exists() => out.push(p),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Puts `bytes` in the place of a file in one step: a break in between leaves the old one.
+pub fn replace_file(file: &Path, bytes: &[u8]) -> io::Result<()> {
+    let mut part = file.as_os_str().to_owned();
+    part.push(".part");
+    fs::write(&part, bytes)?;
+    fs::rename(&part, file)
 }
 
 /// The tabs of both sides, each with the tab to open.
@@ -1275,34 +1376,58 @@ impl App {
             X::TabDo(8 | 11) => px.lock == 2,
             X::VMode(101) => self.set.on("automodus.bei_verzeichniswechsel_autom"),
             X::VMode(n) => px.vmode == n as usize,
+            X::SepQuick => self.x.sepq,
+            X::BranchSel => self.panels[self.active].branch && !px.branch_of.is_empty(),
             X::View(n @ 1..=9) => self.panels[self.active].mode == 4 && px.cols + 1 == n as usize,
             _ => false,
         }
     }
 
-    fn tabs_save(&self, file: &Path, first: usize, both: bool) -> io::Result<()> {
+    /// The tabs of side `first`, with `both` those of the other side too, as the text of a tab file. The options are
+    /// written the way other programs read them, with the lock in the sixth place.
+    pub fn tabs_text(&self, first: usize, both: bool) -> String {
         let mut s = String::new();
         for (sec, i) in [("activetabs", first), ("inactivetabs", 1 - first)].into_iter().take(1 + both as usize) {
-            s += &format!("[{sec}]\n");
+            s += &format!("[{sec}]\r\n");
             for k in 0..self.tabs[i].len().max(1) {
                 let p = self.tab_panel(i, k);
-                s += &format!("{k}_path={}\n", p.dir.display());
+                s += &format!("{k}_path={}\r\n", with_sep(p.dir.display().to_string()));
                 if !p.x.title.is_empty() {
-                    s += &format!("{k}_caption={}\n", p.x.title.replace(['\r', '\n'], " "));
+                    s += &format!("{k}_caption={}\r\n", p.x.title.replace(['\r', '\n'], " "));
                 }
-                if p.x.lock != 0 {
-                    s += &format!("{k}_locked={}\n", p.x.lock);
+                if !p.x.filter.is_empty() {
+                    s += &format!("{k}_filter={}\r\n", p.x.filter);
                 }
+                s += &format!("{k}_options=1|0|0|0|0|{}|0\r\n", p.x.lock);
             }
-            s += &format!("activetab={}\n", self.tab[i]);
+            s += &format!("activetab={}\r\n", self.tab[i]);
         }
-        fs::write(file, s)
+        s
     }
 
-    /// Tabs from a file written by `tabs_save`: they replace the open ones or are added.
-    fn tabs_open(&mut self, file: &Path, append: bool) -> io::Result<()> {
-        let text = fs::read_to_string(file)?;
-        let got = self.read_tab_file(&text);
+    /// Writes a tab file. One that is there is replaced; a file of another kind only after a question.
+    pub fn tabs_write(&mut self, file: &Path, text: String) -> io::Result<()> {
+        let bytes = if text.is_ascii() { text.into_bytes() } else { sys::utf16(&text) };
+        let old = fsops::read_head(file, None, 4096).map(|b| list_text(&b).to_lowercase());
+        if old.is_ok_and(|t| !t.contains("activetabs]")) {
+            self.write_asked(file, bytes);
+            return Ok(());
+        }
+        replace_file(file, &bytes)
+    }
+
+    /// Tabs from a file, of this program or another one: they replace the open ones or are added. The tabs of the
+    /// active side go to side `a`.
+    pub fn tabs_open(&mut self, file: &Path, a: usize, append: bool) -> io::Result<()> {
+        let text = list_text(&fsops::read_head(file, None, 1 << 20)?);
+        let got = self.read_tab_file(&text, a);
+        if got.iter().all(|g| g.0.is_empty()) {
+            return Err(io::Error::other(format!(
+                "{}: {}",
+                file.display(),
+                tr(self.de, "keine Tabs mit vorhandenen Verzeichnissen darin", "no tabs with folders that exist in it")
+            )));
+        }
         for (i, (new, open)) in got.into_iter().enumerate() {
             if !new.is_empty() {
                 self.adopt_tabs(i, new, open, append);
@@ -1314,13 +1439,13 @@ impl App {
     }
 
     /// The tabs of both sides as a tab file names them; the sections say which side is the active one.
-    fn read_tab_file(&self, text: &str) -> SideTabs {
-        let mut side = self.active;
+    fn read_tab_file(&self, text: &str, a: usize) -> SideTabs {
+        let mut side = a;
         let mut got: SideTabs = Default::default();
         for line in text.lines().map(str::trim) {
             match line {
-                "[activetabs]" => side = self.active,
-                "[inactivetabs]" => side = 1 - self.active,
+                "[activetabs]" => side = a,
+                "[inactivetabs]" => side = 1 - a,
                 _ => {
                     let Some((k, v)) = line.split_once('=') else { continue };
                     self.tab_key(&mut got, side, k, v);
@@ -1343,9 +1468,12 @@ impl App {
         } else if let Some(p) = got[side].0.last_mut() {
             if k.ends_with("_caption") {
                 p.x.title = v.chars().take(100).collect();
-            } else if k.ends_with("_locked") {
-                p.x.lock = v.parse::<u8>().unwrap_or(0).min(2);
-                p.x.base = p.dir.clone();
+            } else if k.ends_with("_filter") {
+                p.x.filter = v.into();
+            } else if k.ends_with("_locked") || k.ends_with("_options") {
+                // the lock alone, or as the sixth of the options
+                let lock = v.split('|').nth(if k.ends_with("_locked") { 0 } else { 5 });
+                lock_panel(p, lock.and_then(|l| l.trim().parse::<u8>().ok()).unwrap_or(0).min(2));
             }
         }
     }
@@ -1372,44 +1500,47 @@ impl App {
     }
 
     /// A command by its name, or one of the commands with text after the name. False: not one of ours.
+    /// "cm_A,cm_B" queues the commands one after the other.
     pub fn command(&mut self, line: &str) -> bool {
         let line = line.trim();
-        // "cm_A,cm_B": the commands run one after the other
-        let parts: Vec<&str> = line.split(',').map(str::trim).collect();
-        if parts.len() > 1 && parts.iter().all(|p| p.get(..3).is_some_and(|w| w.eq_ignore_ascii_case("cm_"))) {
-            for part in parts {
-                self.command(part);
-            }
+        if let Some(parts) = params::chain(line, ours) {
+            self.chain_add(parts);
             return true;
         }
         let (word, arg) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
         let arg = arg.trim();
         let up = word.to_ascii_uppercase();
         if up.starts_with("CM_") && up != "CM_WAIT" {
-            self.cm_command(word, arg, &up);
+            self.cm_command(word, arg);
             return true;
         }
         if up.starts_with("EM_") {
             if !self.own_command(word, arg) {
-                self.cm_command(word, arg, &up);
+                self.cm_command(word, arg);
             }
             return true;
         }
-        if !PARAMS.iter().any(|p| p.0 == up && p.0 != "CD") {
+        let Some((base, mods)) = text_word(&up).filter(|w| w.0 != "CD") else {
             return false;
-        }
-        let needs = !matches!(
-            up.as_str(),
+        };
+        let alone = matches!(
+            base,
             "CM_WAIT" | "FTPOPEN" | "SYNCOPEN" | "LOADSEARCH" | "MULTIRENAME" | "OPENATTRIBUTES" | "OPENLANGUAGEFILE"
         );
-        let (a, de) = (self.active, self.de);
-        if needs && arg.is_empty() {
-            self.error(tr(de, "Nach dem Befehl fehlt die Angabe.", "The text after the command is missing."));
+        if !alone && arg.is_empty() {
+            self.ask_text(word);
             return true;
         }
-        let dir = self.panels[a].dir.clone();
+        let de = self.de;
+        let a = match mods.chars().find(|c| "LRT".contains(*c)) {
+            Some('L') => 0,
+            Some('R') => 1,
+            Some(_) => 1 - self.active,
+            None => self.active,
+        };
+        let dir = self.panels[self.active].dir.clone();
         let file = dir.join(arg.trim_matches('"'));
-        let t = TextCmd { up: &up, arg, file: &file, dir: &dir, a, de };
+        let t = TextCmd { up: base, mods, arg, file: &file, dir: &dir, a, de };
         match self.text_cmd(&t) {
             Ok(()) => self.after_text_cmd(),
             Err(e) => self.error(e),
@@ -1417,42 +1548,60 @@ impl App {
         true
     }
 
+    /// Asks for the text a command needs; the answer runs it.
+    fn ask_text(&mut self, word: &str) {
+        self.x.ask_word = word.to_string();
+        let label = match text_word(&word.to_ascii_uppercase()).map_or("", |w| w.0) {
+            "SELECTFILES" => tr(self.de, "Dateityp auswählen:", "Choose file type:"),
+            "OPENCUSTOMVIEW" => tr(self.de, "Titel oder Nummer der Spalten:", "Title or number of the columns:"),
+            "ZIPFROMLIST" => tr(self.de, "Archivname und Listendatei:", "Archive name and list file:"),
+            _ => tr(self.de, "Dateiname:", "File name:"),
+        };
+        self.input(Ask::X(Q::Text), &word.to_ascii_uppercase(), label.into(), String::new());
+    }
+
     /// A `CM_` command by its name: it runs, or the error says there is no such command.
-    fn cm_command(&mut self, word: &str, arg: &str, up: &str) {
-        if up == "CM_OPENDRIVEBYINDEX" && !arg.is_empty() {
-            self.todo.push(C(X::DriveIdx(arg.parse().unwrap_or(0))));
-            return;
-        }
-        let de = self.de;
+    fn cm_command(&mut self, word: &str, arg: &str) {
         match find(word) {
+            Some(r) if !arg.is_empty() && self.cm_param(r, arg) => {}
             Some(r) => self.fire(r.side, r.cmd),
             None => {
-                self.error(format!("{word}\n{}", tr(de, "Diesen Befehl gibt es nicht.", "There is no such command.")))
+                let text = tr(self.de, "Diesen Befehl gibt es nicht.", "There is no such command.");
+                self.error(format!("{word}\n{text}"))
             }
         }
     }
 
     /// The commands with text after their name, by their upper-case name.
     fn text_cmd(&mut self, t: &TextCmd) -> io::Result<()> {
+        let has = |c: char| t.mods.contains(c);
         match t.up {
             "SELECTFILES" => {
-                self.mark(t.arg, true);
+                let shift = has('S') && self.x.mods.shift;
+                let what = match (has('B') || shift, has('D')) {
+                    (true, _) => 3,
+                    (_, true) => 2,
+                    _ => 1,
+                };
+                self.on_side(t.a, |app| app.mark_of(t.arg, !has('U'), what));
                 Ok(())
             }
             "SAVESELECTION" | "SAVEDETAILS" => {
-                fs::write(t.file, self.rows_text(0, t.up == "SAVEDETAILS", false) + "\r\n")
+                let body = self.rows_text(0, t.up == "SAVEDETAILS", has('H')) + "\r\n";
+                let enc = if has('A') { 1 } else { 2 * u8::from(has('W')) };
+                self.write_asked(t.file, list_bytes(&body, enc));
+                Ok(())
             }
             "LOADSELECTION" => {
                 self.input_more(Ask::SelFromFile, t.arg.trim_matches('"'));
                 Ok(())
             }
             "CM_WAIT" => {
-                // ponytail: the window stands still meanwhile, so never longer than five seconds
-                std::thread::sleep(Duration::from_millis(t.arg.parse::<u64>().unwrap_or(0).min(5000)));
+                self.chain_wait(t.arg);
                 Ok(())
             }
             "ZIPFROMLIST" => self.zip_from_list(t),
-            "OPENTABS" | "APPENDTABS" => self.tabs_open(t.file, t.up == "APPENDTABS"),
+            "OPENTABS" | "APPENDTABS" => self.tabs_open(t.file, t.a, t.up == "APPENDTABS"),
             // no file named: the language the program was written in
             "OPENLANGUAGEFILE" => {
                 let low = t.arg.to_lowercase();
@@ -1483,12 +1632,15 @@ impl App {
             }
             // the set of columns by its title or its number
             "OPENCUSTOMVIEW" => {
-                let sets = &self.panels[t.a].list.views.sets;
-                let k = sets
-                    .iter()
-                    .position(|s| s.0.eq_ignore_ascii_case(t.arg))
-                    .or_else(|| t.arg.parse::<usize>().ok().map(|n| n.wrapping_sub(1)));
-                self.cols_set(t.a, k.unwrap_or(usize::MAX));
+                let sides = if has('B') { vec![0, 1] } else { vec![t.a] };
+                for a in sides {
+                    let sets = &self.panels[a].list.views.sets;
+                    let k = sets
+                        .iter()
+                        .position(|s| s.0.eq_ignore_ascii_case(t.arg))
+                        .or_else(|| t.arg.parse::<usize>().ok().map(|n| n.wrapping_sub(1)));
+                    self.cols_set(a, k.unwrap_or(usize::MAX));
+                }
                 Ok(())
             }
             // one file or folder a line; the panel lists them
@@ -1504,29 +1656,100 @@ impl App {
                     b'R' => 1,
                     _ => t.a,
                 };
-                self.tabs_save(t.file, first, t.up.contains('2'))
+                let text = self.tabs_text(first, t.up.contains('2'));
+                self.tabs_write(t.file, text)
             }
         }
     }
 
-    /// ZIPFROMLIST: the archive and the list file of its files; the packing starts as a job.
-    fn zip_from_list(&mut self, t: &TextCmd) -> io::Result<()> {
-        match &split_args(t.arg)[..] {
-            [zip, list] => fs::read_to_string(t.dir.join(list)).and_then(|text| {
-                let srcs: Vec<PathBuf> = text.lines().map(|l| t.dir.join(l.trim())).filter(|p| p.exists()).collect();
-                self.job = Some(Job::pack(tr(t.de, "Packen", "Pack"), &srcs, &t.dir.join(zip))?);
-                Ok(())
-            }),
-            _ => Err(io::Error::other(tr(
-                t.de,
-                "Erwartet: Archivname und Listendatei.",
-                "Expected: archive name and list file.",
-            ))),
+    /// Writes a list for the user; a file that is there is only replaced after a question.
+    pub fn write_asked(&mut self, file: &Path, bytes: Vec<u8>) {
+        if !file.exists() {
+            return match fs::write(file, bytes) {
+                Ok(()) => self.reload_keep(),
+                Err(e) => self.error(e),
+            };
         }
+        let file = file.to_path_buf();
+        let ask = tr(self.de, "Die Datei gibt es schon. Ersetzen?", "The file exists already. Replace it?");
+        self.dlg = Dlg::Confirm {
+            title: tr(self.de, "Speichern", "Save").into(),
+            text: format!("{}\n{ask}", file.display()),
+            yes: Some(Box::new(move |app: &mut App| {
+                match replace_file(&file, &bytes) {
+                    Ok(()) => app.reload_keep(),
+                    Err(e) => app.error(e),
+                };
+            })),
+        };
+    }
+
+    /// ZIPFROMLIST: options, the archive and the list file of its files; the packing starts as a job.
+    /// `-m` moves, `-o` replaces what the archive has already, `-os` leaves it, `-on` replaces only what is older,
+    /// `-0` to `-9` the rate, `-c1`password locks it.
+    fn zip_from_list(&mut self, t: &TextCmd) -> io::Result<()> {
+        let fail = |de, en| Err(io::Error::other(tr(t.de, de, en)));
+        let words = split_args(t.arg);
+        let (opts, names): (Vec<&String>, Vec<&String>) = words.iter().partition(|w| w.starts_with('-'));
+        let [zip, list] = names[..] else {
+            return fail("Erwartet: Archivname und Listendatei.", "Expected: archive name and list file.");
+        };
+        let zip = t.dir.join(zip);
+        let mut opt = fsops::ZipOpt::default();
+        let (mut mv, mut over) = (false, None);
+        for o in opts {
+            match o.as_bytes() {
+                b"-m" => mv = true,
+                b"-o" | b"-os" | b"-on" => over = o.chars().nth(2).or(Some('o')),
+                [b'-', n @ b'0'..=b'9'] => opt.level = Some(i64::from(n - b'0')),
+                [b'-', b'c', b'0'..=b'3', _, ..] => opt.pass = o[3..].to_string(),
+                _ => {
+                    return fail(
+                        "Diese Option gibt es nicht oder das Passwort fehlt.",
+                        "There is no such option, or the password is missing.",
+                    )
+                }
+            }
+        }
+        let srcs = list_paths(&fs::read(t.dir.join(list))?, t.dir);
+        let mut items = pack::items(&srcs, true, true, false, false);
+        let all = items.len();
+        match (zip.exists(), over) {
+            (true, None) => {
+                return fail(
+                    "Das Archiv gibt es schon. -o fügt hinzu und ersetzt.",
+                    "The archive exists already. -o adds and replaces.",
+                )
+            }
+            (true, Some(how @ ('s' | 'n'))) => {
+                let mut dirs: HashMap<String, Vec<Entry>> = HashMap::new();
+                items.retain(|(path, name, is_dir)| {
+                    let (pre, leaf) = name.rfind('/').map_or(("", name.as_str()), |i| name.split_at(i + 1));
+                    let there =
+                        dirs.entry(pre.into()).or_insert_with(|| fsops::list_zip(&zip, pre).unwrap_or_default());
+                    let old = there.iter().find(|e| e.name.eq_ignore_ascii_case(leaf));
+                    let time =
+                        |p: &Path| fsops::list_paths(t.dir, &[p.display().to_string()]).first().map_or(0, |e| e.mtime);
+                    *is_dir || old.is_none_or(|o| how == 'n' && o.mtime < time(path))
+                });
+            }
+            _ => {}
+        }
+        if items.is_empty() {
+            return fail("Die Liste nennt keine Datei zum Packen.", "The list names no file to pack.");
+        }
+        if mv {
+            // what stayed out of the archive stays on the disk too
+            let gone =
+                if items.len() == all { srcs } else { items.iter().filter(|i| !i.2).map(|i| i.0.clone()).collect() };
+            self.x.after = Some((zip.clone(), gone));
+        }
+        self.job = Some(Job::pack_with(tr(t.de, "Packen", "Pack"), items, &zip, opt)?);
+        Ok(())
     }
 
     /// FTPOPEN: a saved connection by its name, "|" and the folder on the server behind it.
-    fn ftp_open_named(&mut self, arg: &str) {
+    pub fn ftp_open_named(&mut self, arg: &str) {
         let (name, sub) = arg.split_once('|').unwrap_or((arg, ""));
         let sub = sub.trim().trim_start_matches('*');
         match self.ftps.iter().find(|e| !e.dir && e.name.eq_ignore_ascii_case(name.trim())).cloned() {
@@ -1550,14 +1773,7 @@ impl App {
         let quiet = t.up.ends_with('0');
         match fsops::read_head(t.file, None, 4 << 20) {
             Ok(b) => {
-                let lines = String::from_utf8_lossy(&b).into_owned();
-                let paths: Vec<PathBuf> = lines
-                    .lines()
-                    .map(|l| l.trim().trim_matches('"'))
-                    .filter(|l| !l.is_empty())
-                    .map(|l| t.dir.join(l))
-                    .filter(|p| p.exists())
-                    .collect();
+                let paths = list_paths(&b, t.dir);
                 match (paths.is_empty(), quiet) {
                     (false, _) => {
                         self.feed(t.a, paths);
@@ -1631,6 +1847,12 @@ impl App {
                 self.panels[a].x.title = text.chars().take(100).collect();
                 self.save_conf();
             }
+            Q::Text => {
+                let word = std::mem::take(&mut self.x.ask_word);
+                if !text.is_empty() {
+                    self.command(&format!("{word} {text}"));
+                }
+            }
             Q::BarPar => {
                 if let Some(b) = self.x.bar_wait.take() {
                     self.bar_go(&b, text);
@@ -1645,15 +1867,7 @@ impl App {
             return;
         }
         let body = self.rows_text(0, details, header) + "\r\n";
-        let bytes = match enc {
-            1 => sys::ansi(&body),
-            2 => sys::utf16(&body),
-            _ => body.into_bytes(),
-        };
-        match fs::write(dir.join(text), bytes) {
-            Ok(()) => self.reload(),
-            Err(e) => self.error(e),
-        }
+        self.write_asked(&dir.join(text), list_bytes(&body, enc));
     }
 
     /// The filter typed for the panel `a`: the quick filter, or the file pattern.
@@ -1725,7 +1939,10 @@ impl App {
             X::Line(k) => self.line_cmd(&h, k),
             X::Focus(k) => self.focus_cmd(ctx, &h, k),
             X::Win(k) => win_cmd(ctx, k),
-            X::Zoom(d) => ctx.set_zoom_factor((ctx.zoom_factor() + 0.1 * d as f32).clamp(0.5, 3.0)),
+            X::Zoom(d) => {
+                let z = if d >= 50 { d as f32 / 100.0 } else { ctx.zoom_factor() + 0.1 * d as f32 };
+                ctx.set_zoom_factor(z.clamp(0.5, 3.0));
+            }
             X::Split(p) => {
                 self.split_set(p as f32);
                 self.save_conf();
@@ -1747,6 +1964,7 @@ impl App {
             X::Context(k) => self.context(k),
             X::SyncCd => self.x.sync_cd = !self.x.sync_cd,
             X::Help => self.show_help(de),
+            X::HelpCmds => self.info(tr(de, "Befehle und Platzhalter", "Commands and marks"), tr(de, CMDS_DE, CMDS_EN)),
             X::Browser => picks::pick_command(self, |app, n| app.cmdline = n.to_string()),
             X::SearchAlone => self.search_alone(&h),
             X::QuickOff => {
@@ -1765,6 +1983,7 @@ impl App {
             X::Update(k) => self.update_cmd(k),
             X::Note(k) => self.info(tr(de, "Hinweis", "Note"), note_text(k, de)),
             X::View(_) | X::VMode(_) | X::SortCol(_) | X::Fields(_) => self.view_cmd(x),
+            X::SortMore(m) => self.sort_more(a, m, None),
             X::TabDo(k) => self.tab_do(k),
             X::TabN(n) => self.tab_activate(a, n),
             X::TabList => self.tab_list(&h),
@@ -1772,7 +1991,7 @@ impl App {
     }
 
     /// The name of the cursor file; empty on the `..` row.
-    fn cursor_name(&self, a: usize) -> String {
+    pub fn cursor_name(&self, a: usize) -> String {
         self.panels[a].cur().filter(|e| e.name != "..").map(|e| e.name.clone()).unwrap_or_default()
     }
 
@@ -1844,7 +2063,7 @@ impl App {
         }
     }
 
-    fn cur_sel(&mut self, a: usize, k: u8) {
+    pub fn cur_sel(&mut self, a: usize, k: u8) {
         let p = &mut self.panels[a];
         let cur = p.cursor;
         if let Some(e) = p.entries.get_mut(cur).filter(|e| e.name != "..") {
@@ -2255,8 +2474,13 @@ impl App {
             "Two file panels side by side: the source is the panel with the cursor, the target the other one.\nTab switches the panel. The function keys at the bottom copy, move and delete.\nEvery command can also be started by its name in the command line, for example cm_SrcLong.\n\nKEYS\n",
         );
         let names: Vec<&str> = table().iter().filter(|r| r.state != N).map(|r| r.name.as_str()).collect();
-        let text =
-            format!("{intro}{}\n\n{}\n{}", tr(de, KEYS_DE, KEYS_EN), tr(de, "BEFEHLE", "COMMANDS"), names.join("\n"));
+        let text = format!(
+            "{intro}{}\n\n{}\n{}\n{}",
+            tr(de, KEYS_DE, KEYS_EN),
+            tr(de, CMDS_DE, CMDS_EN),
+            tr(de, "BEFEHLE", "COMMANDS"),
+            names.join("\n")
+        );
         self.view_mem(tr(de, "Hilfe", "Help").into(), text.into_bytes(), false);
     }
 

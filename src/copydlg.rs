@@ -1,5 +1,9 @@
 //! The windows for copying, moving, linking, unpacking and deleting, and the background transfers.
-use super::{conf, dialogs, egui, extra, form, fsops, mech, preselect, sys, tr, App, Dlg, Out, Path, PathBuf};
+use super::{
+    conf, dialogs, egui, extra, form, fsops, mech,
+    params::{sw, sw_on},
+    preselect, sys, tr, App, Dlg, Out, Path, PathBuf,
+};
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, Mutex};
 
@@ -737,6 +741,47 @@ pub fn quick(app: &mut App, t: Box<dyn form::Tool>) {
         Some(true) => app.x.back.push(d),
         Some(false) => {}
         None => app.dlg = d,
+    }
+}
+
+/// The switches behind cm_Copy, cm_RenMov, cm_CreateShortcut and cm_UnpackFiles, put into the window that has just
+/// opened: V1 or V0 for a box, O the answer for files that exist, T the target, W the file types, G starts at once.
+pub fn preset(app: &mut App, s: &[(char, String)]) {
+    let mut d = std::mem::replace(&mut app.dlg, Dlg::None);
+    let start = sw(s, 'G').is_some();
+    let over = sw(s, 'O').and_then(|o| o.parse::<usize>().ok()).filter(|o| *o < OVER_DE.len());
+    if let Some(w) = form::state::<CopyWin>(&mut d) {
+        w.over = over.unwrap_or(w.over);
+        w.target = sw(s, 'T').map_or(std::mem::take(&mut w.target), Into::into);
+        w.only = sw(s, 'W').unwrap_or_default().into();
+        for (k, v) in [
+            ('P', &mut w.ntfs),
+            ('V', &mut w.verify),
+            ('R', &mut w.relative),
+            ('S', &mut w.skip_unread),
+            ('H', &mut w.hidsys),
+            ('A', &mut w.all),
+        ] {
+            sw_on(s, k, v);
+        }
+        if start && !w.go(app, matches!(sw(s, 'B'), Some("2"))) {
+            return;
+        }
+    } else if let Some(w) = form::state::<UnpackWin>(&mut d) {
+        w.over = over.map_or(w.over, |o| o == 1);
+        w.to = sw(s, 'T').map_or(std::mem::take(&mut w.to), Into::into);
+        w.only = sw(s, 'W').filter(|o| !o.is_empty()).unwrap_or("*.*").into();
+        sw_on(s, 'D', &mut w.paths);
+        sw_on(s, 'S', &mut w.each);
+        if start {
+            return w.unpack_now(app);
+        }
+    }
+    // a message the start brought up stays in front, the window waits behind it
+    if matches!(app.dlg, Dlg::None) {
+        app.dlg = d;
+    } else {
+        app.x.back.push(d);
     }
 }
 

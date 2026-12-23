@@ -241,18 +241,21 @@ fn key_cmp(a: &Entry, b: &Entry, mode: u8, method: u8) -> Ordering {
     field_cmp(a, b, [12, 11, 0, 1][mode.min(3) as usize], &HashMap::new(), &HashMap::new(), method)
 }
 
-/// Sorts a panel's rows: by its own order or a column of the user's own, then by the further orders of its view mode.
+/// Sorts a panel's rows: by its own order or a column of the user's own, then by the further orders
+/// chosen for the panel, or else those of its view mode.
 pub fn sort(pan: &mut Panel) {
     let (m, d) = pan.sort;
     let lo = pan.list.clone();
     let (method, like) = (lo.method, lo.dirs_like);
-    let field = (m >= 10 && pan.mode == 4)
-        .then(|| lo.views.sets.get(pan.x.cols).and_then(|s| s.1.get(m as usize - 10)).map(|c| c.field))
-        .flatten();
+    let set = (pan.mode == 4).then(|| lo.views.sets.get(pan.x.cols)).flatten();
+    let field_of = |m: u8| set.filter(|_| m >= 10).and_then(|s| s.1.get(m as usize - 10)).map(|c| c.field);
+    let field = field_of(m);
     let base = if m >= 10 { 0 } else { m };
-    let none = vec![];
-    let more = lo.views.modes.get(pan.x.vmode).map_or(&none, |v| &v.more);
-    if matches!(field, Some(9 | 10)) {
+    let more = match lo.views.modes.get(pan.x.vmode) {
+        Some(v) if pan.x.more.is_empty() => v.more.clone(),
+        _ => pan.x.more.clone(),
+    };
+    if std::iter::once(m).chain(more.iter().map(|k| k.0)).any(|m| matches!(field_of(m), Some(9 | 10))) {
         load_times(pan, true);
     }
     let (notes, times) = (&pan.notes, &pan.x.times);
@@ -262,13 +265,13 @@ pub fn sort(pan: &mut Panel) {
         if a.is_dir || b.is_dir || base == 4 || (field.is_none() && more.is_empty()) {
             return plain();
         }
-        let first = match field {
+        let by = |m: u8| match field_of(m) {
             Some(f) => field_cmp(a, b, f, notes, times, method),
-            None => key_cmp(a, b, base, method),
+            None => key_cmp(a, b, if m >= 10 { 0 } else { m }, method),
         };
-        let mut o = rev(first, d);
-        for (k, kd) in more {
-            o = o.then_with(|| rev(key_cmp(a, b, *k, method), *kd));
+        let mut o = rev(by(m), d);
+        for (k, kd) in &more {
+            o = o.then_with(|| rev(by(*k), *kd));
         }
         o.then_with(plain)
     });
@@ -287,6 +290,7 @@ struct ColsCx<'a> {
     name_end: f32,
     name_x: f32,
     active: bool,
+    de: bool,
     opts: &'a Opts,
     place: u8,
 }
@@ -302,6 +306,49 @@ fn cols_geometry(cols: &[Col], left: f32, cr: f32) -> (Vec<f32>, f32) {
     }
     let name_end = xs.first().copied().unwrap_or(cr);
     (xs, name_end)
+}
+
+/// The arrow of a column the list is sorted by, with the place among the further orders; how wide it is.
+pub fn sort_mark(p: &egui::Painter, at: egui::Pos2, pan: &Panel, mode: u8) -> f32 {
+    if pan.sort.0 == mode {
+        arrow(p, at + vec2(5.5, 9.0), pan.sort.1);
+        return 8.0;
+    }
+    let Some(n) = pan.x.more.iter().position(|m| m.0 == mode) else { return 0.0 };
+    arrow(p, at + vec2(5.5, 9.0), pan.x.more[n].1);
+    text(p, at.x + 11.0, at.y + 10.0, Align2::LEFT_CENTER, &(n + 2).to_string(), more::pal().ink);
+    18.0
+}
+
+/// The mouse on a column title: a click sorts by it, with Ctrl it becomes a further order; the right button has a menu.
+pub fn sort_clicks(ui: &egui::Ui, resp: &egui::Response, de: bool, mode: u8, pan: &Panel, todo: &mut Vec<Cmd>) {
+    if resp.clicked() {
+        let more = ui.input(|i| i.modifiers.command);
+        todo.push(if more { Cmd::X(cmds::X::SortMore(mode)) } else { Cmd::Sort(mode) });
+    }
+    resp.context_menu(|ui| {
+        let rows = [
+            (true, tr(de, "Danach sortieren", "Sort by this"), Cmd::Sort(mode)),
+            (
+                pan.sort.0 != mode,
+                tr(de, "Als weitere Reihenfolge (Strg+Klick)", "As a further order (Ctrl+click)"),
+                Cmd::X(cmds::X::SortMore(mode)),
+            ),
+            (
+                !pan.x.more.is_empty(),
+                tr(de, "Weitere Reihenfolgen entfernen", "Remove the further orders"),
+                Cmd::X(cmds::X::SortMore(99)),
+            ),
+            (true, tr(de, "Benutzerdefinierte Spalten...", "Custom columns..."), Cmd::X(cmds::X::View(0))),
+            (pan.mode == 4, tr(de, "Diese Spalten ändern...", "Change these columns..."), Cmd::X(cmds::X::ColsEdit)),
+        ];
+        for (_, label, cmd) in rows.into_iter().filter(|r| r.0) {
+            if ui.button(label).clicked() {
+                todo.push(cmd);
+                ui.close();
+            }
+        }
+    });
 }
 
 /// The column header: the name, then the user's columns; a click sorts by that column.
@@ -321,19 +368,13 @@ fn cols_header(cx: &ColsCx, head: Rect, pan: &Panel, todo: &mut Vec<Cmd>) {
         if (sorted && cx.active) || resp.hovered() {
             p.rect_filled(b, 0.0, if sorted { more::pal().sorted } else { more::pal().hot });
         }
+        sort_clicks(cx.ui, &resp, cx.de, mode, pan, todo);
         p.vline(x1.floor() - 0.5, (head.top() + 1.0)..=(head.bottom() - 2.0), Stroke::new(1.0, more::pal().soft));
         if cx.opts.m.raised {
             more::raise(p, b);
         }
-        let mut tx = x0 + 2.0;
-        if sorted {
-            arrow(p, pos2(x0 + 5.5, head.top() + 9.0), pan.sort.1);
-            tx += 8.0;
-        }
+        let tx = x0 + 2.0 + sort_mark(p, pos2(x0, head.top()), pan, mode);
         text(&p.with_clip_rect(b), tx, head.top() + 10.0, Align2::LEFT_CENTER, &cap, more::pal().ink);
-        if resp.clicked() {
-            todo.push(Cmd::Sort(mode));
-        }
     }
     p.hline(head.x_range(), head.bottom() - 0.5, Stroke::new(1.0, more::pal().edge));
 }
@@ -410,7 +451,7 @@ pub fn cols_list(
         load_times(pan, false);
     }
     let name_x = list.left() + opts.m.name_dx;
-    let cx = ColsCx { ui, p: painter.clone(), i, list, cr, rh, cols, xs, name_end, name_x, active, opts, place };
+    let cx = ColsCx { ui, p: painter.clone(), i, list, cr, rh, cols, xs, name_end, name_x, active, de, opts, place };
 
     if let Some(head) = head {
         cols_header(&cx, head, pan, todo);
@@ -464,6 +505,7 @@ impl App {
             if p.sort.0 >= 10 {
                 p.sort = (0, false);
             }
+            p.x.more.retain(|m| m.0 < 10);
         }
         self.rename = None;
     }
@@ -501,6 +543,7 @@ impl App {
         }
         if m.sort > 0 {
             self.panels[i].sort = (m.sort - 1, m.desc);
+            self.panels[i].x.more.clear();
         }
         self.reload();
         // a mode's commands may put on modes in turn: more than eight rounds in a second is a loop
@@ -573,7 +616,7 @@ impl App {
                 ),
             ),
             // column 1 is the name; 99 stands for the last one
-            X::SortCol(n) => self.sort_col(a, cur.map(|c| lo.views.sets.get(c).map_or(0, |s| s.1.len())), n),
+            X::SortCol(n) => self.sort_col(a, n),
             // the values that cost a look at each file: created and last access
             X::Fields(2) => {}
             X::Fields(k) => self.fields_load(a, k),
@@ -620,16 +663,46 @@ impl App {
         }
     }
 
-    /// Sorts side `a` by column `n`; `own` is the number of columns of the current set, None outside the custom style.
-    fn sort_col(&mut self, a: usize, own: Option<usize>, n: u8) {
+    /// Sorts side `a` by column `n`.
+    fn sort_col(&mut self, a: usize, n: u8) {
+        if let Some(m) = self.sort_mode(a, n) {
+            self.sort_by(a, m);
+        }
+    }
+
+    /// The order that column `n` of side `a` stands for; 99 is the last column.
+    pub fn sort_mode(&self, a: usize, n: u8) -> Option<u8> {
+        let p = &self.panels[a];
+        let own = (p.mode == 4).then(|| p.list.views.sets.get(p.x.cols).map_or(0, |s| s.1.len()));
         let max = own.map_or(4, |k| k + 1);
         let n = if n == 99 { max } else { n as usize };
-        if (1..=max).contains(&n) {
-            let m = if own.is_some() && n > 1 { 8 + n as u8 } else { n as u8 - 1 };
-            let p = &mut self.panels[a];
-            p.sort = mech::next_sort(p.sort, m);
-            p.resort(None);
+        (1..=max).contains(&n).then(|| if own.is_some() && n > 1 { 8 + n as u8 } else { n as u8 - 1 })
+    }
+
+    /// Sorts side `a` by `m`, the other way round when it is sorted so already; further orders end.
+    pub fn sort_by(&mut self, a: usize, m: u8) {
+        let p = &mut self.panels[a];
+        p.sort = mech::next_sort(p.sort, m);
+        p.x.more.clear();
+        p.resort(None);
+    }
+
+    /// Order `m` decides where the orders before it leave names equal: added, then turned round, then removed.
+    /// `down` sets its direction instead. 99 removes them all.
+    pub fn sort_more(&mut self, a: usize, m: u8, down: Option<bool>) {
+        let p = &mut self.panels[a];
+        let first = mech::next_sort((99, false), m).1;
+        match p.x.more.iter().position(|o| o.0 == m) {
+            _ if m == 99 => p.x.more.clear(),
+            _ if m == p.sort.0 || m == 4 => return,
+            Some(k) => match down {
+                Some(d) => p.x.more[k].1 = d,
+                None if p.x.more[k].1 == first => p.x.more[k].1 = !first,
+                None => drop(p.x.more.remove(k)),
+            },
+            None => p.x.more.push((m, down.unwrap_or(first))),
         }
+        p.resort(None);
     }
 
     /// Loads the times of side `a`: of all entries (0), or of the selected ones (1).

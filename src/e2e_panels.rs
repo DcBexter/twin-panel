@@ -225,3 +225,108 @@ fn buttons_have_a_menu_and_symbols_by_number() {
         assert!(px != sys::icon_at(&dll, 22, 32).unwrap().2 && sys::icon_at(&dll, 90_000, 32).is_none());
     }
 }
+
+#[test]
+fn numbers_and_switches_behind_commands() {
+    let mut r = Rig::new(
+        "panel-params",
+        &[("in/a.txt", "1"), ("in/b.txt", "22"), ("in/c.md", "3"), ("in/sub/", ""), ("out/a.txt", "1")],
+    );
+    r.go(0, "in");
+    r.go(1, "out");
+    let run = |r: &mut Rig, line: &str| {
+        r.app.run_typed(line);
+        r.settle();
+    };
+    // 1 on, 2 off, whatever it was
+    for (line, on) in [("cm_SrcBySize 1", false), ("cm_SrcBySize 2", true), ("cm_SrcBySize 2", true)] {
+        run(&mut r, line);
+        assert_eq!(r.app.panels[0].sort, (2, on), "{line}");
+    }
+    run(&mut r, "cm_SrcByExt 1,cm_SrcByName 6");
+    assert_eq!((r.app.panels[0].sort, &r.app.panels[0].x.more[..]), ((1, false), &[(0, true)][..]));
+    let names = |r: &Rig| r.app.panels[0].entries.iter().map(|e| e.name.clone()).collect::<Vec<_>>();
+    assert_eq!(names(&r), ["..", "sub", "c.md", "b.txt", "a.txt"], "by ending, then by name from the back");
+    run(&mut r, "cm_SrcByName 1");
+    assert!(r.app.panels[0].x.more.is_empty());
+    let hidden = r.app.hidden;
+    run(&mut r, "cm_SwitchHidSys 1,cm_SwitchHidSys 1");
+    assert!(r.app.hidden);
+    run(&mut r, if hidden { "cm_SwitchHidSys 1" } else { "cm_SwitchHidSys 2" });
+    run(&mut r, "cm_100Percent 70,cm_50Percent -10");
+    assert_eq!(r.app.split(), 0.6);
+    run(&mut r, "cm_GoToFirstFile 1");
+    assert_eq!(r.cur(0), "b.txt");
+    run(&mut r, "SELECTFILESB s* *.md");
+    assert_eq!(r.marked(0), ["sub", "c.md"]);
+    run(&mut r, "SELECTFILESBU *");
+    run(&mut r, "cm_CompareDirs 1");
+    assert_eq!(r.marked(0), ["b.txt", "c.md"]);
+    // folders without a window, and files copied as the switches say
+    run(&mut r, "cm_MkDir /N=\"x y|z\"GL2");
+    assert!(r.p("in/x y").is_dir() && r.dir(0) == r.p("in/z"));
+    r.go(0, "in");
+    r.mark(&["b.txt", "c.md"]);
+    let to = r.p("in/z").display().to_string();
+    run(&mut r, &format!("cm_Copy /T=\"{to}{}\"W=\"*.md\"G", std::path::MAIN_SEPARATOR));
+    r.wait();
+    assert!(r.p("in/z/c.md").is_file() && !r.p("in/z/b.txt").exists());
+    // a name that is typed behind a command that needs one is asked for
+    r.mark(&["b.txt", "c.md"]);
+    run(&mut r, "SAVESELECTIONW");
+    r.fill(0, "names.txt");
+    r.key(Key::Enter, NONE);
+    let saved = cmds::list_text(&std::fs::read(r.p("in/names.txt")).unwrap());
+    assert_eq!(saved.lines().collect::<Vec<_>>(), ["b.txt", "c.md"]);
+    // the same name again asks before it replaces
+    run(&mut r, "SAVESELECTION names.txt");
+    assert!(matches!(r.app.dlg, Dlg::Confirm { .. }));
+    r.key(Key::Escape, NONE);
+    r.app.run_typed("ZIPFROMLIST -9 l.zip names.txt");
+    r.wait();
+    assert_eq!(fsops::list_zip(&r.p("in/l.zip"), "").unwrap().len(), 2);
+}
+
+#[test]
+fn chains_wait_and_do_not_run_forever() {
+    let mut r = Rig::new("panel-wait", &[("sub/", ""), ("a.txt", "1")]);
+    let sub = r.p("sub");
+    r.app.run_typed("cm_Wait 80,cd sub");
+    r.run(vec![], NONE);
+    r.run(vec![], NONE);
+    assert_ne!(r.app.panels[0].dir, sub, "the pause holds the next command, not the window");
+    std::thread::sleep(Duration::from_millis(90));
+    r.settle();
+    assert_eq!(r.app.panels[0].dir, sub);
+    r.app.bars[2] = vec![bars::Btn { name: "em_a".into(), cmd: "em_a,cm_SrcByName".into(), ..Default::default() }];
+    r.app.command("em_a");
+    for _ in 0..90 {
+        r.run(vec![], NONE);
+    }
+    assert!(r.said().1.contains("ruft sich selbst auf"));
+    assert!(r.app.x.chain.is_empty());
+}
+
+#[test]
+fn marks_for_parts_of_names_and_marked_files() {
+    let mut r = Rig::new("panel-marks", &[("in/ab.txt", "1"), ("in/cd.md", "1"), ("in/ef", "1"), ("out/ab.txt", "2")]);
+    r.go(0, "in");
+    r.go(1, "out");
+    r.on("ab.txt");
+    let sep = std::path::MAIN_SEPARATOR;
+    let (i, o) = (r.p("in").display().to_string(), r.p("out").display().to_string());
+    let f = |r: &Rig, l: &str| r.app.fill(l).unwrap();
+    assert_eq!(f(&r, "%N:~1,3 %N:~-0 %N:~-0,-9 %B"), "\"b.t\" \"ab\" \"txt\" \"in\"");
+    assert_eq!(f(&r, "%C1 %C2"), format!("\"{i}{sep}ab.txt\" \"{o}{sep}ab.txt\""));
+    assert_eq!(f(&r, "%Q%N %P%N"), format!("ab.txt {}{sep}ab.txt", i.replace(' ', "\\ ")).replace("\\\\ ", "\\ "));
+    r.mark(&["ab.txt", "cd.md", "ef"]);
+    assert_eq!(f(&r, "%S2 | %S+2 | %S-1 | %S+2-"), "\"ab.txt\" \"cd.md\" | \"cd.md\" | \"ef\" | \"cd.md\" \"ef\"");
+    assert_eq!(f(&r, "\"x-%S-old%E.bak\""), "\"x-ab-old.txt.bak\" \"x-cd-old.md.bak\" \"x-ef-old.bak\"");
+    r.app.active = 1;
+    r.on("ab.txt");
+    assert_eq!(f(&r, "%P %X%P %x%P"), format!("\"{o}\" \"{i}\" \"{o}\""));
+    r.app.active = 0;
+    // an alias takes the words behind it where its line says
+    r.app.x.alias = vec![("geh".into(), "cd %A2".into())];
+    r.app.run_typed(&r.app.alias("geh x in").unwrap());
+}

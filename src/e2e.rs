@@ -4297,8 +4297,8 @@ fn buttons_of_ones_own_and_bar_files() {
     r.on("a b.txt");
     let dir = r.p("in").display().to_string();
     assert_eq!(
-        r.app.fill("x %P %N %O.%E %M %S %% %Q %").unwrap(),
-        format!("x \"{dir}\" \"a b.txt\" \"a b\".\"txt\" \"\" \"a b.txt\" \"c.txt\" % %Q %")
+        r.app.fill("x %P %N %O.%E %M %S %% %K %").unwrap(),
+        format!("x \"{dir}\" \"a b.txt\" \"a b\".\"txt\" \"\" \"a b.txt\" \"c.txt\" % %K %")
     );
 
     // a name behind its folder is one path; a list file holds the marked names

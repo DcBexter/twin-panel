@@ -58,6 +58,11 @@ pub struct FolderWin {
 
 pub fn open_folder(app: &mut App) {
     let text = cursor_stem(app);
+    open_folder_named(app, text);
+}
+
+/// The same with a name in it already.
+pub fn open_folder_named(app: &mut App, text: String) {
     app.tool(FolderWin { text, fresh: true });
 }
 

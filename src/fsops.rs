@@ -1284,6 +1284,7 @@ impl Job {
     }
 
     /// A new ZIP file with the sources and all they hold, named from their folder on.
+    #[cfg(test)]
     pub fn pack(title: &str, srcs: &[PathBuf], zip_path: &Path) -> io::Result<Job> {
         if zip_path.exists() {
             return Err(oe(format!("{} already exists", zip_path.display())));

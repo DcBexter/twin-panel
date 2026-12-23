@@ -267,7 +267,7 @@ fn office(path: &Path) -> io::Result<String> {
     Ok(out)
 }
 
-fn utf16(b: &[u8]) -> String {
+pub fn utf16(b: &[u8]) -> String {
     let (b, big) = match b {
         [0xFE, 0xFF, r @ ..] => (r, true),
         [0xFF, 0xFE, r @ ..] => (r, false),

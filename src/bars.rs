@@ -1,8 +1,8 @@
 //! The two button bars: buttons of the user's own, bar files, and the window that changes them.
 use super::{
-    cmds, conf, conf_path, ctl, dnd, egui, extra, favs, icons, mech, more, picks, pos2, rgb, runas, sys, text, tr,
-    vec2, wire, wired, Align2, App, Ask, Cmd, Color32, Dlg, FontId, HashMap, Path, PathBuf, Pos2, Rect, Sense, Stroke,
-    StrokeKind, Tool, GAP, SIDE, TOOLS,
+    cmds, conf, conf_path, ctl, dnd, egui, favs, icons, more, picks, pos2, rgb, runas, sys, text, tr, vec2, wire,
+    wired, Align2, App, Ask, Cmd, Color32, Dlg, FontId, HashMap, Path, PathBuf, Pos2, Rect, Sense, Stroke, StrokeKind,
+    Tool, GAP, SIDE, TOOLS,
 };
 use std::{fs, io};
 
@@ -14,12 +14,12 @@ const HELP: (&str, &str) = (
 In den Parametern: %P Quellordner, %N Datei unter dem Cursor, %T Zielordner, %M Datei im Ziel, %O Name ohne Endung, \
 %E Endung, %S alle markierten Namen, %R die im Ziel, %L eine Datei mit der Liste der markierten Dateien samt Ordner, \
 %F nur mit den Namen (%UL, %UF in UTF-8, %WL, %WF in UTF-16), %% ein Prozentzeichen. Kleine Buchstaben geben die kurzen DOS-Namen. Ein ? am Anfang fragt vor dem Start. \
-Ein leeres Kommando ergibt einen Abstand.",
+Ein leeres Kommando ergibt einen Abstand. Alles Weitere steht unter Hilfe - Befehle und Platzhalter.",
     "Command: a program, a command such as cm_CopyNamesToClip, cd folder, or a toolbar file. \
 In the parameters: %P source folder, %N file under the cursor, %T target folder, %M file in the target, %O name without ending, \
 %E ending, %S all marked names, %R those in the target, %L a file that lists the marked files with their folder, \
 %F with the names alone (%UL, %UF in UTF-8, %WL, %WF in UTF-16), %% a percent sign. Small letters give the short names of DOS. A ? in front asks before the start. \
-An empty command makes a gap.",
+An empty command makes a gap. Everything else is under Help - Commands and marks.",
 );
 
 /// A button. No command = a gap.
@@ -66,7 +66,7 @@ impl Btn {
             ("", _) if self.gap() => tr(de, "(Abstand)", "(gap)").into(),
             ("", Some(t)) => tr(de, t.2, t.3).into(),
             ("", None) => format!("{} {}", self.cmd.trim(), self.par.trim()).trim().into(),
-            (t, _) => t.into(),
+            (t, _) => t.replace('|', "\n"),
         }
     }
 
@@ -182,23 +182,6 @@ pub fn file_read(text: &str) -> Vec<Btn> {
         .collect()
 }
 
-/// Text behind a mark: one that goes on right behind a folder belongs to its path.
-fn join(out: &mut String, text: &str, open: bool) {
-    if open && !text.is_empty() && !text.starts_with([' ', '"', '/', '\\', '\t', ',', ';']) {
-        // the quote moves behind the folder's separator
-        let quote = out.ends_with('"');
-        if quote {
-            out.pop();
-        }
-        // a backslash before the quote would keep it from closing
-        out.push(if quote && cfg!(windows) { '/' } else { std::path::MAIN_SEPARATOR });
-        if quote {
-            out.push('"');
-        }
-    }
-    out.push_str(text);
-}
-
 /// How a bar looks: the size of a button, the size of small pictures, flat until the mouse is over it, soft edges.
 struct Look {
     size: f32,
@@ -297,135 +280,6 @@ pub struct Edit {
 }
 
 impl App {
-    /// Parameters with the panels' names in place of their marks (see `value`); names of the
-    /// environment stay. Err: a name that a command line would take apart.
-    pub fn fill(&self, text: &str) -> Result<String, String> {
-        let (mut out, mut rest) = (String::new(), text);
-        // the text ends with a folder that nothing followed yet
-        let mut open = false;
-        while let Some((head, tail)) = rest.split_once('%') {
-            join(&mut out, head, open);
-            open &= head.is_empty();
-            if let Some((var, after)) =
-                tail.split_once('%').filter(|(v, _)| !v.is_empty() && std::env::var_os(v).is_some())
-            {
-                out += &format!("%{var}%");
-                (rest, open) = (after, false);
-                continue;
-            }
-            let Some((len, vals)) = self.value(tail).map_err(|e| e.to_string())? else {
-                out.push('%');
-                rest = tail.strip_prefix('%').unwrap_or(tail);
-                open = false;
-                continue;
-            };
-            // between quotes the line has already, the name stands as it is
-            let quoted = out.matches('"').count() % 2 == 1;
-            let q = if quoted { "" } else { "\"" };
-            for (n, v) in vals.iter().enumerate() {
-                let v = self.shell_text(v)?;
-                if n == 0 && open {
-                    // a name right behind its folder: one path
-                    out.truncate(out.len() - q.len());
-                    let sep = if out.ends_with(['/', '\\']) { "" } else { std::path::MAIN_SEPARATOR_STR };
-                    out += &format!("{sep}{v}{q}");
-                } else {
-                    out += &format!("{}{q}{v}{q}", if n > 0 { " " } else { "" });
-                }
-            }
-            open = "PpTt".contains(&tail[..1]);
-            rest = &tail[len..];
-        }
-        join(&mut out, rest, open);
-        Ok(out)
-    }
-
-    /// A name as it may stand between double quotes on a command line.
-    pub fn shell_text(&self, v: &str) -> Result<String, String> {
-        if cfg!(windows) && !extra::shell_safe(v) {
-            let why = tr(
-                self.de,
-                "Der Name enthält Zeichen, die in einer Befehlszeile etwas anderes bedeuten. Der Befehl wurde nicht gestartet.",
-                "The name contains characters that mean something else on a command line. The command was not started.",
-            );
-            return Err(format!("{v}\n{why}"));
-        }
-        if cfg!(windows) {
-            // a quote right after a backslash would not close
-            return Ok(if v.ends_with('\\') { format!("{v}.") } else { v.to_string() });
-        }
-        Ok(v.chars().flat_map(|c| "\"$`\\".contains(c).then_some('\\').into_iter().chain([c])).collect())
-    }
-
-    /// What the mark at the start of `t` stands for, and how long the mark is. None = not a mark.
-    /// P T folders, N M names under the cursor, O E name and ending, S R marked names (left: source, right:
-    /// target), L F D and with U or W in front: a file that lists them. Small letters: the short names of DOS.
-    fn value(&self, t: &str) -> io::Result<Option<(usize, Vec<String>)>> {
-        let a = self.active;
-        let name = |i: usize| self.panels[i].cur().map(|e| e.name.clone()).filter(|n| n != "..").unwrap_or_default();
-        let short = |i: usize, n: &str| {
-            let p = sys::short_path(&self.panels[i].dir.join(n));
-            p.file_name().filter(|_| !n.is_empty()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
-        };
-        let folder = |i: usize| self.panels[i].dir.display().to_string();
-        let mut c = t.chars();
-        let first = c.next();
-        let v = match first {
-            Some('P') => vec![folder(a)],
-            Some('T') => vec![folder(1 - a)],
-            Some('p') => vec![sys::short_path(&self.panels[a].dir).display().to_string()],
-            Some('t') => vec![sys::short_path(&self.panels[1 - a].dir).display().to_string()],
-            Some('N') => vec![name(a)],
-            Some('M') => vec![name(1 - a)],
-            Some('n') => vec![short(a, &name(a))],
-            Some('m') => vec![short(1 - a, &name(1 - a))],
-            Some('O') => vec![mech::split_name(&name(a)).0.to_string()],
-            Some('E') => vec![mech::split_name(&name(a)).1.to_string()],
-            Some('o') => vec![mech::split_name(&short(a, &name(a))).0.to_string()],
-            Some('e') => vec![mech::split_name(&short(a, &name(a))).1.to_string()],
-            Some('S') => self.panels[a].targets(),
-            Some('s') => self.panels[a].targets().iter().map(|n| short(a, n)).collect(),
-            Some('R') => self.panels[1 - a].targets(),
-            Some('r') => self.panels[1 - a].targets().iter().map(|n| short(1 - a, n)).collect(),
-            Some(k @ ('L' | 'l' | 'F' | 'f' | 'D' | 'd')) => vec![self.name_list(k, 'A')?],
-            Some(set @ ('U' | 'W')) => match c.next() {
-                Some(k @ ('L' | 'l' | 'F' | 'f')) => return Ok(Some((2, vec![self.name_list(k, set)?]))),
-                _ => return Ok(None),
-            },
-            _ => return Ok(None),
-        };
-        Ok(Some((1, v)))
-    }
-
-    /// Writes the marked names into a file for the program that is started; its path.
-    /// `kind`: L with folder, F names, D names in the letters of DOS. `set`: A the system's, U UTF-8, W UTF-16.
-    /// ponytail: the files stay in the temp folder, the program reads them after we return
-    fn name_list(&self, kind: char, set: char) -> io::Result<String> {
-        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-        let p = &self.panels[self.active];
-        let mut text = String::new();
-        for n in p.targets() {
-            let mut full = p.dir.join(&n);
-            if kind.is_lowercase() {
-                full = sys::short_path(&full);
-            }
-            let file = full.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or(n);
-            text += &if kind.eq_ignore_ascii_case(&'L') { full.display().to_string() } else { file };
-            text += if cfg!(windows) { "\r\n" } else { "\n" };
-        }
-        let data = match set {
-            'W' => [0xFEFF].into_iter().chain(text.encode_utf16()).flat_map(u16::to_le_bytes).collect(),
-            'A' if cfg!(windows) => {
-                sys::encode(u32::from(kind.eq_ignore_ascii_case(&'D')), &text).unwrap_or(text.into_bytes())
-            }
-            _ => text.into_bytes(),
-        };
-        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!("twin-panel-{}-{n}.lst", std::process::id()));
-        fs::write(&path, data)?;
-        Ok(path.display().to_string())
-    }
-
     /// A bar file by its name: as it stands, or beside the settings file.
     fn bar_path(&self, file: &str) -> PathBuf {
         let p = PathBuf::from(wire::expand(file.trim().trim_matches('"')));

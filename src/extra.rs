@@ -43,7 +43,7 @@ fn print_chosen(app: &mut App, n: usize, file: Option<PathBuf>, list: &str) {
 }
 
 /// Closes the tabs of side `a` except the open one and the locked ones.
-fn close_other_tabs(app: &mut App, a: usize) {
+pub fn close_other_tabs(app: &mut App, a: usize) {
     let open = app.tab[a];
     let keep: Vec<bool> = (0..app.tabs[a].len()).map(|k| k == open || app.tabs[a][k].x.lock != 0).collect();
     app.tab[a] = keep[..open].iter().filter(|k| **k).count();
@@ -1495,7 +1495,7 @@ impl App {
     /// Marks the files of panel `a` whose names the file `text` in the folder `dir` lists.
     fn selection_file_read(&mut self, a: usize, dir: &Path, text: &str, de: bool) {
         let listed = match fsops::read_head(&dir.join(text), None, 4 << 20) {
-            Ok(b) => String::from_utf8_lossy(&b).into_owned(),
+            Ok(b) => cmds::list_text(&b),
             Err(e) => return self.error(format!("{text}\n{e}")),
         };
         let want: HashSet<&str> = listed.lines().map(str::trim).collect();
@@ -1918,7 +1918,7 @@ impl App {
         }
     }
 
-    fn close_tab(&mut self, a: usize) {
+    pub fn close_tab(&mut self, a: usize) {
         let (n, t) = (self.tabs[a].len(), self.tab[a]);
         if n < 2 {
             return;

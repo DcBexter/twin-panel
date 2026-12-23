@@ -25,6 +25,7 @@ mod ftpx;
 mod hash;
 mod icons;
 mod listing;
+mod marks;
 mod mech;
 mod menus;
 mod modes;
@@ -32,6 +33,7 @@ mod more;
 mod ops;
 mod pack;
 mod panes;
+mod params;
 mod picks;
 #[rustfmt::skip]
 mod picks_data;
@@ -318,6 +320,7 @@ const MENUS: &[(&str, &str, &[Item])] = &[
         "Help",
         &[
             ("Tastatur", "Keyboard", "F1", Some(Cmd::Keys)),
+            ("Befehle und Platzhalter", "Commands and marks", "", Some(Cmd::X(cmds::X::HelpCmds))),
             SEP,
             ("Nach Updates suchen...", "Look for updates...", "", Some(Cmd::X(cmds::X::Update(0)))),
             ("Andere Version installieren...", "Install another version...", "", Some(Cmd::X(cmds::X::Update(1)))),
@@ -381,6 +384,8 @@ const FKEYS: &[(&str, &str, Cmd)] = &[
     ("Alt+F4 Exit", "Alt+F4 Exit", Cmd::Exit),
 ];
 
+const CMDS_DE: &str = include_str!("cmds_de.txt");
+const CMDS_EN: &str = include_str!("cmds_en.txt");
 const KEYS_DE: &str = include_str!("keys_de.txt");
 const KEYS_EN: &str = include_str!("keys_en.txt");
 
@@ -1699,11 +1704,7 @@ impl App {
             // files and folders (MarkDirectories = 1), never the parent row; the settings can keep folders out of marking
             Cmd::SelAll | Cmd::UnselAll | Cmd::Invert => self.mark_all(a, c),
             Cmd::SelExt => self.select_ext(a),
-            Cmd::Sort(m) => {
-                let p = &mut self.panels[a];
-                p.sort = mech::next_sort(p.sort, m);
-                p.resort(None);
-            }
+            Cmd::Sort(m) => self.sort_by(a, m),
             Cmd::Reverse => {
                 let p = &mut self.panels[a];
                 p.sort.1 ^= true;
@@ -2027,15 +2028,20 @@ impl App {
     /// Group select/unselect with a wildcard pattern, a regular expression ("<") or a saved search (">");
     /// files and folders, never the parent row.
     fn mark(&mut self, pat: &str, on: bool) {
+        self.mark_of(pat, on, if on { 0 } else { 3 });
+    }
+
+    /// Marks what fits; `what`: 0 files, folders as the settings say, 1 files, 2 folders, 3 both.
+    fn mark_of(&mut self, pat: &str, on: bool, what: u8) {
         let mut f = match find::Filter::new(&self.set, pat, self.de) {
             Ok(f) => f,
             Err(e) => return self.error(e),
         };
         let mut hit = false;
-        let dirs = !on || self.opts.num_dirs;
+        let dirs = self.opts.num_dirs;
         let p = &mut self.panels[self.active];
         let local = (p.zip.is_none() && p.remote.is_none()).then(|| p.dir.clone());
-        for e in p.entries.iter_mut().filter(|e| e.name != ".." && (dirs || !e.is_dir)) {
+        for e in p.entries.iter_mut().filter(|e| e.name != ".." && cmds::fits(what, e.is_dir, dirs)) {
             if f.ok(e, local.as_deref()) {
                 e.selected = on;
                 hit = true;
@@ -3507,14 +3513,10 @@ fn header_cell(cx: &views::ListCx, pan: &Panel, head: Rect, (mode, x0, x1, hd, h
     if opts.m.raised {
         more::raise(p, b);
     }
-    let mut tx = x0 + 2.0;
-    if sorted {
-        arrow(p, pos2(x0 + 5.5, head.top() + 9.0), pan.sort.1);
-        tx += 8.0;
-    }
+    let tx = x0 + 2.0 + modes::sort_mark(p, b.min, pan, mode);
     text(&p.with_clip_rect(b), tx, head.top() + 10.0, Align2::LEFT_CENTER, tr(cx.de, hd, he), more::pal().ink);
-    if resp.clicked() && mode != 9 {
-        todo.push(Cmd::Sort(mode));
+    if mode != 9 {
+        modes::sort_clicks(cx.ui, &resp, cx.de, mode, pan, todo);
     }
 }
 
@@ -3798,7 +3800,9 @@ impl eframe::App for App {
         self.sep_quick(&ctx);
         more::style(&ctx, &self.opts.m, false);
         // a command may queue further ones
+        self.x.mods = ctx.input(|i| i.modifiers);
         for _ in 0..8 {
+            self.chain_next(&ctx);
             for c in std::mem::take(&mut self.todo) {
                 self.run(c, &ctx);
             }

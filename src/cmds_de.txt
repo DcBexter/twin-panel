@@ -1,0 +1,58 @@
+WO SIE GELTEN
+In der Befehlszeile, auf Tasten, in Alias-Namen, Buttons, eigenen Befehlen (em_...), im Starter-Menü und in den Favoriten.
+
+BEFEHLE
+cm_Name  ein Befehl des Programms; die Liste steht im Editor der Symbolleiste unter "Befehle..."
+cm_Name 1  mit einer Zahl oder einem Namen dahinter, siehe unten
+cm_A,cm_B,cd x  mehrere nacheinander; jeder wartet, bis der vorige fertig ist
+cm_Wait 500  Pause in Tausendstelsekunden vor dem nächsten
+cd Ordner  wechselt das Verzeichnis, auch mit ~, %Variable%, Archiven, ftp://... und einer Maske wie d:\bilder\*.jpg
+*programm  startet als Administrator
+
+ZAHLEN UND NAMEN DAHINTER
+Schalter wie cm_SwitchHidSys, cm_SrcQuickview, cm_DirBranch: 1 an, 2 aus, ohne Zahl umschalten
+cm_SrcByName, cm_SrcSortByCol3: 1 aufsteigend, 2 absteigend; 4 dazu (bei Spalten 8): als weitere Reihenfolge; 8 merken, 9 zurückholen
+cm_SrcActivateTab1 5  fünfter Tab, -1 der letzte      cm_SwitchToNextTab 1  zuletzt gezeigter Tab
+cm_OpenDriveByIndex 2  zweites Laufwerk, -1 das letzte      cm_SrcOpenDrives d  Laufwerk; \ Hauptverzeichnis, . ein Verzeichnis höher
+cm_100Percent 60  Breite des aktiven Fensters      cm_50Percent 10  um so viel breiter
+cm_SrcViewModeList Name, cm_SrcCustomViewMenu Name  Ansicht oder Spalten nach Name oder Nummer
+cm_SelectAll 2  jede zweite Zeile ab dem Cursor      cm_Select 3  drei Zeilen; -1 ohne den Cursor zu bewegen
+cm_GoToFirstFile 1  die Datei hinter der ersten
+cm_CompareDirs 1  nur was drüben fehlt, 2 auch andere Größe
+cm_SrcUserSpec 8  Filter merken, 9 zurückholen
+cm_Exit 1  neu starten, 16 als Administrator
+
+SCHALTER FÜR DATEIBEFEHLE
+cm_Copy /O1T="d:\ziel\"W="*.txt"G  O Antwort bei vorhandenen Dateien (0 fragen, 1 ersetzen, 2 auslassen ...), T Ziel, W Dateitypen, V prüfen, R Pfade behalten, S Unlesbares auslassen, A in alle markierten Ordner, B2 in die Warteliste, G sofort
+cm_RenMov, cm_CreateShortcut  ebenso      cm_UnpackFiles  dazu D mit Pfaden, S je Archiv ein Ordner
+cm_PackFiles /E="7z"T="d:\a.7z"G  E Packer, D Pfade, R Unterordner, M verschieben, A je Datei ein Archiv, P="..." Passwort, Z5 Stärke
+cm_MkDir /N="a|b"GL2  Namen, G ohne Fenster, L1 Cursor darauf, L2 öffnen, S="Grundordner"
+cm_Edit /N="a.txt"C  C anlegen, wenn es fehlt; L0 nicht öffnen, L2 mit dem Programm des Dateityps
+cm_List /T7 Datei  Anzeigeart und Datei
+
+BEFEHLE MIT TEXT
+SELECTFILES *.txt *.doc  markieren; Buchstaben direkt dahinter: D nur Ordner, B beides, U aufheben, L R T linkes, rechtes, anderes Fenster, S Ordner nur mit Umschalt
+OPENTABS Datei, APPENDTABS Datei  Tabs laden oder anhängen, mit L oder R für eine Seite
+SAVETABS Datei  Tabs einer Seite, SAVETABS2 beider; L oder R nennt die erste
+OPENCUSTOMVIEW Titel  Spalten, mit L R S T B für die Seite
+SAVESELECTION, SAVEDETAILS Datei  markierte Namen, mit Angaben; A ANSI, W UTF-16, H Kopfzeile
+LOADSELECTION Datei, LOADLIST Datei  Markierung oder Liste laden; Masken wie *.txt sind erlaubt
+ZIPFROMLIST Optionen Archiv Liste  -m verschieben, -o ersetzen, -os vorhandene lassen, -on nur ältere ersetzen, -9 Stärke, -c1Passwort
+OPENBAR1, OPENBAR2, OPENBARMENU Datei  Symbolleiste oben, zwischen den Fenstern, als Menü; * die eingebaute
+FTPOPEN Name, SYNCOPEN Name, LOADSEARCH Name, MULTIRENAME Name  Gespeichertes öffnen
+Fehlt der Text, fragt das Programm danach.
+
+PLATZHALTER
+%P %T  Ordner der Quelle, des Ziels      %N %M  Datei unter dem Cursor in Quelle, Ziel
+%O %E  Name ohne Endung, Endung      %V  Datei mit Ordner
+%S %R  alle markierten Namen in Quelle, Ziel; %S3 die ersten drei, %S+2 der zweite, %S+2-4 der zweite bis vierte, %S-1 der letzte
+"vor%Szwischen%Enach"  Text zu jedem Namen
+%C1 %C2  das Paar für einen Vergleich, %C3 bis %C9 weitere markierte
+%L %F %D  eine Datei mit der Liste der markierten: mit Ordner, nur Namen, in DOS-Buchstaben; %UL %UF UTF-8, %WL %WF UTF-16
+%B  Name des Ordners, %B1 der darüber; %B+1 von vorn gezählt, %BT der des Ziels
+%A  was hinter einem Alias oder eigenen Befehl steht; %A2 das zweite Wort, %A2+ ab dem zweiten
+%|NAME|  Umgebungsvariable      %%  ein Prozentzeichen
+Dahinter :~Anfang,Länge  ein Teil davon: %N:~0,3 die ersten drei Zeichen, %N:~-3 die letzten drei, %N:~-0 der Name ohne Endung, %N:~-0,-9 die Endung
+Kleine Buchstaben geben die kurzen DOS-Namen.
+Wirken auf die ganze Zeile oder ab ihrer Stelle: %Q ohne Anführungszeichen, %X links und rechts statt Quelle und Ziel (%x zurück), %Y leere Liste, wenn nichts markiert ist, %y dann ohne Liste, %Z Archivname als Ordner, %a Listen aus beiden Fenstern
+Ein ? am Anfang der Parameter fragt vor dem Start.

@@ -2,7 +2,7 @@
 //!
 //! An entry is `[title, command, folder]`. The title alone says what it is: `-` a line, `-Name` opens a
 //! submenu, `--` closes it. A `&` marks the letter that picks the entry.
-use super::{egui, more, runas, tr, wire, wired, App, Dlg, Path, PathBuf};
+use super::{egui, marks, more, runas, tr, wire, wired, App, Dlg, Path, PathBuf};
 use wired::MenuItem;
 
 pub type Fav = [String; 3];
@@ -249,7 +249,8 @@ impl App {
             ));
             return true;
         }
-        b.par = format!("{} {arg}", b.par).trim().to_string();
+        // `%A` marks in the command take the text, else it goes behind the parameters
+        b.par = marks::with_args(&b.par, arg).unwrap_or_else(|| format!("{} {arg}", b.par).trim().to_string());
         self.x.own_deep += 1;
         self.bar_run(2, &b);
         self.x.own_deep -= 1;
