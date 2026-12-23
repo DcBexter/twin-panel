@@ -1991,6 +1991,10 @@ impl App {
         if k == 4 {
             return trashwin::open(self);
         }
+        #[cfg(all(unix, not(target_os = "macos")))]
+        if k == 2 {
+            return self.net_browse("network:///".into());
+        }
         match sys::place(k) {
             Ok(Some(d)) => self.goto(h.a, d, None, None),
             Ok(None) => {}

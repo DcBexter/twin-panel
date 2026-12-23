@@ -736,7 +736,8 @@ pub fn associate(path: &Path) -> io::Result<()> {
     }
 }
 
-/// Network drives. Windows shows its own windows; elsewhere `arg` is the share's address (connect) or mount point.
+/// Network drives. Windows shows its own windows; on macOS `arg` is the share's address (connect) or mount point.
+#[cfg(any(windows, target_os = "macos"))]
 pub fn net_drive(connect: bool, arg: &str) -> io::Result<()> {
     #[cfg(windows)]
     {
@@ -760,15 +761,6 @@ pub fn net_drive(connect: bool, arg: &str) -> io::Result<()> {
             c.arg("unmount");
             c
         };
-        c.arg(arg).spawn().map(|_| ())
-    }
-    #[cfg(all(unix, not(target_os = "macos")))]
-    {
-        let mut c = Command::new("gio");
-        c.arg("mount");
-        if !connect {
-            c.arg("-u");
-        }
         c.arg(arg).spawn().map(|_| ())
     }
 }

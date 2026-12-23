@@ -185,3 +185,38 @@ fn rights_show_in_the_list_and_change_below_folders() {
     std::fs::set_permissions(r.p("d"), std::fs::Permissions::from_mode(0o755)).unwrap();
     std::fs::set_permissions(r.p("d/sub"), std::fs::Permissions::from_mode(0o755)).unwrap();
 }
+
+#[test]
+fn saved_server_password_lies_in_the_keyring() {
+    let mut r = Rig::plain("ring", &[]);
+    keyring::fake(&r.p("ring"));
+    let window = ftpdlg::Details::new(&r.app, None, String::new());
+    r.app.tool(window);
+    r.settle();
+    // title, server, user, password
+    for (i, t) in ["mine", "127.0.0.1:1", "eva", "ge heim"].into_iter().enumerate() {
+        if i == 3 {
+            r.click(Role::CheckBox, "Bei jeder Verbindung fragen", 0);
+        }
+        r.fill(i, t);
+    }
+    assert!(r.sees(Role::Label, "Liegt im Schlüsselbund deines Kontos."));
+    r.click(Role::Button, "OK", 0);
+    r.wait();
+    let e = r.app.ftps[0].clone();
+    assert!(e.pass.starts_with(keyring::PREFIX) && !r.app.conf_extra().contains("ge heim"));
+    let kept = |to: &str| keyring::slot(&e.pass, to).unwrap().load();
+    assert_eq!(kept("ftp://eva@127.0.0.1:1").as_deref(), Some("ge heim"));
+    // the kept password connects without a question (nothing listens there: an error, no password window)
+    r.app.ftp_with_pass(e.clone());
+    r.wait();
+    r.wait();
+    assert!(!r.said().1.is_empty());
+    // another server does not get it
+    let mut other = e.clone();
+    other.host = "localhost".into();
+    r.app.ftp_with_pass(other);
+    r.wait();
+    assert!(r.sees(Role::Label, "Serverpasswort für eva@localhost:1"));
+    keyring::FAKE.with(|f| *f.borrow_mut() = None);
+}

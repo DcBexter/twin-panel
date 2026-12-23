@@ -28,6 +28,8 @@ mod ftp;
 mod ftpdlg;
 mod ftpx;
 mod hash;
+#[cfg(all(unix, not(target_os = "macos")))]
+mod keyring;
 mod listing;
 #[cfg(all(unix, not(target_os = "macos")))]
 mod lnx;
@@ -35,6 +37,8 @@ mod mech;
 mod menus;
 mod modes;
 mod more;
+#[cfg(all(unix, not(target_os = "macos")))]
+mod net;
 mod ops;
 mod pack;
 mod panes;
@@ -781,6 +785,7 @@ enum Ask {
     SelToFile,
     SelFromFile,
     /// network drive: connect (true) or disconnect, where the system has no window of its own
+    #[cfg(any(windows, target_os = "macos"))]
     Net(bool),
     FtpMkDir,
     X(cmds::Q),

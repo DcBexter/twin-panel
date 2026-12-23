@@ -1,13 +1,14 @@
 //! The drives on Linux: what is mounted, what could be, their names, and mounting, unmounting and ejecting.
 #![cfg(all(unix, not(target_os = "macos")))]
 
-use super::{fsops, tr, App, Out};
+use super::{egui, form, fsops, tr, App, Out};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
+use zeroize::Zeroizing;
 
 /// File systems of the kernel and of images, which no drive list shows.
 const PSEUDO: [&str; 26] = [
@@ -154,6 +155,11 @@ pub fn share_label(dir: &Path) -> Option<String> {
     share_of(dir).map(|s| share_name(&s))
 }
 
+/// Whether a drive of the list lies on another computer.
+pub fn is_share(dir: &Path) -> bool {
+    share_of(dir).is_some() || mount_of(dir).is_some_and(|m| shown(&m) && NET.contains(&m.fs.as_str()))
+}
+
 /// The label of the file system on a device, from /dev/disk/by-label.
 fn label_of(source: &str) -> String {
     let Ok(dev) = fs::canonicalize(source) else { return String::new() };
@@ -281,10 +287,24 @@ pub fn unmounted() -> Vec<Block> {
 
 /// Runs a helper program; what it printed is the result, its error text the failure.
 fn run(prog: &str, args: &[&str]) -> io::Result<String> {
+    run_with(prog, args, None)
+}
+
+/// The same, with a text on the standard input.
+fn run_with(prog: &str, args: &[&str], input: Option<&str>) -> io::Result<String> {
+    use std::process::Stdio;
     let mut c = Command::new(prog);
     // English answers: they are read below
-    c.args(args).env("LC_ALL", "C.UTF-8").env("LANGUAGE", "C").stdin(std::process::Stdio::null());
-    let out = c.output().map_err(|e| match e.kind() {
+    c.args(args).env("LC_ALL", "C.UTF-8").env("LANGUAGE", "C").stdout(Stdio::piped()).stderr(Stdio::piped());
+    let child = c.stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() }).spawn();
+    let out = child.and_then(|mut child| {
+        if let (Some(text), Some(mut pipe)) = (input, child.stdin.take()) {
+            // a program that ended early says why below
+            let _ = io::Write::write_all(&mut pipe, text.as_bytes());
+        }
+        child.wait_with_output()
+    });
+    let out = out.map_err(|e| match e.kind() {
         io::ErrorKind::NotFound => {
             io::Error::new(e.kind(), format!("\"{prog}\" ist nicht installiert. / \"{prog}\" is not installed."))
         }
@@ -302,9 +322,23 @@ fn run(prog: &str, args: &[&str]) -> io::Result<String> {
 
 /// Mounts a device; the folder is where the system says it is now.
 fn mount(dev: &str) -> io::Result<PathBuf> {
-    run("udisksctl", &["mount", "-b", dev])?;
-    let at = all_mounts().into_iter().rev().find(|m| m.source == dev).map(|m| m.dir);
-    at.ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, dev.to_string()))
+    let said = run("udisksctl", &["mount", "-b", dev])?;
+    place_in(&said).ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, said))
+}
+
+/// The folder in "Mounted /dev/sdb1 at /run/media/me/Stick"; older versions end the line with a full stop.
+fn place_in(said: &str) -> Option<PathBuf> {
+    let at = said.split_once(" at ")?.1;
+    let short = at.strip_suffix('.').filter(|_| !Path::new(at).is_dir());
+    Some(PathBuf::from(short.unwrap_or(at)))
+}
+
+/// Opens an encrypted drive and mounts what is in it. The passphrase goes through a pipe.
+fn unlock(dev: &str, phrase: &str) -> io::Result<PathBuf> {
+    let said = run_with("udisksctl", &["unlock", "-b", dev, "--key-file", "/dev/stdin"], Some(phrase))?;
+    // "Unlocked /dev/sdb3 as /dev/dm-0."
+    let inner = said.rsplit_once(" as ").map(|x| x.1.trim_end_matches('.'));
+    mount(inner.ok_or_else(|| io::Error::other(said.clone()))?)
 }
 
 /// Unmounts the drive `dir` lies on. With `eject` all of its disk goes and can be taken out.
@@ -352,11 +386,48 @@ fn bus_name(dev: &str) -> String {
     dev.bytes().map(|b| if b.is_ascii_alphanumeric() { (b as char).to_string() } else { format!("_{b:02x}") }).collect()
 }
 
+/// Asks for the passphrase of an encrypted drive.
+struct Unlock {
+    i: usize,
+    dev: String,
+    phrase: Zeroizing<String>,
+}
+
+impl form::Tool for Unlock {
+    fn show(&mut self, app: &mut App, ctx: &egui::Context, enter: bool) -> bool {
+        let de = app.de;
+        let (mut ok, mut cancel) = (enter, false);
+        let title = tr(de, "Verschlüsseltes Laufwerk", "Encrypted drive");
+        let closed = form::window(ctx, "unlock", title, 340.0, |ui| {
+            ui.label(format!("{} {}", tr(de, "Passwort für", "Passphrase for"), self.dev));
+            let field = egui::TextEdit::singleline(&mut *self.phrase).password(true).desired_width(320.0);
+            ui.add(field).request_focus();
+            ui.horizontal(|ui| {
+                ok |= ui.button("   OK   ").clicked();
+                cancel = ui.button(tr(de, "Abbrechen", "Cancel")).clicked();
+            });
+        });
+        if ok && !self.phrase.is_empty() {
+            let (dev, phrase) = (self.dev.clone(), std::mem::take(&mut self.phrase));
+            app.disk_open(self.i, move || unlock(&dev, &phrase));
+            return false;
+        }
+        !closed && !cancel
+    }
+}
+
 impl App {
     /// Mounts a drive of the list and shows it in panel `i`.
     pub fn disk_mount(&mut self, i: usize, b: Block) {
+        if b.locked {
+            return self.tool(Unlock { i, dev: b.dev, phrase: Zeroizing::default() });
+        }
+        self.disk_open(i, move || mount(&b.dev));
+    }
+
+    fn disk_open(&mut self, i: usize, how: impl FnOnce() -> io::Result<PathBuf> + Send + 'static) {
         let title = tr(self.de, "Laufwerk einbinden", "Mount drive");
-        self.spawn(title, move |_, _| match mount(&b.dev) {
+        self.spawn(title, move |_, _| match how() {
             Ok(dir) => Out::Then(Box::new(move |app: &mut App| {
                 app.reload_keep();
                 app.go = Some((i, dir));
@@ -388,13 +459,9 @@ impl App {
 
     /// Whether the drive of a folder can be let go from the drive list.
     pub fn disk_can_go(dir: &Path) -> bool {
-        share_of(dir).is_some()
-            || mount_of(dir).is_some_and(|m| {
-                let net = NET.contains(&m.fs.as_str());
-                // never the disk the system runs from
-                let hot = m.dir != Path::new("/") && device_kind(dir) != (false, false);
-                shown(&m) && (net || hot)
-            })
+        // never the disk the system runs from
+        is_share(dir)
+            || mount_of(dir).is_some_and(|m| shown(&m) && m.dir != Path::new("/") && device_kind(dir) != (false, false))
     }
 }
 
@@ -432,6 +499,15 @@ mod tests {
         let b = |dev: &str, label: &str, size, locked| Block { dev: dev.into(), label: label.into(), size, locked };
         assert_eq!(parse_lsblk(json), [b("/dev/sdb1", "STICK", 7000, false), b("/dev/sdb3", "", 20, true)]);
         assert!(parse_lsblk("lsblk: error").is_empty());
+    }
+
+    #[test]
+    fn answers_of_udisks() {
+        let at = |s: &str| place_in(s).unwrap();
+        assert_eq!(at("Mounted /dev/sdb1 at /run/media/me/My Stick"), Path::new("/run/media/me/My Stick"));
+        assert_eq!(at("Mounted /dev/sdb1 at /no/such/place."), Path::new("/no/such/place"));
+        assert_eq!(run_with("cat", &[], Some("a b")).unwrap(), "a b");
+        assert!(run("no-such-program", &[]).is_err());
     }
 
     #[test]

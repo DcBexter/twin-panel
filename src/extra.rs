@@ -1468,6 +1468,7 @@ impl App {
         match ask {
             Ask::SelToFile => self.selection_file_written(a, &dir, text),
             Ask::SelFromFile => self.selection_file_read(a, &dir, text, de),
+            #[cfg(any(windows, target_os = "macos"))]
             Ask::Net(connect) => self.net_address(connect, text, de),
             Ask::FtpMkDir => self.ftp_mkdir(a, text, de),
             other => self.input_cmds(other, text),
@@ -1512,6 +1513,7 @@ impl App {
         }
     }
 
+    #[cfg(any(windows, target_os = "macos"))]
     fn net_address(&mut self, connect: bool, text: &str, de: bool) {
         // the text becomes an argument of a system command: never an option
         if text.is_empty() || text.starts_with('-') {
@@ -1604,7 +1606,13 @@ impl App {
             Cmd::Hotlist => self.dlg = Dlg::Hot(None),
             Cmd::Branch => self.toggle_branch(a),
             Cmd::Transfers => self.bg_open = true,
+            #[cfg(all(unix, not(target_os = "macos")))]
+            Cmd::NetMap => super::net::open(self),
+            #[cfg(all(unix, not(target_os = "macos")))]
+            Cmd::NetUnmap => self.net_leave(),
+            #[cfg(any(windows, target_os = "macos"))]
             Cmd::NetMap => self.net_drive(de, true),
+            #[cfg(any(windows, target_os = "macos"))]
             Cmd::NetUnmap => self.net_drive(de, false),
             Cmd::Share => self.share_folder(s, true),
             Cmd::Unshare => self.share_folder(s, false),
@@ -1807,6 +1815,7 @@ impl App {
         self.reload();
     }
 
+    #[cfg(any(windows, target_os = "macos"))]
     fn net_drive(&mut self, de: bool, connect: bool) {
         if cfg!(windows) {
             // Windows brings its own window for this

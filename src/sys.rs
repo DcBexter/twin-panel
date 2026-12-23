@@ -374,7 +374,6 @@ pub fn place(kind: u8) -> io::Result<Option<PathBuf>> {
                 .map(|_| None)
                 .ok_or_else(no),
             1 => Ok(Some("/usr/share/fonts".into())),
-            2 => open("network:///"),
             3 => open("http://localhost:631/printers"),
             4 => Ok(Some(home.join(".local/share/Trash/files"))),
             _ => Err(no()),

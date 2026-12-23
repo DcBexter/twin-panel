@@ -4,6 +4,8 @@
 use super::{conf, egui, form, ftp, sys, tr, App, Dlg, Out};
 #[path = "ftp_vault.rs"]
 mod vault;
+#[cfg(all(unix, not(target_os = "macos")))]
+use super::keyring;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use zeroize::{Zeroize, Zeroizing};
@@ -170,6 +172,28 @@ fn unhex(s: &str) -> Option<Vec<u8>> {
     (0..s.len()).step_by(2).map(|i| s.get(i..i + 2).and_then(|x| u8::from_str_radix(x, 16).ok())).collect()
 }
 
+/// What the password of a connection is kept for: it is given out for no other server.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn target(e: &Entry) -> String {
+    format!("{}://{}@{}:{}", if e.ssl { "ftps" } else { "ftp" }, e.user, e.host, e.port)
+}
+
+/// Takes the password of a connection that is gone out of the keyring, unless a copy of the connection still uses it.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn ring_gone(app: &App, pass: &str) {
+    if pass.starts_with(keyring::PREFIX) && !app.ftps.iter().any(|e| e.pass == pass) {
+        keyring::forget(pass);
+    }
+}
+
+/// Whether the account of the person protects passwords here (Windows, or a keyring on Linux).
+fn account() -> bool {
+    #[cfg(all(unix, not(target_os = "macos")))]
+    return keyring::here();
+    #[cfg(any(windows, target_os = "macos"))]
+    cfg!(windows)
+}
+
 /// New saved passwords must never fall back to plaintext.
 fn seal(plain: &str) -> Result<String, String> {
     if plain.is_empty() {
@@ -182,6 +206,10 @@ fn seal(plain: &str) -> Result<String, String> {
 fn open_secret(stored: &str) -> Result<String, String> {
     if stored.starts_with(vault::PREFIX) {
         return Err("Unlock phrase required".into());
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    if stored.starts_with(keyring::PREFIX) {
+        return Err("in the keyring".into());
     }
     let Some(h) = stored.strip_prefix("dpapi:") else {
         return Ok(stored.to_string());
@@ -723,7 +751,9 @@ fn delete_dialog(app: &mut App, n: String) {
 fn delete_entry(app: &mut App, n: &str) {
     if let Some(i) = find(&app.ftps, n) {
         let dir = app.ftps[i].dir;
-        app.ftps.remove(i);
+        let _gone = app.ftps.remove(i);
+        #[cfg(all(unix, not(target_os = "macos")))]
+        ring_gone(app, &_gone.pass);
         if dir {
             for e in app.ftps.iter_mut().filter(|e| e.folder == n) {
                 e.folder.clear();
@@ -759,11 +789,9 @@ fn seal_dialog(app: &mut App) {
 /// Protects each saved password that is not protected yet; those that fail stay unchanged.
 fn seal_all(app: &mut App) {
     let mut bad = 0;
-    for e in app
-        .ftps
-        .iter_mut()
-        .filter(|e| !e.dir && !e.pass.is_empty() && !e.pass.starts_with("dpapi:") && !e.pass.starts_with(vault::PREFIX))
-    {
+    for e in app.ftps.iter_mut().filter(|e| {
+        !e.dir && !e.pass.is_empty() && !["dpapi:", "ring:", vault::PREFIX].iter().any(|p| e.pass.starts_with(p))
+    }) {
         match seal(&e.pass) {
             Ok(s) => {
                 e.pass = s;
@@ -1022,7 +1050,7 @@ impl Details {
             Some(e) => e,
             None => Entry {
                 port: 21,
-                protect: cfg!(windows),
+                protect: account(),
                 passive: app.set.on("ftp.standardmaessig_den_passivmo"),
                 keep_secs: 90,
                 cache: true,
@@ -1031,7 +1059,9 @@ impl Details {
             },
         };
         let portable = e.pass.starts_with(vault::PREFIX);
-        let pass = if portable {
+        // "ring:" only exists on Linux: the keyring is asked when it connects
+        let kept = portable || e.pass.starts_with("ring:");
+        let pass = if kept {
             String::new()
         } else {
             e.secret().unwrap_or_else(|_| {
@@ -1049,8 +1079,8 @@ impl Details {
             edit,
             tab: 0,
             server: if e.port == 21 { e.host.clone() } else { format!("{}:{}", e.host, e.port) },
-            locked: portable || !err.is_empty(),
-            portable: portable || !cfg!(windows),
+            locked: kept || !err.is_empty(),
+            portable: portable || !account(),
             phrase: Zeroizing::default(),
             confirm: Zeroizing::default(),
             ask_each_time: e.pass.is_empty(),
@@ -1137,6 +1167,8 @@ impl Details {
         if e.pass.is_empty() {
             e.protect = false;
         }
+        #[cfg(all(unix, not(target_os = "macos")))]
+        let (sealed, to) = (e.pass.clone(), target(&e));
         let previous = match self.edit.as_ref().and_then(|n| find(&app.ftps, n)) {
             Some(i) => {
                 // a connection keeps its folder
@@ -1162,7 +1194,29 @@ impl Details {
                 tr(de, "Verbindung konnte nicht gespeichert werden.", "Could not save connection.")
             ));
         }
+        #[cfg(all(unix, not(target_os = "macos")))]
+        self.keep_in_ring(app, &sealed, &to, &previous.map(|p| p.1.pass).unwrap_or_default());
         Ok(())
+    }
+
+    /// Puts a new password into the keyring and takes the one it had before out of it.
+    #[cfg(all(unix, not(target_os = "macos")))]
+    fn keep_in_ring(&mut self, app: &mut App, sealed: &str, to: &str, old: &str) {
+        ring_gone(app, old);
+        let de = app.de;
+        let new = sealed.starts_with(keyring::PREFIX) && sealed != old;
+        let Some(slot) = keyring::slot(sealed, to).filter(|_| new) else { return };
+        let (label, pass) = (format!("Twin Panel: {to}"), Zeroizing::new(std::mem::take(&mut self.pass)));
+        app.spawn(tr(de, "Schlüsselbund", "Keyring"), move |_, _| match slot.store(&label, &pass) {
+            Ok(()) => Out::Msg(String::new(), String::new(), false),
+            Err(e) => {
+                let text = "Das Passwort kam nicht in den Schlüsselbund; beim Verbinden wird danach gefragt.";
+                Out::Err(format!(
+                    "{} ({e})",
+                    tr(de, text, "The password is not in the keyring; you will be asked for it on connecting.")
+                ))
+            }
+        });
     }
     /// What the buttons and the requests of one frame ask for; true = the window stays open.
     fn finish(&mut self, app: &mut App, f: Flags, closed: bool) -> bool {
@@ -1234,6 +1288,11 @@ impl Details {
 
     /// The typed password sealed with the unlock phrase (portable) or with the account of this Windows user.
     fn seal_pass(&mut self, de: bool, e: &Entry) -> Result<String, String> {
+        #[cfg(all(unix, not(target_os = "macos")))]
+        if !self.portable {
+            return Ok(keyring::number());
+        }
+        #[cfg(any(windows, target_os = "macos"))]
         if !self.portable {
             return seal(&self.pass).map_err(|_| {
                 self.portable = true;
@@ -1275,11 +1334,15 @@ impl Details {
             ));
             return;
         }
-        if cfg!(windows) {
+        if account() {
             ui.checkbox(&mut self.portable, tr(de, "Eigenes Hauptpasswort verwenden", "Use a personal unlock phrase"));
         }
         if !self.portable {
-            ui.label(tr(de, "Geschützt durch dein Windows-Konto.", "Protected by your Windows account."));
+            ui.label(if cfg!(windows) {
+                tr(de, "Geschützt durch dein Windows-Konto.", "Protected by your Windows account.")
+            } else {
+                tr(de, "Liegt im Schlüsselbund deines Kontos.", "Kept in the keyring of your account.")
+            });
             return;
         }
         ui.label(tr(
@@ -1818,6 +1881,21 @@ impl App {
     /// Connects, asking for the password first when the connection has none saved.
     pub fn ftp_with_pass(&mut self, e: Entry) {
         let unlock = e.pass.starts_with(vault::PREFIX);
+        #[cfg(all(unix, not(target_os = "macos")))]
+        if e.pass.starts_with(keyring::PREFIX) && refusal(&e, self.de).is_none() {
+            let slot = keyring::slot(&e.pass, &target(&e));
+            return self.spawn(tr(self.de, "Schlüsselbund", "Keyring"), move |_, _| {
+                let pass = slot.and_then(|s| s.load());
+                Out::Then(Box::new(move |app: &mut App| match pass {
+                    Some(p) => {
+                        if let Err(m) = app.ftp_go(&e, Some(p)) {
+                            app.error(m);
+                        }
+                    }
+                    None => app.tool(PassAsk { e, typed: Zeroizing::default(), unlock: false, failed: false }),
+                }))
+            });
+        }
         let needs = unlock || e.secret().map(|p| p.is_empty() && !is_anonymous(&e.user)).unwrap_or(true);
         if needs && refusal(&e, self.de).is_none() {
             self.tool(PassAsk { e, typed: Zeroizing::default(), unlock, failed: false });
