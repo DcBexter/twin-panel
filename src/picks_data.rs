@@ -260,11 +260,13 @@ pub const GROUPS: &[(&str, &str, &[Row])] = &[
     ("FTP", "FTP", &[
         ("cm_FtpAbort", "Übertragung abbrechen", "abort transfer"),
         ("cm_FtpAddToList", "Zur Übertragungsliste hinzufügen", "add to transfer list"),
+        ("cm_FtpChmod", "Rechte auf dem Server ändern", "change rights on the server"),
         ("cm_FtpConnect", "FTP-Verbindung herstellen", "connect to FTP server"),
         ("cm_FtpDisconnect", "FTP-Verbindung trennen", "disconnect FTP"),
         ("cm_FtpDownloadList", "Übertragungsliste herunterladen", "download transfer list"),
         ("cm_FtpHiddenFiles", "Versteckte Dateien auf dem Server zeigen", "show hidden files on the server"),
         ("cm_FtpNew", "Neue FTP-Verbindung", "new FTP connection"),
+        ("cm_FtpRawCommand", "Befehl an den Server senden", "send a command to the server"),
         ("cm_FtpResumeDownload", "Herunterladen fortsetzen", "resume download"),
         ("cm_FtpSelectTransferMode", "Übertragungsmodus wählen", "choose transfer mode"),
     ]),
