@@ -2489,11 +2489,7 @@ impl form::Tool for Group {
                 preselect(ui.ctx(), te.id, self.pat.chars().count());
             }
             ok = te.lost_focus() && enter;
-            ui.label(tr(
-                de,
-                "Oder wählen Sie einen vordefinierten Auswahltyp:",
-                "Or choose a predefined selection type:",
-            ));
+            ui.label(tr(de, "Oder eine gespeicherte Suche nehmen:", "Or take a saved search:"));
             ok |= self.name_list(ui, &names);
             ui.horizontal(|ui| {
                 define = ui.button(tr(de, "Definieren...", "Define...")).clicked();

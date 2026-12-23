@@ -1822,11 +1822,7 @@ impl Renamer {
                 true,
             ),
             (None, false, Some((s, e))) => (s.clone(), *e),
-            _ => (
-                tr(de, "Drücken Sie 'Start!', um mit dem Umbenennen zu beginnen!", "Press 'Start!' to begin renaming!")
-                    .into(),
-                false,
-            ),
+            _ => (tr(de, "Umbenannt wird erst mit „Start!“.", "Nothing is renamed before \"Start!\".").into(), false),
         }
     }
 
