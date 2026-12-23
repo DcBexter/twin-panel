@@ -1,5 +1,7 @@
 //! Every built-in command under its name (command line, start menu, buttons), the commands that have
 //! no menu entry of their own, and their keys.
+#[cfg(all(unix, not(target_os = "macos")))]
+use super::trashwin;
 use super::{
     arcedit, bars, cmd_id, conf_path, copydlg, drive_index, drive_name, egui, find, fsops, ftpcopy, ftplink, mech,
     more, ops, pack, params, picks, sys, thumbs, tools, tr, watch, wired, App, Arc, Ask, Busy, Cmd, Dlg, Duration,
@@ -195,7 +197,7 @@ pub struct PanelX {
     /// the set of columns shown while the list style is 4
     pub cols: usize,
     /// created and last access per name, read when a column asks for them
-    pub times: HashMap<String, [i64; 2]>,
+    pub times: HashMap<String, [i64; 4]>,
     /// width and height of pictures and the versions of programs, the same way
     pub dims: HashMap<String, (u32, u32)>,
     pub versions: HashMap<String, String>,
@@ -245,6 +247,9 @@ pub type JobEnd = Box<dyn FnOnce(&mut App, bool)>;
 /// What the program remembers for these commands.
 #[derive(Default)]
 pub struct AppX {
+    pub clip: crate::clip::State,
+    #[cfg(all(unix, not(target_os = "macos")))]
+    pub bus: Option<std::sync::mpsc::Receiver<(Vec<String>, bool)>>,
     pub update: crate::update::State,
     pub import_asked: bool,
     /// transfers from and to a server that run beside the window's work
@@ -2029,7 +2034,11 @@ impl App {
             X::CurSel(k) => self.cur_sel(a, k),
             X::Clip(0) => self.clip_set(ctx, true),
             X::Clip(1) => self.clip_set(ctx, false),
-            X::Clip(_) => ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste),
+            X::Clip(_) => {
+                if !self.paste_files() {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste)
+                }
+            }
             X::Names(path, details, header) => ctx.copy_text(self.rows_text(path, details, header)),
             X::PathClip(k) => self.path_clip(ctx, &h, k),
             X::SelFromClip => {
@@ -2330,6 +2339,15 @@ impl App {
     }
 
     fn place_at(&mut self, h: &Here, k: u8) {
+        // Linux: the trash is a window of its own (restore and empty need the trash spec's files)
+        #[cfg(all(unix, not(target_os = "macos")))]
+        if k == 4 {
+            return trashwin::open(self);
+        }
+        #[cfg(all(unix, not(target_os = "macos")))]
+        if k == 2 {
+            return self.net_browse("network:///".into());
+        }
         match sys::place(k) {
             Ok(Some(d)) => self.goto(h.a, d, None, None),
             Ok(None) => {}
@@ -2652,6 +2670,11 @@ impl App {
     }
 
     fn security(&mut self, h: &Here) {
+        // Linux: the attributes window has the rights and the owner, for reading and for changing
+        #[cfg(all(unix, not(target_os = "macos")))]
+        if self.file_at().is_some() {
+            return self.todo.push(Cmd::Attr);
+        }
         let p = self.file_at().unwrap_or_else(|| h.dir.clone());
         if sys::props(&p, Some(tr(h.de, "Sicherheit", "Security"))).is_err() {
             match sys::rights(&p) {

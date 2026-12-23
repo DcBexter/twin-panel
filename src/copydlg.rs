@@ -108,7 +108,14 @@ fn count_bg(paths: Vec<PathBuf>) -> Count {
     slot
 }
 
+/// Linux links have no suffix; the name is taken as it is.
+#[cfg(not(windows))]
+fn lnk(p: PathBuf) -> PathBuf {
+    p
+}
+
 /// Appends ".lnk" unless the name has it already.
+#[cfg(windows)]
 fn lnk(p: PathBuf) -> PathBuf {
     if p.to_string_lossy().to_lowercase().ends_with(".lnk") {
         p
@@ -182,6 +189,11 @@ pub struct CopyWin {
     verify: bool,
     relative: bool,
     all: bool,
+    /// the files come from another program, not from the active panel
+    outside: bool,
+    /// index into `LINKS`
+    #[cfg(not(windows))]
+    how: usize,
     pick: form::Pick,
 }
 
@@ -229,6 +241,13 @@ fn fill_part(mask: &str, src: &str) -> String {
     }
     out
 }
+/// The kinds of links outside Windows, in the order of `sys::link`.
+#[cfg(not(windows))]
+const LINKS: [(&str, &str); 3] = [
+    ("Symbolisch, mit vollem Pfad", "Symbolic, with the full path"),
+    ("Symbolisch, mit Pfad ab dem Link", "Symbolic, with the path from the link"),
+    ("Hardlink (derselbe Datenträger, keine Ordner)", "Hard link (same drive, no folders)"),
+];
 
 impl CopyWin {
     pub fn heading(&self, de: bool) -> String {
@@ -264,18 +283,23 @@ impl CopyWin {
         }
     }
 
-    /// The drop-down of the target field: kept entries, the full target, its parent, the folders, the history.
-    fn targets(&self, set: &conf::Settings) -> Vec<String> {
-        let sep = std::path::MAIN_SEPARATOR;
+    /// The target the window proposes: the name on the other side, or its folder for several names.
+    fn own_target(&self) -> String {
         let one = self.names.len() == 1;
-        let first = if one && self.kind == Kind::Link {
+        let to = if one && self.kind == Kind::Link {
             lnk(self.to.join(extra::leaf(&self.names[0])))
         } else if one && !self.single_dir {
             self.to.join(extra::leaf(&self.names[0]))
         } else {
             self.to.join("*.*")
         };
-        let mut own = vec![first.display().to_string(), format!("{}{sep}", self.to.join("..").display())];
+        to.display().to_string()
+    }
+
+    /// The drop-down of the target field: kept entries, the full target, its parent, the folders, the history.
+    fn targets(&self, set: &conf::Settings) -> Vec<String> {
+        let sep = std::path::MAIN_SEPARATOR;
+        let mut own = vec![self.own_target(), format!("{}{sep}", self.to.join("..").display())];
         own.extend(self.subs.iter().map(|s| format!("{}{sep}", self.to.join(s).display())));
         let kept = form::history(set, KEEP_TO);
         let hist = form::history(set, HIST_TO);
@@ -341,6 +365,9 @@ pub fn open_copy(app: &mut App, kind: Kind) {
         verify: app.opts.verify || app.set.free("copy.verify") == "1",
         relative: false,
         all: false,
+        outside: false,
+        #[cfg(not(windows))]
+        how: app.set.free("link.how").parse().map_or(0, |n: usize| n.min(LINKS.len() - 1)),
         pick: form::Pick::default(),
     };
     // the choice pinned for the next copy of this session, then the saved one
@@ -348,6 +375,56 @@ pub fn open_copy(app: &mut App, kind: Kind) {
         win.over = v;
     }
     win.target = initial_target(app, &win, a, remote);
+    app.tool(win);
+}
+
+/// The copy window for files another program dropped on side `o`.
+pub fn open_dropped(app: &mut App, paths: Vec<PathBuf>, o: usize) {
+    let de = app.de;
+    if app.panels[o].zip.is_some() || app.panels[o].remote.is_some() {
+        let text = tr(
+            de,
+            "Dateien aus anderen Programmen gehen nur in einen Ordner, nicht in ein Archiv oder auf einen Server.",
+            "Files from other programs only go into a folder, not into an archive or onto a server.",
+        );
+        return app.info(tr(de, "Kopieren", "Copy"), text);
+    }
+    let paths: Vec<PathBuf> = paths.into_iter().filter(|p| p.file_name().is_some()).collect();
+    let Some(from) = paths.first().and_then(|p| p.parent()).map(Path::to_path_buf) else { return };
+    // names below that folder; what comes from elsewhere keeps its whole path
+    let name = |p: &PathBuf| p.strip_prefix(&from).unwrap_or(p).to_string_lossy().into_owned();
+    let names: Vec<String> = paths.iter().map(name).collect();
+    let single_dir = paths.len() == 1 && paths[0].is_dir();
+    let to = app.panels[o].dir.clone();
+    let mut win = CopyWin {
+        kind: Kind::Copy,
+        from,
+        names,
+        to,
+        subs: app.panels[o].entries.iter().filter(|e| e.is_dir && e.name != "..").map(|e| e.name.clone()).collect(),
+        marked: vec![],
+        target: String::new(),
+        only: String::new(),
+        remote: false,
+        branch: false,
+        single_dir,
+        fresh: true,
+        count: count_bg(paths),
+        open: false,
+        over: if app.opts.ask_overwrite { 0 } else { 1 },
+        skip_unread: false,
+        hidsys: false,
+        ntfs: false,
+        verify: app.opts.verify,
+        relative: false,
+        all: false,
+        outside: true,
+        #[cfg(not(windows))]
+        how: 0,
+        pick: form::Pick::default(),
+    };
+    win.target = win.own_target();
+    app.active = o;
     app.tool(win);
 }
 
@@ -386,12 +463,12 @@ impl CopyWin {
             form::remember(&mut app.set, HIST_TYPE, self.only.trim());
         }
         // a copy to or from a server goes through the FTP code
-        if self.kind == Kind::Copy && app.ftp_copy(&t, self.over, &only_of(&self.only)) {
+        if self.kind == Kind::Copy && !self.outside && app.ftp_copy(&t, self.over, &only_of(&self.only)) {
             app.save_conf();
             return false;
         }
         let a = app.active;
-        if let Some((zip, pre)) = app.panels[a].zip.clone() {
+        if let Some((zip, pre)) = app.panels[a].zip.clone().filter(|_| !self.outside) {
             self.copy_out_of_archive(app, queue, &t, &zip, &pre);
             return false;
         }
@@ -481,11 +558,19 @@ impl CopyWin {
     /// Creates a shortcut for each pair, in the background.
     fn create_shortcuts(&self, app: &mut App, items: Vec<(PathBuf, PathBuf)>) {
         let jobs: Vec<(PathBuf, PathBuf)> = items.into_iter().map(|(s, d)| (s, lnk(d))).collect();
+        #[cfg(not(windows))]
+        let how = self.how;
+        #[cfg(not(windows))]
+        app.set.set_free("link.how", &how.to_string());
         app.save_conf();
         app.spawn(tr(app.de, "Verknüpfung erstellen", "Create shortcut"), move |stop, _| {
             let mut errs = Vec::new();
             for (s, d) in jobs.iter().take_while(|_| !stop.load(Relaxed)) {
-                if let Err(e) = sys::shortcut(s, d) {
+                #[cfg(windows)]
+                let made = sys::shortcut(s, d);
+                #[cfg(not(windows))]
+                let made = sys::link(s, d, how);
+                if let Err(e) = made {
                     errs.push(format!("{}: {e}", s.display()));
                 }
             }
@@ -608,6 +693,12 @@ impl CopyWin {
         }
         if !link {
             self.type_rows(ui, view, c);
+        }
+        #[cfg(not(windows))]
+        if link {
+            for (n, (g, e)) in LINKS.iter().enumerate() {
+                ui.radio_value(&mut self.how, n, tr(de, g, e));
+            }
         }
         ui.horizontal(|ui| {
             ui.add_enabled(!remote && !link, egui::Checkbox::new(&mut self.verify, tr(de, "Verifizieren", "Verify")));
@@ -1628,8 +1719,37 @@ mod tests {
             verify: false,
             relative: false,
             all: false,
+            outside: false,
+            #[cfg(not(windows))]
+            how: 0,
             pick: form::Pick::default(),
         }
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn links_of_every_kind() {
+        let mut r = Rig::new("copydlg-links", &[("sub/a.txt", "a"), ("to/", "")]);
+        r.go(0, "sub");
+        r.go(1, "to");
+        r.on("a.txt");
+        for (how, name) in ["voll", "kurz", "hart"].iter().enumerate() {
+            open_copy(&mut r.app, Kind::Link);
+            let w = form::state::<CopyWin>(&mut r.app.dlg).unwrap();
+            // the name is taken as it is, without an ending
+            assert_eq!(w.target, r.base.join("to/a.txt").display().to_string());
+            (w.how, w.target) = (how, r.base.join("to").join(name).display().to_string());
+            r.key(egui::Key::Enter, NONE);
+            r.wait();
+            assert_eq!(r.read(&format!("to/{name}")), "a");
+        }
+        let leads = |n: &str| fs::read_link(r.p(n)).ok();
+        assert_eq!(leads("to/voll"), Some(r.p("sub/a.txt")));
+        assert_eq!(leads("to/kurz"), Some("../sub/a.txt".into()));
+        assert_eq!(leads("to/hart"), None);
+        // a link in the list is marked and says where it leads
+        let e = r.app.panels[1].entries.iter().find(|e| e.name == "kurz").unwrap();
+        assert_eq!((e.link.as_str(), e.size), ("../sub/a.txt", 1));
     }
 
     #[test]

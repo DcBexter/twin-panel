@@ -1,5 +1,8 @@
 #![windows_subsystem = "windows"]
 //! Twin Panel: a two-panel file manager. Window, keys, menus and dialogs live here.
+mod admin;
+#[cfg(all(unix, not(target_os = "macos")))]
+mod apps;
 mod arcedit;
 mod arcfmt;
 mod arch;
@@ -7,6 +10,9 @@ mod arcwin;
 mod assoc;
 mod attrdlg;
 mod bars;
+#[cfg(all(unix, not(target_os = "macos")))]
+mod bus;
+mod clip;
 mod cmds;
 mod cmpdlg;
 mod codec;
@@ -16,6 +22,8 @@ mod conf_data;
 mod confx;
 mod copydlg;
 mod dialogs;
+#[cfg(all(unix, not(target_os = "macos")))]
+mod disks;
 mod dnd;
 mod drivelist;
 mod extra;
@@ -33,13 +41,19 @@ mod ftpx;
 mod hash;
 mod icons;
 mod import;
+#[cfg(all(unix, not(target_os = "macos")))]
+mod keyring;
 mod listing;
 mod lists;
+#[cfg(all(unix, not(target_os = "macos")))]
+mod lnx;
 mod marks;
 mod mech;
 mod menus;
 mod modes;
 mod more;
+#[cfg(all(unix, not(target_os = "macos")))]
+mod net;
 mod newnames;
 mod ops;
 mod overask;
@@ -53,12 +67,16 @@ mod picks_data;
 mod place;
 mod props;
 mod renamer;
+#[cfg(all(unix, not(target_os = "macos")))]
+mod rights;
 mod runas;
 mod startargs;
 mod syncdlg;
 mod sys;
 mod thumbs;
 mod tools;
+#[cfg(all(unix, not(target_os = "macos")))]
+mod trashwin;
 mod update;
 mod viewer;
 mod views;
@@ -271,6 +289,7 @@ const MENUS: &[(&str, &str, &[Item])] = &[
             SEP,
             ("Zweigansicht (mit Unterverzeichnissen)", "Branch view (with subdirs)", "Strg+B", Some(Cmd::Branch)),
             ("Öffne Desktop-Verzeichnis", "Open Desktop folder", "", Some(Cmd::Desktop)),
+            ("Papierkorb öffnen...", "Open the trash...", "", Some(Cmd::X(cmds::X::Place(4)))),
             ("Hintergrund-Transfermanager...", "Background transfer manager...", "", Some(Cmd::Transfers)),
             SEP,
             ("Fenster tauschen", "Exchange panels", "Strg+U", Some(Cmd::Swap)),
@@ -283,6 +302,7 @@ const MENUS: &[(&str, &str, &[Item])] = &[
         &[
             ("Netzlaufwerke verbinden...", "Map network drive...", "", Some(Cmd::NetMap)),
             ("Netzlaufwerke trennen...", "Disconnect network drive...", "", Some(Cmd::NetUnmap)),
+            ("Netzwerk durchsuchen...", "Browse the network...", "", Some(Cmd::X(cmds::X::Place(2)))),
             ("Freigeben als...", "Share as...", "", Some(Cmd::Share)),
             ("Freigabe beenden...", "Stop sharing...", "", Some(Cmd::Unshare)),
             SEP,
@@ -836,6 +856,8 @@ fn drive_caption(path: &str) -> String {
         return "~".into();
     }
     let leaf = Path::new(path).file_name().unwrap_or_default().to_string_lossy();
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let leaf = disks::share_label(Path::new(path)).map_or(leaf, Into::into);
     if leaf.chars().count() > 10 {
         format!("{}…", leaf.chars().take(9).collect::<String>())
     } else {
@@ -859,6 +881,7 @@ enum Ask {
     SelToFile,
     SelFromFile,
     /// network drive: connect (true) or disconnect, where the system has no window of its own
+    #[cfg(any(windows, target_os = "macos"))]
     Net(bool),
     FtpMkDir,
     FtpChmod,
@@ -1306,10 +1329,29 @@ impl App {
                 if assoc::open_internal(self, &dir, &e.name) {
                     return;
                 }
+                #[cfg(all(unix, not(target_os = "macos")))]
+                return self.start_file(&dir, &dir.join(&e.name));
+                #[cfg(any(windows, target_os = "macos"))]
                 if let Err(err) = open::that_detached(dir.join(&e.name)) {
                     self.error(err);
                 }
             }
+        }
+    }
+
+    /// Linux: a program runs itself (scripts and console programs in a terminal), the desktop entry of a program starts
+    /// it, every other file opens in the program of its type.
+    #[cfg(all(unix, not(target_os = "macos")))]
+    fn start_file(&mut self, dir: &Path, path: &Path) {
+        let done = if lnx::runnable(path) {
+            lnx::run_program(dir, path)
+        } else if let Some(p) = apps::launcher(path, self.de) {
+            p.open(&[], &fsops::home().unwrap_or_default())
+        } else {
+            return apps::enter(self, path);
+        };
+        if let Err(e) = done {
+            self.error(e);
         }
     }
 
@@ -1359,6 +1401,10 @@ impl App {
         let on = |k: &str| viewer::val(&self.set, k) == "1";
         let other = viewer::val(&self.set, "view.ext");
         let own = if p.remote.is_none() { thumbs::viewer_line(&self.set, &names[at], &path) } else { None };
+        #[cfg(all(unix, not(target_os = "macos")))]
+        if own.is_none() && p.zip.is_none() && on("view.media") && viewer::MEDIA.contains(&ext.as_str()) {
+            return apps::open(self, vec![path]);
+        }
         // a program listed for the file type goes first; films and sounds go to the system's program,
         // pictures the viewer cannot read to the program named for them
         let handed = match &p.zip {
@@ -1468,8 +1514,11 @@ impl App {
         }
         let paths: Vec<PathBuf> = p.targets().iter().map(|n| p.dir.join(n)).collect();
         if !paths.is_empty() {
-            ctx.copy_text(Self::clip_paths(&paths));
-            self.clip = Some((paths, cut));
+            let files = clip::Files { paths, cut };
+            if !clip::write(&files) {
+                ctx.copy_text(Self::clip_paths(&files.paths));
+            }
+            self.clip = Some((files.paths, cut));
         }
     }
 
@@ -1540,7 +1589,7 @@ impl App {
                 egui::Event::Copy => self.clip_set(ctx, false),
                 egui::Event::Cut => self.clip_set(ctx, true),
                 egui::Event::Paste(s) => {
-                    if !self.paste_text(&s) {
+                    if !self.paste_text(&s) && !self.paste_files() {
                         self.paste(&s);
                     }
                 }
@@ -1574,6 +1623,7 @@ impl App {
 
     fn key(&mut self, ctx: &egui::Context, key: Key, m: egui::Modifiers) {
         let c = m.ctrl || m.command;
+        let m = wired::with_super(ctx, m);
         if (m.is_none() && self.comp_key(key)) || self.own_key(None, key, m) {
             return;
         }
@@ -1905,6 +1955,9 @@ impl App {
     fn view_ext(&mut self, a: usize, dir: &Path) {
         let cur = self.panels[a].cur().filter(|e| !e.is_dir).map(|e| dir.join(&e.name));
         match cur {
+            // the program of the file's type stands in for a viewer nobody set
+            #[cfg(all(unix, not(target_os = "macos")))]
+            Some(p) if self.opts.viewer.is_empty() && self.panels[a].zip.is_none() && apps::view(self, &p) => {}
             // no external viewer, or nothing on disk to hand it: the internal one shows the file
             _ if self.opts.viewer.is_empty() || self.panels[a].zip.is_some() => self.view(true),
             Some(p) => {
@@ -2073,10 +2126,14 @@ impl App {
             } else {
                 format!("{} Bytes", mech::thousands(e.size, &self.opts.fmt))
             };
-            self.info(
-                tr(de, "Eigenschaften", "Properties"),
-                format!("{}\n{}\n{size}\n{}\n{}", e.name, dir.join(&e.name).display(), e.date, e.attr),
-            );
+            let path = dir.join(&e.name);
+            #[cfg_attr(any(windows, target_os = "macos"), allow(unused_mut))]
+            let mut text = format!("{}\n{}\n{size}\n{}\n{}", e.name, path.display(), e.date, e.attr);
+            #[cfg(all(unix, not(target_os = "macos")))]
+            if self.panels[a].zip.is_none() && self.panels[a].remote.is_none() {
+                text += &rights::facts(&path, &e.link, de);
+            }
+            self.info(tr(de, "Eigenschaften", "Properties"), text);
         }
     }
 
@@ -2088,7 +2145,11 @@ impl App {
 
     fn desktop(&mut self, a: usize) {
         if let Some(h) = fsops::home() {
-            self.goto(a, h.join("Desktop"), None, None);
+            #[cfg(all(unix, not(target_os = "macos")))]
+            let desk = lnx::user_dir("DESKTOP").unwrap_or_else(|| h.join("Desktop"));
+            #[cfg(not(all(unix, not(target_os = "macos"))))]
+            let desk = h.join("Desktop");
+            self.goto(a, desk, None, None);
         }
     }
 
@@ -2270,12 +2331,15 @@ impl App {
         let res = if taken {
             Err(std::io::Error::other(tr(self.de, "Name existiert bereits", "Name already exists")))
         } else {
-            std::fs::rename(from, to)
+            std::fs::rename(&from, &to)
         };
         match res {
             Ok(()) => {
                 self.reload();
                 self.panels[a].resort(Some(&land));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+                admin::report(self, e.to_string(), vec![admin::Op::Rename(from, to)])
             }
             Err(e) => self.error(e),
         }
@@ -2347,7 +2411,7 @@ impl App {
                 self.panels[self.active].resort(Some(&name));
             }
             if !job.errors.is_empty() {
-                self.show_job_errors(&job.errors);
+                self.show_job_errors(&job.errors, job.denied);
             }
             let ok = job.errors.is_empty();
             self.job_after(ok, ok && job.left_out == 0);
@@ -2365,13 +2429,14 @@ impl App {
         lines.join("\n")
     }
 
-    fn show_job_errors(&mut self, errors: &[String]) {
+    /// `denied`: what of it the administrator could do.
+    fn show_job_errors(&mut self, errors: &[String], denied: Vec<admin::Op>) {
         let text = self.job_report(errors);
         // the window that started a run comes back once the message is closed
         if matches!(self.dlg, Dlg::Tool(_)) {
             self.x.back.push(std::mem::replace(&mut self.dlg, Dlg::None));
         }
-        self.error(text);
+        admin::report(self, text, denied);
     }
 
     fn screenshot(&mut self, ctx: &egui::Context) {
@@ -2908,7 +2973,44 @@ impl App {
     fn drive_menu(&mut self, resp: &egui::Response, i: usize) {
         egui::Popup::menu(resp).id(egui::Id::unique(("drives", i))).show(|ui| {
             self.drive_rows(ui, i);
+            #[cfg(all(unix, not(target_os = "macos")))]
+            self.mount_items(ui, i);
         });
+    }
+
+    /// Linux: below the drives those that are not mounted, and the way out for the ones that can be taken away.
+    #[cfg(all(unix, not(target_os = "macos")))]
+    fn mount_items(&mut self, ui: &mut egui::Ui, i: usize) {
+        let de = self.de;
+        let mut picked = false;
+        let (free, gone) = (disks::unmounted(), self.drives.iter().filter(|d| App::disk_can_go(d)).cloned());
+        let gone: Vec<PathBuf> = gone.collect();
+        if !free.is_empty() || !gone.is_empty() {
+            ui.separator();
+        }
+        for b in free {
+            let name = if b.label.is_empty() { &b.dev } else { &b.label };
+            let size = mech::size_text(b.size, self.opts.size_fmt, &self.opts.fmt);
+            let verb = tr(de, "Einbinden", "Mount");
+            if ui.button(format!("{verb}: {name}  {size}")).on_hover_text(&b.dev).clicked() {
+                self.disk_mount(i, b);
+                picked = true;
+            }
+        }
+        for d in gone {
+            let name = drive_caption(&d.display().to_string());
+            let eject = sys::removable(&d) || sys::optical(&d);
+            let verb = if eject { tr(de, "Auswerfen", "Eject") } else { tr(de, "Trennen", "Disconnect") };
+            if ui.button(format!("{verb}: {name}")).on_hover_text(d.display().to_string()).clicked() {
+                self.disk_unmount(&d, eject);
+                picked = true;
+            }
+        }
+        if picked {
+            ui.close();
+        }
+        // the list is looked up in a thread: what it found shows up while the menu is open
+        ui.ctx().request_repaint_after(Duration::from_secs(1));
     }
 
     /// Screen readers get the drives as the box's options; no size, so the mouse never hits them.
@@ -3467,14 +3569,14 @@ impl App {
 
     /// Gives up the job in front. What it has done stays done; what went wrong until then is told.
     fn job_cancel(&mut self) {
-        let errors = self.job.take().map(|j| j.errors).unwrap_or_default();
+        let (errors, denied) = self.job.take().map(|j| (j.errors, j.denied)).unwrap_or_default();
         self.land = None;
         self.x.then = None;
         self.x.arc_gone = None;
         self.x.packq.clear();
         self.reload();
         if !errors.is_empty() {
-            self.show_job_errors(&errors);
+            self.show_job_errors(&errors, denied);
         }
     }
 
@@ -3764,14 +3866,16 @@ fn full_row(cx: &views::ListCx, pan: &Panel, g: &FullGeo, n: usize, e: &Entry, y
 /// on its own (with the settings) or right after the name.
 fn row_name(g: &FullGeo, opts: &Opts, e: &Entry, size_edge: f32) -> (String, Rect) {
     let bottom = g.list.bottom();
+    // a link says where it leads
+    let to = |name: String| if e.link.is_empty() { name } else { format!("{name}  → {}", e.link) };
     if e.is_dir {
         // DirBrackets = 1; a folder name may use the extension column too
-        (views::dir_label(e.shown(), opts), Rect::from_min_max(g.name_clip.min, pos2(g.size_x - 2.0, bottom)))
+        (to(views::dir_label(e.shown(), opts)), Rect::from_min_max(g.name_clip.min, pos2(g.size_x - 2.0, bottom)))
     } else if opts.ext_tab {
-        (mech::split_name(e.shown()).0.to_string(), g.name_clip)
+        (to(mech::split_name(e.shown()).0.to_string()), g.name_clip)
     } else {
         // the extension follows the name directly
-        (e.shown().to_string(), Rect::from_min_max(g.name_clip.min, pos2(size_edge, bottom)))
+        (to(e.shown().to_string()), Rect::from_min_max(g.name_clip.min, pos2(size_edge, bottom)))
     }
 }
 
@@ -3982,6 +4086,9 @@ impl eframe::App for App {
         let had = !matches!(self.dlg, Dlg::None);
         self.look(&ctx);
         self.screenshot(&ctx);
+        self.clip_frame(&ctx);
+        #[cfg(all(unix, not(target_os = "macos")))]
+        self.bus_frame(&ctx);
         self.keys(&ctx);
         self.work(&ctx);
         self.watch_frame(&ctx, ctx.input(|i| i.focused));
@@ -4068,6 +4175,9 @@ fn app_icon() -> egui::IconData {
 }
 
 fn main() -> eframe::Result {
+    if let Some(code) = admin::helper() {
+        std::process::exit(code);
+    }
     let args: Vec<String> = std::env::args().collect();
     // a window of its own that starts with the search in this folder
     let search = args
@@ -4092,7 +4202,9 @@ fn main() -> eframe::Result {
         .with_title("Twin Panel")
         .with_inner_size([1084.0, 761.0])
         .with_min_inner_size([640.0, 360.0])
-        .with_icon(app_icon());
+        .with_icon(app_icon())
+        // Wayland: the taskbar matches the window with twin-panel.desktop by this id
+        .with_app_id("twin-panel");
     // "save position": the window comes back where and as big as it was
     let conf = conf_path().filter(|_| shot.is_none()).and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
     // only one copy at a time, when the settings say so: the running one comes to the front
@@ -4105,6 +4217,7 @@ fn main() -> eframe::Result {
         && (start.old_copy.is_some() || conf.lines().any(|l| l == "set.operation.nur_1_kopie=1"))
     {
         startargs::send(&args, &cwd);
+        #[cfg(any(windows, target_os = "macos"))]
         wire::show_other();
         return Ok(());
     }
@@ -4124,6 +4237,10 @@ fn main() -> eframe::Result {
         Box::new(move |cc| {
             setup(&cc.egui_ctx);
             let mut app = App::new(shot);
+            #[cfg(all(unix, not(target_os = "macos")))]
+            if app.shot.is_none() {
+                bus::serve(&mut app, &cc.egui_ctx);
+            }
             apply_args(&mut app, &args, page, search);
             startargs::apply(&mut app, &start);
             app.x.first = first || updated;
@@ -4213,6 +4330,8 @@ mod e2e_archive;
 mod e2e_dateien;
 #[cfg(test)]
 mod e2e_ftp;
+#[cfg(all(test, unix, not(target_os = "macos")))]
+mod e2e_linux;
 #[cfg(test)]
 mod e2e_panels;
 #[cfg(test)]

@@ -523,18 +523,19 @@ pub fn font_files() -> Vec<(String, String)> {
             ["/System/Library/Fonts", "/Library/Fonts", "/usr/share/fonts", "/usr/local/share/fonts"]
                 .map(PathBuf::from),
         );
-        dirs.extend(std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".fonts")));
-        dirs.extend(std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Library/Fonts")));
+        for own in [".fonts", ".local/share/fonts", "Library/Fonts"] {
+            dirs.extend(std::env::var_os("HOME").map(|h| PathBuf::from(h).join(own)));
+        }
     }
     let mut v = vec![];
-    // ponytail: two folder levels and single-font files only (.ttf/.otf); collections (.ttc) need a face index
+    // ponytail: of a collection (.ttc) the first font only; the others need a number in the setting
     let mut walk = |d: &Path, deep: u8, dirs: &mut Vec<(PathBuf, u8)>| {
         for e in std::fs::read_dir(d).into_iter().flatten().flatten().take(4000) {
             let p = e.path();
             let ext = p.extension().and_then(|x| x.to_str()).unwrap_or("").to_ascii_lowercase();
             if p.is_dir() && deep < 3 {
                 dirs.push((p, deep + 1));
-            } else if ext == "ttf" || ext == "otf" {
+            } else if ["ttf", "otf", "ttc"].contains(&ext.as_str()) {
                 let stem = p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
                 let name = std::fs::File::open(&p).ok().and_then(font_name).unwrap_or(stem);
                 v.push((name, p.display().to_string()));
@@ -555,6 +556,13 @@ pub fn font_files() -> Vec<(String, String)> {
 pub fn font_name(mut f: impl Read + Seek) -> Option<String> {
     let mut head = [0u8; 12];
     f.read_exact(&mut head).ok()?;
+    if head.starts_with(b"ttcf") {
+        // a collection: the first font's directory lies elsewhere
+        let mut at = [0u8; 4];
+        f.read_exact(&mut at).ok()?;
+        f.seek(std::io::SeekFrom::Start(u32::from_be_bytes(at).into())).ok()?;
+        f.read_exact(&mut head).ok()?;
+    }
     let mut dir = vec![0u8; u16_be(&head, 4)?.min(64) * 16];
     f.read_exact(&mut dir).ok()?;
     let (at, len) = name_place(&dir)?;
@@ -679,7 +687,9 @@ pub fn row_pic(e: &Entry, m: &More, place: u8) -> u8 {
 /// A shortcut gets a small arrow in the corner of its picture.
 pub fn overlay(p: &egui::Painter, b: Rect, e: &Entry, m: &More) {
     let ext = e.name.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
-    if m.overlay && !e.is_dir && matches!(ext.as_str(), "lnk" | "url" | "desktop") {
+    // a symbolic link gets the arrow too, folders included
+    let linked = !e.link.is_empty();
+    if m.overlay && (linked || (!e.is_dir && matches!(ext.as_str(), "lnk" | "url" | "desktop"))) {
         let k = b.width() / 16.0;
         let box_ = Rect::from_min_size(b.left_bottom() + vec2(0.0, -7.0 * k), vec2(7.0 * k, 7.0 * k));
         p.rect(box_, 0.0, Color32::WHITE, Stroke::new(1.0, rgb(110, 110, 110)), StrokeKind::Inside);
@@ -730,6 +740,9 @@ pub struct Stops {
     pub attr: f32,
 }
 
+/// The room for the attributes at the right edge: four letters, or the nine of the rights outside Windows.
+const ATTR_W: f32 = if cfg!(windows) { 37.0 } else { 66.0 };
+
 pub fn stops(o: &Opts, left: f32, right: f32) -> Stops {
     let [ext, size, date, attr, _] = o.m.stops;
     let u = |n: f32| (n * TAB_UNIT).round();
@@ -737,7 +750,7 @@ pub fn stops(o: &Opts, left: f32, right: f32) -> Stops {
     let extra = mech::date_extra(&o.fmt) as f32 * 6.0;
     let (ext_x, size_end, date_x, attr_x) = if o.m.stops_fit {
         // the attributes keep their place at the right edge; the others keep their distances
-        let attr_x = right - 37.0;
+        let attr_x = right - ATTR_W;
         let date_x = attr_x - u(attr - date) - extra;
         (date_x - u(date - ext), date_x - u(date - size) - 0.5, date_x, attr_x)
     } else {
@@ -1118,8 +1131,11 @@ mod tests {
         let o = Opts::default();
         assert_eq!((o.m.row, o.m.icon, o.m.name_dx, o.m.scale), (ROW, 16.0, 20.0, 1.0));
         let s = stops(&o, 0.0, 500.0);
-        let date = 500.0 - 126.0 - mech::date_extra(&o.fmt) as f32 * 6.0;
-        assert_eq!((s.attr, s.date, s.size, s.ext, s.size_end), (463.0, date, date - 54.0, date - 92.0, date - 5.5));
+        let date = 500.0 - ATTR_W - 89.0 - mech::date_extra(&o.fmt) as f32 * 6.0;
+        assert_eq!(
+            (s.attr, s.date, s.size, s.ext, s.size_end),
+            (500.0 - ATTR_W, date, date - 54.0, date - 92.0, date - 5.5)
+        );
     }
 
     #[test]

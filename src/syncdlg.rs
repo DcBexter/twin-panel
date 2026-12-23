@@ -579,7 +579,7 @@ impl Run {
                         w.again = true;
                     }
                     if !errors.is_empty() {
-                        app.show_job_errors(&errors);
+                        app.show_job_errors(&errors, vec![]);
                     }
                 },
             );
@@ -1411,7 +1411,7 @@ impl SyncWin {
             move |desk| sides.iter().map(|p| p.head(&rel, desk)).collect::<io::Result<Vec<_>>>(),
             |app, res| match res {
                 Ok(files) => show_files(app, files),
-                Err(e) => app.show_job_errors(&[e.to_string()]),
+                Err(e) => app.show_job_errors(&[e.to_string()], vec![]),
             },
         );
     }
@@ -1754,7 +1754,7 @@ impl form::Tool for SyncWin {
 fn show_files(app: &mut App, files: Vec<viewer::Src>) {
     match viewer::Viewer::open(&app.set, files, 0) {
         Ok(v) => app.over_tool(Dlg::View(Box::new(v))),
-        Err(e) => app.show_job_errors(&[e.to_string()]),
+        Err(e) => app.show_job_errors(&[e.to_string()], vec![]),
     }
 }
 

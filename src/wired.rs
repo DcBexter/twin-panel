@@ -12,26 +12,26 @@ pub fn limit(key: &str, val: &str, de: bool) -> Option<&'static str> {
     let explorer = tr(de, "Den Explorer gibt es nur unter Windows.", "Explorer exists on Windows only.");
     match key {
         "kopieren.kopiermethode_nur_fuer" if val == "2" && cfg!(not(windows)) => Some(explorer),
-        "kopieren.benutze_explorer_loeschmetho" if cfg!(not(windows)) => Some(explorer),
-        "kopieren.usb_speichersticks" if cfg!(not(windows)) => Some(tr(
+        "kopieren.usb_speichersticks" if cfg!(target_os = "macos") => Some(tr(
             de,
-            "Wechsellaufwerke erkennt Twin Panel nur unter Windows; ein * im Feld gilt für alle Laufwerke.",
-            "Twin Panel recognises removable drives on Windows only; a * in the field stands for all drives.",
+            "Wechsellaufwerke erkennt Twin Panel nur unter Windows und Linux; ein * im Feld gilt für alle Laufwerke.",
+            "Twin Panel recognises removable drives on Windows and Linux only; a * in the field stands for all drives.",
         )),
         "operation.nach_updates_suchen" => {
             Some(tr(de, "Twin Panel hat keinen Update-Dienst im Netz.", "Twin Panel has no update service on the net."))
         }
-        "operation.bewege_symbol_in" if cfg!(not(windows)) => Some(tr(
-            de,
-            "Ein Symbol neben der Uhr gibt es bei Twin Panel nur unter Windows.",
-            "Twin Panel has an icon beside the clock on Windows only.",
-        )),
-        "diverses.win" if cfg!(all(unix, not(target_os = "macos"))) => Some(tr(
-            de,
-            "Die Super-Taste meldet dieses System dem Programm nicht.",
-            "This system does not report the Super key to the program.",
-        )),
         _ => None,
+    }
+}
+
+/// A setting that means something on other systems only; the settings window leaves it out.
+pub fn elsewhere(key: &str) -> bool {
+    match key {
+        "kopieren.benutze_explorer_loeschmetho" | "operation.bewege_symbol_in" => cfg!(not(windows)),
+        "viewer.terminal" => cfg!(any(windows, target_os = "macos")),
+        // plocate knows no sizes
+        "operation.everything" => cfg!(all(unix, not(target_os = "macos"))),
+        _ => false,
     }
 }
 
@@ -255,6 +255,13 @@ fn key_name(k: Key, m: egui::Modifiers) -> Option<&'static str> {
         k => k.name(),
     };
     key_names().into_iter().find(|x| *x == n)
+}
+
+/// Linux: the Super key is no modifier for egui, only a key that is held; from here on it counts as the command key.
+pub fn with_super(ctx: &egui::Context, m: egui::Modifiers) -> egui::Modifiers {
+    let held = cfg!(all(unix, not(target_os = "macos")))
+        && ctx.input(|i| i.key_down(Key::SuperLeft) || i.key_down(Key::SuperRight));
+    egui::Modifiers { mac_cmd: m.mac_cmd || held, ..m }
 }
 
 /// Is a Windows (macOS: command) key held?

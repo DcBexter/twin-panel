@@ -47,6 +47,10 @@ impl App {
         if k > 0 && local && self.system_menu(&paths) {
             return;
         }
+        #[cfg(all(unix, not(target_os = "macos")))]
+        if k < 2 && local {
+            return crate::apps::context(self, paths);
+        }
         if k < 2 {
             let server = self.panels[a].remote.is_some();
             let items = if server { cmds::CONTEXT_FTP } else { cmds::CONTEXT };

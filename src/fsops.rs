@@ -34,6 +34,8 @@ pub struct Entry {
     pub short: String,
     /// which of the colours by type a saved search gives it
     pub tint: Option<usize>,
+    /// where a symbolic link points; empty when the entry is no link
+    pub link: String,
 }
 
 impl Entry {
@@ -51,7 +53,7 @@ fn oe<E: ToString>(e: E) -> io::Error {
     io::Error::other(e.to_string())
 }
 
-fn stamp(t: SystemTime) -> (i64, String) {
+pub(crate) fn stamp(t: SystemTime) -> (i64, String) {
     let d: chrono::DateTime<chrono::Local> = t.into();
     (d.timestamp(), d.format("%d.%m.%Y %H:%M").to_string())
 }
@@ -75,7 +77,21 @@ fn attrs(_name: &str, md: &fs::Metadata) -> (bool, bool, String) {
 
 #[cfg(not(windows))]
 fn attrs(name: &str, md: &fs::Metadata) -> (bool, bool, String) {
-    (name.starts_with('.'), false, if md.permissions().readonly() { "r---" } else { "----" }.into())
+    use std::os::unix::fs::PermissionsExt;
+    (name.starts_with('.'), false, mode_text(md.permissions().mode()))
+}
+
+/// Rights the way `ls` writes them: "rwxr-xr-x", with s and t for the special ones.
+#[cfg(not(windows))]
+pub fn mode_text(mode: u32) -> String {
+    let mut s: Vec<char> =
+        (0..9).map(|i| if mode >> (8 - i) & 1 == 1 { ['r', 'w', 'x'][i as usize % 3] } else { '-' }).collect();
+    for (bit, at, c) in [(0o4000, 2, 's'), (0o2000, 5, 's'), (0o1000, 8, 't')] {
+        if mode & bit != 0 {
+            s[at] = if s[at] == 'x' { c } else { c.to_ascii_uppercase() };
+        }
+    }
+    s.into_iter().collect()
 }
 
 pub fn list_dir(dir: &Path, show_hidden: bool) -> io::Result<Vec<Entry>> {
@@ -83,13 +99,22 @@ pub fn list_dir(dir: &Path, show_hidden: bool) -> io::Result<Vec<Entry>> {
     for de in fs::read_dir(dir)?.flatten() {
         let name = de.file_name().to_string_lossy().into_owned();
         let Ok(mut md) = de.metadata() else { continue };
-        let (hidden, sys, attr) = attrs(&name, &md);
+        let (hidden, sys, mut attr) = attrs(&name, &md);
         if hidden && !show_hidden {
             continue;
         }
-        if md.file_type().is_symlink() {
+        // a link shows the data of its target, and the target is marked in the list
+        let link = match de.file_type() {
+            Ok(t) if t.is_symlink() => fs::read_link(de.path()).map(|p| p.display().to_string()).unwrap_or_default(),
+            _ => String::new(),
+        };
+        if !link.is_empty() {
             if let Ok(m) = fs::metadata(de.path()) {
                 md = m;
+                if cfg!(not(windows)) {
+                    // a link itself allows everything, which says nothing
+                    attr = attrs(&name, &md).2;
+                }
             }
         }
         let (mtime, date) = md.modified().map(stamp).unwrap_or_default();
@@ -104,6 +129,7 @@ pub fn list_dir(dir: &Path, show_hidden: bool) -> io::Result<Vec<Entry>> {
             order: out.len(),
             hidden,
             sys,
+            link,
             ..Default::default()
         });
     }
@@ -532,7 +558,12 @@ pub fn drives() -> Vec<PathBuf> {
     (0..26u8).filter(|i| mask >> i & 1 == 1).map(|i| PathBuf::from(format!("{}:\\", (b'A' + i) as char))).collect()
 }
 
-#[cfg(not(windows))]
+#[cfg(all(unix, not(target_os = "macos")))]
+pub fn drives() -> Vec<PathBuf> {
+    crate::disks::drives()
+}
+
+#[cfg(target_os = "macos")]
 pub fn drives() -> Vec<PathBuf> {
     let mut v = vec![PathBuf::from("/")];
     v.extend(home());
@@ -569,7 +600,12 @@ fn label(p: &Path) -> String {
     String::from_utf16_lossy(&buf[..buf.iter().position(|c| *c == 0).unwrap_or(0)])
 }
 
-#[cfg(not(windows))]
+#[cfg(all(unix, not(target_os = "macos")))]
+fn label(p: &Path) -> String {
+    crate::disks::volume_label(p)
+}
+
+#[cfg(target_os = "macos")]
 fn label(_p: &Path) -> String {
     String::new()
 }
@@ -580,28 +616,24 @@ pub fn vol_info(p: &Path) -> (String, u64, u64) {
 }
 
 /// F4: the text editor; `editor` names another program than the system's.
+#[cfg(all(unix, not(target_os = "macos")))]
 pub fn edit(path: &Path, editor: &str) -> io::Result<()> {
-    editor_command(path, editor).spawn().map(|_| ())
+    crate::apps::edit(path, editor)
 }
 
-pub(crate) fn editor_command(path: &Path, editor: &str) -> Command {
-    if !editor.trim().is_empty() {
-        let mut c = Command::new(editor.trim());
-        c.arg(path);
-        return c;
-    }
-    #[cfg(windows)]
-    let mut c = Command::new("notepad.exe");
-    #[cfg(target_os = "macos")]
-    let mut c = {
+/// F4: the text editor; `editor` names another program than the system's.
+#[cfg(any(windows, target_os = "macos"))]
+pub fn edit(path: &Path, editor: &str) -> io::Result<()> {
+    let mut c = if !editor.trim().is_empty() {
+        Command::new(editor.trim())
+    } else if cfg!(windows) {
+        Command::new("notepad.exe")
+    } else {
         let mut c = Command::new("open");
         c.arg("-t");
         c
     };
-    #[cfg(all(unix, not(target_os = "macos")))]
-    let mut c = Command::new("xdg-open");
-    c.arg(path);
-    c
+    c.arg(path).spawn().map(|_| ())
 }
 
 /// Runs a command line in `dir`.
@@ -614,13 +646,16 @@ pub fn run_cmd(dir: &Path, line: &str) -> io::Result<()> {
         c.raw_arg(format!("/C start \"\" {line}")).creation_flags(0x0800_0000);
         c
     };
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
     let mut c = {
         // ponytail: no terminal window; console programs run unseen
         let mut c = Command::new("sh");
         c.arg("-c").arg(line);
         c
     };
+    #[cfg(all(unix, not(target_os = "macos")))]
+    return crate::lnx::run_line(dir, line);
+    #[cfg(any(windows, target_os = "macos"))]
     c.current_dir(dir).spawn().map(|_| ())
 }
 
@@ -630,7 +665,7 @@ pub fn terminal(dir: &Path) -> io::Result<()> {
     #[cfg(target_os = "macos")]
     return Command::new("open").args(["-a", "Terminal", "."]).current_dir(dir).spawn().map(|_| ());
     #[cfg(all(unix, not(target_os = "macos")))]
-    return Command::new("x-terminal-emulator").current_dir(dir).spawn().map(|_| ());
+    return crate::lnx::terminal_in(dir);
 }
 
 /// The files and folders named in `names` (below `dir`, or with their whole path) as one list; what is gone drops out.
@@ -729,7 +764,14 @@ pub fn test_zip(zip: &Path, stop: &AtomicBool) -> io::Result<(usize, Vec<String>
     Ok((n, bad))
 }
 
+/// The attributes of a file as flags (r, a, h, s); outside Windows only the first exists.
+#[cfg(not(windows))]
+pub fn get_attrs(path: &Path) -> [bool; 4] {
+    [fs::symlink_metadata(path).is_ok_and(|md| md.permissions().readonly()), false, false, false]
+}
+
 /// The four attribute letters of a file as flags (r, a, h, s).
+#[cfg(windows)]
 pub fn get_attrs(path: &Path) -> [bool; 4] {
     let attr = fs::symlink_metadata(path)
         .map(|md| attrs(&path.file_name().unwrap_or_default().to_string_lossy(), &md).2)
@@ -800,7 +842,9 @@ pub fn set_label(p: &Path, name: &str) -> io::Result<()> {
         }
         Ok(())
     }
-    #[cfg(not(windows))]
+    #[cfg(all(unix, not(target_os = "macos")))]
+    return crate::disks::set_label(p, name);
+    #[cfg(target_os = "macos")]
     {
         let _ = (p, name);
         Err(io::ErrorKind::Unsupported.into())
@@ -823,6 +867,7 @@ pub fn print(path: &Path) -> io::Result<()> {
 }
 
 /// "Open with": the system's window for choosing the program of a file type (Windows only).
+#[cfg(any(windows, target_os = "macos"))]
 pub fn associate(path: &Path) -> io::Result<()> {
     #[cfg(windows)]
     return Command::new("rundll32.exe").arg("shell32.dll,OpenAs_RunDLL").arg(path).spawn().map(|_| ());
@@ -833,7 +878,8 @@ pub fn associate(path: &Path) -> io::Result<()> {
     }
 }
 
-/// Network drives. Windows shows its own windows; elsewhere `arg` is the share's address (connect) or mount point.
+/// Network drives. Windows shows its own windows; on macOS `arg` is the share's address (connect) or mount point.
+#[cfg(any(windows, target_os = "macos"))]
 pub fn net_drive(connect: bool, arg: &str) -> io::Result<()> {
     #[cfg(windows)]
     {
@@ -857,15 +903,6 @@ pub fn net_drive(connect: bool, arg: &str) -> io::Result<()> {
             c.arg("unmount");
             c
         };
-        c.arg(arg).spawn().map(|_| ())
-    }
-    #[cfg(all(unix, not(target_os = "macos")))]
-    {
-        let mut c = Command::new("gio");
-        c.arg("mount");
-        if !connect {
-            c.arg("-u");
-        }
         c.arg(arg).spawn().map(|_| ())
     }
 }
@@ -1404,6 +1441,12 @@ pub struct Job {
     skipped: bool,
     pub errors: Vec<String>,
     work: Worker,
+    /// the part of the errors that only lacked the rights, as work for the administrator
+    pub denied: Vec<crate::admin::Op>,
+    /// the target of the running task the person agreed to, and whether something was there
+    cleared: Option<(PathBuf, bool)>,
+    /// what the administrator could do about the failure that is asked about
+    refused: Option<crate::admin::Op>,
     zipr: Option<zip::ZipArchive<fs::File>>,
     /// how many files were left out so far
     pub left_out: usize,
@@ -1453,6 +1496,11 @@ impl Job {
         self.title = title.into();
         self.total = self.tasks.len();
         self
+    }
+
+    /// A single task, for the administrator's helper.
+    pub fn one(task: Task) -> Job {
+        Job { tasks: [task].into(), ..Default::default() }.start("")
     }
 
     /// `items`: (source, full destination path).
@@ -1733,6 +1781,7 @@ impl Job {
                 self.carry_notes();
                 return true;
             };
+            (self.cleared, self.refused) = (None, None);
             let res = self.run(&task);
             let skipped = std::mem::take(&mut self.skipped);
             // an answer holds for the file it was given for, never for the next one
@@ -1849,7 +1898,12 @@ impl Job {
     /// What only an archive can say about itself is no better the second time: that is just listed.
     fn fail(&mut self, task: Task, e: io::Error) {
         let archive = self.what > 2;
-        if !self.conf.ask_errors || self.all[7] == Some(false) || (archive && e.raw_os_error().is_none()) {
+        if crate::admin::denied(&task, &e) {
+            self.refused = crate::admin::op_for(&task, self.cleared.take());
+        }
+        // what only lacks the rights is offered to the administrator at the end, all of it in one question
+        let later = self.refused.is_some() && crate::admin::possible();
+        if later || !self.conf.ask_errors || self.all[7] == Some(false) || (archive && e.raw_os_error().is_none()) {
             return self.leave(task, &e.to_string());
         }
         self.ask = Some(PathBuf::from(&self.current));
@@ -1862,12 +1916,21 @@ impl Job {
     fn leave(&mut self, task: Task, msg: &str) {
         self.errors.push(format!("{}: {msg}", self.current));
         self.kept = true;
+        let refused = self.refused.take();
+        let again = refused.is_some();
+        self.denied.extend(refused);
         let (kind, line) = task.line();
         if !line.is_empty() {
             crate::wire::log(kind, 1, &line);
         }
         if let Task::MkDir(d) | Task::DirLike { dst: d, .. } | Task::Folder { dst: d, .. } = &task {
-            self.tasks.retain(|t| !t.below(d));
+            let (gone, rest) = std::mem::take(&mut self.tasks).into_iter().partition(|t: &Task| t.below(d));
+            self.tasks = rest;
+            // the administrator makes the folder, and fills it too
+            if again {
+                let gone: VecDeque<Task> = gone;
+                self.denied.extend(gone.iter().filter_map(|t| crate::admin::op_for(t, None)));
+            }
         }
     }
 
@@ -1992,6 +2055,7 @@ impl Job {
             block,
             sync,
         };
+        self.cleared = Some((to.clone(), order.replace));
         self.work.start(Task::Copy { src: src.to_path_buf(), dst: to, mv }, move |ctl| filejob::make(&order, ctl));
         Ok(true)
     }
@@ -2002,7 +2066,11 @@ impl Job {
         match filejob::rmdir(p) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             Err(e) if e.kind() == io::ErrorKind::DirectoryNotEmpty && (self.kept || !self.plan.only.is_empty()) => {
-                self.skipped = true
+                self.skipped = true;
+                // it can go once the administrator has emptied it
+                if !self.denied.is_empty() {
+                    self.denied.push(crate::admin::Op::RmDir(p.to_path_buf()));
+                }
             }
             res => res?,
         }

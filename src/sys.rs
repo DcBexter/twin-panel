@@ -196,13 +196,15 @@ pub fn shell_op(func: u32, from: &Path, to: Option<&Path>) -> io::Result<()> {
 }
 
 /// Whether the path lies on a drive that can be taken out (a USB stick).
-/// ponytail: only Windows tells; elsewhere a "*" in the list of drives covers them
+/// ponytail: macOS does not tell; there a "*" in the list of drives covers them
 pub fn removable(p: &Path) -> bool {
     #[cfg(windows)]
     {
         p.ancestors().last().is_some_and(|root| unsafe { GetDriveTypeW(wide(root).as_ptr()) } == 2)
     }
-    #[cfg(not(windows))]
+    #[cfg(all(unix, not(target_os = "macos")))]
+    return crate::disks::device_kind(p).0;
+    #[cfg(target_os = "macos")]
     {
         let _ = p;
         false
@@ -210,13 +212,15 @@ pub fn removable(p: &Path) -> bool {
 }
 
 /// Whether the drive with this root is a hard disk built in.
-/// ponytail: only Windows tells, elsewhere every drive counts as one
+/// ponytail: Linux reads the removable flag of the disk, macOS counts every drive as fixed
 pub fn fixed(root: &Path) -> bool {
     #[cfg(windows)]
     {
         unsafe { GetDriveTypeW(wide(root).as_ptr()) == 3 }
     }
-    #[cfg(not(windows))]
+    #[cfg(all(unix, not(target_os = "macos")))]
+    return !crate::disks::device_kind(root).0;
+    #[cfg(target_os = "macos")]
     {
         let _ = root;
         true
@@ -224,13 +228,15 @@ pub fn fixed(root: &Path) -> bool {
 }
 
 /// Whether the drive with this root is one for discs (CD, DVD).
-/// ponytail: only Windows tells
+/// ponytail: macOS does not tell
 pub fn optical(root: &Path) -> bool {
     #[cfg(windows)]
     {
         unsafe { GetDriveTypeW(wide(root).as_ptr()) == 5 }
     }
-    #[cfg(not(windows))]
+    #[cfg(all(unix, not(target_os = "macos")))]
+    return crate::disks::device_kind(root).1;
+    #[cfg(target_os = "macos")]
     {
         let _ = root;
         false
@@ -443,16 +449,17 @@ pub fn place(kind: u8) -> io::Result<Option<PathBuf>> {
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
-        let open = |s: &str| Command::new("xdg-open").arg(s).spawn().map(|_| None);
+        use crate::lnx::{on_path, start};
+        let open = |s: &str| start(Command::new("xdg-open").arg(s)).map(|_| None);
         let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
         match kind {
             0 => ["gnome-control-center", "systemsettings", "xfce4-settings-manager"]
                 .iter()
-                .find_map(|p| Command::new(p).spawn().ok())
-                .map(|_| None)
-                .ok_or_else(no),
+                .find_map(|p| on_path(p))
+                .ok_or_else(no)
+                .and_then(|p| start(&mut Command::new(p)))
+                .map(|_| None),
             1 => Ok(Some("/usr/share/fonts".into())),
-            2 => open("network:///"),
             3 => open("http://localhost:631/printers"),
             4 => Ok(Some(home.join(".local/share/Trash/files"))),
             _ => Err(no()),
@@ -468,30 +475,46 @@ pub fn open_files() -> io::Result<String> {
     return output(Command::new("sh").args(["-c", "smbstatus -L 2>&1 || lsof -i 2>&1"]));
 }
 
-/// A shortcut to `target` at the path `link` (a .lnk file on Windows, a link elsewhere). Never replaces a file.
-pub fn shortcut(target: &Path, link: &Path) -> io::Result<()> {
-    #[cfg(windows)]
-    {
-        if link.exists() {
-            return Err(io::Error::new(io::ErrorKind::AlreadyExists, link.display().to_string()));
-        }
-        // the two paths travel in the environment, never inside the command text
-        output(
-            Command::new("powershell")
-                .args(["-NoProfile", "-NonInteractive", "-Command"])
-                .arg("$s=(New-Object -ComObject WScript.Shell).CreateShortcut($env:TP_LINK);$s.TargetPath=$env:TP_TARGET;$s.Save()")
-                .env("TP_LINK", link)
-                .env("TP_TARGET", target),
-        )?;
-        if link.exists() {
-            Ok(())
-        } else {
-            Err(io::Error::other(link.display().to_string()))
-        }
+/// A link to `target` at the path `link`: 0 symbolic with the full path, 1 symbolic with the path from the link on,
+/// 2 a hard link. Never replaces a file.
+#[cfg(not(windows))]
+pub fn link(target: &Path, link: &Path, how: usize) -> io::Result<()> {
+    match how {
+        0 => std::os::unix::fs::symlink(target, link),
+        1 => std::os::unix::fs::symlink(relative(target, link)?, link),
+        _ => std::fs::hard_link(target, link),
     }
-    #[cfg(not(windows))]
-    {
-        std::os::unix::fs::symlink(target, link)
+}
+
+/// The path that leads from the folder of `link` to `target`. Links in both paths are followed first: ".." goes up
+/// from the real folder, not from the one a link stands for.
+#[cfg(not(windows))]
+fn relative(target: &Path, link: &Path) -> io::Result<PathBuf> {
+    let real = |p: &Path| p.parent().unwrap_or(p).canonicalize();
+    let (to, from) = (real(target)?.join(target.file_name().unwrap_or_default()), real(link)?);
+    let same = to.components().zip(from.components()).take_while(|(a, b)| a == b).count();
+    let up = from.components().skip(same).map(|_| std::path::Component::ParentDir);
+    Ok(up.chain(to.components().skip(same)).collect())
+}
+
+/// A shortcut (a .lnk file) to `target` at the path `link`. Never replaces a file.
+#[cfg(windows)]
+pub fn shortcut(target: &Path, link: &Path) -> io::Result<()> {
+    if link.exists() {
+        return Err(io::Error::new(io::ErrorKind::AlreadyExists, link.display().to_string()));
+    }
+    // the two paths travel in the environment, never inside the command text
+    output(
+        Command::new("powershell")
+            .args(["-NoProfile", "-NonInteractive", "-Command"])
+            .arg("$s=(New-Object -ComObject WScript.Shell).CreateShortcut($env:TP_LINK);$s.TargetPath=$env:TP_TARGET;$s.Save()")
+            .env("TP_LINK", link)
+            .env("TP_TARGET", target),
+    )?;
+    if link.exists() {
+        Ok(())
+    } else {
+        Err(io::Error::other(link.display().to_string()))
     }
 }
 
@@ -627,7 +650,7 @@ pub fn version_strings(path: &Path) -> Vec<(String, String)> {
     Vec::new()
 }
 
-/// The bytes a file takes on its disk (compressed files take less than their size). Windows only.
+/// The bytes a file takes on its disk (compressed files take less than their size).
 #[cfg(windows)]
 pub fn size_on_disk(path: &Path) -> Option<u64> {
     let w = wide(path);
@@ -640,8 +663,8 @@ pub fn size_on_disk(path: &Path) -> Option<u64> {
 
 #[cfg(not(windows))]
 pub fn size_on_disk(path: &Path) -> Option<u64> {
-    let _ = path;
-    None
+    // counted in blocks of 512 bytes, whatever the disk uses
+    std::fs::metadata(path).ok().map(|m| std::os::unix::fs::MetadataExt::blocks(&m) * 512)
 }
 
 /// Milliseconds since Windows started. Windows only.
@@ -689,11 +712,8 @@ pub fn run_keep(dir: &Path, line: &str) -> io::Result<()> {
         c
     };
     #[cfg(all(unix, not(target_os = "macos")))]
-    let mut c = {
-        let mut c = Command::new("x-terminal-emulator");
-        c.args(["-e", "sh", "-c"]).arg(format!("{line}; exec sh"));
-        c
-    };
+    return crate::lnx::start(crate::lnx::terminal_keep(line)?.current_dir(dir));
+    #[cfg(any(windows, target_os = "macos"))]
     c.current_dir(dir).spawn().map(|_| ())
 }
 
@@ -1086,6 +1106,20 @@ pub fn type_name(path: &Path) -> String {
             return String::from_utf16_lossy(&w);
         }
     }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        use std::collections::HashMap;
+        // the lists ask for every row again and again; the names lie in files of their own
+        static NAMES: std::sync::Mutex<Option<HashMap<String, Option<String>>>> = std::sync::Mutex::new(None);
+        let mime = crate::apps::mime_of(path);
+        let de = ["LC_ALL", "LC_MESSAGES", "LANG"].iter().find_map(|k| std::env::var(k).ok().filter(|v| !v.is_empty()));
+        let de = de.is_some_and(|l| l.starts_with("de"));
+        let mut all = NAMES.lock().unwrap_or_else(|e| e.into_inner());
+        let name = all.get_or_insert_default().entry(mime).or_insert_with_key(|m| crate::apps::mime_name(m, de));
+        if let Some(n) = name {
+            return n.clone();
+        }
+    }
     path.extension().map(|e| e.to_string_lossy().to_uppercase()).unwrap_or_default()
 }
 
@@ -1314,10 +1348,20 @@ pub fn choose_program(title: &str) -> io::Result<Option<PathBuf>> {
         let end = file.iter().position(|&c| c == 0).unwrap_or(file.len());
         Ok(Some(PathBuf::from(String::from_utf16_lossy(&file[..end]))))
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
     {
         let _ = title;
         Err(no())
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        // the window of the desktop: that of GNOME and most others, else that of KDE
+        let gtk = Command::new("zenity").args(["--file-selection", "--title", title]).output();
+        let out =
+            gtk.or_else(|_| Command::new("kdialog").args(["--title", title, "--getopenfilename", "/usr/bin"]).output());
+        let text = out.map_err(|_| no())?.stdout;
+        let path = String::from_utf8_lossy(&text).trim_end_matches('\n').to_string();
+        Ok(Some(PathBuf::from(path)).filter(|p| p.is_absolute()))
     }
 }
 

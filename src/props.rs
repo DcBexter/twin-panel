@@ -80,14 +80,44 @@ pub const PROPS: &[Prop] = &[
     p("Beschreibung", "Description", Text),
     p("StückNr", "Track number", Text),
     p("Genre", "Genre", Text),
+    p("Besitzer", "Owner", Text),
+    p("Gruppe", "Group", Text),
 ];
+
+/// A property that files on this system never have.
+fn foreign(p: &Prop) -> bool {
+    const WINDOWS: [&str; 12] = [
+        "DOS name",
+        "Archive",
+        "System",
+        "Compressed",
+        "Encrypted",
+        "Sparse",
+        "Offline",
+        "Version string",
+        "Version number",
+        "Zone id",
+        "Host url",
+        "Referrer url",
+    ];
+    if cfg!(windows) {
+        ["Owner", "Group"].contains(&p.en)
+    } else {
+        WINDOWS.contains(&p.en) || (cfg!(target_os = "macos") && ["Owner", "Group"].contains(&p.en))
+    }
+}
 
 pub fn find(en: &str) -> Option<usize> {
     PROPS.iter().position(|p| p.en == en)
 }
 
 pub fn names(de: bool, only_set: bool) -> Vec<(usize, &'static str)> {
-    PROPS.iter().enumerate().filter(|(_, p)| p.set || !only_set).map(|(i, p)| (i, tr(de, p.de, p.en))).collect()
+    PROPS
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| (p.set || !only_set) && !foreign(p))
+        .map(|(i, p)| (i, tr(de, p.de, p.en)))
+        .collect()
 }
 
 const TEXT_DE: [&str; 10] = [
@@ -212,6 +242,13 @@ pub fn get(i: usize, path: &Path, md: &fs::Metadata, cx: &mut Cx) -> Val {
         "Access date" => date_val(md.accessed()),
         "Access time" => time_val(md.accessed()),
         "Attributes" => num(a as i64),
+        #[cfg(not(windows))]
+        "Attribute string" => text(crate::fsops::mode_text(std::os::unix::fs::MetadataExt::mode(md))),
+        #[cfg(all(unix, not(target_os = "macos")))]
+        "Owner" => text(crate::rights::name_of(false, std::os::unix::fs::MetadataExt::uid(md))),
+        #[cfg(all(unix, not(target_os = "macos")))]
+        "Group" => text(crate::rights::name_of(true, std::os::unix::fs::MetadataExt::gid(md))),
+        #[cfg(windows)]
         "Attribute string" => {
             let f = |bit: u32, c: char| if a & bit != 0 { c } else { '-' };
             text(

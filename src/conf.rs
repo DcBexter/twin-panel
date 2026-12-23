@@ -663,6 +663,10 @@ impl Win {
             ui.spacing_mut().item_spacing = vec2(8.0, 3.0);
             let mut j = 0;
             for row in pg.ctls.chunk_by(|_, c| c.place == Place::Next) {
+                if row.iter().any(|c| wired::elsewhere(c.key)) {
+                    j += row.len();
+                    continue;
+                }
                 if row[0].kind == Kind::Head {
                     ui.add_space(if j == 0 { 2.0 } else { 12.0 });
                     let ink = ui.visuals().hyperlink_color;
@@ -1099,6 +1103,8 @@ impl App {
     pub fn opts_changed(&mut self) {
         self.opts = opts_of(&self.set, self.shot.is_some());
         wire::log_set(self.opts.log.clone());
+        #[cfg(all(unix, not(target_os = "macos")))]
+        super::lnx::set_terminal(self.set.get("viewer.terminal"));
         tools::HOUR_OFF.store(self.opts.hour_diff, Ordering::Relaxed);
         self.wired_changed();
         let list = Arc::new(list_opts(&self.set));

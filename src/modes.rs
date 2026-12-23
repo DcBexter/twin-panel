@@ -30,10 +30,18 @@ pub const FIELDS: &[(&str, &str)] = &[
     ("Bildgröße", "Image size"),
     ("Programmversion", "Program version"),
     ("Ordner", "Folder"),
+    ("Ziel des Links", "Target of the link"),
+    #[cfg(all(unix, not(target_os = "macos")))]
+    ("Besitzer", "Owner"),
+    #[cfg(all(unix, not(target_os = "macos")))]
+    ("Gruppe", "Group"),
 ];
 /// The fields that cost a look into each file: width and height of a picture, the version of a program.
 pub const DIMS: u8 = 16;
 const VERSION: u8 = 17;
+const LINK: u8 = 19;
+const OWNER: u8 = 20;
+const GROUP: u8 = 21;
 /// A column with a text of its own that names fields in brackets.
 pub const TEXT: u8 = 255;
 
@@ -246,18 +254,30 @@ fn missing(pan: &Panel, all: bool, known: impl Fn(&str) -> bool) -> Vec<String> 
     pan.entries[range].iter().filter(|e| !known(&e.name)).map(|e| e.name.clone()).collect()
 }
 
-/// Created and last-access times, read once per folder: for the rows in view, or for all of them.
+/// Created and last-access times, owner and group, read once per folder: for the rows in view, or for all of them.
 pub fn load_times(pan: &mut Panel, all: bool) {
     for n in missing(pan, all, |n| pan.x.times.contains_key(n)) {
-        let t = std::fs::metadata(pan.dir.join(&n)).map_or([0, 0], |m| [stamp(m.created()), stamp(m.accessed())]);
+        let t = details(&pan.dir.join(&n));
         pan.x.times.insert(n, t);
     }
+}
+
+type Times = HashMap<String, [i64; 4]>;
+
+/// Created, last access, owner and group of one file.
+fn details(path: &Path) -> [i64; 4] {
+    let Ok(m) = std::fs::metadata(path) else { return [0; 4] };
+    #[cfg(unix)]
+    let (uid, gid) = (std::os::unix::fs::MetadataExt::uid(&m), std::os::unix::fs::MetadataExt::gid(&m));
+    #[cfg(not(unix))]
+    let (uid, gid) = (0, 0);
+    [stamp(m.created()), stamp(m.accessed()), uid.into(), gid.into()]
 }
 
 /// The same for whatever the columns ask for.
 /// ponytail: read on the spot like the times; a slow network folder makes the first look at a page wait
 fn load_fields(pan: &mut Panel, all: bool, asks: impl Fn(u8) -> bool) {
-    if asks(9) || asks(10) {
+    if [9, 10, OWNER, GROUP].into_iter().any(&asks) {
         load_times(pan, all);
     }
     if asks(DIMS) {
@@ -279,6 +299,19 @@ fn load_fields(pan: &mut Panel, all: bool, asks: impl Fn(u8) -> bool) {
 fn local(t: i64) -> Option<chrono::DateTime<chrono::Local>> {
     use chrono::TimeZone;
     chrono::Local.timestamp_opt(t, 0).single()
+}
+
+/// The owner or the group of a file.
+fn owner(times: &Times, e: &Entry, f: u8) -> String {
+    #[cfg(all(unix, not(target_os = "macos")))]
+    return times
+        .get(&e.name)
+        .map_or(String::new(), |t| super::rights::name_of(f == GROUP, t[2 + usize::from(f == GROUP)] as u32));
+    #[cfg(any(windows, target_os = "macos"))]
+    {
+        let _ = (times, e, f);
+        String::new()
+    }
 }
 
 /// What column field `f` shows for a row.
@@ -317,6 +350,8 @@ pub fn field_text(e: &Entry, f: u8, pan: &Panel, o: &Opts) -> String {
         15 => path().chars().count().to_string(),
         DIMS => pan.x.dims.get(&e.name).filter(|d| d.0 > 0).map_or(String::new(), |d| format!("{} x {}", d.0, d.1)),
         VERSION => pan.x.versions.get(&e.name).cloned().unwrap_or_default(),
+        LINK => e.link.clone(),
+        OWNER | GROUP => owner(times, e, f),
         _ => pan.dir.join(&e.name).parent().map_or(String::new(), |p| p.display().to_string()),
     }
 }
@@ -350,6 +385,8 @@ fn field_cmp(a: &Entry, b: &Entry, f: u8, notes: &HashMap<String, String>, x: &c
         }
         // files of a branch carry their folder in the name
         18 => Path::new(&a.name).parent().cmp(&Path::new(&b.name).parent()),
+        LINK => a.link.cmp(&b.link),
+        OWNER | GROUP => owner(&x.times, a, f).cmp(&owner(&x.times, b, f)),
         14 | 15 => a.name.chars().count().cmp(&b.name.chars().count()),
         _ => mech::ci(an, bn, method),
     }
@@ -889,8 +926,7 @@ impl App {
             load_times(p, true);
         } else if p.remote.is_none() && p.zip.is_none() {
             for e in p.entries.iter().filter(|e| e.selected) {
-                let t = std::fs::metadata(p.dir.join(&e.name))
-                    .map_or([0, 0], |m| [stamp(m.created()), stamp(m.accessed())]);
+                let t = details(&p.dir.join(&e.name));
                 p.x.times.insert(e.name.clone(), t);
             }
         }

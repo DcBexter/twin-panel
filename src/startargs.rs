@@ -72,6 +72,10 @@ fn whole(v: &str, cwd: &Path) -> String {
     if let Some(list) = v.get(..9).filter(|p| p.eq_ignore_ascii_case("LOADLIST:")) {
         return format!("{list}{}", cwd.join(&v[9..]).display());
     }
+    // what the desktop hands over
+    if let Some(p) = super::clip::from_uri(v) {
+        return p.components().collect::<PathBuf>().display().to_string();
+    }
     let named = v.get(..8).is_some_and(|p| p.eq_ignore_ascii_case("FTPOPEN:"));
     if v.is_empty() || named || v.contains("://") {
         return v.to_string();
@@ -299,6 +303,9 @@ mod tests {
         assert_eq!(s.to, [Some("FTPOPEN:Mein Server".into()), Some("ftp://h/x".into())]);
         assert_eq!((p(&["/O0"]).old_copy, p(&["/O-1"]).old_copy), (Some(false), Some(true)));
         assert_eq!(p(&["/S=L:AT3", "f"]).alone, Some(('L', "AT3".into())));
+        let file = root.join("a b.txt").display().to_string();
+        let uri = format!("file:///{}", file.trim_start_matches('/').replace('\\', "/").replace(' ', "%20"));
+        assert_eq!(p(&[&uri]).to[0], Some(file), "the address of a file");
         assert!(p(&["/home/me"]).to[0].is_some() && p(&["/p", "d"]).parent);
     }
 }

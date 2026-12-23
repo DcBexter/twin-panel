@@ -2,10 +2,12 @@
 //! The system's file types go through `Store` (the registry on Windows, the xdg files on Linux, a
 //! stand-in in the tests). The program's own list is `Settings::recs("assoc")`; Enter and "Öffnen mit..."
 //! look into it before the system's way.
-use super::{conf, egui, extra, form, fsops, mech, sys, tr, App};
+#[cfg(all(unix, not(target_os = "macos")))]
+use super::apps;
+#[cfg(any(windows, target_os = "macos"))]
+use super::fsops;
+use super::{conf, egui, extra, form, mech, sys, tr, App};
 use crate::form::Tool;
-#[cfg(target_os = "linux")]
-use std::collections::BTreeMap;
 #[cfg(windows)]
 use std::collections::BTreeSet;
 use std::io;
@@ -65,7 +67,7 @@ pub trait Store: Send {
     }
 }
 
-fn spawn_pick(title: &str) -> Pick {
+pub fn spawn_pick(title: &str) -> Pick {
     let (tx, rx) = mpsc::channel();
     let title = title.to_string();
     std::thread::spawn(move || {
@@ -80,12 +82,12 @@ fn real_store() -> Option<Box<dyn Store>> {
     Some(Box::new(Reg))
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(all(unix, not(target_os = "macos")))]
 fn real_store() -> Option<Box<dyn Store>> {
     Some(Box::new(Xdg))
 }
 
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(target_os = "macos")]
 fn real_store() -> Option<Box<dyn Store>> {
     None
 }
@@ -212,7 +214,7 @@ pub fn start(dir: &Path, line: &str) -> io::Result<()> {
         Ok(())
     }
     #[cfg(not(test))]
-    fsops::run_cmd(dir, line)
+    crate::fsops::run_cmd(dir, line)
 }
 
 #[cfg(test)]
@@ -275,8 +277,16 @@ pub fn open_with(app: &mut App, dir: &Path, name: &str) -> bool {
     true
 }
 
-/// The system's window for choosing the program of a file (Windows only).
+/// The system's window for choosing the program of a file; on Linux the program has its own.
 pub fn system_open_with(app: &mut App, path: &Path) {
+    #[cfg(all(unix, not(target_os = "macos")))]
+    return apps::choose(app, apps::marked_with(app, path), false);
+    #[cfg(not(all(unix, not(target_os = "macos"))))]
+    associate(app, path);
+}
+
+#[cfg(not(all(unix, not(target_os = "macos"))))]
+fn associate(app: &mut App, path: &Path) {
     let de = app.de;
     match fsops::associate(path) {
         Ok(()) => {}
@@ -1399,146 +1409,54 @@ impl Store for Reg {
     }
 }
 
-// ----- the store of Linux: the desktop entries are the types, xdg-mime sets and reads the defaults -----
+// ----- the store of Linux: the installed programs are the types, mimeapps.list links them -----
 
-/// The extension and MIME type of the shared MIME database; the user's own file wins.
-#[cfg(target_os = "linux")]
-fn xdg_globs() -> Vec<(String, String)> {
-    let home = std::env::var("HOME").unwrap_or_default();
-    let mut map: BTreeMap<String, String> = BTreeMap::new();
-    for f in [format!("{home}/.local/share/mime/globs2"), "/usr/share/mime/globs2".to_string()] {
-        for line in std::fs::read_to_string(f).unwrap_or_default().lines() {
-            let mut p = line.splitn(3, ':');
-            let (Some(_weight), Some(mime), Some(glob)) = (p.next(), p.next(), p.next()) else {
-                continue;
-            };
-            if let Some(e) = glob.strip_prefix("*.") {
-                if !e.contains(['*', '?', '[']) {
-                    map.entry(format!(".{}", e.to_lowercase())).or_insert_with(|| mime.to_string());
-                }
-            }
-        }
-    }
-    map.into_iter().collect()
-}
-
-/// The desktop entry that opens a MIME type ("" = none).
-#[cfg(target_os = "linux")]
-fn xdg_query(mime: &str) -> String {
-    std::process::Command::new("xdg-mime")
-        .args(["query", "default", mime])
-        .output()
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-        .unwrap_or_default()
-}
-
-/// The applications of the usual folders: one type per desktop entry, opened with its Exec line.
-#[cfg(target_os = "linux")]
-fn desktop_types() -> Vec<FType> {
-    let home = std::env::var("HOME").unwrap_or_default();
-    let dirs = [
-        format!("{home}/.local/share/applications"),
-        "/usr/local/share/applications".into(),
-        "/usr/share/applications".into(),
-        "/var/lib/flatpak/exports/share/applications".into(),
-    ];
-    let mut seen: BTreeMap<String, FType> = BTreeMap::new();
-    for d in dirs {
-        for f in std::fs::read_dir(&d).into_iter().flatten().flatten() {
-            let name = f.file_name().to_string_lossy().into_owned();
-            if !name.ends_with(".desktop") || seen.contains_key(&name) {
-                continue;
-            }
-            let e = read_entry(&std::fs::read_to_string(f.path()).unwrap_or_default());
-            if !e.hidden && !e.exec.is_empty() {
-                let verbs = vec![Verb { name: "open".into(), cmd: e.exec, dde: false }];
-                seen.insert(
-                    name.clone(),
-                    FType { id: name, desc: e.desc, icon: String::new(), default: "open".into(), verbs },
-                );
-            }
-        }
-    }
-    let mut v: Vec<FType> = seen.into_values().collect();
-    v.sort_by_key(|t| t.desc.to_lowercase());
-    v
-}
-
-/// The keys of the `[Desktop Entry]` group that the types need.
-#[cfg(target_os = "linux")]
-#[derive(Default)]
-struct DesktopEntry {
-    desc: String,
-    exec: String,
-    hidden: bool,
-}
-
-/// Reads the keys of a desktop file; the last one of a key wins.
-#[cfg(target_os = "linux")]
-fn read_entry(text: &str) -> DesktopEntry {
-    let mut e = DesktopEntry::default();
-    let mut in_entry = false;
-    for line in text.lines() {
-        if line.starts_with('[') {
-            in_entry = line == "[Desktop Entry]";
-        } else if in_entry {
-            entry_key(&mut e, line);
-        }
-    }
-    e
-}
-
-/// Takes one line of the `[Desktop Entry]` group into `e`.
-#[cfg(target_os = "linux")]
-fn entry_key(e: &mut DesktopEntry, line: &str) {
-    if let Some(v) = line.strip_prefix("Name=") {
-        e.desc = v.to_string();
-    } else if let Some(v) = line.strip_prefix("Exec=") {
-        e.exec = v.to_string();
-    } else if line == "Hidden=true" {
-        e.hidden = true;
-    }
-}
-
-/// Linux: the defaults are set with `xdg-mime default`; the types of the system are only listed.
-#[cfg(target_os = "linux")]
+#[cfg(all(unix, not(target_os = "macos")))]
 struct Xdg;
 
-#[cfg(target_os = "linux")]
+#[cfg(all(unix, not(target_os = "macos")))]
+fn program_type(p: apps::Program) -> FType {
+    let verbs = vec![Verb { name: "open".into(), cmd: p.exec, dde: false }];
+    FType { id: p.id, desc: p.name, icon: String::new(), default: "open".into(), verbs }
+}
+
+/// The MIME type of an ending; what the system does not know cannot be linked.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn mime_of(ext: &str) -> io::Result<String> {
+    apps::Env::system().mime_of_ending(ext).ok_or_else(|| {
+        let text =
+            "Das System kennt keinen Dateityp mit dieser Endung: / The system knows no file type with this ending:";
+        io::Error::other(format!("{text} {ext}"))
+    })
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
 impl Store for Xdg {
     fn load(&self) -> io::Result<Snapshot> {
-        // one query per MIME type, not per extension: many extensions share their type
-        let mut by_mime: BTreeMap<String, String> = BTreeMap::new();
-        let exts = xdg_globs().into_iter().map(|(e, mime)| {
-            let id = by_mime.entry(mime).or_insert_with_key(|m| xdg_query(m)).clone();
-            (e, id)
-        });
-        Ok(Snapshot { exts: exts.collect(), types: desktop_types() })
+        let (exts, all) = apps::Env::system().endings(true);
+        Ok(Snapshot { exts, types: all.into_iter().map(program_type).collect() })
     }
 
     fn link(&mut self, ext: &str, id: &str) -> io::Result<()> {
-        let mime = xdg_globs()
-            .into_iter()
-            .find(|(e, _)| e == ext)
-            .map(|(_, m)| m)
-            .ok_or_else(|| io::Error::other("unknown file type"))?;
-        if std::process::Command::new("xdg-mime").args(["default", id, &mime]).status()?.success() {
-            Ok(())
-        } else {
-            Err(io::Error::other("xdg-mime failed"))
-        }
+        apps::Env::system().set_default(&mime_of(ext)?, Some(id))
     }
 
-    fn unlink(&mut self, _ext: &str) -> io::Result<()> {
-        Err(io::Error::new(io::ErrorKind::Unsupported, "not available on this system"))
+    fn unlink(&mut self, ext: &str) -> io::Result<()> {
+        apps::Env::system().set_default(&mime_of(ext)?, None)
     }
 
-    fn save_type(&mut self, _t: &FType) -> io::Result<()> {
-        Err(io::Error::new(io::ErrorKind::Unsupported, "not available on this system"))
+    fn save_type(&mut self, t: &FType) -> io::Result<()> {
+        let env = apps::Env::system();
+        let mut p = env.program(&t.id, true).ok_or(io::ErrorKind::NotFound)?;
+        let exec = default_verb(t).map(|v| v.cmd.trim()).filter(|c| !c.is_empty());
+        (p.name, p.exec) = (t.desc.clone(), exec.ok_or(io::ErrorKind::InvalidInput)?.into());
+        env.save_program(&p)
     }
 
-    fn new_type(&mut self, _program: &Path) -> io::Result<FType> {
-        Err(io::Error::new(io::ErrorKind::Unsupported, "not available on this system"))
+    fn new_type(&mut self, program: &Path) -> io::Result<FType> {
+        let p = apps::own_program(&program.to_string_lossy(), true)?;
+        apps::Env::system().save_program(&p)?;
+        Ok(program_type(p))
     }
 }
 

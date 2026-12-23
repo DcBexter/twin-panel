@@ -734,6 +734,9 @@ impl Walk {
         let mut c = std::process::Command::new(es);
         c.arg("-path").arg(root).arg("-export-txt").arg(&out);
         *self.sh.at.lock().unwrap() = root.display().to_string();
+        #[cfg(all(unix, not(target_os = "macos")))]
+        let text = ops::located(es, root);
+        #[cfg(any(windows, target_os = "macos"))]
         let text = sys::output(&mut c).and_then(|_| fs::read(&out));
         let _ = fs::remove_file(&out);
         let Ok(text) = text else { return false };
@@ -1286,8 +1289,7 @@ impl Find {
             ui.add_enabled(!self.marked.is_empty(), marked);
         });
         ui.horizontal(|ui| {
-            let index = if cfg!(windows) { "'Everything'" } else { "plocate" };
-            ui.add_enabled(self.es, egui::Checkbox::new(&mut q.everything, index));
+            ui.add_enabled(self.es, egui::Checkbox::new(&mut q.everything, ops::FAST));
             ui.checkbox(&mut q.archives, tr(de, "Auch in Archiven", "In archives too"));
         });
         ui.horizontal(|ui| {
@@ -1709,7 +1711,7 @@ fn with_files(app: &mut App, hits: Vec<Hit>, then: impl FnOnce(&mut App, Vec<Pat
                 app.x.unpacked.push(dir);
                 then(app, paths);
             }
-            Err(e) => app.show_job_errors(&[e.to_string()]),
+            Err(e) => app.show_job_errors(&[e.to_string()], vec![]),
         });
     });
 }
@@ -1952,7 +1954,7 @@ impl Find {
         with_files(app, vec![h], move |app, paths| {
             for p in paths {
                 if let Err(e) = fsops::edit(&p, &app.opts.editor) {
-                    app.show_job_errors(&[e.to_string()]);
+                    app.show_job_errors(&[e.to_string()], vec![]);
                 } else if packed {
                     let text = tr(
                         app.de,

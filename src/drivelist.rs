@@ -48,7 +48,10 @@ impl App {
         let known = self.x.drives.known.lock().map(|k| k.clone()).unwrap_or_default();
         ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
         for d in &self.drives {
-            let (label, free, all) = known.get(d).cloned().unwrap_or_default();
+            let (mut label, free, all) = known.get(d).cloned().unwrap_or_default();
+            if label == drive_name(d) {
+                label.clear(); // a mounted disk is often called like its folder
+            }
             let size = |n| mech::size_text(n, 7, &self.opts.fmt);
             let mut row = egui::Button::new(format!("[-{}-]  {label}", drive_name(d)).trim_end().to_string());
             if all > 0 {
