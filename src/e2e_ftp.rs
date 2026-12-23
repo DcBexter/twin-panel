@@ -358,6 +358,76 @@ fn uploads_under_another_name_replace_the_old_file_only_when_whole() {
     assert!(r.calm() && sent().contains("STOR /in/a.txt"));
 }
 
+#[test]
+fn server_folders_stay_in_the_history_and_in_tabs_without_passwords() {
+    let (port, fs) = ftp::fake_server(&[("/pub/50%25/a.txt", b"a"), ("/pub/b.txt", b"b")]);
+    let mut r = Rig::plain("ftphist", &[("here/x.txt", "x")]);
+    r.go(1, "here");
+    // where new connections go does not matter for a step back
+    r.app.ftps = vec![ftpdlg::Entry {
+        name: "s".into(),
+        host: "127.0.0.1".into(),
+        port,
+        user: "me@home".into(),
+        pass: "secret".into(),
+        passive: true,
+        ..Default::default()
+    }];
+    r.app.open_place(0, &format!("ftp://me%40home:secret@127.0.0.1:{port}/pub"));
+    r.wait();
+    assert!(r.calm());
+    enter(&mut r, "50%25");
+    let at = |r: &Rig| r.app.panels[0].remote.clone().map(|x| x.1);
+    assert_eq!(at(&r).as_deref(), Some("/pub/50%25"));
+    r.go(0, "here");
+    r.app.set.set("ftp.neu_in", "2");
+    let back = |r: &mut Rig| {
+        r.app.history_step(0, true);
+        r.wait();
+        assert!(r.calm());
+    };
+    back(&mut r);
+    assert_eq!(at(&r).as_deref(), Some("/pub/50%25"));
+    back(&mut r);
+    assert_eq!(at(&r).as_deref(), Some("/pub"));
+    // the connection is gone: the login of the saved server makes a new one
+    let l = r.app.link().unwrap();
+    r.app.ftp_close(&l);
+    back(&mut r);
+    assert!(r.app.panels[1].remote.is_none());
+    assert_eq!(at(&r).as_deref(), Some("/pub/50%25"));
+    assert!(r.names(0).contains(&"a.txt"));
+
+    // two tabs, the server's behind: after a restart it is there, connected only when it comes to the front
+    r.app.set.set("verlauf.verlauf_beim_beenden", "1");
+    r.app.run(Cmd::NewTab, &egui::Context::default());
+    r.go(0, "here");
+    let text = r.app.conf_extra() + &r.app.tabs_text(0, true);
+    let want = format!("ftp://me%40home@127.0.0.1:{port}/pub/50%2525");
+    assert!(text.contains(&format!("tabr0={want}\n")) && text.contains(&format!("0_path={want}\r\n")), "{text}");
+    assert!(!text.replace("ftp=s", "").lines().any(|l| l.contains("secret") && !l.contains("\t")), "{text}");
+    let mut again = Rig::plain("ftphist2", &[]);
+    let logins = || on_server(&fs, "/.seen").unwrap().matches("USER me@home").count();
+    let n = logins();
+    for (k, v) in text.lines().filter_map(|l| l.split_once('=')) {
+        again.app.conf_line(k, v);
+    }
+    again.app.conf_done();
+    again.wait();
+    assert_eq!((again.app.tab_name(0, 0), logins()), (want, n));
+    assert!(again.app.panels[0].hist.iter().any(|h| places::is_address(&h.display().to_string())));
+    again.app.tab_switch(0, 0);
+    again.wait();
+    assert!(again.calm());
+    assert_eq!((at(&again).as_deref(), logins()), (Some("/pub/50%25"), n + 1));
+
+    // a password typed into the command line does not stay in its history
+    r.app.cmdline = format!("cd ftp://me:secret@127.0.0.1:{port}/pub");
+    r.app.exec();
+    r.wait();
+    assert_eq!(r.app.cmd_hist[0], format!("cd ftp://me@127.0.0.1:{port}/pub"));
+}
+
 /// A web server for a few files (path -> content). It knows ranges unless the path has "whole" in it.
 /// The second value collects the head of every request.
 fn web(files: &[(&str, &str)]) -> (u16, Arc<Mutex<String>>) {

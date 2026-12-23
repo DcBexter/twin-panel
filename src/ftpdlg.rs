@@ -86,6 +86,8 @@ pub struct Entry {
     /// PEM files with the own certificate and its key ("" = none; the key may be in the certificate's file)
     pub cert: String,
     pub key: String,
+    /// the panel that asked for this connection; None = the settings say where it goes. Not kept.
+    pub side: Option<usize>,
 }
 
 impl Entry {
@@ -153,6 +155,7 @@ impl Entry {
             },
             cert: g(22).into(),
             key: g(23).into(),
+            ..Default::default()
         })
     }
 
@@ -1905,6 +1908,7 @@ fn print_text(p: &str) -> String {
 struct CertAsk {
     login: ftp::Login,
     cd: Option<String>,
+    side: usize,
     bad: ftp::BadCert,
 }
 
@@ -1960,32 +1964,36 @@ impl form::Tool for CertAsk {
             set_pin(&mut app.set, &self.login.host, self.login.port, Some(&self.bad.print));
             app.save_conf();
             self.login.conf.trust.pin = Some(self.bad.print.clone());
-            app.ftp_open(self.login.clone(), self.cd.clone());
+            app.ftp_open(self.login.clone(), self.cd.clone(), self.side);
         }
         !(yes || no || closed)
     }
 }
 
 /// A typed `ftp://` address: the open connection changes its folder, or a new one is made.
-pub fn open_address(app: &mut App, text: &str) {
+/// `side` = the panel it is for, None = the settings say where connections go.
+pub fn open_address(app: &mut App, text: &str, side: Option<usize>) {
     let mut q =
         Quick { url: false, text: text.into(), anon: false, proxy_on: false, proxy: String::new(), err: String::new() };
     let Some(a) = q.address(app.de) else { return app.error(q.err) };
     let mut e = q.entry(app, a);
-    if let Some(link) = app.link_to(&e.endpoint()).filter(|_| !e.remote.is_empty()) {
-        return app.ftp_show(app.ftp_panel(), link, &e.remote, None);
+    let asked = |user: &str| e.user.is_empty() || e.user == user;
+    if let Some(link) = app.link_to(&e.endpoint()).filter(|l| !e.remote.is_empty() && asked(&l.name())) {
+        return app.ftp_show(side.unwrap_or(app.ftp_panel()), link, &e.remote, None);
     }
-    // a name that is saved brings its login along
-    if e.user.is_empty() {
-        if let Some(known) =
-            app.ftps.iter().find(|k| !k.dir && k.host.eq_ignore_ascii_case(&e.host) && k.port == e.port)
-        {
-            let remote = std::mem::take(&mut e.remote);
-            e = known.clone();
-            if !remote.is_empty() {
-                e.remote = remote;
-            }
+    // a server that is saved brings its login along, but none without TLS for an address that asks for it
+    let saved = |k: &&Entry| {
+        !k.dir && k.host.eq_ignore_ascii_case(&e.host) && k.port == e.port && asked(&k.user) && (k.ssl || !e.ssl)
+    };
+    if let Some(known) = app.ftps.iter().find(saved).filter(|_| e.pass.is_empty()).cloned() {
+        let remote = std::mem::replace(&mut e, known).remote;
+        if !remote.is_empty() {
+            e.remote = remote;
         }
+    }
+    if side.is_some() {
+        // a step back in the history leaves the other panel alone
+        (e.side, e.local) = (side, String::new());
     }
     app.ftp_with_pass(e);
 }
@@ -2050,19 +2058,20 @@ impl App {
                 tr(self.de, "Das lokale Verzeichnis gibt es nicht", "The local folder does not exist")
             ));
         }
-        self.ftp_open(login, Some(e.remote.trim().to_string()).filter(|r| !r.is_empty()));
+        let side = e.side.unwrap_or(self.ftp_panel());
+        self.ftp_open(login, Some(e.remote.trim().to_string()).filter(|r| !r.is_empty()), side);
         if !local.is_empty() {
             // the local folder shows in the panel the remote folder does not go to
-            let other = 1 - self.ftp_panel();
+            let other = 1 - side;
             self.goto(other, PathBuf::from(local), None, None);
         }
         Ok(())
     }
 
-    /// Opens a connection in the background; the panel the settings name then shows the folder `cd`, else the
-    /// server's home. A connection of the other panel stays as it is.
-    pub fn ftp_open(&mut self, login: ftp::Login, cd: Option<String>) {
-        let (de, i) = (self.de, self.ftp_panel());
+    /// Opens a connection in the background; panel `i` then shows the folder `cd`, else the server's home. A
+    /// connection of the other panel stays as it is.
+    pub fn ftp_open(&mut self, login: ftp::Login, cd: Option<String>, i: usize) {
+        let de = self.de;
         self.ftp_spawn(&format!("FTP: {}", login.host), move |stop, _| {
             let link = Link::to(login.clone());
             let got = link.run(stop, |c| {
@@ -2079,7 +2088,7 @@ impl App {
                 })),
                 Err(_) if stop.load(Relaxed) => extra::fail(super::ftpcopy::cancelled()),
                 Err(e) => match ftp::BadCert::of(&e) {
-                    Some(bad) => Out::Then(Box::new(move |app| app.tool(CertAsk { login, cd, bad }))),
+                    Some(bad) => Out::Then(Box::new(move |app| app.tool(CertAsk { login, cd, side: i, bad }))),
                     None => Out::Err(e.to_string()),
                 },
             }

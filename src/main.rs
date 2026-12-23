@@ -1330,8 +1330,10 @@ impl App {
             Ok(()) => {
                 p.top = 0;
                 p.reveal();
+                p.x.far = None;
                 let local = p.zip.is_none() && p.remote.is_none();
-                if let Some(spot) = p.spot().filter(|s| p.hist.get(p.hist_pos) != Some(s)) {
+                let spot = p.spot();
+                if p.hist.get(p.hist_pos) != Some(&spot) {
                     p.hist.truncate(p.hist_pos + 1);
                     p.hist.push(spot);
                     if p.hist.len() > self.opts.hist_max {
@@ -1544,8 +1546,10 @@ impl App {
         if line.is_empty() {
             return;
         }
-        self.cmd_hist.retain(|h| *h != line);
-        self.cmd_hist.insert(0, line.clone());
+        // the password of a server's address is not kept
+        let kept = if line.to_ascii_lowercase().contains("ftp") { ftpget::clean(&line) } else { line.clone() };
+        self.cmd_hist.retain(|h| *h != kept);
+        self.cmd_hist.insert(0, kept);
         self.cmd_hist.truncate(mech::CMD_HISTORY);
         self.save_conf();
         let line = self.alias(&line).unwrap_or(line);
@@ -1983,6 +1987,11 @@ impl App {
     /// Back or forward in the folder history of a panel; a folder that does not open leaves the history where it was.
     fn history_step(&mut self, a: usize, back: bool) {
         let p = &mut self.panels[a];
+        // a server or an archive that did not open after all left the position at its entry
+        let here = p.spot();
+        if p.hist.get(p.hist_pos) != Some(&here) {
+            p.hist_pos = p.hist.iter().rposition(|h| *h == here).unwrap_or(p.hist_pos);
+        }
         let pos = if back { p.hist_pos.checked_sub(1) } else { Some(p.hist_pos + 1).filter(|n| *n < p.hist.len()) };
         if let Some(pos) = pos {
             let previous = p.hist_pos;
@@ -1990,7 +1999,7 @@ impl App {
             let d = p.hist[pos].clone();
             self.go_spot(a, &d);
             // an archive may still be read, or ask for its password
-            if self.busy.is_none() && self.panels[a].spot() != Some(d) {
+            if self.busy.is_none() && self.panels[a].spot() != d {
                 self.panels[a].hist_pos = previous;
             }
         }

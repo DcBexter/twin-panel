@@ -456,7 +456,7 @@ impl CopyWin {
         let text = self.target.trim().to_string();
         let t = text.strip_suffix("*.*").unwrap_or(&text).to_string();
         let (t, mask) = self.split_mask(t);
-        form::remember(&mut app.set, HIST_TO, &text);
+        form::remember(&mut app.set, HIST_TO, &super::ftpget::clean(&text));
         if !self.only.trim().is_empty() {
             form::remember(&mut app.set, HIST_TYPE, self.only.trim());
         }

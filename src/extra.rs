@@ -1,9 +1,9 @@
 //! What stands behind the menu entries that main.rs does not handle itself:
 //! the folder tree, tabs, saved settings, FTP, and the tools of the Files, Mark, Commands and Net menus.
 use super::{
-    assoc, attrdlg, bars, cmds, cmpdlg, egui, favs, fsops, ftpdlg, mech, modes, more, mpsc, picks, pos2, renamer,
-    startargs, syncdlg, tools, tr, App, Arc, Ask, Busy, Cmd, Dlg, Duration, Job, Key, Mutex, Out, Panel, Path, PathBuf,
-    Tree, TOOLS,
+    assoc, attrdlg, bars, cmds, cmpdlg, egui, favs, fsops, ftpdlg, mech, modes, more, mpsc, picks, places, pos2,
+    renamer, startargs, syncdlg, tools, tr, App, Arc, Ask, Busy, Cmd, Dlg, Duration, Job, Key, Mutex, Out, Panel, Path,
+    PathBuf, Tree, TOOLS,
 };
 use std::collections::HashSet;
 use std::io::{self, Write};
@@ -293,6 +293,7 @@ impl App {
         }
         self.reload();
         self.save_conf();
+        self.open_far(i);
     }
 
     // ----- saved settings -----
@@ -424,6 +425,9 @@ impl App {
         for (k, t) in tabs.iter().enumerate() {
             let t = if k == self.tab[i] { &self.panels[i] } else { t };
             put_line(out, &format!("tab{i}"), t.dir.display().to_string());
+            if let Some(far) = t.far() {
+                put_line(out, &format!("tabr{i}"), far);
+            }
             if let Some(x) = tab_extra(t) {
                 put_line(out, &format!("tabx{i}"), x);
             }
@@ -452,7 +456,7 @@ impl App {
             "maxed" => self.x.maxed = v == "1",
             "bar" | "barset" | "btn" => self.conf_bar_line(k, v),
             "hot" | "start" | "ftp" => self.conf_list_line(k, v),
-            "tab0" | "tab1" | "tabpos0" | "tabpos1" | "tabx0" | "tabx1" | "tabv0" | "tabv1" => {
+            "tab0" | "tab1" | "tabpos0" | "tabpos1" | "tabr0" | "tabr1" | "tabx0" | "tabx1" | "tabv0" | "tabv1" => {
                 self.conf_tab_line(k, side, v)
             }
             _ => {}
@@ -489,7 +493,7 @@ impl App {
             // earlier folders stand before the one the panel shows
             "hist0" | "hist1" => {
                 let p = &mut self.panels[side];
-                if Path::new(v).is_absolute() && p.hist.len() < 10000 {
+                if (Path::new(v).is_absolute() || places::is_address(v)) && p.hist.len() < 10000 {
                     p.hist.insert(p.hist.len() - 1, v.into());
                     p.hist_pos = p.hist.len() - 1;
                 }
@@ -576,6 +580,12 @@ impl App {
             "tab0" | "tab1" => {
                 if Path::new(v).is_dir() {
                     self.tabs[side].push(Panel { dir: v.into(), hist: vec![v.into()], ..Default::default() });
+                }
+            }
+            // the open tab stays on this computer: a start of the program connects to nothing
+            "tabr0" | "tabr1" if places::is_address(v) => {
+                if let Some(p) = self.tabs[side].last_mut() {
+                    p.x.far = Some(v.into());
                 }
             }
             "tabpos0" | "tabpos1" => self.tab[side] = v.parse().unwrap_or(0),

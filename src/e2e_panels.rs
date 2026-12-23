@@ -370,10 +370,10 @@ fn typed_places_and_names_completed_by_the_keyboard() {
     // the history knows the archive
     r.app.run_typed("cm_GotoPreviousDir");
     r.wait();
-    assert_eq!(r.app.panels[0].spot(), Some(r.p("z.zip")));
+    assert_eq!(r.app.panels[0].spot(), r.p("z.zip"));
     r.app.run_typed("cm_GotoNextDir");
     r.settle();
-    assert_eq!(r.app.panels[0].spot(), Some(r.p("")));
+    assert_eq!(r.app.panels[0].spot(), r.p(""));
     // the arrows walk through the list of names, Tab takes one, and the quote comes by itself
     r.set("operation.namen_automatisch_anhaengen", "0");
     r.text("view ./su");

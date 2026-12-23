@@ -1162,7 +1162,7 @@ impl App {
             }
             "verlauf.verlauf_loeschen" => {
                 for p in &mut self.panels {
-                    p.hist = vec![p.dir.clone()];
+                    p.hist = vec![p.spot()];
                     p.hist_pos = 0;
                 }
                 self.cmd_hist.clear();

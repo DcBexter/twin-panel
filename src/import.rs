@@ -1261,13 +1261,8 @@ fn site(ftp: &Ini, plan: &mut Plan, name: &str) -> Option<ftpdlg::Entry> {
             _ => None,
         },
         cache: num("CacheDirs") != 0,
-        time_shift: 0,
-        implicit: None,
-        cert: String::new(),
-        key: String::new(),
-        proxy: String::new(),
         folder: folder.replace('/', "\\"),
-        dir: false,
+        ..Default::default()
     })
 }
 
