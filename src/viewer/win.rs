@@ -145,7 +145,7 @@ impl App {
     fn view_parts(&self, ui: &mut egui::Ui, v: &mut Viewer, height: Option<f32>, acts: &mut Vec<Act>) {
         let de = self.de;
         v.poll_work(de);
-        ui.horizontal(|ui| {
+        egui::MenuBar::new().ui(ui, |ui| {
             v.menus(ui, de, acts);
             ui.add(egui::Label::new(egui::RichText::new(v.title.as_str()).strong()).truncate());
         });

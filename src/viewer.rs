@@ -1460,40 +1460,31 @@ impl Viewer {
         }
     }
 
-    /// The menus, side by side in a menu bar or one below the other in a popup.
+    /// The menus: side by side when `ui` is a menu bar, one below the other in a popup.
     fn menus(&self, ui: &mut egui::Ui, de: bool, acts: &mut Vec<Act>) {
-        egui::MenuBar::new().ui(ui, |ui| {
-            let r = ui.menu_button(tr(de, "Datei", "File"), |ui| self.menu_list(ui, de, acts, &FILE)).response;
-            Self::menu_item(ui, r);
-            let r = ui.menu_button(tr(de, "Bearbeiten", "Edit"), |ui| self.menu_list(ui, de, acts, &EDIT)).response;
-            Self::menu_item(ui, r);
-            let r = ui
-                .menu_button(tr(de, "Optionen", "Options"), |ui| {
-                    self.menu_list(ui, de, acts, &OPTS);
-                    self.menu_entry(
-                        ui,
-                        de,
-                        acts,
-                        tr(de, "Einstellungen merken", "Keep these settings"),
-                        "",
-                        Act::SavePos,
-                    );
-                })
-                .response;
-            Self::menu_item(ui, r);
-            let r = ui.menu_button(tr(de, "Codierung", "Encoding"), |ui| self.menu_codes(ui, de, acts)).response;
-            Self::menu_item(ui, r);
-            let r = ui.menu_button(tr(de, "Hilfe", "Help"), |ui| Self::menu_help(ui, de)).response;
-            Self::menu_item(ui, r);
-            let r = ui
-                .menu_button(format!("{} %", self.zoom), |ui| {
-                    for z in ZOOMS {
-                        self.menu_entry(ui, de, acts, &format!("{z} %"), "", Act::Zoom(z));
-                    }
-                })
-                .response;
-            Self::menu_item(ui, r);
-        });
+        let r = ui.menu_button(tr(de, "Datei", "File"), |ui| self.menu_list(ui, de, acts, &FILE)).response;
+        Self::menu_item(ui, r);
+        let r = ui.menu_button(tr(de, "Bearbeiten", "Edit"), |ui| self.menu_list(ui, de, acts, &EDIT)).response;
+        Self::menu_item(ui, r);
+        let r = ui
+            .menu_button(tr(de, "Optionen", "Options"), |ui| {
+                self.menu_list(ui, de, acts, &OPTS);
+                self.menu_entry(ui, de, acts, tr(de, "Einstellungen merken", "Keep these settings"), "", Act::SavePos);
+            })
+            .response;
+        Self::menu_item(ui, r);
+        let r = ui.menu_button(tr(de, "Codierung", "Encoding"), |ui| self.menu_codes(ui, de, acts)).response;
+        Self::menu_item(ui, r);
+        let r = ui.menu_button(tr(de, "Hilfe", "Help"), |ui| Self::menu_help(ui, de)).response;
+        Self::menu_item(ui, r);
+        let r = ui
+            .menu_button(format!("{} %", self.zoom), |ui| {
+                for z in ZOOMS {
+                    self.menu_entry(ui, de, acts, &format!("{z} %"), "", Act::Zoom(z));
+                }
+            })
+            .response;
+        Self::menu_item(ui, r);
     }
 
     /// Marks a menu button as a menu item for screen readers.
@@ -2201,7 +2192,11 @@ mod tests {
         wait(&mut v);
         assert_eq!(v.note, "Nicht gefunden: gibt es nicht");
         v.search(false, true);
-        assert!(v.scan_stop() && v.scan.is_none());
+        // Esc ends the search first, then the line to type in, then the viewer
+        v.ask(2, String::new());
+        assert!(win::escape(&mut v, true) && v.scan.is_none() && v.typing());
+        assert!(win::escape(&mut v, true) && !v.typing());
+        assert!(!win::escape(&mut v, true));
 
         // the file grows, shrinks and goes away while it is shown
         let look = |v: &mut Viewer| {

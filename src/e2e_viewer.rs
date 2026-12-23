@@ -42,7 +42,7 @@ fn top(r: &Rig) -> String {
     r.labels(Role::Label).into_iter().find(|l| l.starts_with("line ")).unwrap_or_default().to_string()
 }
 
-/// A file of some megabytes: the wheel, the keys, a jump, a search to its end, and a search that is stopped.
+/// A file of some megabytes: the wheel, the keys, a jump, a search to its end, and one that finds nothing.
 #[test]
 fn a_long_file_in_the_viewer() {
     let text: String = (1..=300_000).map(|n| format!("line {n:07} of the long file\n")).collect();
@@ -70,7 +70,6 @@ fn a_long_file_in_the_viewer() {
     r.settle();
     assert!(r.sees(Role::Label, "line 0299999 of the long file"));
 
-    // Esc ends a search first, then the viewer
     r.key(Key::Home, NONE);
     r.key(Key::F7, NONE);
     r.fill(0, "not in there");
@@ -110,8 +109,14 @@ fn the_quick_view_is_a_viewer() {
     assert!(r.sees(Role::Label, "line 500") && r.cur(0) == "a.txt");
     r.key(Key::Num3, NONE);
     assert_eq!(q(&r).1, 3);
-    r.key(Key::Num1, NONE);
-    r.key(Key::F7, NONE);
+    // the menus are behind the button of the quick view and behind the right mouse button
+    r.click(Role::Button, "Ansicht", 0);
+    r.click(Role::MenuItem, "Optionen", 0);
+    r.click(Role::Button, "1 nur Text 1", 0);
+    assert_eq!(q(&r).1, 1);
+    r.mouse(mid, egui::PointerButton::Secondary, 1);
+    r.click(Role::MenuItem, "Bearbeiten", 0);
+    r.click(Role::Button, "Suchen... F7", 0);
     r.text("LINE 25");
     r.key(Key::Enter, NONE);
     assert_eq!(r.app.qcache.as_ref().unwrap().v.sel, (249 * 9, 249 * 9 + 7));

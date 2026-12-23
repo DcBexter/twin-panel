@@ -224,7 +224,9 @@ impl App {
 
         let mut acts = vec![];
         let menu = ctl(ui, more_at, ("quickmenu", i), Sense::click(), egui::Role::Button, tr(de, "Ansicht", "View"));
-        text(&p, more_at.center().x, more_at.center().y, Align2::CENTER_CENTER, "☰", ink);
+        for y in [-4.0, 0.0, 4.0] {
+            p.hline(more_at.shrink2(vec2(5.0, 0.0)).x_range(), more_at.center().y + y, Stroke::new(1.5, ink));
+        }
         p.hline(area.x_range(), band.bottom() - 0.5, Stroke::new(1.0, pal.edge));
         egui::Popup::menu(&menu).show(|ui| q.v.menus(ui, de, &mut acts));
         let body = Rect::from_min_max(pos2(area.left(), band.bottom()), area.max);

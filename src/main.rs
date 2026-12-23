@@ -4249,6 +4249,10 @@ fn apply_args(app: &mut App, args: &[String], page: Option<String>, search: Opti
     for (k, v) in args.windows(2).filter(|w| w[0] == "--set").filter_map(|w| w[1].split_once('=')) {
         app.set.load(k, v);
     }
+    if app.shot.is_some() {
+        // the picture is of the main window: the viewer belongs into it
+        app.set.set_free("view.window", "0");
+    }
     app.opts_changed();
     if let Some(n) = page {
         app.conf_open(&n);
