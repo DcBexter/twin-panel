@@ -178,8 +178,11 @@ pub fn show(ui: &mut egui::Ui, de: bool, job: &mut fsops::Job, th: &thumbs::Conf
         match &mut job.pair {
             Some(p) => {
                 p.pictures(ui.ctx(), th);
-                p.file(ui, de, 0, fmt);
-                p.file(ui, de, 1, fmt);
+                for n in 0..2 {
+                    ui.add_space(6.0);
+                    p.file(ui, de, n, fmt);
+                }
+                ui.add_space(6.0);
             }
             None => {
                 ui.add(egui::Label::new(path.display().to_string()).wrap());

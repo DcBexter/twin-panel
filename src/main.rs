@@ -3592,7 +3592,7 @@ impl App {
             // ids of their own: lines that come and go above must not take a click away from these
             ui.scope_builder(egui::UiBuilder::new().scope_id(egui::Id::unique("job.controls")), |ui| {
                 copydlg::speed_row(ui, de, &mut now);
-                ui.horizontal(|ui| act = job_buttons(ui, de, job, free, queue));
+                more::buttons(ui, |ui| act = job_buttons(ui, de, job, free, queue));
             });
         });
         copydlg::set_limit(self, limit, now);
