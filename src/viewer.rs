@@ -1811,7 +1811,7 @@ fn playback_page(ui: &mut egui::Ui, de: bool) {
 /// The OK and Cancel buttons: Some(true) for OK, Some(false) for Cancel, None while neither is pressed.
 fn ok_cancel(ui: &mut egui::Ui, de: bool) -> Option<bool> {
     let mut done = None;
-    ui.horizontal(|ui| {
+    more::buttons(ui, |ui| {
         if more::push(ui, "OK") {
             done = Some(true);
         }

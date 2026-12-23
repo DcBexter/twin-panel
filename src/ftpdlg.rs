@@ -557,7 +557,7 @@ impl form::Tool for List {
         };
         let mut v = ListView { list, de, picked, entry_sel, folder_sel, act: None, cancel: false };
         let closed =
-            form::window(ctx, "ftplist", tr(de, "Mit FTP-Server verbinden", "Connect to an FTP server"), 470.0, |ui| {
+            form::window(ctx, "ftplist", tr(de, "Mit FTP-Server verbinden", "Connect to an FTP server"), 498.0, |ui| {
                 ui.label(tr(de, "Verbinden mit", "Connect to"));
                 ui.horizontal_top(|ui| {
                     list_rows(ui, &mut v);
@@ -594,11 +594,13 @@ fn row_label(e: &Entry) -> String {
 /// The rows in a scroll area.
 fn list_rows(ui: &mut egui::Ui, v: &mut ListView) {
     let list = v.list;
-    egui::ScrollArea::vertical().max_height(309.0).min_scrolled_width(341.0).show(ui, |ui| {
+    more::sheet(ui, |ui| {
         ui.set_width(341.0);
-        for i in rows(list) {
-            list_row(ui, v, i);
-        }
+        egui::ScrollArea::vertical().max_height(300.0).auto_shrink(false).show(ui, |ui| {
+            for i in rows(list) {
+                list_row(ui, v, i);
+            }
+        })
     });
 }
 
@@ -630,8 +632,8 @@ fn list_row(ui: &mut egui::Ui, v: &mut ListView, i: usize) {
 /// The buttons beside the list; each one that is clicked leaves its request in `v`.
 fn list_buttons(ui: &mut egui::Ui, v: &mut ListView) {
     let de = v.de;
-    ui.vertical(|ui| {
-        let w = egui::vec2(120.0, 25.0);
+    ui.with_layout(egui::Layout::top_down(egui::Align::Center), |ui| {
+        let w = egui::vec2(142.0, 25.0);
         list_new_buttons(ui, v, de, w);
         list_edit_buttons(ui, v, de, w);
         v.cancel = ui.add(egui::Button::new(tr(de, "Abbrechen", "Cancel")).min_size(w)).clicked();
@@ -879,9 +881,9 @@ impl form::Tool for FolderName {
             if !self.err.is_empty() {
                 ui.colored_label(egui::Color32::RED, self.err.as_str());
             }
-            ui.horizontal(|ui| {
-                ok |= ui.button("OK").clicked();
-                cancel = ui.button(tr(de, "Abbrechen", "Cancel")).clicked();
+            more::buttons(ui, |ui| {
+                ok |= more::push(ui, "OK");
+                cancel = more::push(ui, tr(de, "Abbrechen", "Cancel"));
             });
         });
         if cancel || closed {
@@ -1001,9 +1003,9 @@ impl form::Tool for PassAsk {
         );
         let closed = form::window(ctx, "ftppass", tr(de, "FTP-Passwort", "FTP password"), 360.0, |ui| {
             self.fields(ui, de, &who, &mut ok);
-            ui.horizontal(|ui| {
-                ok |= ui.button("OK").clicked();
-                cancel = ui.button(tr(de, "Abbrechen", "Cancel")).clicked();
+            more::buttons(ui, |ui| {
+                ok |= more::push(ui, "OK");
+                cancel = more::push(ui, tr(de, "Abbrechen", "Cancel"));
             });
         });
         if cancel || closed {
@@ -1676,9 +1678,9 @@ impl form::Tool for Firewall {
             if !self.err.is_empty() {
                 ui.colored_label(egui::Color32::RED, self.err.as_str());
             }
-            ui.horizontal(|ui| {
-                ok |= ui.button("OK").clicked();
-                cancel = ui.button(tr(de, "Abbrechen", "Cancel")).clicked();
+            more::buttons(ui, |ui| {
+                ok |= more::push(ui, "OK");
+                cancel = more::push(ui, tr(de, "Abbrechen", "Cancel"));
             });
         });
         if cancel || closed {
@@ -1792,9 +1794,9 @@ impl form::Tool for Quick {
             if !self.err.is_empty() {
                 ui.colored_label(egui::Color32::RED, self.err.as_str());
             }
-            ui.horizontal(|ui| {
-                ok |= ui.button("OK").clicked();
-                cancel = ui.button(tr(de, "Abbrechen", "Cancel")).clicked();
+            more::buttons(ui, |ui| {
+                ok |= more::push(ui, "OK");
+                cancel = more::push(ui, tr(de, "Abbrechen", "Cancel"));
             });
         });
         if let Some(n) = f.proxy_edit {

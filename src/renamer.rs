@@ -1614,6 +1614,10 @@ impl Renamer {
 
     /// The list of files: old name, new extension, new name, size, date, folder.
     fn list(&mut self, ui: &mut egui::Ui, de: bool) {
+        more::sheet(ui, |ui| self.list_rows(ui, de));
+    }
+
+    fn list_rows(&mut self, ui: &mut egui::Ui, de: bool) {
         // the keys first: the rows are worked out for the order on screen
         self.move_selected(ui);
         let rows = self.rows(de);
@@ -1632,8 +1636,10 @@ impl Renamer {
             tr(de, "Verzeichnis", "Folder"),
         ];
         let text_col = ui.visuals().text_color();
+        more::heads(ui, hdr);
+        let font = egui::TextStyle::Body.resolve(ui.style());
         for (i, t) in head.iter().enumerate() {
-            cell(&painter, hdr, w, i, t, text_col);
+            cell(&painter, hdr, w, i, t, &font, text_col);
         }
         let h = (ui.available_height() - 36.0).max(100.0);
         let items = &self.items;
@@ -1735,7 +1741,7 @@ impl Renamer {
     /// The buttons at the right end of the bottom line.
     fn buttons(&mut self, ui: &mut egui::Ui, de: bool, start_ok: bool) -> Act {
         let mut act = Act::None;
-        if ui.button(tr(de, "Schließen", "Close")).clicked() {
+        if more::push(ui, tr(de, "Schließen", "Close")) {
             act = Act::Close;
         }
         if ui.button(tr(de, "Resultatliste", "Result list")).clicked() {
@@ -1797,7 +1803,7 @@ impl Renamer {
             if let Some((s, true)) = &self.status {
                 ui.colored_label(RED, s);
             }
-            ui.horizontal(|ui| {
+            more::buttons(ui, |ui| {
                 ok = more::push(ui, "OK");
                 unlist = more::push_if(ui, on, tr(de, "Wieder Masken", "Use the masks"));
                 quit = more::push(ui, tr(de, "Abbrechen", "Cancel"));
@@ -1848,7 +1854,7 @@ impl Renamer {
             });
             ui.horizontal(|ui| {
                 ok = ui.button(tr(de, "Einfügen", "Insert")).clicked();
-                quit = ui.button(tr(de, "Abbrechen", "Cancel")).clicked();
+                quit = more::push(ui, tr(de, "Abbrechen", "Cancel"));
             });
         });
         if ok {
@@ -1881,9 +1887,8 @@ impl Renamer {
                 let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                 ui.horizontal(|ui| {
                     let can = !name.trim().is_empty();
-                    ok =
-                        ui.add_enabled(can, egui::Button::new(tr(de, "Speichern", "Save"))).clicked() || (enter && can);
-                    quit = ui.button(tr(de, "Abbrechen", "Cancel")).clicked();
+                    ok = more::push_if(ui, can, tr(de, "Speichern", "Save")) || (enter && can);
+                    quit = more::push(ui, tr(de, "Abbrechen", "Cancel"));
                 });
             });
         if ok {
@@ -1955,13 +1960,13 @@ impl form::Tool for Renamer {
 }
 
 /// Paints one cell of a list row: column `i` of the row `rect`, `w` wide at most, with the text `t`.
-fn cell(p: &egui::Painter, rect: Rect, w: f32, i: usize, t: &str, color: egui::Color32) {
+fn cell(p: &egui::Painter, rect: Rect, w: f32, i: usize, t: &str, font: &egui::FontId, color: egui::Color32) {
     let x0 = rect.left() + COL[i];
     let x1 = rect.left() + COL.get(i + 1).copied().unwrap_or(w);
     let clip = Rect::from_min_max(pos2(x0, rect.top()), pos2((x1 - 4.0).max(x0), rect.bottom()));
     let (x, align) =
         if RIGHT_COL[i] { (x1 - 8.0, egui::Align2::RIGHT_CENTER) } else { (x0 + 4.0, egui::Align2::LEFT_CENTER) };
-    p.with_clip_rect(clip).text(pos2(x, rect.center().y), align, t, egui::FontId::proportional(13.0), color);
+    p.with_clip_rect(clip).text(pos2(x, rect.center().y), align, t, font.clone(), color);
 }
 
 /// Paints row `i` of the list (the file `it` with its new name `row`) and selects it on a click.
@@ -1984,9 +1989,10 @@ fn list_row(
     if resp.clicked() {
         *sel = Some(i);
     }
+    let font = egui::TextStyle::Body.resolve(ui.style());
     let red = if row.bad.is_some() { RED } else { text_col };
     for (c, t) in list_texts(it, row).iter().enumerate() {
-        cell(&p, rect, w, c, t, if c == 2 { red } else { text_col });
+        cell(&p, rect, w, c, t, &font, if c == 2 { red } else { text_col });
     }
 }
 
@@ -2018,25 +2024,37 @@ fn saved_entries(de: bool, names: &[String]) -> (Vec<String>, usize) {
 
 /// The plugin menu of the name mask: each property puts its placeholder into the name.
 fn plugin_menu(ui: &mut egui::Ui, de: bool, edits: &mut MaskEdits) {
-    ui.menu_button("[=?] Plugin", |ui| {
-        for (i, name) in props::names(de, false) {
-            if ui.button(name).clicked() {
-                edits.ins.push((0, format!("[={}.{}]", props::SOURCE, props::PROPS[i].en)));
-                ui.close();
+    let b = egui::containers::menu::MenuButton::from_button(
+        egui::Button::new("[=?] Plugin").min_size(egui::vec2(94.0, 20.0)),
+    );
+    // in a row of its own: the text stands in the middle then
+    ui.horizontal(|ui| {
+        b.ui(ui, |ui| {
+            for (i, name) in props::names(de, false) {
+                if ui.button(name).clicked() {
+                    edits.ins.push((0, format!("[={}.{}]", props::SOURCE, props::PROPS[i].en)));
+                    ui.close();
+                }
             }
-        }
+        })
     });
 }
 
 /// The menu with all the other placeholders of mask `k`.
 fn more_menu(ui: &mut egui::Ui, de: bool, k: usize, edits: &mut MaskEdits) {
-    ui.menu_button(tr(de, "Weitere ...", "More ..."), |ui| {
-        for (t, g, e) in MORE {
-            if ui.button(format!("{t}   {}", tr(de, g, e))).clicked() {
-                edits.ins.push((k, t.into()));
-                ui.close();
+    let b = egui::containers::menu::MenuButton::from_button(
+        egui::Button::new(tr(de, "Weitere ...", "More ...")).min_size(egui::vec2(94.0, 20.0)),
+    );
+    // in a row of its own: the text stands in the middle then
+    ui.horizontal(|ui| {
+        b.ui(ui, |ui| {
+            for (t, g, e) in MORE {
+                if ui.button(format!("{t}   {}", tr(de, g, e))).clicked() {
+                    edits.ins.push((k, t.into()));
+                    ui.close();
+                }
             }
-        }
+        })
     });
 }
 

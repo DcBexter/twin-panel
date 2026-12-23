@@ -2,7 +2,7 @@
 //! The questions of `gio` are answered through its standard input; a password is never part of a command line.
 #![cfg(all(unix, not(target_os = "macos")))]
 
-use super::{disks, egui, form, keyring, tr, App, Dlg, Out};
+use super::{disks, egui, form, keyring, more, tr, App, Dlg, Out};
 use std::io::{self, Read, Write};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -248,10 +248,10 @@ impl form::Tool for Win {
         let title = tr(de, "Netzlaufwerk verbinden", "Connect network drive");
         let closed = form::window(ctx, "net", title, 380.0, |ui| {
             self.body(ui, de, &hist);
-            ui.horizontal(|ui| {
-                ok |= ui.button("   OK   ").clicked();
+            more::buttons(ui, |ui| {
+                ok |= more::push(ui, "OK");
                 browse = ui.button(tr(de, "Durchsuchen ...", "Browse ...")).clicked();
-                cancel = ui.button(tr(de, "Abbrechen", "Cancel")).clicked();
+                cancel = more::push(ui, tr(de, "Abbrechen", "Cancel"));
             });
         });
         if closed || cancel {

@@ -505,7 +505,7 @@ fn text_ui(ui: &mut egui::Ui, cancel_text: &str, title: &str, text: &mut String,
     if ui.memory(|m| m.focused().is_none()) && !rep.done {
         field.request_focus();
     }
-    ui.horizontal(|ui| {
+    more::buttons(ui, |ui| {
         rep.done |= more::push(ui, "OK");
         rep.cancel = ui.button(cancel_text).clicked();
     });

@@ -1455,7 +1455,7 @@ impl form::Tool for Report {
             self.done.iter().for_each(|l| _ = ui.label(l));
             if !self.lost.is_empty() {
                 ui.add_space(6.0);
-                ui.strong(tr(de, "Nicht übernommen", "Not taken over"));
+                more::title(ui, tr(de, "Nicht übernommen", "Not taken over"));
                 egui::ScrollArea::vertical().max_height(180.0).auto_shrink([false, true]).show(ui, |ui| {
                     self.lost.iter().for_each(|l| _ = ui.label(l));
                 });
@@ -1466,7 +1466,7 @@ impl form::Tool for Report {
                 ui.colored_label(egui::Color32::RED, &self.undone);
             }
             ui.separator();
-            ui.horizontal(|ui| {
+            more::buttons(ui, |ui| {
                 ok |= more::push(ui, "OK");
                 back = more::push(ui, tr(de, "Rückgängig machen", "Undo"));
             });

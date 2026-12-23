@@ -889,7 +889,7 @@ impl App {
         let (mut go, mut picked, mut tree, mut conf) = (enter, None, false, false);
         let r = more::modal(ctx, "pack").show(ctx, |ui| {
             ui.set_width(575.0);
-            ui.strong(tr(de, "Dateien packen", "Pack files"));
+            more::title(ui, tr(de, "Dateien packen", "Pack files"));
             ui.horizontal_top(|ui| {
                 ui.vertical(|ui| pack_left(ui, d, de));
                 ui.vertical(|ui| pack_right(ui, d, de, &mut picked, &mut conf));
@@ -959,7 +959,7 @@ impl App {
                 let mut go = enter;
                 let r = more::modal(ctx, "arcpass").show(ctx, |ui| {
                     ui.set_width(420.0);
-                    ui.strong(tr(de, "Passwort", "Password"));
+                    more::title(ui, tr(de, "Passwort", "Password"));
                     ui.add(egui::Label::new(arc.display().to_string()).truncate());
                     if !bad.is_empty() {
                         ui.colored_label(RED, bad.as_str());
@@ -969,7 +969,7 @@ impl App {
                     if ui.memory(|m| m.focused().is_none()) {
                         te.request_focus();
                     }
-                    ui.horizontal(|ui| {
+                    more::buttons(ui, |ui| {
                         go |= more::push(ui, "OK");
                         *keep &= !more::push(ui, cancel_text);
                     });

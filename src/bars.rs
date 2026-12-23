@@ -966,15 +966,17 @@ fn button_menu(
 
 /// The commands of the user's own by their names; a click picks one.
 fn own_rows(ui: &mut egui::Ui, ed: &mut Edit) {
-    egui::ScrollArea::vertical().id_salt("own").max_height(180.0).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        for (n, b) in ed.list.iter().enumerate() {
-            let name = if b.name.trim().is_empty() { "em_..." } else { b.name.trim() };
-            let text = format!("{name}   ({})", format!("{} {}", b.cmd.trim(), b.par.trim()).trim());
-            if ui.selectable_label(ed.pick == n, text).clicked() {
-                ed.pick = n;
+    more::sheet(ui, |ui| {
+        egui::ScrollArea::vertical().id_salt("own").max_height(140.0).auto_shrink(false).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            for (n, b) in ed.list.iter().enumerate() {
+                let name = if b.name.trim().is_empty() { "em_..." } else { b.name.trim() };
+                let text = format!("{name}   ({})", format!("{} {}", b.cmd.trim(), b.par.trim()).trim());
+                if ui.selectable_label(ed.pick == n, text).clicked() {
+                    ed.pick = n;
+                }
             }
-        }
+        })
     });
 }
 
@@ -1041,7 +1043,7 @@ fn bar_picture_grid(ui: &mut egui::Ui, de: bool, b: &mut Btn, pics: &mut bool) {
 
 /// OK, Cancel and Help under the bar window.
 fn bar_buttons(ui: &mut egui::Ui, de: bool, ok: &mut bool, keep: &mut bool, note: &mut String) {
-    ui.horizontal(|ui| {
+    more::buttons(ui, |ui| {
         *ok = more::push(ui, "OK");
         *keep &= !more::push(ui, tr(de, "Abbrechen", "Cancel"));
         if more::push(ui, tr(de, "Hilfe", "Help")) {

@@ -6,7 +6,7 @@
 use super::apps;
 #[cfg(any(windows, target_os = "macos"))]
 use super::fsops;
-use super::{conf, egui, extra, form, mech, sys, tr, App};
+use super::{conf, egui, extra, form, mech, more, sys, tr, App};
 use crate::form::Tool;
 #[cfg(windows)]
 use std::collections::BTreeSet;
@@ -554,21 +554,23 @@ impl Assoc {
 
     /// The list of types, in a box of fixed size.
     fn list_box(&mut self, ui: &mut egui::Ui, rows: &[(String, String)]) {
-        let h = ui.text_style_height(&egui::TextStyle::Body);
         // a fixed box: the list must not take the width of the buttons beside it
         ui.allocate_ui_with_layout(egui::vec2(355.0, 220.0), egui::Layout::top_down(egui::Align::LEFT), |ui| {
-            egui::ScrollArea::vertical().id_salt("assoc.list").auto_shrink([false, false]).show_rows(
-                ui,
-                h,
-                rows.len(),
-                |ui, range| {
-                    for (id, text) in &rows[range] {
-                        if ui.add(egui::Button::selectable(self.sel == *id, text.as_str()).truncate()).clicked() {
-                            self.sel = id.clone();
+            more::sheet(ui, |ui| {
+                let h = ui.spacing().interact_size.y;
+                egui::ScrollArea::vertical().id_salt("assoc.list").auto_shrink([false, false]).show_rows(
+                    ui,
+                    h,
+                    rows.len(),
+                    |ui, range| {
+                        for (id, text) in &rows[range] {
+                            if ui.add(egui::Button::selectable(self.sel == *id, text.as_str()).truncate()).clicked() {
+                                self.sel = id.clone();
+                            }
                         }
-                    }
-                },
-            );
+                    },
+                )
+            });
         });
     }
 
@@ -588,14 +590,14 @@ impl Assoc {
                 *act = Some(Act::Edit);
             }
             // takes the type away from the extension; the type itself stays
-            if ui.add_enabled(ready, egui::Button::new(tr(de, "Löschen", "Delete"))).clicked() {
+            if more::push_if(ui, ready, tr(de, "Löschen", "Delete")) {
                 *act = Some(Act::Del);
             }
             ui.add_space(20.0);
-            if ui.add_enabled(ready, egui::Button::new("OK")).clicked() || (enter && ready) {
+            if more::push_if(ui, ready, "OK") || (enter && ready) {
                 *act = Some(Act::Ok);
             }
-            if ui.button(tr(de, "Abbrechen", "Cancel")).clicked() {
+            if more::push(ui, tr(de, "Abbrechen", "Cancel")) {
                 *act = Some(Act::Cancel);
             }
         });
@@ -741,11 +743,11 @@ impl TypeEdit {
             ui.horizontal(|ui| self.verb_row(ui, has, de, act));
             self.verb_list(ui);
             ui.horizontal(|ui| self.verb_buttons(ui, has, de, act));
-            ui.horizontal(|ui| {
-                if ui.button("OK").clicked() || enter {
+            more::buttons(ui, |ui| {
+                if more::push(ui, "OK") || enter {
                     *act = Some(Act::Ok);
                 }
-                if ui.button(tr(de, "Abbrechen", "Cancel")).clicked() {
+                if more::push(ui, tr(de, "Abbrechen", "Cancel")) {
                     *act = Some(Act::Cancel);
                 }
             });
@@ -794,18 +796,20 @@ impl TypeEdit {
     fn verb_list(&mut self, ui: &mut egui::Ui) {
         let rows: Vec<(String, bool)> =
             self.t.verbs.iter().map(|v| (format!("{}  ({})", v.name, v.cmd), v.name == self.t.default)).collect();
-        egui::ScrollArea::vertical().id_salt("assoc.verbs").max_height(120.0).auto_shrink([false, false]).show(
-            ui,
-            |ui| {
-                for (i, (text, def)) in rows.iter().enumerate() {
-                    let rt = egui::RichText::new(text.as_str());
-                    let rt = if *def { rt.strong() } else { rt };
-                    if ui.selectable_label(self.sel == i, rt).clicked() {
-                        self.sel = i;
+        more::sheet(ui, |ui| {
+            egui::ScrollArea::vertical().id_salt("assoc.verbs").max_height(120.0).auto_shrink([false, false]).show(
+                ui,
+                |ui| {
+                    for (i, (text, def)) in rows.iter().enumerate() {
+                        let rt = egui::RichText::new(text.as_str());
+                        let rt = if *def { rt.strong() } else { rt };
+                        if ui.selectable_label(self.sel == i, rt).clicked() {
+                            self.sel = i;
+                        }
                     }
-                }
-            },
-        );
+                },
+            )
+        });
     }
 
     /// The buttons for the list of the actions.
@@ -816,7 +820,7 @@ impl TypeEdit {
         if ui.add_enabled(has, egui::Button::new(tr(de, "Bearbeiten...", "Edit..."))).clicked() {
             *act = Some(Act::Edit);
         }
-        if ui.add_enabled(has, egui::Button::new(tr(de, "Löschen", "Delete"))).clicked() {
+        if more::push_if(ui, has, tr(de, "Löschen", "Delete")) {
             *act = Some(Act::Del);
         }
         if ui.add_enabled(has, egui::Button::new(tr(de, "Standard setzen", "Set default"))).clicked() {
@@ -897,11 +901,11 @@ impl TypeEdit {
             if !v.msg.is_empty() {
                 ui.colored_label(egui::Color32::RED, v.msg.as_str());
             }
-            ui.horizontal(|ui| {
-                if ui.button("OK").clicked() || enter {
+            more::buttons(ui, |ui| {
+                if more::push(ui, "OK") || enter {
                     vact = Some(Act::Ok);
                 }
-                if ui.button(tr(de, "Abbrechen", "Cancel")).clicked() {
+                if more::push(ui, tr(de, "Abbrechen", "Cancel")) {
                     vact = Some(Act::Cancel);
                 }
             });
@@ -1046,9 +1050,9 @@ impl Internal {
             if !msg.is_empty() {
                 ui.colored_label(egui::Color32::RED, msg.as_str());
             }
-            ui.horizontal(|ui| {
-                ok = ui.button("OK").clicked() || enter;
-                cancel = ui.button(tr(de, "Abbrechen", "Cancel")).clicked();
+            more::buttons(ui, |ui| {
+                ok = more::push(ui, "OK") || enter;
+                cancel = more::push(ui, tr(de, "Abbrechen", "Cancel"));
             });
         });
         if cancel || closed {
@@ -1175,20 +1179,22 @@ impl Internal {
 
     /// The list of the entries in a box of fixed size.
     fn list_box(&mut self, ui: &mut egui::Ui, rows: &[String]) {
-        let h = ui.text_style_height(&egui::TextStyle::Body);
         ui.allocate_ui_with_layout(egui::vec2(355.0, 260.0), egui::Layout::top_down(egui::Align::LEFT), |ui| {
-            egui::ScrollArea::vertical().id_salt("assoc.rules").auto_shrink([false, false]).show_rows(
-                ui,
-                h,
-                rows.len(),
-                |ui, range| {
-                    for i in range {
-                        if ui.add(egui::Button::selectable(self.sel == i, rows[i].as_str()).truncate()).clicked() {
-                            self.sel = i;
+            more::sheet(ui, |ui| {
+                let h = ui.spacing().interact_size.y;
+                egui::ScrollArea::vertical().id_salt("assoc.rules").auto_shrink([false, false]).show_rows(
+                    ui,
+                    h,
+                    rows.len(),
+                    |ui, range| {
+                        for i in range {
+                            if ui.add(egui::Button::selectable(self.sel == i, rows[i].as_str()).truncate()).clicked() {
+                                self.sel = i;
+                            }
                         }
-                    }
-                },
-            );
+                    },
+                )
+            });
         });
     }
 
@@ -1202,14 +1208,14 @@ impl Internal {
             if ui.add_enabled(has, egui::Button::new(tr(de, "Bearbeiten..", "Edit.."))).clicked() {
                 *act = Some(Act::Edit);
             }
-            if ui.add_enabled(has, egui::Button::new(tr(de, "Löschen", "Delete"))).clicked() {
+            if more::push_if(ui, has, tr(de, "Löschen", "Delete")) {
                 *act = Some(Act::Del);
             }
             ui.add_space(24.0);
-            if ui.button("OK").clicked() {
+            if more::push(ui, "OK") {
                 *act = Some(Act::Ok);
             }
-            if ui.button(tr(de, "Abbrechen", "Cancel")).clicked() {
+            if more::push(ui, tr(de, "Abbrechen", "Cancel")) {
                 *act = Some(Act::Cancel);
             }
         });

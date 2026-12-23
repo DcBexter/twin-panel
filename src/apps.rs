@@ -893,24 +893,27 @@ impl With {
     fn list_ui(&mut self, ui: &mut egui::Ui, de: bool) -> bool {
         let find = self.find.to_lowercase();
         let mut open = false;
-        egui::ScrollArea::vertical().max_height(300.0).auto_shrink([false, false]).show(ui, |ui| {
-            for (n, p) in self.list.iter().enumerate() {
-                if !find.is_empty() && !p.name.to_lowercase().contains(&find) {
-                    continue;
+        more::sheet(ui, |ui| {
+            egui::ScrollArea::vertical().max_height(300.0).auto_shrink([false, false]).show(ui, |ui| {
+                for (n, p) in self.list.iter().enumerate() {
+                    if !find.is_empty() && !p.name.to_lowercase().contains(&find) {
+                        continue;
+                    }
+                    if n == 0 && self.fit > 0 {
+                        ui.weak(tr(de, "Für diesen Dateityp", "For this file type"));
+                    } else if n == self.fit {
+                        ui.weak(tr(de, "Alle Programme", "All programs"));
+                    }
+                    let usual = if n == 0 && self.fit > 0 { tr(de, "  (Standard)", "  (default)") } else { "" };
+                    let r =
+                        ui.selectable_label(self.sel == Some(n), format!("{}{usual}", p.name)).on_hover_text(&p.exec);
+                    if r.clicked() {
+                        self.sel = Some(n);
+                        self.line.clear();
+                    }
+                    open |= r.double_clicked();
                 }
-                if n == 0 && self.fit > 0 {
-                    ui.weak(tr(de, "Für diesen Dateityp", "For this file type"));
-                } else if n == self.fit {
-                    ui.weak(tr(de, "Alle Programme", "All programs"));
-                }
-                let usual = if n == 0 && self.fit > 0 { tr(de, "  (Standard)", "  (default)") } else { "" };
-                let r = ui.selectable_label(self.sel == Some(n), format!("{}{usual}", p.name)).on_hover_text(&p.exec);
-                if r.clicked() {
-                    self.sel = Some(n);
-                    self.line.clear();
-                }
-                open |= r.double_clicked();
-            }
+            })
         });
         open
     }

@@ -6,7 +6,7 @@ use super::{
     PathBuf,
 };
 use crate::place::{at, Desk, Haul, Piece, Place};
-use egui::{pos2, vec2, Align2, Color32, FontId, Sense};
+use egui::{pos2, vec2, Align2, Color32, Sense};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::time::{Duration, UNIX_EPOCH};
 use std::{fs, io};
@@ -684,7 +684,7 @@ impl Run {
         if !self.err.is_empty() {
             ui.colored_label(RED, self.err.as_str());
         }
-        ui.horizontal(|ui| {
+        more::buttons(ui, |ui| {
             c.go = more::push(ui, "OK");
             c.behind = more::push(ui, tr(de, "Hintergrund", "Background"));
             c.cancel = more::push(ui, tr(de, "Abbrechen", "Cancel"));
@@ -1113,7 +1113,7 @@ impl SyncWin {
             if ui.add_enabled(todo, egui::Button::new(tr(de, "Synchronisieren...", "Synchronize..."))).clicked() {
                 acts.run = true;
             }
-            if ui.button(tr(de, "Schließen", "Close")).clicked() {
+            if more::push(ui, tr(de, "Schließen", "Close")) {
                 acts.close = true;
             }
         });
@@ -1143,11 +1143,10 @@ impl SyncWin {
     /// The header and the rows; a click changes the selection or the action of a row.
     fn list_ui(&mut self, ui: &mut egui::Ui, de: bool, fmt: mech::Fmt) {
         let vis: Vec<usize> = (0..self.rows.len()).filter(|&i| self.shown(i)).collect();
-        let h = ui.spacing().interact_size.y;
         let asym = self.asym_run;
         let modi = ui.input(|i| i.modifiers);
-        // header, folder titles and rows as one list of lines of equal height: only the visible ones are laid out
-        let mut lines = vec![Line::Head];
+        // folder titles and rows as one list of lines of equal height: only the visible ones are laid out
+        let mut lines = vec![];
         let mut cur = "";
         for &i in &vis {
             let p = parent(&self.rows[i].rel);
@@ -1161,21 +1160,30 @@ impl SyncWin {
         }
         let mut out = ListOut::default();
         let mut area = egui::ScrollArea::vertical().max_height(300.0).auto_shrink([false, false]);
-        if let Some(n) = self.jump.take().and_then(|j| lines.iter().position(|l| matches!(l, Line::Row(i) if *i == j)))
-        {
-            area = area.vertical_scroll_offset((n as f32 * (h + ui.spacing().item_spacing.y) - 140.0).max(0.0));
-        }
-        area.show_rows(ui, h, lines.len(), |ui, range| {
-            let w = ui.available_width();
-            let nm = ((w - 2.0 * (COL_SIZE + COL_DATE) - COL_SIGN) / 2.0).max(40.0);
-            let k = Cols { w, nm, h, fmt, asym, de, modi };
-            for line in &lines[range] {
-                match line {
-                    Line::Head => header_row(ui, &k),
-                    Line::Group(p) => group_title(ui, &k, p),
-                    Line::Row(i) => self.row_ui(ui, &k, *i, &mut out),
-                }
+        let jump = self.jump.take().and_then(|j| lines.iter().position(|l| matches!(l, Line::Row(i) if *i == j)));
+        more::sheet(ui, |ui| {
+            let h = ui.spacing().interact_size.y;
+            if let Some(n) = jump {
+                area = area.vertical_scroll_offset((n as f32 * h - 140.0).max(0.0));
             }
+            let cols = |w: f32| {
+                let nm = ((w - 2.0 * (COL_SIZE + COL_DATE) - COL_SIGN) / 2.0).max(40.0);
+                Cols { w, nm, h, fmt, asym, de, modi }
+            };
+            let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::hover());
+            more::heads(ui, head);
+            // the heads stand over the columns also beside a scroll bar
+            let w = area.show_rows(ui, h, lines.len(), |ui, range| {
+                let k = cols(ui.available_width());
+                for line in &lines[range] {
+                    match line {
+                        Line::Group(p) => group_title(ui, &k, p),
+                        Line::Row(i) => self.row_ui(ui, &k, *i, &mut out),
+                    }
+                }
+                k.w
+            });
+            header_row(&mut ui.new_child(egui::UiBuilder::new().max_rect(head)), &cols(w.inner));
         });
         self.apply_list(out, &vis, asym);
     }
@@ -1291,7 +1299,7 @@ impl SyncWin {
             if !had {
                 te.request_focus();
             }
-            ui.horizontal(|ui| {
+            more::buttons(ui, |ui| {
                 ok |= more::push(ui, "OK");
                 cancel = more::push(ui, tr(de, "Abbrechen", "Cancel"));
             });
@@ -1455,9 +1463,9 @@ impl SyncWin {
             if ui.memory(|m| m.focused().is_none()) {
                 te.request_focus();
             }
-            ui.horizontal(|ui| {
-                ok |= ui.button("OK").clicked();
-                cancel = ui.button(tr(de, "Abbrechen", "Cancel")).clicked();
+            more::buttons(ui, |ui| {
+                ok |= more::push(ui, "OK");
+                cancel = more::push(ui, tr(de, "Abbrechen", "Cancel"));
             });
         });
         let name = name.trim().to_string();
@@ -1614,9 +1622,8 @@ struct Cols {
     modi: egui::Modifiers,
 }
 
-/// A line of the compare list: the header, a folder title, or the row with that index.
+/// A line of the compare list: a folder title, or the row with that index.
 enum Line {
-    Head,
     Group(String),
     Row(usize),
 }
@@ -1665,7 +1672,7 @@ fn group_title(ui: &mut egui::Ui, k: &Cols, p: &str) {
         rect.left_center() + vec2(4.0, 0.0),
         Align2::LEFT_CENTER,
         txt,
-        FontId::proportional(14.0),
+        egui::TextStyle::Body.resolve(ui.style()),
         ui.visuals().strong_text_color(),
     );
 }
@@ -1702,7 +1709,13 @@ fn cell(ui: &mut egui::Ui, w: f32, h: f32, text: &str, color: Color32, right: bo
     }
     let (align, x) =
         if right { (Align2::RIGHT_CENTER, rect.right() - 4.0) } else { (Align2::LEFT_CENTER, rect.left() + 4.0) };
-    ui.painter().with_clip_rect(rect).text(pos2(x, rect.center().y), align, text, FontId::proportional(14.0), color);
+    ui.painter().with_clip_rect(rect).text(
+        pos2(x, rect.center().y),
+        align,
+        text,
+        egui::TextStyle::Body.resolve(ui.style()),
+        color,
+    );
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, text));
     resp
 }

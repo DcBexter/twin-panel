@@ -85,9 +85,9 @@ impl App {
             ui.set_max_width(520.0);
             more::title(ui, title);
             egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| ui.label(text));
-            ui.horizontal(|ui| {
-                go |= ui.button(tr(de, "   Ja   ", "   Yes   ")).clicked();
-                *keep &= !ui.button(tr(de, "  Nein  ", "   No   ")).clicked();
+            more::buttons(ui, |ui| {
+                go |= more::push(ui, tr(de, "Ja", "Yes"));
+                *keep &= !more::push(ui, tr(de, "Nein", "No"));
             });
         });
         *keep &= !r.should_close();
@@ -108,13 +108,13 @@ impl App {
             more::title(ui, title);
             egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
                 for (n, o) in options.iter().enumerate() {
-                    if ui.button(o.as_str()).clicked() {
+                    let wide = egui::vec2(ui.available_width(), 26.0);
+                    if ui.add(egui::Button::new(o.as_str()).min_size(wide)).clicked() {
                         pick = Some(n);
                     }
                 }
             });
-            ui.separator();
-            *keep &= !ui.button(cancel_text).clicked();
+            more::buttons(ui, |ui| *keep &= !more::push(ui, cancel_text));
         });
         *keep &= !r.should_close();
         if let Some(n) = pick {
@@ -182,7 +182,7 @@ impl App {
             }
             let here = tree.rows.get(tree.cur).map(|r| r.0.display().to_string());
             ui.add(egui::Label::new(here.unwrap_or_default()).truncate());
-            ui.horizontal(|ui| {
+            more::buttons(ui, |ui| {
                 go |= more::push(ui, "OK");
                 open &= !more::push(ui, tr(de, "Abbrechen", "Cancel"));
             });

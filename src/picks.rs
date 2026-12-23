@@ -79,10 +79,10 @@ impl form::Tool for CmdPick {
                     category_list(ui, de, &mut cat);
                 });
                 ui.vertical(|ui| {
-                    ui.horizontal(|ui| {
-                        ui.add_sized([170.0, 16.0], egui::Label::new(tr(de, "Befehl:", "Command:")));
-                        ui.label(tr(de, "Beschreibung:", "Description:"));
-                    });
+                    let (r, _) = ui.allocate_exact_size(vec2(CMD_X, 16.0), Sense::hover());
+                    let at = |x: f32| egui::Rect::from_min_size(r.min + vec2(x, 0.0), r.size());
+                    ui.put(at(4.0), left(tr(de, "Befehl:", "Command:")));
+                    ui.put(at(CMD_X), left(tr(de, "Beschreibung:", "Description:")));
                     arrow_step(&mut sel, &cmds, down, up);
                     command_rows(ui, de, &lines, &mut sel, &mut ok);
                 });
@@ -91,7 +91,7 @@ impl form::Tool for CmdPick {
                 ui.label(tr(de, "Filter:", "Filter:"));
                 ui.add(egui::TextEdit::singleline(&mut filter).desired_width(300.0));
             });
-            ui.horizontal(|ui| {
+            more::buttons(ui, |ui| {
                 ok |= more::push(ui, "OK");
                 cancel = more::push(ui, tr(de, "Abbrechen", "Cancel"));
             });
@@ -115,13 +115,16 @@ impl form::Tool for CmdPick {
 
 /// The categories of the commands: "All" first, then the groups.
 fn category_list(ui: &mut egui::Ui, de: bool, cat: &mut usize) {
-    egui::ScrollArea::vertical().id_salt("cmd_cats").max_height(255.0).min_scrolled_width(150.0).show(ui, |ui| {
-        let all = std::iter::once(tr(de, "Alle", "All")).chain(GROUPS.iter().map(|g| tr(de, g.0, g.1)));
-        for (i, n) in all.enumerate() {
-            if ui.selectable_label(*cat == i, n).clicked() {
-                *cat = i;
+    more::sheet(ui, |ui| {
+        ui.set_width(165.0);
+        egui::ScrollArea::vertical().id_salt("cmd_cats").max_height(255.0).show(ui, |ui| {
+            let all = std::iter::once(tr(de, "Alle", "All")).chain(GROUPS.iter().map(|g| tr(de, g.0, g.1)));
+            for (i, n) in all.enumerate() {
+                if ui.selectable_label(*cat == i, n).clicked() {
+                    *cat = i;
+                }
             }
-        }
+        })
     });
 }
 
@@ -139,40 +142,48 @@ fn arrow_step(sel: &mut Option<&'static str>, cmds: &[&'static str], down: bool,
     *sel = cmds.get(next).copied();
 }
 
+/// Where the description of a command starts in its row.
+const CMD_X: f32 = 190.0;
+
+/// A label at the left edge of the place it is put in.
+fn left(text: &str) -> impl egui::Widget + '_ {
+    move |ui: &mut egui::Ui| {
+        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+            ui.add(egui::Label::new(text).truncate().selectable(false))
+        })
+        .inner
+    }
+}
+
 /// The rows of the command list: a click picks a command, a double click takes it.
 fn command_rows(ui: &mut egui::Ui, de: bool, lines: &[Line], sel: &mut Option<&'static str>, ok: &mut bool) {
-    egui::ScrollArea::vertical().id_salt("cmd_list").max_height(255.0).auto_shrink([false, false]).show_rows(
-        ui,
-        18.0,
-        lines.len(),
-        |ui, range| {
+    more::sheet(ui, |ui| {
+        let high = ui.spacing().interact_size.y;
+        let area = egui::ScrollArea::vertical().id_salt("cmd_list").max_height(255.0).auto_shrink([false, false]);
+        area.show_rows(ui, high, lines.len(), |ui, range| {
             for line in &lines[range] {
                 match line {
                     Line::Head(h) => {
-                        ui.strong(h.as_str());
+                        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), high), Sense::hover());
+                        ui.put(r, left(h));
+                        let line = egui::Stroke::new(1.0, more::pal().edge);
+                        ui.painter().hline(r.x_range(), r.bottom() - 1.0, line);
                     }
                     Line::Cmd((name, de_t, en_t)) => {
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 0.0;
-                            let a = ui.add_sized([170.0, 18.0], egui::Button::selectable(*sel == Some(*name), *name));
-                            let b = ui.add_sized(
-                                [296.0, 18.0],
-                                egui::Label::new(tr(de, de_t, en_t)).truncate().sense(Sense::click()),
-                            );
-                            let r = a.union(b);
-                            if r.clicked() {
-                                *sel = Some(*name);
-                            }
-                            if r.double_clicked() {
-                                *sel = Some(*name);
-                                *ok = true;
-                            }
-                        });
+                        let r = ui.add(egui::Button::selectable(*sel == Some(*name), *name));
+                        ui.put(r.rect.with_min_x(r.rect.left() + CMD_X - 4.0), left(tr(de, de_t, en_t)));
+                        if r.clicked() {
+                            *sel = Some(*name);
+                        }
+                        if r.double_clicked() {
+                            *sel = Some(*name);
+                            *ok = true;
+                        }
                     }
                 }
             }
-        },
-    );
+        })
+    });
 }
 
 /// "Verzeichnisbaum" (Alt+F10): the folders of a drive, a quick search, Everything when it is there,
@@ -336,7 +347,7 @@ impl form::Tool for TreeWin {
                 rescan = true;
             }
             quick_row(ui, de, &mut quick, &mut rescan);
-            ui.horizontal(|ui| {
+            more::buttons(ui, |ui| {
                 ok |= more::push(ui, "OK");
                 cancel = more::push(ui, tr(de, "Abbrechen", "Cancel"));
                 print = ui.button(tr(de, "Drucken...", "Print...")).clicked();
@@ -654,12 +665,12 @@ impl form::Tool for SysWin {
         let names: Vec<&str> = SYS_TABS.iter().map(|t| tr(de, t.0, t.1)).collect();
         let tab = &mut self.tab;
         let mut close = false;
-        let closed = form::window(ctx, "sysinfo", tr(de, "System-Information", "System information"), 322.0, |ui| {
+        let closed = form::window(ctx, "sysinfo", tr(de, "System-Information", "System information"), 308.0, |ui| {
             form::tabs(ui, tab, &names);
             let (_, _, groups) = SYS_TABS[*tab];
             for (title, title_en, rows) in groups.iter() {
                 ui.group(|ui| {
-                    ui.set_width(293.0);
+                    ui.set_width(294.0);
                     if !title.is_empty() {
                         ui.strong(tr(de, title, title_en));
                     }
@@ -672,7 +683,7 @@ impl form::Tool for SysWin {
                     });
                 });
             }
-            close = more::push(ui, "OK");
+            more::buttons(ui, |ui| close = more::push(ui, "OK"));
         });
         !(closed || close)
     }

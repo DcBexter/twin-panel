@@ -271,7 +271,7 @@ pub fn leave(app: &mut App, ctx: &egui::Context) {
     let (mut end, mut stay) = (!working(app), false);
     let shown = more::modal(ctx, "quit").show(ctx, |ui| {
         ui.set_max_width(420.0);
-        ui.strong(tr(de, "Programm beenden", "Quit the program"));
+        more::title(ui, tr(de, "Programm beenden", "Quit the program"));
         ui.label(tr(
             de,
             "Es laufen noch Dateivorgänge. Wirklich abbrechen und beenden? Was fertig kopiert ist, bleibt.",

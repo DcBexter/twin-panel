@@ -3528,7 +3528,7 @@ impl App {
             ui.set_width(640.0);
             more::head(ui, job.title.as_str());
             ui.add(egui::Label::new(job.current.as_str()).truncate());
-            ui.add(egui::ProgressBar::new(job.progress()).show_percentage());
+            ui.add(egui::ProgressBar::new(job.progress()).show_percentage().corner_radius(3.0));
             if let Some(s) = ops::job_scope(de, job) {
                 ui.label(s);
             }
@@ -3615,14 +3615,14 @@ impl App {
                 *fresh = false;
             }
             ok = te.lost_focus() && enter;
-            ui.horizontal(|ui| {
+            more::buttons(ui, |ui| {
                 ok |= more::push(ui, "OK");
                 // the copy runs in the background, the panels stay free
                 if matches!(ask, Ask::Copy) && ui.button(tr(de, "Warteschlange", "Queue")).clicked() {
                     self.queue = true;
                     ok = true;
                 }
-                keep &= !ui.button(cancel_text).clicked();
+                keep &= !more::push(ui, cancel_text);
             });
         });
         keep &= !r.should_close();
@@ -3637,10 +3637,16 @@ impl App {
     fn info_window(&mut self, ctx: &egui::Context, title: &str, text: &str, enter: bool) -> bool {
         let mut keep = true;
         let r = more::modal(ctx, "info").show(ctx, |ui| {
-            ui.set_max_width(560.0);
+            ui.set_max_width(if [KEYS_DE, KEYS_EN].contains(&text) { 700.0 } else { 560.0 });
             more::title(ui, title);
-            egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| ui.label(text));
-            keep &= !more::push(ui, "OK");
+            egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
+                if [KEYS_DE, KEYS_EN].contains(&text) {
+                    menus::keys_table(ui, text);
+                } else {
+                    ui.label(text);
+                }
+            });
+            more::buttons(ui, |ui| keep &= !more::push(ui, "OK"));
         });
         keep && !r.should_close() && !enter
     }

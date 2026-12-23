@@ -467,7 +467,7 @@ impl form::Tool for GetOne {
             if !self.err.is_empty() {
                 ui.colored_label(egui::Color32::RED, self.err.as_str());
             }
-            ui.horizontal(|ui| {
+            more::buttons(ui, |ui| {
                 go |= more::push(ui, "OK");
                 list = more::push(ui, tr(de, "In die Liste", "Add to list"));
                 cancel = more::push(ui, tr(de, "Abbrechen", "Cancel"));
@@ -578,7 +578,7 @@ impl form::Tool for GetList {
             if !self.err.is_empty() {
                 ui.colored_label(egui::Color32::RED, self.err.as_str());
             }
-            ui.horizontal(|ui| {
+            more::buttons(ui, |ui| {
                 go = more::push(ui, tr(de, "Alle herunterladen", "Download all"));
                 keep = more::push(ui, "OK");
                 if more::push(ui, tr(de, "Leeren", "Clear")) {

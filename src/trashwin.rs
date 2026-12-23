@@ -92,23 +92,25 @@ impl Win {
     }
 
     fn rows(&mut self, ui: &mut egui::Ui) {
-        let high = ui.spacing().interact_size.y;
-        egui::ScrollArea::vertical().max_height(340.0).auto_shrink([false, true]).show_rows(
-            ui,
-            high,
-            self.items.len(),
-            |ui, seen| {
-                for n in seen {
-                    let i = &self.items[n];
-                    let when = UNIX_EPOCH + Duration::from_secs(i.time_deleted.max(0) as u64);
-                    let (name, date) = (i.name.to_string_lossy(), fsops::stamp(when).1);
-                    ui.horizontal(|ui| {
-                        ui.checkbox(&mut self.sel[n], name);
-                        ui.weak(format!("{date}   {}", i.original_parent.display()));
-                    });
-                }
-            },
-        );
+        more::sheet(ui, |ui| {
+            let high = ui.spacing().interact_size.y;
+            egui::ScrollArea::vertical().max_height(340.0).auto_shrink([false, true]).show_rows(
+                ui,
+                high,
+                self.items.len(),
+                |ui, seen| {
+                    for n in seen {
+                        let i = &self.items[n];
+                        let when = UNIX_EPOCH + Duration::from_secs(i.time_deleted.max(0) as u64);
+                        let (name, date) = (i.name.to_string_lossy(), fsops::stamp(when).1);
+                        ui.horizontal(|ui| {
+                            ui.checkbox(&mut self.sel[n], name);
+                            ui.weak(format!("{date}   {}", i.original_parent.display()));
+                        });
+                    }
+                },
+            )
+        });
     }
 
     /// The question before something is gone for ever.

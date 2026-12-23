@@ -590,7 +590,7 @@ fn saved_searches_filter_and_colour() {
     // the window for the filter offers the saved searches
     r.key(Key::F12, CTRL);
     r.click(Role::Button, "Big", 0);
-    r.click(Role::Button, "   OK   ", 0);
+    r.click(Role::Button, "OK", 0);
     assert_eq!((r.names(0), r.app.panels[0].x.filter.as_str()), (vec!["..", "sub", "big.txt"], ">Big"));
     r.app.filter_set(0, "<^sm.*t$");
     assert_eq!(r.names(0), ["..", "sub", "small.txt"]);

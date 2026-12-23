@@ -639,8 +639,8 @@ impl form::Tool for CopyWin {
         let count = self.count.lock().ok().and_then(|g| *g);
         let count_text = match count {
             Some((bytes, files, dirs)) => format!(
-                "{}   {files} {}   {dirs} {}",
-                mech::size_text(bytes, app.opts.size_fmt, &app.opts.fmt),
+                "{} Bytes   {files} {}   {dirs} {}",
+                mech::thousands(bytes, &app.opts.fmt),
                 tr(de, "Datei(en)", "file(s)"),
                 tr(de, "Ordner", "folder(s)")
             ),
@@ -792,16 +792,16 @@ impl CopyWin {
     /// OK, queue, directory tree, cancel and the options toggle.
     fn button_row(&mut self, ui: &mut egui::Ui, view: &CopyView, c: &mut CopyClicks) {
         let (de, remote, link) = (view.de, view.remote, view.link);
-        ui.horizontal(|ui| {
-            c.ok |= ui.button(tr(de, "OK", "OK")).clicked();
+        more::buttons(ui, |ui| {
+            c.ok |= more::push(ui, "OK");
             if !link && ui.add_enabled(!remote, egui::Button::new(tr(de, "F2 Einreihen", "F2 Queue"))).clicked() {
                 c.queue = true;
             }
             if view.f2 && !link && !remote {
                 c.queue = true;
             }
-            c.pick |= ui.button(tr(de, "Verzeichnisbaum", "Directory tree")).clicked();
-            c.cancel |= ui.button(tr(de, "Abbrechen", "Cancel")).clicked();
+            c.pick |= more::push(ui, tr(de, "Verzeichnisbaum", "Directory tree"));
+            c.cancel |= more::push(ui, tr(de, "Abbrechen", "Cancel"));
             if ui.button(tr(de, "Optionen >>", "Options >>")).clicked() {
                 self.open = !self.open;
             }
@@ -1115,7 +1115,7 @@ impl UnpackWin {
                 "Create a folder for each archive, named after it",
             ),
         );
-        ui.horizontal(|ui| {
+        more::buttons(ui, |ui| {
             c.ok |= more::push(ui, "OK");
             c.pick |= more::push(ui, tr(de, "Verzeichnisbaum", "Directory tree"));
             c.cancel |= more::push(ui, tr(de, "Abbrechen", "Cancel"));
@@ -1243,10 +1243,10 @@ impl form::Tool for DelWin {
         let (mut yes, mut no) = (false, false);
         let closed = form::window(ctx, "delete", tr(de, "Löschen", "Delete"), 420.0, |ui| {
             ui.label(self.text.as_str());
-            ui.horizontal(|ui| {
-                yes |= ui.button(tr(de, "Ja", "Yes")).clicked();
-                no |= ui.button(tr(de, "Nein", "No")).clicked();
-                no |= ui.button(tr(de, "Abbrechen", "Cancel")).clicked();
+            more::buttons(ui, |ui| {
+                yes |= more::push(ui, tr(de, "Ja", "Yes"));
+                no |= more::push(ui, tr(de, "Nein", "No"));
+                no |= more::push(ui, tr(de, "Abbrechen", "Cancel"));
             });
         });
         if yes || enter {
@@ -1312,9 +1312,12 @@ pub fn transfers(app: &mut App, ctx: &egui::Context) {
         .collapsible(false)
         .resizable(false)
         .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-12.0, -12.0))
-        .open(&mut open)
+        .title_bar(false)
+        .frame(more::paper(ctx))
         .show(ctx, |ui| {
-            ui.set_width(if asks { 640.0 } else { 320.0 });
+            ui.set_width(if asks { 640.0 } else { 360.0 });
+            more::title(ui, tr(de, "Hintergrund-Transfers", "Background transfers"));
+            open = !ui.should_close();
             let left = q.bg.len() + q.workers();
             transfer_header(ui, &q, left);
             transfer_list(ui, de, &q, &mut pick, left);
@@ -1345,17 +1348,19 @@ pub fn transfers(app: &mut App, ctx: &egui::Context) {
 fn transfer_header(ui: &mut egui::Ui, q: &Queues, left: usize) {
     let now = q.bg.first().map(|j| (j.current.clone(), j.progress())).unwrap_or_else(|| ("-".into(), 0.0));
     ui.add(egui::Label::new(now.0).truncate());
-    ui.add(egui::ProgressBar::new(now.1).show_percentage());
+    ui.add(egui::ProgressBar::new(now.1).show_percentage().corner_radius(3.0));
     let (done, all) = q.bg.iter().fold((0usize, 0usize), |a, j| (a.0 + j.done(), a.1 + j.total));
-    ui.add(egui::ProgressBar::new(if all > 0 { done as f32 / all as f32 } else { 0.0 }).text(format!("{left}")));
+    ui.add(
+        egui::ProgressBar::new(if all > 0 { done as f32 / all as f32 } else { 0.0 })
+            .text(format!("{left}"))
+            .corner_radius(3.0),
+    );
 }
 
 /// The list of all transfers; a click selects one.
 fn transfer_list(ui: &mut egui::Ui, de: bool, q: &Queues, pick: &mut Pick, left: usize) {
-    let edge = ui.visuals().widgets.noninteractive.bg_stroke;
-    egui::Frame::new().stroke(edge).inner_margin(2.0).show(ui, |ui| {
-        ui.set_min_height(90.0);
-        egui::ScrollArea::vertical().max_height(100.0).show(ui, |ui| {
+    more::sheet(ui, |ui| {
+        egui::ScrollArea::vertical().max_height(100.0).auto_shrink(false).show(ui, |ui| {
             if left == 0 {
                 ui.label(tr(de, "Keine Transfers in der Warteschlange.", "No transfers in the queue."));
             }
@@ -1367,7 +1372,7 @@ fn transfer_list(ui: &mut egui::Ui, de: bool, q: &Queues, pick: &mut Pick, left:
                 }
             }
             worker_rows(ui, q, pick);
-        });
+        })
     });
 }
 
@@ -1404,7 +1409,7 @@ fn transfer_controls(ui: &mut egui::Ui, de: bool, q: &mut Queues, pick: &mut Pic
         if ui.add_enabled(queue_controls, egui::Button::new(label)).clicked() {
             *q.pause ^= true;
         }
-        if pick.sel < q.bg.len() && ui.button(tr(de, "Abbrechen", "Cancel")).clicked() {
+        if pick.sel < q.bg.len() && more::push(ui, tr(de, "Abbrechen", "Cancel")) {
             pick.drop = Some(pick.sel);
         }
         cancel_worker(ui, de, q, pick.sel);
@@ -1414,7 +1419,7 @@ fn transfer_controls(ui: &mut egui::Ui, de: bool, q: &mut Queues, pick: &mut Pic
 /// The cancel button for a worker that is selected.
 fn cancel_worker(ui: &mut egui::Ui, de: bool, q: &Queues, sel: usize) {
     if let Some(worker) = sel.checked_sub(q.bg.len()).and_then(|i| q.ftp.iter().chain(q.checks).nth(i)) {
-        if ui.button(tr(de, "Abbrechen", "Cancel")).clicked() {
+        if more::push(ui, tr(de, "Abbrechen", "Cancel")) {
             worker.stop.store(true, std::sync::atomic::Ordering::Relaxed);
         }
     }

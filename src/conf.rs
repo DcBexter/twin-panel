@@ -597,7 +597,7 @@ impl Win {
         let r = more::modal(ctx, "mix").show(ctx, |ui| {
             more::title(ui, tr(de, "Farbe", "Colour"));
             egui::color_picker::color_picker_color32(ui, &mut col, egui::color_picker::Alpha::Opaque);
-            ui.horizontal(|ui| {
+            more::buttons(ui, |ui| {
                 ok = more::push(ui, "OK");
                 cancel = more::push(ui, tr(de, "Abbrechen", "Cancel"));
             });
@@ -639,9 +639,9 @@ impl Win {
             ui.spacing_mut().item_spacing.y = 0.0;
             for (n, pg) in PAGES.iter().enumerate() {
                 if !pg.section.0.is_empty() {
-                    ui.add_space(10.0_f32.min(n as f32 * 10.0));
+                    ui.add_space(if n == 0 { 0.0 } else { 5.0 });
                     ui.weak(tr(de, pg.section.0, pg.section.1));
-                    ui.add_space(3.0);
+                    ui.add_space(1.0);
                 }
                 if page_row(ui, n, tr(de, pg.de, pg.en), n == self.page) {
                     page = n;
@@ -669,7 +669,7 @@ impl Win {
                 }
                 if row[0].kind == Kind::Head {
                     ui.add_space(if j == 0 { 2.0 } else { 12.0 });
-                    let ink = ui.visuals().hyperlink_color;
+                    let ink = if ui.visuals().dark_mode { ui.visuals().hyperlink_color } else { more::BLUE };
                     ui.colored_label(ink, tr(de, row[0].de, row[0].en));
                 } else {
                     ui.horizontal(|ui| self.draw_row(ui, cv, row, j, de, act));

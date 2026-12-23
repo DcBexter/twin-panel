@@ -873,10 +873,13 @@ fn question_ui(ctx: &egui::Context, de: bool, q: &mut Question, fmt: &mech::Fmt)
     let mut answer = None;
     let r = more::modal(ctx, "ftpask").show(ctx, |ui| {
         ui.set_width(460.0);
-        ui.strong(match c.part {
-            true => tr(de, "Ein angefangener Download liegt schon da", "A started download lies there already"),
-            false => tr(de, "Die Datei existiert bereits", "The file already exists"),
-        });
+        more::title(
+            ui,
+            match c.part {
+                true => tr(de, "Ein angefangener Download liegt schon da", "A started download lies there already"),
+                false => tr(de, "Die Datei existiert bereits", "The file already exists"),
+            },
+        );
         let side = |s: Side| format!("{} Bytes   {}", mech::thousands(s.size, fmt), ftp::date_text(s.time));
         for (what, name, s) in
             [(tr(de, "Vorhanden:", "Existing:"), &c.to, c.old), (tr(de, "Neu:", "New:"), &c.from, c.new)]

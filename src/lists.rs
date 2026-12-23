@@ -117,20 +117,25 @@ impl ListWin {
 
     fn list(&mut self, ui: &mut egui::Ui, hits: &[usize]) -> Option<Act> {
         let mut act = None;
-        egui::ScrollArea::vertical().min_scrolled_height(300.0).max_height(300.0).auto_shrink(false).show(ui, |ui| {
-            for n in hits {
-                let row = egui::Button::selectable(*n == self.cur, &self.rows[*n]).truncate();
-                let r = ui.add(row.min_size(egui::vec2(ui.available_width(), 0.0)));
-                if r.clicked() {
-                    self.cur = *n;
-                }
-                if r.double_clicked() {
-                    act = Some(Act::Take);
-                }
-                if *n == self.cur && std::mem::take(&mut self.reveal) {
-                    r.scroll_to_me(None);
-                }
-            }
+        more::sheet(ui, |ui| {
+            egui::ScrollArea::vertical().min_scrolled_height(300.0).max_height(300.0).auto_shrink(false).show(
+                ui,
+                |ui| {
+                    for n in hits {
+                        let row = egui::Button::selectable(*n == self.cur, &self.rows[*n]).truncate();
+                        let r = ui.add(row.min_size(egui::vec2(ui.available_width(), 0.0)));
+                        if r.clicked() {
+                            self.cur = *n;
+                        }
+                        if r.double_clicked() {
+                            act = Some(Act::Take);
+                        }
+                        if *n == self.cur && std::mem::take(&mut self.reveal) {
+                            r.scroll_to_me(None);
+                        }
+                    }
+                },
+            )
         });
         act
     }

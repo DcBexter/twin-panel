@@ -1510,7 +1510,7 @@ impl Find {
     fn saves(&mut self, ui: &mut egui::Ui, de: bool, names: &[String], act: &mut Act) {
         ui.label(tr(de, "Gespeicherte Suchparameter:", "Saved search parameters:"));
         ui.horizontal_top(|ui| {
-            egui::Frame::canvas(ui.style()).show(ui, |ui| self.saves_list(ui, names, act));
+            more::sheet(ui, |ui| self.saves_list(ui, names, act));
             ui.vertical(|ui| self.saves_buttons(ui, de, names.len(), act));
         });
     }
@@ -1537,10 +1537,10 @@ impl Find {
         if ui.add_enabled(some, egui::Button::new(tr(de, "Laden", "Load"))).clicked() {
             *act = Act::Load;
         }
-        if ui.button(tr(de, "Speichern", "Save")).clicked() {
+        if more::push(ui, tr(de, "Speichern", "Save")) {
             *act = Act::Save;
         }
-        if ui.add_enabled(some, egui::Button::new(tr(de, "Löschen", "Delete"))).clicked() {
+        if more::push_if(ui, some, tr(de, "Löschen", "Delete")) {
             *act = Act::Delete;
         }
     }
@@ -1574,13 +1574,12 @@ impl Find {
     }
 
     fn hit_list(&mut self, ui: &mut egui::Ui, de: bool, counts: &str, act: &mut Act) {
-        let row = ui.spacing().interact_size.y;
         let mut area = egui::ScrollArea::vertical().id_salt("find_hits").max_height(230.0).auto_shrink(false);
-        if std::mem::take(&mut self.jump) {
-            area =
-                area.vertical_scroll_offset((self.sel as f32 * (row + ui.spacing().item_spacing.y) - 100.0).max(0.0));
-        }
-        egui::Frame::canvas(ui.style()).show(ui, |ui| {
+        more::sheet(ui, |ui| {
+            let row = ui.spacing().interact_size.y;
+            if std::mem::take(&mut self.jump) {
+                area = area.vertical_scroll_offset((self.sel as f32 * row - 100.0).max(0.0));
+            }
             area.show_rows(ui, row, self.list.len() + 1, |ui, range| {
                 for i in range {
                     let Some(text) = self.hit_text(i, counts) else {
@@ -1763,8 +1762,8 @@ fn drive_buttons(ui: &mut egui::Ui, de: bool, list: &mut [(PathBuf, String, bool
             *on = sys::fixed(d);
         }
     }
-    *ok = ui.button("   OK   ").clicked();
-    *cancel = ui.button(tr(de, "Abbrechen", "Cancel")).clicked();
+    *ok = more::push(ui, "OK");
+    *cancel = more::push(ui, tr(de, "Abbrechen", "Cancel"));
 }
 
 /// The folder field of the search with its tree and drives buttons.
@@ -2010,7 +2009,7 @@ impl Find {
                 tr(de, "Treffer kopieren in den Ordner:", "finds to the folder:")
             ));
             ui.add(egui::TextEdit::singleline(&mut to).desired_width(f32::INFINITY));
-            ui.horizontal(|ui| {
+            more::buttons(ui, |ui| {
                 ok |= more::push(ui, "OK");
                 cancel = more::push(ui, tr(de, "Abbrechen", "Cancel"));
             });
@@ -2080,7 +2079,9 @@ impl Find {
         let (mut ok, mut cancel) = (false, false);
         let closed = form::window(ctx, "find_drives", tr(de, "Laufwerke auswählen", "Select drives"), 300.0, |ui| {
             ui.label(tr(de, "Laufwerke auswählen:", "Select drives:"));
-            egui::ScrollArea::vertical().max_height(240.0).show(ui, |ui| drive_checks(ui, &mut list));
+            more::sheet(ui, |ui| {
+                egui::ScrollArea::vertical().max_height(240.0).show(ui, |ui| drive_checks(ui, &mut list))
+            });
             ui.horizontal(|ui| drive_buttons(ui, de, &mut list, &mut ok, &mut cancel));
         });
         if ok || enter {
@@ -2115,9 +2116,9 @@ impl Find {
                         tr(de, "Suchpfad mit speichern", "Save the folders to search as well"),
                     );
                 }
-                ui.horizontal(|ui| {
-                    ok |= ui.button("   OK   ").clicked();
-                    cancel = ui.button(tr(de, "Abbrechen", "Cancel")).clicked();
+                more::buttons(ui, |ui| {
+                    ok |= more::push(ui, "OK");
+                    cancel = more::push(ui, tr(de, "Abbrechen", "Cancel"));
                 });
             });
         if ok && !name.trim().is_empty() {
@@ -2280,7 +2281,7 @@ impl Group {
     /// The saved searches to pick from; a double click picks one and answers OK.
     fn name_list(&mut self, ui: &mut egui::Ui, names: &[String]) -> bool {
         let mut picked = false;
-        egui::Frame::canvas(ui.style()).show(ui, |ui| {
+        more::sheet(ui, |ui| {
             egui::ScrollArea::vertical().max_height(120.0).auto_shrink(false).show(ui, |ui| {
                 for (i, n) in names.iter().enumerate() {
                     let r = ui.selectable_label(self.sel == Some(i), n);
@@ -2338,8 +2339,8 @@ impl form::Tool for Group {
             ui.horizontal(|ui| {
                 define = ui.button(tr(de, "Definieren...", "Define...")).clicked();
                 ui.add_space(120.0);
-                ok |= ui.button("   OK   ").clicked();
-                cancel = ui.button(tr(de, "Abbrechen", "Cancel")).clicked();
+                ok |= more::push(ui, "OK");
+                cancel = more::push(ui, tr(de, "Abbrechen", "Cancel"));
             });
         });
         if define {

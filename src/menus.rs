@@ -1,6 +1,6 @@
 //! The system's own menu for files, the kinds of new files, the quick view in a window of its own,
 //! and the code page of an archive's names.
-use super::{cmds, copydlg, fsops, sys, tr, App, PathBuf};
+use super::{cmds, copydlg, egui, fsops, sys, tr, App, PathBuf};
 use std::{fs, io};
 
 /// How long the right button is held on a row before the menu opens, when that button marks (seconds).
@@ -122,6 +122,34 @@ impl App {
             app.goto(a, dir, Some((zip, String::new())), None);
         });
     }
+}
+
+/// The list of keys: headings, and below each the keys in one column and what they do in the next.
+pub fn keys_table(ui: &mut egui::Ui, text: &str) {
+    egui::Grid::new("keys").num_columns(2).spacing([16.0, 4.0]).min_row_height(16.0).max_col_width(330.0).show(
+        ui,
+        |ui| {
+            for line in text.lines() {
+                let line = line.replace("  /  ", " / ");
+                for part in line.split("      ") {
+                    match part.split_once("  ") {
+                        Some((key, does)) => {
+                            ui.add(egui::Label::new(key).extend());
+                            ui.add(egui::Label::new(does).wrap());
+                        }
+                        None if part == line => {
+                            ui.label(egui::RichText::new(part).size(15.0));
+                        }
+                        None => {
+                            ui.label("");
+                            ui.label(part);
+                        }
+                    }
+                    ui.end_row();
+                }
+            }
+        },
+    );
 }
 
 #[cfg(test)]

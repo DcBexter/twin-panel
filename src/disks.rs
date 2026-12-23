@@ -1,7 +1,7 @@
 //! The drives on Linux: what is mounted, what could be, their names, and mounting, unmounting and ejecting.
 #![cfg(all(unix, not(target_os = "macos")))]
 
-use super::{egui, form, fsops, tr, App, Out};
+use super::{egui, form, fsops, more, tr, App, Out};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -391,9 +391,9 @@ impl form::Tool for Unlock {
             ui.label(format!("{} {}", tr(de, "Passwort für", "Passphrase for"), self.dev));
             let field = egui::TextEdit::singleline(&mut *self.phrase).password(true).desired_width(320.0);
             ui.add(field).request_focus();
-            ui.horizontal(|ui| {
-                ok |= ui.button("   OK   ").clicked();
-                cancel = ui.button(tr(de, "Abbrechen", "Cancel")).clicked();
+            more::buttons(ui, |ui| {
+                ok |= more::push(ui, "OK");
+                cancel = more::push(ui, tr(de, "Abbrechen", "Cancel"));
             });
         });
         if ok && !self.phrase.is_empty() {

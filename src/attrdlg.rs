@@ -2,8 +2,8 @@
 #[cfg(all(unix, not(target_os = "macos")))]
 use super::rights;
 use super::{
-    admin, codec, egui, extra, form, fsops, mech, newnames, preselect, props, sys, tools, tr, App, Dlg, Out, Path,
-    PathBuf,
+    admin, codec, egui, extra, form, fsops, mech, more, newnames, preselect, props, sys, tools, tr, App, Dlg, Out,
+    Path, PathBuf,
 };
 use std::{fs, io};
 
@@ -135,8 +135,8 @@ impl form::Tool for FolderWin {
                             "Keep in the list or take it out",
                         ))
                         .clicked();
-                    ok |= ui.button("   OK   ").clicked();
-                    cancel = ui.button(tr(de, "Abbrechen", "Cancel")).clicked();
+                    ok |= more::push(ui, "OK");
+                    cancel = more::push(ui, tr(de, "Abbrechen", "Cancel"));
                 });
             });
         if plus {
@@ -215,9 +215,9 @@ impl form::Tool for FileWin {
                         "Keep in the list or take it out",
                     ))
                     .clicked();
-                tree = ui.button(tr(de, "Verzeichnisbaum", "Folder tree")).clicked();
-                ok |= ui.button("   OK   ").clicked();
-                cancel = ui.button(tr(de, "Abbrechen", "Cancel")).clicked();
+                tree = more::push(ui, tr(de, "Verzeichnisbaum", "Folder tree"));
+                ok |= more::push(ui, "OK");
+                cancel = more::push(ui, tr(de, "Abbrechen", "Cancel"));
             });
         });
         if plus {
@@ -298,9 +298,9 @@ impl form::Tool for LabelWin {
                 preselect(ui.ctx(), te.id, self.text.chars().count());
                 self.fresh = false;
             }
-            ui.horizontal(|ui| {
-                ok |= ui.button("   OK   ").clicked();
-                cancel = ui.button(tr(de, "Abbrechen", "Cancel")).clicked();
+            more::buttons(ui, |ui| {
+                ok |= more::push(ui, "OK");
+                cancel = more::push(ui, tr(de, "Abbrechen", "Cancel"));
             });
         });
         if closed || cancel {
@@ -386,7 +386,7 @@ impl form::Tool for CommentWin {
                 ui.checkbox(&mut self.dos, tr(de, "Benutze OEM (DOS)-Schrift", "Use OEM (DOS) font"));
                 ui.label(self.text.chars().count().to_string());
                 ok = ui.button("F2 OK").clicked();
-                cancel = ui.button(tr(de, "Abbrechen", "Cancel")).clicked();
+                cancel = more::push(ui, tr(de, "Abbrechen", "Cancel"));
             });
         });
         if closed || cancel {
@@ -691,9 +691,9 @@ impl Files {
             Work::Encode => self.encode_fields(ui, de, name, c),
             Work::Decode => self.decode_fields(ui, de, c),
         }
-        ui.horizontal(|ui| {
-            c.ok |= ui.button("   OK   ").clicked();
-            c.cancel = ui.button(tr(de, "Abbrechen", "Cancel")).clicked();
+        more::buttons(ui, |ui| {
+            c.ok |= more::push(ui, "OK");
+            c.cancel = more::push(ui, tr(de, "Abbrechen", "Cancel"));
         });
     }
 
@@ -734,7 +734,7 @@ impl Files {
             tr(de, "ins Verzeichnis:", "into the folder:")
         ));
         ui.add(egui::TextEdit::singleline(&mut self.dst).desired_width(f32::INFINITY));
-        c.tree = ui.button(tr(de, "Verzeichnisbaum", "Folder tree")).clicked();
+        c.tree = more::push(ui, tr(de, "Verzeichnisbaum", "Folder tree"));
         ui.separator();
         ui.label(tr(de, "Codieren als", "Encode as"));
         for (n, l) in [(0, "MIME (Base64)"), (1, "UUE-Codierung"), (2, "XXE-Codierung")] {
@@ -771,7 +771,7 @@ fn target_field(ui: &mut egui::Ui, de: bool, dst: &mut String) -> bool {
     let mut tree = false;
     ui.horizontal(|ui| {
         ui.add(egui::TextEdit::singleline(dst).desired_width(300.0));
-        tree = ui.button(tr(de, "Verzeichnisbaum", "Folder tree")).clicked();
+        tree = more::push(ui, tr(de, "Verzeichnisbaum", "Folder tree"));
     });
     tree
 }
@@ -1000,9 +1000,9 @@ impl form::Tool for SumWin {
             self.name_row(ui, de);
             self.method_grid(ui, de);
             self.options(ui, de);
-            ui.horizontal(|ui| {
-                ok |= ui.button("   OK   ").clicked();
-                cancel = ui.button(tr(de, "Abbrechen", "Cancel")).clicked();
+            more::buttons(ui, |ui| {
+                ok |= more::push(ui, "OK");
+                cancel = more::push(ui, tr(de, "Abbrechen", "Cancel"));
             });
         });
         // the name follows the method: "a.sfv" becomes "a.md5"
@@ -1137,21 +1137,23 @@ impl form::Tool for CheckWin {
             ui.checkbox(&mut self.only_bad, tr(de, "Nur Fehler", "Errors only"));
             let only = self.only_bad;
             let count = if only { self.errors.len() } else { v.rows.len() };
-            let height = ui.text_style_height(&egui::TextStyle::Body);
-            egui::ScrollArea::vertical().id_salt(("sum_rows", only)).max_height(280.0).show_rows(
-                ui,
-                height,
-                count,
-                |ui, range| {
-                    for i in range {
-                        let (m, name) = &v.rows[if only { self.errors[i] } else { i }];
-                        ui.add(egui::Label::new(format!("{} {name}", mark_text(de, *m))).truncate())
-                            .on_hover_text(name);
-                    }
-                },
-            );
-            ui.horizontal(|ui| {
-                close |= ui.button(tr(de, "Schließen", "Close")).clicked();
+            more::sheet(ui, |ui| {
+                let height = ui.spacing().interact_size.y;
+                egui::ScrollArea::vertical().id_salt(("sum_rows", only)).max_height(280.0).show_rows(
+                    ui,
+                    height,
+                    count,
+                    |ui, range| {
+                        for i in range {
+                            let (m, name) = &v.rows[if only { self.errors[i] } else { i }];
+                            ui.add(egui::Label::new(format!("{} {name}", mark_text(de, *m))).truncate())
+                                .on_hover_text(name);
+                        }
+                    },
+                )
+            });
+            more::buttons(ui, |ui| {
+                close |= more::push(ui, tr(de, "Schließen", "Close"));
             });
         });
         !(closed || close)
@@ -1526,7 +1528,7 @@ impl form::Tool for AttrWin {
         let key = |k| ctx.input(|i| i.modifiers.alt && i.key_pressed(k));
         let keys = (key(egui::Key::Num1), key(egui::Key::Num2));
         let mut c = AttrClicks { ok: enter && valid, ..Default::default() };
-        let closed = form::window(ctx, "attr", &title, 400.0, |ui| {
+        let closed = form::window(ctx, "attr", &title, 424.0, |ui| {
             self.fields(ui, de, &item_refs, valid, keys, &mut c);
         });
         let names = props::names(de, true);
@@ -1599,10 +1601,10 @@ impl AttrWin {
             self.plugin_rows(ui, de, &names, &labels, c);
         }
         self.source_group(ui, de, keys, c);
-        ui.horizontal(|ui| {
-            c.ok |= ui.add_enabled(valid, egui::Button::new("   OK   ")).clicked();
-            c.cancel = ui.button(tr(de, "Abbrechen", "Cancel")).clicked();
-            if ui.button(tr(de, "Hilfe", "Help")).clicked() {
+        more::buttons(ui, |ui| {
+            c.ok |= more::push_if(ui, valid, "OK");
+            c.cancel = more::push(ui, tr(de, "Abbrechen", "Cancel"));
+            if more::push(ui, tr(de, "Hilfe", "Help")) {
                 c.act = Some(Act::Help);
             }
         });
@@ -1611,6 +1613,7 @@ impl AttrWin {
     /// The attribute check boxes: set, unchanged or cleared.
     fn flags_group(&mut self, ui: &mut egui::Ui, de: bool) {
         ui.group(|ui| {
+            ui.set_min_width(ui.available_width());
             ui.weak(tr(de, "grau = unverändert, Haken = setzen", "grey = unchanged, tick = set"));
             // the rights say it all
             #[cfg(all(unix, not(target_os = "macos")))]
@@ -1626,11 +1629,16 @@ impl AttrWin {
     /// The date and time of the change, with the buttons that take them from the first file or from now.
     fn date_group(&mut self, ui: &mut egui::Ui, de: bool, c: &mut AttrClicks) {
         ui.group(|ui| {
+            ui.set_min_width(ui.available_width());
             ui.checkbox(&mut self.set_date, tr(de, "Datum/Zeit ändern:", "Change date/time:"));
             ui.add_enabled_ui(self.set_date, |ui| {
                 egui::Grid::new("attr_date").num_columns(3).show(ui, |ui| {
                     ui.label(tr(de, "Datum:", "Date:"));
-                    ui.add(egui::TextEdit::singleline(&mut self.date).hint_text("dd.mm.yyyy").desired_width(130.0));
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.date)
+                            .hint_text("dd.mm.yyyy")
+                            .min_size(egui::vec2(130.0, 0.0)),
+                    );
                     if ui
                         .button(">>")
                         .on_hover_text(tr(de, "Datum und Zeit der ersten Datei", "Date and time of the first file"))
@@ -1640,7 +1648,11 @@ impl AttrWin {
                     }
                     ui.end_row();
                     ui.label(tr(de, "Zeit:", "Time:"));
-                    ui.add(egui::TextEdit::singleline(&mut self.time).hint_text("hh:mm:ss").desired_width(130.0));
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.time)
+                            .hint_text("hh:mm:ss")
+                            .min_size(egui::vec2(130.0, 0.0)),
+                    );
                     if ui.button(tr(de, "Aktuelles", "Now")).clicked() {
                         c.act = Some(Act::Now);
                     }
@@ -1659,8 +1671,8 @@ impl AttrWin {
                         .hint_text(tr(de, "Name der Einstellung", "Name of the settings"))
                         .desired_width(200.0),
                 );
-                c.save_name = ui.button(tr(de, "Speichern", "Save")).clicked();
-                c.drop_name = ui.button(tr(de, "Abbrechen", "Cancel")).clicked();
+                c.save_name = more::push(ui, tr(de, "Speichern", "Save"));
+                c.drop_name = more::push(ui, tr(de, "Abbrechen", "Cancel"));
             });
         }
     }

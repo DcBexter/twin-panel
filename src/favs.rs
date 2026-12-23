@@ -226,7 +226,7 @@ impl App {
             ));
             edit_buttons(ui, de, ed);
             ui.separator();
-            ui.horizontal(|ui| {
+            more::buttons(ui, |ui| {
                 ok = more::push(ui, "OK");
                 *keep &= !more::push(ui, tr(de, "Abbrechen", "Cancel"));
             });
@@ -277,28 +277,30 @@ fn hot_row(ui: &mut egui::Ui, f: &Fav) -> bool {
 
 /// The entries, submenus indented; a click picks one and loads it into the fields.
 fn edit_rows(ui: &mut egui::Ui, ed: &mut Edit) {
-    egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        let mut deep = 0usize;
-        for (n, f) in ed.list.iter().enumerate() {
-            if closes(f) {
-                deep = deep.saturating_sub(1);
-            }
-            let text = match f {
-                f if f[0] == "-" => "────────".to_string(),
-                f if closes(f) => "‹".to_string(),
-                f if opens(f) => format!("{}  ›", &f[0][1..]),
-                f => format!("{}   ({})", f[0], f[1]),
-            };
-            ui.horizontal(|ui| {
-                ui.add_space(deep as f32 * 18.0);
-                if ui.selectable_label(ed.pick == Some(n), text).clicked() {
-                    ed.pick = Some(n);
-                    ed.f = f.clone();
+    more::sheet(ui, |ui| {
+        egui::ScrollArea::vertical().max_height(200.0).auto_shrink(false).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            let mut deep = 0usize;
+            for (n, f) in ed.list.iter().enumerate() {
+                if closes(f) {
+                    deep = deep.saturating_sub(1);
                 }
-            });
-            deep += usize::from(opens(f));
-        }
+                let text = match f {
+                    f if f[0] == "-" => "────────".to_string(),
+                    f if closes(f) => "‹".to_string(),
+                    f if opens(f) => format!("{}  ›", &f[0][1..]),
+                    f => format!("{}   ({})", f[0], f[1]),
+                };
+                ui.horizontal(|ui| {
+                    ui.add_space(deep as f32 * 18.0);
+                    if ui.selectable_label(ed.pick == Some(n), text).clicked() {
+                        ed.pick = Some(n);
+                        ed.f = f.clone();
+                    }
+                });
+                deep += usize::from(opens(f));
+            }
+        })
     });
 }
 

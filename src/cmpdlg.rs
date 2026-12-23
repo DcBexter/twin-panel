@@ -1272,26 +1272,28 @@ fn pick_pair(app: &App, a: usize) -> Option<[String; 2]> {
 
 /// The files of the folder: a click picks one, a double click takes it.
 fn chooser_list(ui: &mut egui::Ui, c: &mut Chooser, done: &mut Option<PathBuf>) {
-    egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
-        for (i, f) in c.files.iter().enumerate() {
-            let r = ui.selectable_label(c.sel == Some(i), f.as_str());
-            if r.clicked() {
-                c.sel = Some(i);
+    more::sheet(ui, |ui| {
+        egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+            for (i, f) in c.files.iter().enumerate() {
+                let r = ui.selectable_label(c.sel == Some(i), f.as_str());
+                if r.clicked() {
+                    c.sel = Some(i);
+                }
+                if r.double_clicked() {
+                    *done = Some(c.dir.join(f));
+                }
             }
-            if r.double_clicked() {
-                *done = Some(c.dir.join(f));
-            }
-        }
+        })
     });
 }
 
 /// Take the picked file, or cancel the chooser.
 fn chooser_buttons(ui: &mut egui::Ui, de: bool, c: &mut Chooser, done: &mut Option<PathBuf>, close: &mut bool) {
     ui.horizontal(|ui| {
-        if ui.add_enabled(c.sel.is_some(), egui::Button::new(tr(de, "Übernehmen", "Take"))).clicked() {
+        if more::push_if(ui, c.sel.is_some(), tr(de, "Übernehmen", "Take")) {
             *done = c.sel.map(|i| c.dir.join(&c.files[i]));
         }
-        if ui.button(tr(de, "Abbrechen", "Cancel")).clicked() {
+        if more::push(ui, tr(de, "Abbrechen", "Cancel")) {
             *close = true;
         }
     });
@@ -1431,6 +1433,7 @@ impl Cmp {
         let AreaSpec { id, both, side, h, font, rh, p } = spec;
         let (all, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), h), Sense::hover());
         let rect = egui::Rect::from_min_max(all.min, all.max - egui::vec2(BAR, BAR));
+        ui.painter().rect_filled(rect, 0.0, more::pal().paper);
         let cw = ui.fonts_mut(|f| f.glyph_width(font, '0')).max(1.0);
         let total = view_len(&self.view);
         let sides: &[usize] = if both { &[0, 1] } else { &[side] };
@@ -1612,13 +1615,13 @@ impl Cmp {
         let esc = form::window(ctx, "cmp-ask", tr(de, "Änderungen", "Changes"), 420.0, |ui| {
             ui.label(tr(de, "Es gibt ungespeicherte Änderungen. Speichern?", "There are unsaved changes. Save them?"));
             ui.horizontal(|ui| {
-                if ui.button(tr(de, "Speichern", "Save")).clicked() {
+                if more::push(ui, tr(de, "Speichern", "Save")) {
                     choice = Some(0);
                 }
                 if ui.button(tr(de, "Verwerfen", "Discard")).clicked() {
                     choice = Some(1);
                 }
-                if ui.button(tr(de, "Abbrechen", "Cancel")).clicked() {
+                if more::push(ui, tr(de, "Abbrechen", "Cancel")) {
                     choice = Some(2);
                 }
             });
@@ -1705,14 +1708,14 @@ impl Cmp {
                 ui.label(tr(de, "Größe in Punkt:", "Size in points:"));
                 ui.add(egui::DragValue::new(&mut pt).range(4.0..=72.0).speed(0.2));
             });
-            ui.horizontal(|ui| {
-                if ui.button("   OK   ").clicked() {
+            more::buttons(ui, |ui| {
+                if more::push(ui, "OK") {
                     out = Some(Some((fam, pt)));
                 }
                 if ui.button(tr(de, "Standard", "Default")).clicked() {
                     out = Some(Some((0, 9.0)));
                 }
-                if ui.button(tr(de, "Abbrechen", "Cancel")).clicked() {
+                if more::push(ui, tr(de, "Abbrechen", "Cancel")) {
                     out = Some(None);
                 }
             });
@@ -1977,13 +1980,13 @@ impl Cmp {
         ui.horizontal(|ui| {
             ui.label(if self.status.is_empty() { tr(de, "Bereit", "Ready").to_string() } else { self.status.clone() });
             if !idle {
-                ui.add(egui::ProgressBar::new(0.0).animate(true).desired_width(160.0));
-                stop = ui.button(tr(de, "Abbrechen", "Cancel")).clicked();
+                ui.add(egui::ProgressBar::new(0.0).animate(true).corner_radius(3.0).desired_width(160.0));
+                stop = more::push(ui, tr(de, "Abbrechen", "Cancel"));
             }
             if self.edit && !self.binary {
                 (copy_from, undo) = self.edit_buttons(ui, de, idle);
             }
-            close = ui.button(tr(de, "Schließen", "Close")).clicked();
+            close = more::push(ui, tr(de, "Schließen", "Close"));
         });
         if stop {
             if let Some((_, s)) = &self.work {

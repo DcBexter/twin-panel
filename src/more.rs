@@ -266,10 +266,17 @@ pub fn framed(v: &mut egui::Visuals) {
     }
 }
 
+/// Headings on light ground.
+pub const BLUE: Color32 = rgb(0, 84, 153);
+
 /// The frame every dialog is shown in: room at the edges and the panels behind it only a little darker.
 pub fn modal(ctx: &egui::Context, id: &str) -> egui::Modal {
-    let frame = egui::Frame::popup(&ctx.global_style()).inner_margin(12.0).corner_radius(8.0).fill(pal().chrome);
-    egui::Modal::new(egui::Id::unique(id)).frame(frame).backdrop_color(Color32::from_black_alpha(40))
+    egui::Modal::new(egui::Id::unique(id)).frame(paper(ctx)).backdrop_color(Color32::from_black_alpha(40))
+}
+
+/// The same frame for a window beside the work.
+pub fn paper(ctx: &egui::Context) -> egui::Frame {
+    egui::Frame::popup(&ctx.global_style()).inner_margin(12.0).corner_radius(8.0).fill(pal().chrome)
 }
 
 /// The title bar of a dialog, as wide as its frame, with a cross that closes it.
@@ -310,6 +317,30 @@ pub fn head(ui: &mut egui::Ui, text: impl Into<egui::WidgetText>) -> Rect {
     bar
 }
 
+/// The row of buttons that ends a dialog, a little apart from what stands above it.
+pub fn buttons<R>(ui: &mut egui::Ui, body: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    ui.add_space(6.0);
+    ui.horizontal(body).inner
+}
+
+/// The paper a list in a dialog lies on. Its rows are close to each other, as wide as the list and
+/// `interact_size.y` high.
+pub fn sheet<R>(ui: &mut egui::Ui, body: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let p = pal();
+    let list = |ui: &mut egui::Ui| {
+        let row = (ui.text_style_height(&egui::TextStyle::Body) + 4.0).max(20.0);
+        let s = ui.spacing_mut();
+        (s.item_spacing.y, s.interact_size.y, s.button_padding) = (0.0, row, vec2(5.0, 1.0));
+        ui.with_layout(egui::Layout::top_down_justified(egui::Align::LEFT), body).inner
+    };
+    egui::Frame::new().fill(p.paper).stroke(Stroke::new(1.0, p.edge)).inner_margin(3.0).show(ui, list).inner
+}
+
+/// The ground under the heads of a list's columns, on its sheet.
+pub fn heads(ui: &egui::Ui, r: Rect) {
+    ui.painter().rect_filled(r.expand2(vec2(3.0, 0.0)).with_min_y(r.top() - 3.0), 0.0, pal().soft);
+}
+
 /// A button that ends a dialog or starts its work: all of them are equally big. True = clicked.
 pub fn push(ui: &mut egui::Ui, text: &str) -> bool {
     push_if(ui, true, text)
@@ -318,7 +349,7 @@ pub fn push(ui: &mut egui::Ui, text: &str) -> bool {
 pub fn push_if(ui: &mut egui::Ui, on: bool, text: &str) -> bool {
     let size = vec2(8.8 * ui.spacing().button_padding.x, 0.0);
     let mut b = egui::Button::new(text).min_size(size);
-    if on && ["OK", "Übernehmen", "Take over"].contains(&text) {
+    if on && ["OK", "Ja", "Yes", "Übernehmen", "Take over"].contains(&text) {
         b = b.stroke(Stroke::new(1.0, rgb(0, 120, 212)));
     }
     // the row keeps the text in the middle, also below other things
@@ -830,12 +861,14 @@ pub fn font_ui(
     pt: &mut String,
 ) -> (bool, bool, bool) {
     ui.strong(tr(de, "Schrift wählen", "Pick a font"));
-    egui::ScrollArea::vertical().max_height(300.0).auto_shrink([false, false]).show(ui, |ui| {
-        for (n, f) in files.iter().enumerate() {
-            if ui.selectable_label(*pick == Some(n), f.0.as_str()).clicked() {
-                *pick = Some(n);
+    sheet(ui, |ui| {
+        egui::ScrollArea::vertical().max_height(300.0).auto_shrink([false, false]).show(ui, |ui| {
+            for (n, f) in files.iter().enumerate() {
+                if ui.selectable_label(*pick == Some(n), f.0.as_str()).clicked() {
+                    *pick = Some(n);
+                }
             }
-        }
+        })
     });
     ui.horizontal(|ui| {
         ui.label(tr(de, "Größe in Punkt:", "Size in points:"));
