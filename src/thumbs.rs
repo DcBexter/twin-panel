@@ -311,13 +311,17 @@ fn run(prog: &str, args: &[String]) -> bool {
 /// ponytail: a path with spaces reaches the program quoted as one whole argument; Irfanview may want
 /// its own quoting then
 fn by_program(prog: &str, params: &str, path: &Path, size: u32) -> Option<DynamicImage> {
+    by_words(prog, cmds::split_args(params), ["%T", "%S", "%F"], path, size)
+}
+
+/// The same with the parameters one by one; `marks` stand for the PNG file, the size and the file.
+fn by_words(prog: &str, words: Vec<String>, marks: [&str; 3], path: &Path, size: u32) -> Option<DynamicImage> {
     let id: String = format!("{:?}", std::thread::current().id()).chars().filter(char::is_ascii_digit).collect();
     let out = std::env::temp_dir().join(format!("twin-panel-thumb-{}-{id}.png", std::process::id()));
     let (file, to, s) = (path.display().to_string(), out.display().to_string(), size.to_string());
-    let args: Vec<String> = cmds::split_args(params)
-        .into_iter()
-        .map(|a| a.replace("%F", &file).replace("%T", &to).replace("%S", &s))
-        .collect();
+    // the file comes last: its name may hold a mark itself
+    let args: Vec<String> =
+        words.into_iter().map(|a| a.replace(marks[0], &to).replace(marks[1], &s).replace(marks[2], &file)).collect();
     let im = run(prog, &args).then(|| image::open(&out).ok()).flatten();
     let _ = fs::remove_file(&out);
     im
@@ -346,8 +350,8 @@ fn embedded(path: &Path, size: u32) -> Option<DynamicImage> {
 }
 
 /// The system's own way to a small picture: on Windows what the Explorer shows, on macOS Quick Look,
-/// elsewhere the pictures other programs left in the shared thumbnail folder.
-fn system(path: &Path, size: u32) -> Option<DynamicImage> {
+/// elsewhere the shared thumbnail folder of the desktop and its thumbnail makers.
+pub fn system(path: &Path, size: u32) -> Option<DynamicImage> {
     #[cfg(windows)]
     {
         let (w, h, px) = sys::shell_thumb(path, size)?;
@@ -411,8 +415,14 @@ fn system(path: &Path, size: u32) -> Option<DynamicImage> {
         let pic = kinds
             .iter()
             .map(|k| cache.join("thumbnails").join(k).join(&name))
-            .find(|p| age(p).is_some_and(|t| Some(t) >= age(path)))?;
-        image::open(pic).ok()
+            .find(|p| age(p).is_some_and(|t| Some(t) >= age(path)));
+        // no other program has looked at the file yet: the desktop's own maker for its type does it
+        pic.and_then(|p| image::open(p).ok()).or_else(|| {
+            let mut words = crate::apps::Env::system().thumbnailer(&crate::apps::mime_of(path))?;
+            words.iter_mut().filter(|w| *w == "%u").for_each(|w| w.clone_from(&uri));
+            let prog = words.remove(0);
+            by_words(&prog, words, ["%o", "%s", "%i"], path, size)
+        })
     }
 }
 

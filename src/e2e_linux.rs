@@ -220,3 +220,29 @@ fn saved_server_password_lies_in_the_keyring() {
     assert!(r.sees(Role::Label, "Serverpasswort für eva@localhost:1"));
     keyring::FAKE.with(|f| *f.borrow_mut() = None);
 }
+
+#[test]
+fn small_pictures_and_fast_lists_come_from_the_desktop() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut r = desk("makers", &[("a.vid", "x"), ("sub/b.txt", "x")]);
+    let script = |r: &Rig, rel: &str, text: &str| {
+        write(r, rel, text);
+        std::fs::set_permissions(r.p(rel), std::fs::Permissions::from_mode(0o755)).unwrap();
+        r.p(rel).display().to_string()
+    };
+    image::RgbImage::new(8, 4).save(r.p("made.png")).unwrap();
+    let made = r.p("made.png").display().to_string();
+    let maker =
+        script(&r, "xdg/bin/maker", &format!("#!/bin/sh\n[ \"$1\" = 64 ] && [ -f \"$2\" ] && cp '{made}' \"$3\"\n"));
+    let entry = format!("[Thumbnailer Entry]\nTryExec={maker}\nExec={maker} %s %i %o\nMimeType=video/x-test;\n");
+    write(&r, "xdg/sys/thumbnailers/t.thumbnailer", &entry);
+    let pic = thumbs::system(&r.p("a.vid"), 64).unwrap();
+    assert_eq!((pic.width(), pic.height()), (8, 4));
+    assert!(thumbs::system(&r.p("sub/b.txt"), 64).is_none());
+    // the list of plocate: what lies below the folder; a name that would be a pattern goes the usual way
+    let list = script(&r, "xdg/bin/plocate", "#!/bin/sh\n[ \"$1\" = -- ] && echo \"${2}b.txt\"\n");
+    let found = ops::located(Path::new(&list), &r.p("sub")).unwrap();
+    assert_eq!(String::from_utf8(found).unwrap().trim(), r.p("sub/b.txt").display().to_string());
+    assert!(ops::located(Path::new(&list), Path::new("/a[b]")).is_err());
+    r.settle();
+}

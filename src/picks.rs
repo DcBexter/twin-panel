@@ -402,13 +402,11 @@ fn drive_labels(drives: &[PathBuf]) -> Vec<String> {
 fn tree_top_row(ui: &mut egui::Ui, de: bool, have_es: bool, drive: &mut usize, every: &mut bool, items: &[&str]) {
     ui.horizontal(|ui| {
         form::combo(ui, "tree_drive", drive, items, 273.0);
-        let box_ = ui.add_enabled(have_es, egui::Checkbox::new(every, "'Everything'"));
+        let box_ = ui.add_enabled(have_es, egui::Checkbox::new(every, ops::FAST));
         if !have_es {
-            box_.on_disabled_hover_text(tr(
-                de,
-                "Everything (es.exe) ist auf diesem System nicht zu finden.",
-                "Everything (es.exe) is not found on this system.",
-            ));
+            let name = if cfg!(windows) { "Everything (es.exe)" } else { ops::FAST };
+            let text = tr(de, "ist auf diesem System nicht zu finden.", "is not found on this system.");
+            box_.on_disabled_hover_text(format!("{name} {text}"));
         }
     });
 }
@@ -517,10 +515,17 @@ fn walk(root: &Path, hidden: bool, found: &Mutex<Vec<PathBuf>>, pause: &AtomicBo
 
 /// The folders below `root` as Everything lists them.
 fn es_folders(es: &Path, root: &Path) -> Vec<PathBuf> {
-    let mut c = Command::new(es);
-    c.arg("-path").arg(root).arg("/ad");
-    let text = sys::output(&mut c).unwrap_or_default();
-    text.lines().map(|l| PathBuf::from(l.trim())).filter(|p| p.starts_with(root) && p != root).collect()
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let text = String::from_utf8_lossy(&ops::located(es, root).unwrap_or_default()).into_owned();
+    #[cfg(any(windows, target_os = "macos"))]
+    let text = {
+        let mut c = Command::new(es);
+        c.arg("-path").arg(root).arg("/ad");
+        sys::output(&mut c).unwrap_or_default()
+    };
+    // plocate lists the files, too
+    let dir = |p: &PathBuf| cfg!(not(all(unix, not(target_os = "macos")))) || p.is_dir();
+    text.lines().map(|l| PathBuf::from(l.trim())).filter(|p| p.starts_with(root) && p != root && dir(p)).collect()
 }
 
 /// (key of `facts`, German, English) label.
@@ -1108,7 +1113,7 @@ mod tests {
         let mut r = Rig::plain("treees", &[("ta/", "")]);
         cmd(&mut r, "cm_CDtree");
         if crate::ops::es_exe().is_none() {
-            assert!(r.greyed("'Everything'"));
+            assert!(r.greyed(crate::ops::FAST));
         }
         r.key(Key::Escape, NONE);
         assert!(r.calm());

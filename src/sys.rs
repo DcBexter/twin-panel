@@ -365,14 +365,16 @@ pub fn place(kind: u8) -> io::Result<Option<PathBuf>> {
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
-        let open = |s: &str| Command::new("xdg-open").arg(s).spawn().map(|_| None);
+        use crate::lnx::{on_path, start};
+        let open = |s: &str| start(Command::new("xdg-open").arg(s)).map(|_| None);
         let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
         match kind {
             0 => ["gnome-control-center", "systemsettings", "xfce4-settings-manager"]
                 .iter()
-                .find_map(|p| Command::new(p).spawn().ok())
-                .map(|_| None)
-                .ok_or_else(no),
+                .find_map(|p| on_path(p))
+                .ok_or_else(no)
+                .and_then(|p| start(&mut Command::new(p)))
+                .map(|_| None),
             1 => Ok(Some("/usr/share/fonts".into())),
             3 => open("http://localhost:631/printers"),
             4 => Ok(Some(home.join(".local/share/Trash/files"))),
@@ -564,7 +566,7 @@ pub fn version_strings(path: &Path) -> Vec<(String, String)> {
     Vec::new()
 }
 
-/// The bytes a file takes on its disk (compressed files take less than their size). Windows only.
+/// The bytes a file takes on its disk (compressed files take less than their size).
 #[cfg(windows)]
 pub fn size_on_disk(path: &Path) -> Option<u64> {
     let w = wide(path);
@@ -577,8 +579,8 @@ pub fn size_on_disk(path: &Path) -> Option<u64> {
 
 #[cfg(not(windows))]
 pub fn size_on_disk(path: &Path) -> Option<u64> {
-    let _ = path;
-    None
+    // counted in blocks of 512 bytes, whatever the disk uses
+    std::fs::metadata(path).ok().map(|m| std::os::unix::fs::MetadataExt::blocks(&m) * 512)
 }
 
 /// Milliseconds since Windows started. Windows only.
@@ -1018,6 +1020,20 @@ pub fn type_name(path: &Path) -> String {
                 .take_while(|c| *c != 0)
                 .collect();
             return String::from_utf16_lossy(&w);
+        }
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        use std::collections::HashMap;
+        // the lists ask for every row again and again; the names lie in files of their own
+        static NAMES: std::sync::Mutex<Option<HashMap<String, Option<String>>>> = std::sync::Mutex::new(None);
+        let mime = crate::apps::mime_of(path);
+        let de = ["LC_ALL", "LC_MESSAGES", "LANG"].iter().find_map(|k| std::env::var(k).ok().filter(|v| !v.is_empty()));
+        let de = de.is_some_and(|l| l.starts_with("de"));
+        let mut all = NAMES.lock().unwrap_or_else(|e| e.into_inner());
+        let name = all.get_or_insert_default().entry(mime).or_insert_with_key(|m| crate::apps::mime_name(m, de));
+        if let Some(n) = name {
+            return n.clone();
         }
     }
     path.extension().map(|e| e.to_string_lossy().to_uppercase()).unwrap_or_default()

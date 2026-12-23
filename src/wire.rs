@@ -167,7 +167,55 @@ pub fn sys_fmt() -> mech::Fmt {
     let loc = |cat: &str| {
         ["LC_ALL", cat, "LANG"].iter().find_map(|k| std::env::var(k).ok().filter(|v| !v.is_empty())).unwrap_or_default()
     };
-    fmt_from_locale(&loc("LC_NUMERIC"), &loc("LC_TIME"))
+    let (num, time) = (loc("LC_NUMERIC"), loc("LC_TIME"));
+    let f = fmt_from_locale(&num, &time);
+    #[cfg(all(unix, not(target_os = "macos")))]
+    return fmt_from_system(&num, &time, f);
+    #[cfg(any(windows, target_os = "macos"))]
+    f
+}
+
+/// What the C library knows about the two locales; a locale that is not installed keeps the look `f`.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn fmt_from_system(num: &str, time: &str, mut f: mech::Fmt) -> mech::Fmt {
+    // the plain C locale is no wish for American dates
+    let ask = |name: &str, items: [libc::nl_item; 2]| {
+        let name =
+            std::ffi::CString::new(name).ok().filter(|_| !["", "C", "POSIX", "C.UTF-8", "C.utf8"].contains(&name))?;
+        // SAFETY: the texts belong to the locale and are copied before it is freed
+        unsafe {
+            let l = libc::newlocale(libc::LC_ALL_MASK, name.as_ptr(), std::ptr::null_mut());
+            if l.is_null() {
+                return None;
+            }
+            let text =
+                items.map(|i| std::ffi::CStr::from_ptr(libc::nl_langinfo_l(i, l)).to_string_lossy().into_owned());
+            libc::freelocale(l);
+            Some(text)
+        }
+    };
+    if let Some([dec, sep]) = ask(num, [libc::RADIXCHAR, libc::THOUSEP]) {
+        // the list font has no narrow or fixed spaces
+        let ch = |s: &str| s.chars().next().map(|c| if c.is_whitespace() { ' ' } else { c });
+        f.decimal = ch(&dec).unwrap_or(f.decimal);
+        f.thousands = ch(&sep).unwrap_or(' ');
+    }
+    if let Some([date, clock]) = ask(time, [libc::D_FMT, libc::T_FMT]) {
+        (f.order, f.date_sep) = date_look(&date).unwrap_or((f.order, f.date_sep));
+        f.h12 = clock.contains("%r") || clock.contains("%I");
+    }
+    f
+}
+
+/// Order and separator of a C date format: "%d.%m.%Y", "%m/%d/%y", "%F".
+#[cfg(all(unix, not(target_os = "macos")))]
+fn date_look(fmt: &str) -> Option<(u8, char)> {
+    let fmt = fmt.replace("%F", "%Y-%m-%d").replace("%D", "%m/%d/%y").replace(['-', '_'], "-");
+    let at = |c: [&str; 2]| c.iter().find_map(|c| fmt.find(c));
+    let (d, m, y) = (at(["%d", "%e"])?, at(["%m", "%b"])?, at(["%Y", "%y"])?);
+    let order = if y < m { 2 } else { (m < d) as u8 };
+    let sep = fmt[d.min(m).min(y) + 2..].chars().next().filter(|c| "./- ".contains(*c))?;
+    Some((order, sep))
 }
 
 /// The look for a numbers locale and a time locale ("de_DE.UTF-8" style). C, POSIX and unknown ones keep the default.
@@ -196,6 +244,11 @@ mod locale_tests {
     fn us_english_numbers_and_dates() {
         let f = fmt_from_locale("en_US.UTF-8", "en_US.UTF-8");
         assert_eq!((f.thousands, f.decimal, f.order, f.date_sep, f.h12), (',', '.', 1, '/', true));
+        #[cfg(all(unix, not(target_os = "macos")))]
+        {
+            let looks = ["%d.%m.%Y", "%m/%d/%Y", "%F", "%d/%m/%y", "%Y年%m月%d日"].map(date_look);
+            assert_eq!(looks, [Some((0, '.')), Some((1, '/')), Some((2, '-')), Some((0, '/')), None]);
+        }
         // C and unknown locales keep the German look
         assert_eq!(fmt_from_locale("C", "POSIX"), mech::Fmt::default());
     }
@@ -216,9 +269,10 @@ pub fn only_copy() -> Result<fs::File, bool> {
     }
 }
 
-/// Brings the window of the copy that is already running to the front.
+/// Brings the window of the copy that is already running to the front; Linux has `bus::hand_over` for that.
+#[cfg(any(windows, target_os = "macos"))]
 pub fn show_other() {
-    // ponytail: Windows only; elsewhere the second copy just ends (window managers do not let one program raise another's window)
+    // ponytail: Windows only; on macOS the second copy just ends
     #[cfg(windows)]
     {
         #[link(name = "user32")]

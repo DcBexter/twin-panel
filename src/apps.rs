@@ -122,6 +122,19 @@ impl Env {
         v
     }
 
+    /// The program that makes small pictures of a type, as words with %i, %u, %o and %s to fill in.
+    pub fn thumbnailer(&self, mime: &str) -> Option<Vec<String>> {
+        self.data.iter().flat_map(|d| files(&d.join("thumbnailers"))).find_map(|f| {
+            let text = std::fs::read_to_string(f).ok()?;
+            let get =
+                |k: &str| text.lines().find_map(|l| l.strip_prefix(k)?.trim_start().strip_prefix('=')).map(str::trim);
+            get("MimeType")?.split(';').any(|m| m == mime).then_some(())?;
+            let words = words(get("Exec")?);
+            resolve(get("TryExec").unwrap_or(words.first()?))?;
+            Some(words)
+        })
+    }
+
     /// The texts of all mimeapps.list files, the strongest first.
     fn lists(&self) -> Vec<String> {
         #[cfg(test)]
@@ -692,7 +705,8 @@ fn by_name<'a>(all: &'a [Glob], name: &str) -> Option<&'a str> {
             _ => pat == name,
         }
     };
-    all.iter().filter(fits).max_by_key(|g| (g.weight, g.pat.len(), g.cased)).map(|g| g.mime.as_str())
+    // of equals the first one counts, and max_by_key takes the last
+    all.iter().rev().filter(|g| fits(g)).max_by_key(|g| (g.weight, g.pat.len(), g.cased)).map(|g| g.mime.as_str())
 }
 
 /// Every plain ending (".txt") with its type.
@@ -1071,11 +1085,12 @@ mod tests {
 
     #[test]
     fn types_by_name_and_content() {
-        let g = read_globs("50:application/gzip:*.gz\n50:application/x-tar-gz:*.tar.gz\n50:text/x-c++src:*.C:cs\n50:text/x-csrc:*.c\n50:text/x-makefile:makefile\n");
+        let g = read_globs("50:application/gzip:*.gz\n50:application/x-tar-gz:*.tar.gz\n50:text/x-c++src:*.C:cs\n50:text/x-csrc:*.c\n50:text/x-makefile:makefile\n50:a/first:*.two\n50:a/second:*.two\n");
         let m = |n: &str| by_name(&g, n);
         assert_eq!(m("a.TAR.gz"), Some("application/x-tar-gz"));
         assert_eq!((m("a.C"), m("a.c")), (Some("text/x-c++src"), Some("text/x-csrc")));
         assert_eq!((m("Makefile"), m("a.nix")), (Some("text/x-makefile"), None));
+        assert_eq!(m("x.two"), Some("a/first"));
         let t = tempfile::tempdir().unwrap();
         let f = t.path().join("README-no-ending");
         std::fs::write(&f, b"a\0b").unwrap();

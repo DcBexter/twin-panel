@@ -20,11 +20,6 @@ pub fn limit(key: &str, val: &str, de: bool) -> Option<&'static str> {
         "operation.nach_updates_suchen" => {
             Some(tr(de, "Twin Panel hat keinen Update-Dienst im Netz.", "Twin Panel has no update service on the net."))
         }
-        "diverses.win" if cfg!(all(unix, not(target_os = "macos"))) => Some(tr(
-            de,
-            "Die Super-Taste meldet dieses System dem Programm nicht.",
-            "This system does not report the Super key to the program.",
-        )),
         _ => None,
     }
 }
@@ -34,6 +29,8 @@ pub fn elsewhere(key: &str) -> bool {
     match key {
         "kopieren.benutze_explorer_loeschmetho" | "operation.bewege_symbol_in" => cfg!(not(windows)),
         "viewer.terminal" => cfg!(any(windows, target_os = "macos")),
+        // plocate knows no sizes
+        "operation.everything" => cfg!(all(unix, not(target_os = "macos"))),
         _ => false,
     }
 }
@@ -214,6 +211,13 @@ fn key_name(k: Key) -> Option<&'static str> {
         k => k.name(),
     };
     key_names().into_iter().find(|x| *x == n && !matches!(n, "+" | "-" | "*"))
+}
+
+/// Linux: the Super key is no modifier for egui, only a key that is held; from here on it counts as the command key.
+pub fn with_super(ctx: &egui::Context, m: egui::Modifiers) -> egui::Modifiers {
+    let held = cfg!(all(unix, not(target_os = "macos")))
+        && ctx.input(|i| i.key_down(Key::SuperLeft) || i.key_down(Key::SuperRight));
+    egui::Modifiers { mac_cmd: m.mac_cmd || held, ..m }
 }
 
 /// Is a Windows (macOS: command) key held?

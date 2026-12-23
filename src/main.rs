@@ -7,6 +7,8 @@ mod arch;
 mod assoc;
 mod attrdlg;
 mod bars;
+#[cfg(all(unix, not(target_os = "macos")))]
+mod bus;
 mod clip;
 mod cmds;
 mod cmpdlg;
@@ -1477,6 +1479,7 @@ impl App {
 
     fn key(&mut self, ctx: &egui::Context, key: Key, m: egui::Modifiers) {
         let c = m.ctrl || m.command;
+        let m = wired::with_super(ctx, m);
         if self.own_key(None, key, m) {
             return;
         }
@@ -4146,6 +4149,8 @@ impl eframe::App for App {
         self.look(&ctx);
         self.screenshot(&ctx);
         self.clip_frame(&ctx);
+        #[cfg(all(unix, not(target_os = "macos")))]
+        self.bus_frame(&ctx);
         self.keys(&ctx);
         self.work(&ctx);
         self.watch_frame(&ctx, ctx.input(|i| i.focused));
@@ -4255,6 +4260,9 @@ fn main() -> eframe::Result {
         && search.is_none()
         && conf.lines().any(|l| l == "set.operation.nur_1_kopie=1")
     {
+        #[cfg(all(unix, not(target_os = "macos")))]
+        let _ = bus::hand_over(&plain_paths(&args));
+        #[cfg(any(windows, target_os = "macos"))]
         wire::show_other();
         return Ok(());
     }
@@ -4282,6 +4290,10 @@ fn main() -> eframe::Result {
         Box::new(move |cc| {
             setup(&cc.egui_ctx);
             let mut app = App::new(shot);
+            #[cfg(all(unix, not(target_os = "macos")))]
+            if app.shot.is_none() {
+                bus::serve(&mut app, &cc.egui_ctx);
+            }
             apply_args(&mut app, &args, page, search);
             Ok(Box::new(app))
         }),

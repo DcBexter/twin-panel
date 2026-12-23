@@ -487,18 +487,19 @@ pub fn font_files() -> Vec<(String, String)> {
             ["/System/Library/Fonts", "/Library/Fonts", "/usr/share/fonts", "/usr/local/share/fonts"]
                 .map(PathBuf::from),
         );
-        dirs.extend(std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".fonts")));
-        dirs.extend(std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Library/Fonts")));
+        for own in [".fonts", ".local/share/fonts", "Library/Fonts"] {
+            dirs.extend(std::env::var_os("HOME").map(|h| PathBuf::from(h).join(own)));
+        }
     }
     let mut v = vec![];
-    // ponytail: two folder levels and single-font files only (.ttf/.otf); collections (.ttc) need a face index
+    // ponytail: of a collection (.ttc) the first font only; the others need a number in the setting
     let mut walk = |d: &Path, deep: u8, dirs: &mut Vec<(PathBuf, u8)>| {
         for e in std::fs::read_dir(d).into_iter().flatten().flatten().take(4000) {
             let p = e.path();
             let ext = p.extension().and_then(|x| x.to_str()).unwrap_or("").to_ascii_lowercase();
             if p.is_dir() && deep < 3 {
                 dirs.push((p, deep + 1));
-            } else if ext == "ttf" || ext == "otf" {
+            } else if ["ttf", "otf", "ttc"].contains(&ext.as_str()) {
                 let stem = p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
                 let name = std::fs::File::open(&p).ok().and_then(font_name).unwrap_or(stem);
                 v.push((name, p.display().to_string()));
@@ -519,6 +520,13 @@ pub fn font_files() -> Vec<(String, String)> {
 pub fn font_name(mut f: impl Read + Seek) -> Option<String> {
     let mut head = [0u8; 12];
     f.read_exact(&mut head).ok()?;
+    if head.starts_with(b"ttcf") {
+        // a collection: the first font's directory lies elsewhere
+        let mut at = [0u8; 4];
+        f.read_exact(&mut at).ok()?;
+        f.seek(std::io::SeekFrom::Start(u32::from_be_bytes(at).into())).ok()?;
+        f.read_exact(&mut head).ok()?;
+    }
     let mut dir = vec![0u8; u16_be(&head, 4)?.min(64) * 16];
     f.read_exact(&mut dir).ok()?;
     let (at, len) = name_place(&dir)?;

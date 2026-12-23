@@ -214,6 +214,8 @@ pub type FtpEdit = (PathBuf, String, String, Option<(std::time::SystemTime, u64)
 #[derive(Default)]
 pub struct AppX {
     pub clip: crate::clip::State,
+    #[cfg(all(unix, not(target_os = "macos")))]
+    pub bus: Option<std::sync::mpsc::Receiver<(Vec<String>, bool)>>,
     pub update: crate::update::State,
     /// transfers from and to a server that run beside the window's work
     pub ftp_bg: Vec<Busy>,
@@ -2323,6 +2325,11 @@ impl App {
     }
 
     fn security(&mut self, h: &Here) {
+        // Linux: the attributes window has the rights and the owner, for reading and for changing
+        #[cfg(all(unix, not(target_os = "macos")))]
+        if self.file_at().is_some() {
+            return self.todo.push(Cmd::Attr);
+        }
         let p = self.file_at().unwrap_or_else(|| h.dir.clone());
         if sys::props(&p, Some(tr(h.de, "Sicherheit", "Security"))).is_err() {
             match sys::rights(&p) {
