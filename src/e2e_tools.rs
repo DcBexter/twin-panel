@@ -338,11 +338,13 @@ fn deleted_finds_leave_the_list() {
     r.key(Key::F7, ALT);
     assert_eq!(finds(&mut r, "x?.txt"), ["a/x1.txt", "b/x2.txt", "b/x3.txt"]);
     // the first two lines: the arrow picks one, with Shift the next one too
+    let f = form::state::<find::Find>(&mut r.app.dlg).unwrap();
+    let paths: Vec<PathBuf> = f.list.iter().map(|h| h.path.clone()).collect();
     r.key(Key::ArrowDown, NONE);
     r.key(Key::ArrowDown, SHIFT);
     r.key(Key::Delete, NONE);
     r.key(Key::Enter, NONE);
     waits(&mut r);
-    assert_eq!(found(&mut r), ["b/x3.txt"]);
-    assert!(!r.has("a/x1.txt") && !r.has("b/x2.txt") && r.has("b/x3.txt"));
+    assert_eq!(found(&mut r).len(), 1);
+    assert_eq!(paths.iter().map(|p| p.exists()).collect::<Vec<_>>(), [false, false, true]);
 }

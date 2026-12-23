@@ -83,6 +83,17 @@ F1  diese Hilfe      F9, F10  Menü
 Alt+Umschalt+F11 / Alt+Umschalt+F12  Buttonleiste oben / an der Seite mit der Tastatur bedienen
 Umschalt+Esc  verkleinern      Alt+F4  beenden
 
+TREFFER DER SUCHE
+F3  anzeigen      F4  bearbeiten      F5  kopieren nach      F8, Entf  löschen
+Strg+C  Pfade kopieren      Strg+A  alle markieren      Umschalt+Auf / Umschalt+Ab  mehrere markieren
+
+ORDNER ABGLEICHEN
+F3  linke Datei anzeigen      Umschalt+F3  beide anzeigen      F4  Inhalte vergleichen      F6  umbenennen
+Strg+Rechts / Strg+Links  Richtung      Leertaste  auslassen      Entf  löschen
+
+INHALTE VERGLEICHEN
+Auf, Ab, Bild auf, Bild ab, Pos1, Ende  Zeile      Links, Rechts  seitlich rollen      F3  weitersuchen
+
 BETRACHTER
 1 bis 7  Art der Anzeige      A / S / V  Schriften      W  Zeilenumbruch      F  Bild einpassen
 F7, Strg+F  suchen      F3  weitersuchen      Umschalt+F3  rückwärts

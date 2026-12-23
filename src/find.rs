@@ -2177,8 +2177,13 @@ impl form::Tool for Find {
             Act::CopyNames => ctx.copy_text(self.chosen_text(true)),
             _ => {}
         }
+        let started = act == Act::Start;
         if self.apply(app, act, running, &names) {
             return false;
+        }
+        if let Some(f) = ctx.memory(|m| m.focused()).filter(|_| started) {
+            // the keys are for the hits from now on
+            ctx.memory_mut(|m| m.surrender_focus(f));
         }
         // the windows on top of this one come after it, so they are in front;
         // the Enter that opened one of them is not its answer

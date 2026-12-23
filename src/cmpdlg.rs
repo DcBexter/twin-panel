@@ -948,7 +948,10 @@ impl Cmp {
                 let dir = tempfile::Builder::new().prefix("twin-panel-").tempdir()?;
                 let mut src: [PathBuf; 2] = Default::default();
                 for (i, (p, rel)) in places.iter().enumerate() {
-                    src[i] = at(&p.local(&[rel], &dir.path().join(["l", "r"][i]), desk)?, rel);
+                    src[i] = match p {
+                        Place::Dir(_) => rel.into(),
+                        _ => at(&p.local(&[rel], &dir.path().join(["l", "r"][i]), desk)?, rel),
+                    };
                 }
                 Ok((dir, src))
             };

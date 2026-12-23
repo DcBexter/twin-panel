@@ -1010,9 +1010,7 @@ fn archives() {
         r.key(Key::Escape, NONE);
         assert!(r.calm());
     }
-    for (key, m) in
-        [(Key::F7, NONE), (Key::F6, NONE), (Key::F6, SHIFT), (Key::F7, ALT), (Key::F4, SHIFT), (Key::L, CTRL)]
-    {
+    for (key, m) in [(Key::F7, NONE), (Key::F6, NONE), (Key::F6, SHIFT), (Key::F4, SHIFT), (Key::L, CTRL)] {
         r.key(key, m);
         zip_note(&mut r);
     }

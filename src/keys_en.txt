@@ -83,6 +83,17 @@ F1  this help      F9, F10  menu
 Alt+Shift+F11 / Alt+Shift+F12  use the button bar at the top / at the side with the keyboard
 Shift+Esc  minimize      Alt+F4  quit
 
+FINDS OF THE SEARCH
+F3  view      F4  edit      F5  copy to      F8, Del  delete
+Ctrl+C  copy the paths      Ctrl+A  mark all      Shift+Up / Shift+Down  mark several
+
+MATCH FOLDERS
+F3  view the left file      Shift+F3  view both      F4  compare by content      F6  rename
+Ctrl+Right / Ctrl+Left  direction      Space  leave out      Del  delete
+
+COMPARE BY CONTENT
+Up, Down, Page up, Page down, Home, End  line      Left, Right  scroll sideways      F3  search again
+
 VIEWER
 1 to 7  kind of display      A / S / V  fonts      W  wrap lines      F  fit picture
 F7, Ctrl+F  search      F3  search again      Shift+F3  backwards
