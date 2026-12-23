@@ -3,6 +3,8 @@
 use super::cmds::{Row, X};
 use super::{arch, attrdlg, copydlg, extra, fsops, fsops::home, viewer};
 use super::{egui, tr, App, Cmd, Dlg, HashMap, Path, PathBuf};
+use std::iter::Peekable;
+use std::str::Chars;
 use std::time::{Duration, Instant};
 
 /// The commands of a line `cm_A 1,cm_B,cd x`: commas inside quotes stay. Only one = nothing to split.
@@ -29,27 +31,36 @@ fn switches(s: &str, allowed: &str) -> Option<Vec<(char, String)>> {
         if !allowed.contains(c) {
             return None;
         }
-        let mut v = String::new();
-        if it.next_if_eq(&'=').is_some() {
-            let end = match it.next_if(|c| matches!(c, '"' | '<')) {
-                Some('<') => '>',
-                Some(_) => '"',
-                None => ' ',
-            };
-            while let Some(c) = it.next() {
-                if c == end && !(end == '"' && it.next_if_eq(&'"').is_some()) {
-                    break;
-                }
-                v.push(c);
-            }
-        } else {
-            while let Some(d) = it.next_if(|c| c.is_ascii_digit() || (*c == '-' && v.is_empty())) {
-                v.push(d);
-            }
-        }
+        let v = if it.next_if_eq(&'=').is_some() { given_value(&mut it) } else { number_value(&mut it) };
         out.push((c, v));
     }
     Some(out)
+}
+
+/// What stands behind the `=` of a switch.
+fn given_value(it: &mut Peekable<Chars>) -> String {
+    let mut v = String::new();
+    let end = match it.next_if(|c| matches!(c, '"' | '<')) {
+        Some('<') => '>',
+        Some(_) => '"',
+        None => ' ',
+    };
+    while let Some(c) = it.next() {
+        if c == end && !(end == '"' && it.next_if_eq(&'"').is_some()) {
+            break;
+        }
+        v.push(c);
+    }
+    v
+}
+
+/// The number straight behind a switch letter.
+fn number_value(it: &mut Peekable<Chars>) -> String {
+    let mut v = String::new();
+    while let Some(d) = it.next_if(|c| c.is_ascii_digit() || (*c == '-' && v.is_empty())) {
+        v.push(d);
+    }
+    v
 }
 
 /// The value of switch `k`; the last one counts.
@@ -161,15 +172,39 @@ impl App {
                 let k = nth(n, self.drives.len()).map_or(0, |k| k as u8 + 1);
                 self.todo.push(Cmd::X(X::DriveIdx(k)));
             }
-            Cmd::X(X::Split(p)) => {
-                // the settings hold the width of the left panel
-                let part = |v: f32| if self.active == 0 { v } else { 100.0 - v };
-                let v = if p == 100 { n.unsigned_abs() as f32 } else { part(self.split() * 100.0) + n as f32 };
-                let left = if n < 0 && p == 100 { v } else { part(v) };
-                self.split_set(left);
-                self.save_conf();
-            }
+            Cmd::X(X::Split(p)) => self.split_by(p == 100, n),
             Cmd::X(X::Zoom(_)) => self.todo.push(Cmd::X(X::Zoom(n.unsigned_abs().clamp(50, 300) as i16))),
+            Cmd::X(X::Filter(2)) if n == 8 => {
+                let x = &mut self.panels[i].x;
+                x.filter_kept = Some((x.filter.clone(), x.execs));
+            }
+            Cmd::X(X::Filter(2)) if n == 9 => {
+                let x = &mut self.panels[i].x;
+                if let Some(f) = x.filter_kept.clone() {
+                    (x.filter, x.execs) = f;
+                    self.reload();
+                }
+            }
+            Cmd::X(X::Filter(5)) if n == 1 => self.fire(r.side, Cmd::X(X::Filter(6))),
+            Cmd::Exit if n & 19 != 0 => self.restart(n & 16 != 0),
+            _ => return self.tab_param(r.cmd, i, n) || self.cursor_param(r.cmd, i, n),
+        }
+        true
+    }
+
+    /// The width of the left panel: `n` percent of it for the active side when `whole`, else `n` more than it has.
+    fn split_by(&mut self, whole: bool, n: i64) {
+        // the settings hold the width of the left panel
+        let part = |v: f32| if self.active == 0 { v } else { 100.0 - v };
+        let v = if whole { n.unsigned_abs() as f32 } else { part(self.split() * 100.0) + n as f32 };
+        let left = if n < 0 && whole { v } else { part(v) };
+        self.split_set(left);
+        self.save_conf();
+    }
+
+    /// The tab commands with a number behind them.
+    fn tab_param(&mut self, cmd: Cmd, i: usize, n: i64) -> bool {
+        match cmd {
             Cmd::X(X::TabN(_)) => {
                 if let Some(k) = nth(n, self.tabs[i].len()) {
                     self.tab_switch(i, k);
@@ -192,6 +227,14 @@ impl App {
                     extra::close_other_tabs(self, i);
                 }
             }
+            _ => return false,
+        }
+        true
+    }
+
+    /// The commands that move the cursor or mark, with a count behind them.
+    fn cursor_param(&mut self, cmd: Cmd, i: usize, n: i64) -> bool {
+        match cmd {
             Cmd::X(X::Go(k @ (0 | 1))) => {
                 let p = &mut self.panels[i];
                 let first = p.entries.iter().position(|e| if k == 0 { e.name != ".." } else { !e.is_dir });
@@ -213,19 +256,6 @@ impl App {
             Cmd::UnselAll if n != 0 => self.mark_step(i, n, false, 0),
             Cmd::X(X::MarkAll(op @ (0 | 1), what)) if n != 0 => self.mark_step(i, n, op == 0, what),
             Cmd::CmpDirs if n == 1 || n == 2 => self.cmp_missing(n == 2),
-            Cmd::X(X::Filter(2)) if n == 8 => {
-                let x = &mut self.panels[i].x;
-                x.filter_kept = Some((x.filter.clone(), x.execs));
-            }
-            Cmd::X(X::Filter(2)) if n == 9 => {
-                let x = &mut self.panels[i].x;
-                if let Some(f) = x.filter_kept.clone() {
-                    (x.filter, x.execs) = f;
-                    self.reload();
-                }
-            }
-            Cmd::X(X::Filter(5)) if n == 1 => self.fire(r.side, Cmd::X(X::Filter(6))),
-            Cmd::Exit if n & 19 != 0 => self.restart(n & 16 != 0),
             _ => return false,
         }
         true
@@ -276,23 +306,30 @@ impl App {
                 }
             }
             _ => {
-                let Some(m) = m else { return true };
-                let down = [None, Some(false), Some(true), None][(n & 3) as usize];
-                // a column takes 8 for a further order, and 4 turns the last further one round
-                if n & if col { 8 } else { 4 } != 0 {
-                    self.sort_more(i, m, down);
-                } else {
-                    if let Some(o) = p.x.more.last_mut().filter(|_| col && n & 4 != 0) {
-                        o.1 = !o.1;
-                    } else {
-                        p.x.more.clear();
-                    }
-                    p.sort = down.map_or_else(|| super::mech::next_sort(p.sort, m), |d| (m, d));
-                    p.resort(None);
+                if let Some(m) = m {
+                    self.sort_by_number(i, m, col, n);
                 }
             }
         }
         true
+    }
+
+    /// The order `m` for side `i` with the direction and the further orders `n` asks for.
+    fn sort_by_number(&mut self, i: usize, m: u8, col: bool, n: i64) {
+        let down = [None, Some(false), Some(true), None][(n & 3) as usize];
+        // a column takes 8 for a further order, and 4 turns the last further one round
+        if n & if col { 8 } else { 4 } != 0 {
+            self.sort_more(i, m, down);
+        } else {
+            let p = &mut self.panels[i];
+            if let Some(o) = p.x.more.last_mut().filter(|_| col && n & 4 != 0) {
+                o.1 = !o.1;
+            } else {
+                p.x.more.clear();
+            }
+            p.sort = down.map_or_else(|| super::mech::next_sort(p.sort, m), |d| (m, d));
+            p.resort(None);
+        }
     }
 
     /// Commands that take a name, or its number: view modes, columns, drives, connections.

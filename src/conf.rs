@@ -496,6 +496,22 @@ pub struct Win {
     pub front: Option<confx::Front>,
 }
 
+/// The heading above page `n`, where a section of the list begins.
+fn section_head(ui: &mut egui::Ui, n: usize, section: (&str, &str), de: bool) {
+    if !section.0.is_empty() {
+        ui.add_space(if n == 0 { 0.0 } else { 5.0 });
+        ui.weak(tr(de, section.0, section.1));
+        ui.add_space(1.0);
+    }
+}
+
+/// A row that is the heading of a group of controls, with less room above the first one.
+fn head_row(ui: &mut egui::Ui, c: &Ctl, first: bool, de: bool) {
+    ui.add_space(if first { 2.0 } else { 12.0 });
+    let ink = if ui.visuals().dark_mode { ui.visuals().hyperlink_color } else { more::BLUE };
+    ui.colored_label(ink, tr(de, c.de, c.en));
+}
+
 /// One page of the list, `here` when it is the one shown. True = clicked.
 fn page_row(ui: &mut egui::Ui, n: usize, name: &str, here: bool) -> bool {
     let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 18.0), Sense::hover());
@@ -631,18 +647,11 @@ impl Win {
 
     /// The list of pages, in sections; the arrow keys move through it.
     fn draw_pages(&mut self, ui: &mut egui::Ui, de: bool) {
-        let free = ui.memory(|m| m.focused().is_none()) && !egui::Popup::is_any_open(ui.ctx());
-        let step = ui.input(|i| i.key_pressed(Key::ArrowDown) as isize - i.key_pressed(Key::ArrowUp) as isize);
-        let step = if free && self.mix.is_none() && self.front.is_none() { step } else { 0 };
-        let mut page = self.page.saturating_add_signed(step).min(PAGES.len() - 1);
+        let mut page = self.page.saturating_add_signed(self.key_step(ui)).min(PAGES.len() - 1);
         egui::ScrollArea::vertical().id_salt("pages").auto_shrink(false).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             for (n, pg) in PAGES.iter().enumerate() {
-                if !pg.section.0.is_empty() {
-                    ui.add_space(if n == 0 { 0.0 } else { 5.0 });
-                    ui.weak(tr(de, pg.section.0, pg.section.1));
-                    ui.add_space(1.0);
-                }
+                section_head(ui, n, pg.section, de);
                 if page_row(ui, n, tr(de, pg.de, pg.en), n == self.page) {
                     page = n;
                 }
@@ -651,6 +660,17 @@ impl Win {
         if page != self.page {
             self.page = page;
             self.note.clear();
+        }
+    }
+
+    /// The pages the arrow keys move by, while nothing else takes them.
+    fn key_step(&self, ui: &egui::Ui) -> isize {
+        let free = ui.memory(|m| m.focused().is_none()) && !egui::Popup::is_any_open(ui.ctx());
+        let step = ui.input(|i| i.key_pressed(Key::ArrowDown) as isize - i.key_pressed(Key::ArrowUp) as isize);
+        if free && self.mix.is_none() && self.front.is_none() {
+            step
+        } else {
+            0
         }
     }
 
@@ -668,9 +688,7 @@ impl Win {
                     continue;
                 }
                 if row[0].kind == Kind::Head {
-                    ui.add_space(if j == 0 { 2.0 } else { 12.0 });
-                    let ink = if ui.visuals().dark_mode { ui.visuals().hyperlink_color } else { more::BLUE };
-                    ui.colored_label(ink, tr(de, row[0].de, row[0].en));
+                    head_row(ui, &row[0], j == 0, de);
                 } else {
                     ui.horizontal(|ui| self.draw_row(ui, cv, row, j, de, act));
                 }

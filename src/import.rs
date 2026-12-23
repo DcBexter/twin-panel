@@ -295,6 +295,11 @@ struct Plan {
 }
 
 impl Plan {
+    /// Whether area `a` is ticked and holds a value `f` picks.
+    fn brings(&self, on: [bool; AREAS.len()], a: usize, f: impl Fn(&Put) -> bool) -> bool {
+        on[a] && self.parts[a].iter().any(f)
+    }
+
     fn put(&mut self, area: usize, p: Put) {
         self.parts[area].push(p);
     }
@@ -465,7 +470,28 @@ fn switches(ini: &Ini, plan: &mut Plan) {
 fn converted(ini: &Ini, plan: &mut Plan) {
     const C: &str = "Configuration";
     let n = |k: &str| ini.num(C, k);
-    let mut out: Vec<(&str, i64)> = vec![];
+    for (k, v) in recounted(ini) {
+        plan.set(SET, k, v);
+    }
+    if ini.get(C, "CopyCompatDrives").is_some_and(|v| !v.is_empty()) {
+        plan.set(SET, "kopieren.kompatibilitaetsmodus_fuer_f", 1);
+    }
+    panel_lines(ini, plan);
+    for (k, ours) in
+        [("SeparateTree", "septree"), ("SpeedLimit", "transfer.kbs"), ("SpeedLimitEnabled", "transfer.limit")]
+    {
+        if let Some(v) = n(k) {
+            plan.free(SET, ours, v);
+        }
+    }
+    separators(ini, plan);
+    packing(ini, plan);
+}
+
+/// The settings that are one number there and one or two other numbers here.
+fn recounted(ini: &Ini) -> Vec<(&'static str, i64)> {
+    let n = |k: &str| ini.num("Configuration", k);
+    let mut out: Vec<(&'static str, i64)> = vec![];
     let mut one = |key: &str, f: &dyn Fn(i64) -> Vec<(&'static str, i64)>| {
         if let Some(v) = n(key) {
             out.extend(f(v));
@@ -502,12 +528,14 @@ fn converted(ini: &Ini, plan: &mut Plan) {
     one("MinLineHeight", &|v| vec![("symbole.abstand_v", -v)]);
     one("SoundDelay", &|v| vec![("diverses.klang_sek", v.abs()), ("diverses.nur_bei_langen", b(v >= 0))]);
     one("BreadcrumbDelayButton", &|v| vec![("layout.automatisch_oeffnen_wenn", b(v < 0))]);
-    for (k, v) in out {
-        plan.set(SET, k, v);
-    }
-    if ini.get(C, "CopyCompatDrives").is_some_and(|v| !v.is_empty()) {
-        plan.set(SET, "kopieren.kompatibilitaetsmodus_fuer_f", 1);
-    }
+    out
+}
+
+/// Hidden files, the panels one above the other and the language, which are lines of their own here.
+fn panel_lines(ini: &Ini, plan: &mut Plan) {
+    const C: &str = "Configuration";
+    let n = |k: &str| ini.num(C, k);
+    let b = i64::from;
     if let Some(v) = n("ShowHiddenSystem") {
         plan.put(SET, Put::Line("hidden".into(), b(v == 1 || v == 2).to_string()));
     }
@@ -518,15 +546,6 @@ fn converted(ini: &Ini, plan: &mut Plan) {
         let de = v.is_empty() || v.to_lowercase().contains("_deu");
         plan.put(SET, Put::Line("lang".into(), if de { "de" } else { "en" }.into()));
     }
-    for (k, ours) in
-        [("SeparateTree", "septree"), ("SpeedLimit", "transfer.kbs"), ("SpeedLimitEnabled", "transfer.limit")]
-    {
-        if let Some(v) = n(k) {
-            plan.free(SET, ours, v);
-        }
-    }
-    separators(ini, plan);
-    packing(ini, plan);
 }
 
 fn separators(ini: &Ini, plan: &mut Plan) {
@@ -603,12 +622,22 @@ fn colours(ini: &Ini, plan: &mut Plan) {
     if let Some(v) = ini.get("Configuration", "ColorFilters") {
         plan.set(LOOK, "farben.nach_typ", v);
     }
+    table_colours(ini, plan, sec);
+    colour_filters(ini, plan, dark);
+}
+
+/// The single colours of the table; `sec` stands for the plain or the dark set.
+fn table_colours(ini: &Ini, plan: &mut Plan, sec: &str) {
     for (s, theirs, n) in COLOURS {
         let s = if *s == "Colors" { sec } else { s };
         if let Some(c) = ini.get(s, theirs).and_then(colour).filter(|c| c != "0") {
             plan.put(LOOK, Put::Colour(*n, c));
         }
     }
+}
+
+/// The numbered colours by file type, in the dark variant when the window is always `dark` (2).
+fn colour_filters(ini: &Ini, plan: &mut Plan, dark: i64) {
     for n in 1.. {
         let Some(pat) = ini.get("Colors", &format!("ColorFilter{n}")) else { break };
         let own = (dark == 2).then(|| ini.get("Colors", &format!("ColorFilter{n}ColorDark"))).flatten();
@@ -1394,38 +1423,16 @@ impl App {
     fn import_apply(&mut self, plan: Plan, on: [bool; AREAS.len()]) -> std::io::Result<Report> {
         let copy = self.import_backup()?;
         let mut report = Report { copy, done: vec![], lost: vec![], undone: String::new() };
-        let any = |a: usize, f: &dyn Fn(&Put) -> bool| on[a] && plan.parts[a].iter().any(f);
-        // a bar and the tabs of a side are replaced, not added to
-        for (k, bar) in self.bars.iter_mut().enumerate().take(2) {
-            if any(BARS, &|p| matches!(p, Put::Button(n, _) if *n == k)) {
-                bar.clear();
-            }
-        }
-        for i in 0..2 {
-            if any(DIRS, &|p| matches!(p, Put::Line(k, _) if *k == format!("tab{i}"))) {
-                self.tabs[i].clear();
-                self.tab[i] = 0;
-            }
-        }
-        let new_tabs = any(DIRS, &|p| matches!(p, Put::Line(k, _) if k.starts_with("tab")));
-        let own = [any(MENUS, &|p| matches!(p, Put::Menu(true, _))), any(MENUS, &|p| matches!(p, Put::Menu(false, _)))]
+        self.import_clear(&plan, on);
+        let new_tabs = plan.brings(on, DIRS, |p| matches!(p, Put::Line(k, _) if k.starts_with("tab")));
+        let own = [true, false]
+            .map(|hot| plan.brings(on, MENUS, |p| matches!(p, Put::Menu(h, _) if *h == hot)))
             .into_iter()
             .zip([&mut self.hot, &mut self.starts])
             .map(|(new, l)| if new { Some(std::mem::take(l)) } else { None })
             .collect::<Vec<_>>();
-        let de = plan.de;
         for (a, part) in plan.parts.into_iter().enumerate().filter(|(a, _)| on[*a]) {
-            let (all, mut good) = (part.len(), 0);
-            for p in part {
-                good += usize::from(self.import_put(p));
-            }
-            if all > 0 {
-                report.done.push(tr(de, AREAS[a].0, AREAS[a].1).to_string() + &format!(": {good}"));
-            }
-            if good < all {
-                let text = tr(de, "Werte, die hier nicht passen", "values that do not fit here");
-                report.lost.push(format!("{}: {} {text}", tr(de, AREAS[a].0, AREAS[a].1), all - good));
-            }
+            self.import_part(a, part, plan.de, &mut report);
         }
         report.lost.extend(plan.lost.into_iter().filter(|l| on[l.0]).map(|l| l.1));
         for (old, list) in own.into_iter().zip([&mut self.hot, &mut self.starts]) {
@@ -1443,6 +1450,36 @@ impl App {
         self.set.set_free(ASKED, "1");
         self.save_conf();
         Ok(report)
+    }
+
+    /// Empties what `plan` replaces rather than adds to: a bar and the tabs of a side.
+    fn import_clear(&mut self, plan: &Plan, on: [bool; AREAS.len()]) {
+        for (k, bar) in self.bars.iter_mut().enumerate().take(2) {
+            if plan.brings(on, BARS, |p| matches!(p, Put::Button(n, _) if *n == k)) {
+                bar.clear();
+            }
+        }
+        for i in 0..2 {
+            if plan.brings(on, DIRS, |p| matches!(p, Put::Line(k, _) if *k == format!("tab{i}"))) {
+                self.tabs[i].clear();
+                self.tab[i] = 0;
+            }
+        }
+    }
+
+    /// Takes over the values of area `a` and notes in `report` how many went.
+    fn import_part(&mut self, a: usize, part: Vec<Put>, de: bool, report: &mut Report) {
+        let (all, mut good) = (part.len(), 0);
+        for p in part {
+            good += usize::from(self.import_put(p));
+        }
+        if all > 0 {
+            report.done.push(tr(de, AREAS[a].0, AREAS[a].1).to_string() + &format!(": {good}"));
+        }
+        if good < all {
+            let text = tr(de, "Werte, die hier nicht passen", "values that do not fit here");
+            report.lost.push(format!("{}: {} {text}", tr(de, AREAS[a].0, AREAS[a].1), all - good));
+        }
     }
 
     /// The settings as they are now, in a file beside the settings file.

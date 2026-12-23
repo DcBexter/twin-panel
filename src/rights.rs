@@ -206,24 +206,7 @@ impl Fields {
         if !self.now.is_empty() {
             ui.label(format!("{} {}", tr(de, "Jetzt:", "Now:"), self.now));
         }
-        let mut hit = false;
-        egui::Grid::new("rights").num_columns(4).show(ui, |ui| {
-            let who = [("Besitzer", "Owner"), ("Gruppe", "Group"), ("Andere", "Others")];
-            for (row, (d, e)) in who.into_iter().enumerate() {
-                ui.label(tr(de, d, e));
-                let what = [("lesen", "read"), ("schreiben", "write"), ("ausführen", "run")];
-                for (col, (d, e)) in what.into_iter().enumerate() {
-                    hit |= form::tri(ui, &mut self.bits[3 + row * 3 + col], tr(de, d, e)).clicked();
-                }
-                ui.end_row();
-            }
-            ui.label(tr(de, "Besonderes", "Special"));
-            for (i, name) in ["setuid", "setgid", "sticky"].into_iter().enumerate() {
-                hit |= form::tri(ui, &mut self.bits[i], name).clicked();
-            }
-            ui.end_row();
-        });
-        if hit {
+        if self.boxes(ui, de) {
             self.boxes_changed();
         }
         ui.horizontal(|ui| {
@@ -247,6 +230,28 @@ impl Fields {
             ui.label(tr(de, "Gruppe:", "Group:"));
             ui.add(egui::TextEdit::singleline(&mut self.group).desired_width(110.0));
         });
+    }
+
+    /// The tick boxes of the rights; true when one was clicked.
+    fn boxes(&mut self, ui: &mut egui::Ui, de: bool) -> bool {
+        let mut hit = false;
+        egui::Grid::new("rights").num_columns(4).show(ui, |ui| {
+            let who = [("Besitzer", "Owner"), ("Gruppe", "Group"), ("Andere", "Others")];
+            for (row, (d, e)) in who.into_iter().enumerate() {
+                ui.label(tr(de, d, e));
+                let what = [("lesen", "read"), ("schreiben", "write"), ("ausführen", "run")];
+                for (col, (d, e)) in what.into_iter().enumerate() {
+                    hit |= form::tri(ui, &mut self.bits[3 + row * 3 + col], tr(de, d, e)).clicked();
+                }
+                ui.end_row();
+            }
+            ui.label(tr(de, "Besonderes", "Special"));
+            for (i, name) in ["setuid", "setgid", "sticky"].into_iter().enumerate() {
+                hit |= form::tri(ui, &mut self.bits[i], name).clicked();
+            }
+            ui.end_row();
+        });
+        hit
     }
 }
 

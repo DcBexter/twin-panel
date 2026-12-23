@@ -151,7 +151,6 @@ pub fn apply(app: &mut App, s: &Start) {
 /// One panel shows `to`.
 fn show(app: &mut App, s: &Start, i: usize, to: &str) {
     let path = Path::new(to);
-    let after = |n: usize| to.get(n..).unwrap_or_default().to_string();
     let starts = |p: &str| to.get(..p.len()).is_some_and(|t| t.eq_ignore_ascii_case(p));
     if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("tab")) && path.is_file() {
         if let Err(e) = app.tabs_open(path, i, false) {
@@ -160,22 +159,34 @@ fn show(app: &mut App, s: &Start, i: usize, to: &str) {
         return;
     }
     if let Some(front) = s.tab {
-        let p = app.tab_for(i, if path.is_dir() { path.into() } else { app.panels[i].dir.clone() });
-        app.tab_add(i, p, front || !path.is_dir());
-        if !front && path.is_dir() {
+        if !new_tab(app, i, path, front) {
             return;
         }
     }
+    let after = |n: usize| to.get(n..).unwrap_or_default().to_string();
     if starts("FTPOPEN:") {
         app.on_side(i, |app| app.ftp_open_named(&after(8)));
     } else if starts("LOADLIST:") {
         app.on_side(i, |app| app.command(&format!("LOADLIST0 {}", after(9))));
     } else {
-        let up = path.parent().filter(|_| s.parent || (s.closed && path.is_file()));
-        match (up, path.file_name()) {
-            (Some(up), Some(name)) => app.goto(i, up.into(), None, Some(&name.to_string_lossy())),
-            _ => app.open_place(i, to),
-        }
+        show_path(app, s, i, to);
+    }
+}
+
+/// A new tab for `path`. False: it stays behind, so there is nothing more to show.
+fn new_tab(app: &mut App, i: usize, path: &Path, front: bool) -> bool {
+    let p = app.tab_for(i, if path.is_dir() { path.into() } else { app.panels[i].dir.clone() });
+    app.tab_add(i, p, front || !path.is_dir());
+    front || !path.is_dir()
+}
+
+/// Panel `i` goes to the path `to`, or to its folder with the cursor on it.
+fn show_path(app: &mut App, s: &Start, i: usize, to: &str) {
+    let path = Path::new(to);
+    let up = path.parent().filter(|_| s.parent || (s.closed && path.is_file()));
+    match (up, path.file_name()) {
+        (Some(up), Some(name)) => app.goto(i, up.into(), None, Some(&name.to_string_lossy())),
+        _ => app.open_place(i, to),
     }
 }
 
@@ -249,18 +260,23 @@ pub fn listen(ctx: egui::Context, first: bool) {
         }
         // left by a copy that ended before it was read
         let _ = std::fs::remove_file(&file);
-        loop {
-            std::thread::sleep(Duration::from_millis(350));
-            let Ok(text) = std::fs::read_to_string(&file) else { continue };
-            let _ = std::fs::remove_file(&file);
-            let parts: Vec<String> = text.split('\0').map(String::from).collect();
-            let s = parse(&parts[1..], Path::new(&parts[0]));
-            if let Ok(mut mail) = MAIL.lock() {
-                mail.push(s);
-            }
-            ctx.request_repaint();
-        }
+        read_letters(&ctx, &file);
     });
+}
+
+/// Takes in what arrives in `file`, for as long as the program runs.
+fn read_letters(ctx: &egui::Context, file: &Path) -> ! {
+    loop {
+        std::thread::sleep(Duration::from_millis(350));
+        let Ok(text) = std::fs::read_to_string(file) else { continue };
+        let _ = std::fs::remove_file(file);
+        let parts: Vec<String> = text.split('\0').map(String::from).collect();
+        let s = parse(&parts[1..], Path::new(&parts[0]));
+        if let Ok(mut mail) = MAIL.lock() {
+            mail.push(s);
+        }
+        ctx.request_repaint();
+    }
 }
 
 /// Once a frame: what other copies sent is shown and the window comes to the front; and a program that was started for

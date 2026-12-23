@@ -107,13 +107,22 @@ impl Marks<'_> {
     /// What the mark at the start of `t` stands for. None = not a mark.
     fn next(&mut self, t: &str) -> io::Result<Option<Hit>> {
         let Some(c) = t.chars().next() else { return Ok(None) };
-        let after = &t[c.len_utf8()..];
+        let Some(mut h) = self.mark(c, &t[c.len_utf8()..])? else { return Ok(None) };
+        if h.what != What::Switch {
+            let tail = &t[h.len..];
+            take_part(&mut h, tail);
+        }
+        Ok(Some(h))
+    }
+
+    /// The mark with the letter `c`, `after` it, before a part of it is cut out.
+    fn mark(&mut self, c: char, after: &str) -> io::Result<Option<Hit>> {
         let hit = |len, what, vals| Ok(Some(Hit { len, vals, what }));
         let low = c.is_ascii_lowercase();
         let second = "TtMmRr".contains(c);
         let i = self.side(second);
         let name = |n: String| if low { self.short(i, &n) } else { n };
-        let mut h = match c {
+        let h = match c {
             'X' | 'x' => {
                 self.lr = c == 'X';
                 return hit(1, What::Switch, vec![]);
@@ -140,41 +149,34 @@ impl Marks<'_> {
                 let vals = self.names(i).drain(from..to).map(name).collect();
                 Hit { len: 1 + len, what: What::Names, vals }
             }
-            'C' | 'c' => match after.chars().next().and_then(|d| d.to_digit(10)).filter(|d| *d > 0) {
-                Some(n) => Hit { len: 2, what: What::Name, vals: vec![self.pair(n as usize, low)] },
-                None => return Ok(None),
-            },
+            'C' | 'c' => {
+                let digit = after.chars().next().and_then(|d| d.to_digit(10)).filter(|d| *d > 0);
+                return Ok(digit.map(|n| Hit { len: 2, what: What::Name, vals: vec![self.pair(n as usize, low)] }));
+            }
             'B' | 'b' => {
                 let (len, part) = self.path_part(after, low);
                 Hit { len: 1 + len, what: What::Name, vals: vec![part] }
             }
-            '|' => match after.split_once('|') {
-                Some((var, _)) => Hit { len: var.len() + 2, what: What::Raw, vals: vec![env_part(var)] },
-                None => return Ok(None),
-            },
-            _ => {
-                let set = if c == 'U' || c == 'W' { c } else { 'A' };
-                let kind = if set == 'A' { Some(c) } else { after.chars().next() };
-                let kinds = if set == 'A' { "LlFfDd" } else { "LlFf" };
-                let Some(kind) = kind.filter(|k| kinds.contains(*k)) else { return Ok(None) };
-                let len = if set == 'A' { 1 } else { 2 };
-                if self.skip && !self.empty && self.marked(self.side(false)).is_empty() {
-                    return hit(len, What::Switch, vec![]);
-                }
-                Hit { len, what: What::Name, vals: vec![self.name_list(kind, set)?] }
+            '|' => {
+                let var = after.split_once('|').map(|v| v.0);
+                return Ok(var.map(|var| Hit { len: var.len() + 2, what: What::Raw, vals: vec![env_part(var)] }));
             }
+            _ => return self.list_mark(c, after),
         };
-        if let Some((len, start, count)) = part_of(&t[h.len..]) {
-            for v in &mut h.vals {
-                if h.what == What::Folder && !v.ends_with(['/', '\\']) {
-                    v.push(std::path::MAIN_SEPARATOR); // the parts count the separator at the end
-                }
-                *v = cut(v, start, count);
-            }
-            h.len += len;
-            h.what = if h.what == What::Folder { What::Name } else { h.what };
-        }
         Ok(Some(h))
+    }
+
+    /// The marks that stand for a file with a list of names: `%L`, `%F`, `%D`, and with `U` or `W` in front.
+    fn list_mark(&mut self, c: char, after: &str) -> io::Result<Option<Hit>> {
+        let set = if c == 'U' || c == 'W' { c } else { 'A' };
+        let kind = if set == 'A' { Some(c) } else { after.chars().next() };
+        let kinds = if set == 'A' { "LlFfDd" } else { "LlFf" };
+        let Some(kind) = kind.filter(|k| kinds.contains(*k)) else { return Ok(None) };
+        let len = if set == 'A' { 1 } else { 2 };
+        if self.skip && !self.empty && self.marked(self.side(false)).is_empty() {
+            return Ok(Some(Hit { len, what: What::Switch, vals: vec![] }));
+        }
+        Ok(Some(Hit { len, what: What::Name, vals: vec![self.name_list(kind, set)?] }))
     }
 
     /// The files a comparison takes: 1 and 2 the pair, from 3 on the further marked ones.
@@ -367,6 +369,19 @@ fn under(folder: &str, name: &str) -> String {
     format!("{folder}{sep}{name}")
 }
 
+/// Cuts out the part of the values that `tail`, the text behind a mark, asks for.
+fn take_part(h: &mut Hit, tail: &str) {
+    let Some((len, start, count)) = part_of(tail) else { return };
+    for v in &mut h.vals {
+        if h.what == What::Folder && !v.ends_with(['/', '\\']) {
+            v.push(std::path::MAIN_SEPARATOR); // the parts count the separator at the end
+        }
+        *v = cut(v, start, count);
+    }
+    h.len += len;
+    h.what = if h.what == What::Folder { What::Name } else { h.what };
+}
+
 /// The variable a `%name%` at the start of `tail` (behind the first `%`) means, and the text behind it.
 fn known_var(tail: &str) -> Option<(&str, &str)> {
     tail.split_once('%').filter(|(v, _)| {
@@ -391,18 +406,7 @@ pub fn with_args(line: &str, args: &str) -> Option<String> {
             rest = after;
         } else if let Some(after) = tail.strip_prefix('A') {
             hit = true;
-            let (len, vals) = arg_words(after, &words);
-            let inside = bare || out.matches('"').count() % 2 == 1;
-            let shown = |v: &String| {
-                let v = v.replace('%', "%%");
-                if v.contains(' ') && !inside {
-                    format!("\"{v}\"")
-                } else {
-                    v
-                }
-            };
-            out += &vals.iter().map(shown).collect::<Vec<_>>().join(" ");
-            rest = &after[len..];
+            rest = put_args(&mut out, after, &words, bare);
         } else {
             out.push('%');
             if let Some(after) = tail.strip_prefix('%') {
@@ -412,6 +416,22 @@ pub fn with_args(line: &str, args: &str) -> Option<String> {
         }
     }
     hit.then(|| out + rest)
+}
+
+/// Writes the words the `%A` mark before `after` asks for, quoted where they need it; returns the text behind it.
+fn put_args<'a>(out: &mut String, after: &'a str, words: &[String], bare: bool) -> &'a str {
+    let (len, vals) = arg_words(after, words);
+    let inside = bare || out.matches('"').count() % 2 == 1;
+    let shown = |v: &String| {
+        let v = v.replace('%', "%%");
+        if v.contains(' ') && !inside {
+            format!("\"{v}\"")
+        } else {
+            v
+        }
+    };
+    *out += &vals.iter().map(shown).collect::<Vec<_>>().join(" ");
+    &after[len..]
 }
 
 /// The words what follows `%A` asks for, and its length: `3` the third, `3+` or `3-` from there on, else as `range`.
@@ -467,27 +487,38 @@ impl App {
                     rest = self.each(&mut out, &hit.vals, rest, dir.is_some())?;
                     dir = None;
                 }
-                what => {
-                    let q = if inside || !m.quote { "" } else { "\"" };
-                    let safe = |v: &str| if inside || m.quote { self.shell_text(v) } else { self.bare_text(v) };
-                    let vals = hit.vals.iter().map(|v| safe(v)).collect::<Result<Vec<_>, _>>()?;
-                    let folder = dir.take();
-                    let start = folder.as_ref().map_or(out.len(), |f| f.0);
-                    // the folder stands before each name
-                    let path = |v: &String| folder.as_ref().map_or(v.clone(), |f| under(&f.1, v));
-                    let line = vals.iter().map(|v| format!("{q}{}{q}", path(v))).collect::<Vec<_>>().join(" ");
-                    if !vals.is_empty() {
-                        out.truncate(start);
-                        out += &line;
-                    }
-                    if what == What::Folder {
-                        dir = vals.first().map(|v| (start, v.clone()));
-                    }
-                }
+                _ => self.put_names(&mut out, &hit, inside, m.quote, &mut dir)?,
             }
         }
         join(&mut out, rest, dir.is_some());
         Ok(out)
+    }
+
+    /// Writes the names of `hit` into the line, each behind the folder `dir` the line ends with.
+    fn put_names(
+        &self,
+        out: &mut String,
+        hit: &Hit,
+        inside: bool,
+        quote: bool,
+        dir: &mut Option<(usize, String)>,
+    ) -> Result<(), String> {
+        let q = if inside || !quote { "" } else { "\"" };
+        let safe = |v: &str| if inside || quote { self.shell_text(v) } else { self.bare_text(v) };
+        let vals = hit.vals.iter().map(|v| safe(v)).collect::<Result<Vec<_>, _>>()?;
+        let folder = dir.take();
+        let start = folder.as_ref().map_or(out.len(), |f| f.0);
+        // the folder stands before each name
+        let path = |v: &String| folder.as_ref().map_or(v.clone(), |f| under(&f.1, v));
+        let line = vals.iter().map(|v| format!("{q}{}{q}", path(v))).collect::<Vec<_>>().join(" ");
+        if !vals.is_empty() {
+            out.truncate(start);
+            *out += &line;
+        }
+        if hit.what == What::Folder {
+            *dir = vals.first().map(|v| (start, v.clone()));
+        }
+        Ok(())
     }
 
     /// `"before%Smiddle%Eafter"`: each name between quotes of its own, with the text around it: before the name,

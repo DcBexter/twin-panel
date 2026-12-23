@@ -155,6 +155,20 @@ fn left(text: &str) -> impl egui::Widget + '_ {
     }
 }
 
+/// One command with its description.
+fn command_row(ui: &mut egui::Ui, de: bool, row: &Row, sel: &mut Option<&'static str>, ok: &mut bool) {
+    let (name, de_t, en_t) = row;
+    let r = ui.add(egui::Button::selectable(*sel == Some(*name), *name));
+    ui.put(r.rect.with_min_x(r.rect.left() + CMD_X - 4.0), left(tr(de, de_t, en_t)));
+    if r.clicked() {
+        *sel = Some(*name);
+    }
+    if r.double_clicked() {
+        *sel = Some(*name);
+        *ok = true;
+    }
+}
+
 /// The rows of the command list: a click picks a command, a double click takes it.
 fn command_rows(ui: &mut egui::Ui, de: bool, lines: &[Line], sel: &mut Option<&'static str>, ok: &mut bool) {
     more::sheet(ui, |ui| {
@@ -169,17 +183,7 @@ fn command_rows(ui: &mut egui::Ui, de: bool, lines: &[Line], sel: &mut Option<&'
                         let line = egui::Stroke::new(1.0, more::pal().edge);
                         ui.painter().hline(r.x_range(), r.bottom() - 1.0, line);
                     }
-                    Line::Cmd((name, de_t, en_t)) => {
-                        let r = ui.add(egui::Button::selectable(*sel == Some(*name), *name));
-                        ui.put(r.rect.with_min_x(r.rect.left() + CMD_X - 4.0), left(tr(de, de_t, en_t)));
-                        if r.clicked() {
-                            *sel = Some(*name);
-                        }
-                        if r.double_clicked() {
-                            *sel = Some(*name);
-                            *ok = true;
-                        }
-                    }
+                    Line::Cmd(row) => command_row(ui, de, row, sel, ok),
                 }
             }
         })

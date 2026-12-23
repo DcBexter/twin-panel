@@ -909,31 +909,58 @@ pub fn choose(app: &mut App, paths: Vec<PathBuf>, none: bool) {
 
 impl With {
     fn list_ui(&mut self, ui: &mut egui::Ui, de: bool) -> bool {
-        let find = self.find.to_lowercase();
         let mut open = false;
         more::sheet(ui, |ui| {
-            egui::ScrollArea::vertical().max_height(300.0).auto_shrink([false, false]).show(ui, |ui| {
-                for (n, p) in self.list.iter().enumerate() {
-                    if !find.is_empty() && !p.name.to_lowercase().contains(&find) {
-                        continue;
-                    }
-                    if n == 0 && self.fit > 0 {
-                        ui.weak(tr(de, "Für diesen Dateityp", "For this file type"));
-                    } else if n == self.fit {
-                        ui.weak(tr(de, "Alle Programme", "All programs"));
-                    }
-                    let usual = if n == 0 && self.fit > 0 { tr(de, "  (Standard)", "  (default)") } else { "" };
-                    let r =
-                        ui.selectable_label(self.sel == Some(n), format!("{}{usual}", p.name)).on_hover_text(&p.exec);
-                    if r.clicked() {
-                        self.sel = Some(n);
-                        self.line.clear();
-                    }
-                    open |= r.double_clicked();
-                }
-            })
+            egui::ScrollArea::vertical()
+                .max_height(300.0)
+                .auto_shrink([false, false])
+                .show(ui, |ui| open = self.list_rows(ui, de))
         });
         open
+    }
+
+    /// The programs that fit the search; true when one was double-clicked.
+    fn list_rows(&mut self, ui: &mut egui::Ui, de: bool) -> bool {
+        let find = self.find.to_lowercase();
+        let mut open = false;
+        for (n, p) in self.list.iter().enumerate() {
+            if !find.is_empty() && !p.name.to_lowercase().contains(&find) {
+                continue;
+            }
+            self.group_head(ui, n, de);
+            let first = n == 0 && self.fit > 0;
+            let usual = if first { tr(de, "  (Standard)", "  (default)") } else { "" };
+            let r = ui.selectable_label(self.sel == Some(n), format!("{}{usual}", p.name)).on_hover_text(&p.exec);
+            if r.clicked() {
+                self.sel = Some(n);
+                self.line.clear();
+            }
+            open |= r.double_clicked();
+        }
+        open
+    }
+
+    /// The heading above row `n`, where a group begins.
+    fn group_head(&self, ui: &mut egui::Ui, n: usize, de: bool) {
+        if n == 0 && self.fit > 0 {
+            ui.weak(tr(de, "Für diesen Dateityp", "For this file type"));
+        } else if n == self.fit {
+            ui.weak(tr(de, "Alle Programme", "All programs"));
+        }
+    }
+
+    /// Takes over what the system's window found, or keeps looking while it is open.
+    fn take_pick(&mut self, app: &mut App, ctx: &egui::Context) {
+        if let Some(got) = self.pick.as_ref().and_then(|p| p.try_recv().ok()) {
+            self.pick = None;
+            match got {
+                Ok(Some(p)) => self.line = p.display().to_string(),
+                Ok(None) => {}
+                Err(e) => app.error(e),
+            }
+        } else if self.pick.is_some() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        }
     }
 
     /// Starts what was chosen, and keeps it for the type when that is wanted.
@@ -981,16 +1008,7 @@ impl form::Tool for With {
             [one] => one.file_name().unwrap_or_default().to_string_lossy().into_owned(),
             many => format!("{} {}", many.len(), tr(de, "Dateien", "files")),
         };
-        if let Some(got) = self.pick.as_ref().and_then(|p| p.try_recv().ok()) {
-            self.pick = None;
-            match got {
-                Ok(Some(p)) => self.line = p.display().to_string(),
-                Ok(None) => {}
-                Err(e) => app.error(e),
-            }
-        } else if self.pick.is_some() {
-            ctx.request_repaint_after(std::time::Duration::from_millis(100));
-        }
+        self.take_pick(app, ctx);
         let (mut ok, mut cancel) = (enter, false);
         let closed = form::window(ctx, "openwith", tr(de, "Öffnen mit", "Open with"), 440.0, |ui| {
             ui.label(format!("{title}  ({})", self.kind));
@@ -1025,13 +1043,11 @@ impl form::Tool for With {
         if closed || cancel {
             return false;
         }
-        if ok {
-            if let Err(e) = self.go(de) {
-                app.error(e);
-                return true;
-            }
+        if !ok {
+            return true;
         }
-        !ok
+        // stays open when the program could not be started
+        self.go(de).map_err(|e| app.error(e)).is_err()
     }
 }
 

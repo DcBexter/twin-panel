@@ -64,13 +64,7 @@ impl App {
         let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         if name.contains(['*', '?']) {
             if let Some(up) = p.parent().filter(|u| u.is_dir()) {
-                let up = up.to_path_buf();
-                self.goto(i, up.clone(), None, None);
-                if self.panels[i].dir == up {
-                    self.panels[i].x.filter = if matches!(name.as_str(), "*" | "*.*") { String::new() } else { name };
-                    self.reload();
-                }
-                return;
+                return self.open_pattern(i, up.to_path_buf(), name);
             }
         }
         // the first part of the path that is a file: an archive with the rest as a folder in it, or just a file
@@ -85,6 +79,15 @@ impl App {
         let rest = p.strip_prefix(&file).unwrap_or(Path::new("")).to_string_lossy().replace('\\', "/");
         let inner = if rest.is_empty() { rest } else { format!("{}/", rest.trim_end_matches('/')) };
         self.arc_then(file.clone(), move |app: &mut App| app.goto(i, dir, Some((file, inner)), None));
+    }
+
+    /// Side `i` shows the files of the folder `up` that fit the pattern `name`.
+    fn open_pattern(&mut self, i: usize, up: PathBuf, name: String) {
+        self.goto(i, up.clone(), None, None);
+        if self.panels[i].dir == up {
+            self.panels[i].x.filter = if matches!(name.as_str(), "*" | "*.*") { String::new() } else { name };
+            self.reload();
+        }
     }
 }
 
