@@ -738,14 +738,22 @@ pub fn blank(s: &str) -> bool {
     s.trim().is_empty()
 }
 
+/// The character as it goes into the key that is `k` so far; None = left out.
+fn kept(c: char, k: &str, o: &CmpOpts) -> Option<char> {
+    let blank = c == ' ' || c == '\t';
+    if blank && (o.no_spaces || (o.ignore_spaces && k.ends_with(' '))) {
+        return None;
+    }
+    Some(if o.ignore_spaces && blank { ' ' } else { c })
+}
+
 /// A line as the comparison sees it.
 pub fn key(s: &str, o: &CmpOpts) -> String {
     let mut k = String::with_capacity(s.len());
     let s = if o.line_ends { s } else { s.strip_suffix('\r').unwrap_or(s) };
     for c in s.chars() {
-        let blank = c == ' ' || c == '\t';
-        if !(blank && (o.no_spaces || (o.ignore_spaces && k.ends_with(' ')))) {
-            k.push(if o.ignore_spaces && blank { ' ' } else { c });
+        if let Some(c) = kept(c, &k, o) {
+            k.push(c);
         }
     }
     if o.ignore_case {
@@ -880,25 +888,9 @@ fn unique_pairs(a: &[String], b: &[String], ia: &[usize], ib: &[usize]) -> Vec<(
     out
 }
 
-/// Index pairs of a longest common subsequence of the keys that may be anchors.
-fn lcs(a: &[String], b: &[String], ok: &impl Fn(&str) -> bool, stop: &Stop) -> io::Result<Vec<(usize, usize)>> {
-    let ia: Vec<usize> = (0..a.len()).filter(|&i| ok(&a[i])).collect();
-    let ib: Vec<usize> = (0..b.len()).filter(|&j| ok(&b[j])).collect();
+/// For every pair of positions how long the common part from there on is, `ib.len() + 1` values a row.
+fn lcs_lengths(a: &[String], b: &[String], ia: &[usize], ib: &[usize], stop: &Stop) -> io::Result<Vec<u16>> {
     let (n, m) = (ia.len(), ib.len());
-    if n as u64 * m as u64 > 16_000_000 {
-        // too long for the table: the lines that occur once split the text, each part is done on its own.
-        // ponytail: a part without any such line is paired by position
-        let (mut out, mut x, mut y) = (Vec::new(), 0, 0);
-        let once = unique_pairs(a, b, &ia, &ib);
-        for (i, j) in once.iter().copied().chain((!once.is_empty()).then_some((a.len(), b.len()))) {
-            out.extend(lcs(&a[x..i], &b[y..j], ok, stop)?.into_iter().map(|(p, q)| (x + p, y + q)));
-            if i < a.len() {
-                out.push((i, j));
-            }
-            (x, y) = (i + 1, j + 1);
-        }
-        return Ok(out);
-    }
     // the lengths stay below 65,536: min(n, m)^2 <= n * m <= 16 million
     let w = m + 1;
     let mut t = vec![0u16; (n + 1) * w];
@@ -912,6 +904,46 @@ fn lcs(a: &[String], b: &[String], ok: &impl Fn(&str) -> bool, stop: &Stop) -> i
             };
         }
     }
+    Ok(t)
+}
+
+/// Index pairs of a longest common subsequence of the keys that may be anchors.
+fn lcs(a: &[String], b: &[String], ok: &impl Fn(&str) -> bool, stop: &Stop) -> io::Result<Vec<(usize, usize)>> {
+    let ia: Vec<usize> = (0..a.len()).filter(|&i| ok(&a[i])).collect();
+    let ib: Vec<usize> = (0..b.len()).filter(|&j| ok(&b[j])).collect();
+    let (n, m) = (ia.len(), ib.len());
+    if n as u64 * m as u64 > 16_000_000 {
+        return lcs_split(a, b, (&ia, &ib), ok, stop);
+    }
+    lcs_table(a, b, &ia, &ib, stop)
+}
+
+/// Too long for the table: the lines that occur once split the text, each part is done on its own.
+/// ponytail: a part without any such line is paired by position
+fn lcs_split(
+    a: &[String],
+    b: &[String],
+    (ia, ib): (&[usize], &[usize]),
+    ok: &impl Fn(&str) -> bool,
+    stop: &Stop,
+) -> io::Result<Vec<(usize, usize)>> {
+    let (mut out, mut x, mut y) = (Vec::new(), 0, 0);
+    let once = unique_pairs(a, b, ia, ib);
+    for (i, j) in once.iter().copied().chain((!once.is_empty()).then_some((a.len(), b.len()))) {
+        out.extend(lcs(&a[x..i], &b[y..j], ok, stop)?.into_iter().map(|(p, q)| (x + p, y + q)));
+        if i < a.len() {
+            out.push((i, j));
+        }
+        (x, y) = (i + 1, j + 1);
+    }
+    Ok(out)
+}
+
+/// The same with the table of lengths, for the lines `ia` of `a` and `ib` of `b`.
+fn lcs_table(a: &[String], b: &[String], ia: &[usize], ib: &[usize], stop: &Stop) -> io::Result<Vec<(usize, usize)>> {
+    let (n, m) = (ia.len(), ib.len());
+    let w = m + 1;
+    let t = lcs_lengths(a, b, ia, ib, stop)?;
     let (mut i, mut j, mut out) = (0, 0, Vec::new());
     while i < n && j < m {
         if a[ia[i]] == b[ib[j]] {
