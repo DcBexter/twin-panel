@@ -430,9 +430,15 @@ fn server_folders_stay_in_the_history_and_in_tabs_without_passwords() {
 
 #[test]
 fn files_go_from_server_to_server_when_that_is_wanted() {
-    let (one, a) = ftp::fake_server(&[("/pub/x.bin", b"from one"), ("/pub/y.bin", b"y"), ("/pub/z.bin", b"z")]);
+    let (one, a) = ftp::fake_server(&[
+        ("/pub/x.bin", b"from one"),
+        ("/pub/y.bin", b"y"),
+        ("/pub/z.bin", b"z"),
+        ("/pub/a.txt", b"a"),
+    ]);
     let (two, b) = ftp::fake_server(&[("/in/keep", b"k")]);
     let mut r = Rig::plain("ftpfxp", &[]);
+    r.app.set.set("ftp.modus", "0");
     r.app.set.set("ftp.standardmaessig_den_passivmo", "1");
     connect(&mut r, one);
     enter(&mut r, "pub");
@@ -440,11 +446,11 @@ fn files_go_from_server_to_server_when_that_is_wanted() {
     connect(&mut r, two);
     enter(&mut r, "in");
     r.key(Key::Tab, NONE);
-    let send = |r: &mut Rig, name: &str| {
+    let send = |r: &mut Rig, names: &[&str]| {
         for fs in [&a, &b] {
             fs.lock().unwrap().insert("/.seen".into(), Some(vec![]));
         }
-        r.mark(&[name]);
+        r.mark(names);
         copy(r);
         r.wait();
         assert!(r.calm());
@@ -453,10 +459,12 @@ fn files_go_from_server_to_server_when_that_is_wanted() {
     // the ports the servers were told to come to: without the setting only ones of this program
     let direct = |s: &[String; 2]| s[0].contains("PASV") && s[1].contains("PORT") && s[1].contains("SIZE /in/");
     r.app.set.set("ftp.direkt", "0");
-    assert!(!send(&mut r, "x.bin")[1].contains("PORT"));
+    assert!(!send(&mut r, &["x.bin"])[1].contains("PORT"));
     r.app.set.set("ftp.direkt", "1");
-    let said = send(&mut r, "y.bin");
+    // a text comes through here; what follows it goes straight again
+    let said = send(&mut r, &["a.txt", "y.bin"]);
     assert!(direct(&said), "{said:?}");
+    assert_eq!(said[1].matches("PORT").count(), 1);
     assert_eq!(
         (on_server(&b, "/in/x.bin").unwrap(), on_server(&b, "/in/y.bin").unwrap()),
         ("from one".into(), "y".into())
@@ -465,7 +473,7 @@ fn files_go_from_server_to_server_when_that_is_wanted() {
 
     // a byte is lost between the servers, and neither notices: it goes once more, through here
     mark_on(&b, "/.lose");
-    let said = send(&mut r, "z.bin");
+    let said = send(&mut r, &["z.bin"]);
     assert_eq!(said[1].matches("STOR /in/z.bin").count(), 2);
     assert_eq!(on_server(&b, "/in/z.bin").unwrap(), "z");
 }

@@ -778,6 +778,10 @@ impl Flow<'_> {
         if !self.kit.fxp || self.kit.rate.load(Relaxed) > 0 || std::ptr::eq(a, b) {
             return Ok(false);
         }
+        // the ends of its lines are changed on the way; the next file may go straight again
+        if a.run(self.stop, |c| Ok(c.as_text(from)))? || b.run(self.stop, |c| Ok(c.as_text(at)))? {
+            return Ok(false);
+        }
         extra::say(
             self.note,
             format!("{from}  ({})", tr(self.kit.de, "von Server zu Server", "from server to server")),
