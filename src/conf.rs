@@ -568,11 +568,16 @@ impl Win {
         let k = more::conf_scale().0;
         let screen = ctx.content_rect().size() / k - vec2(24.0, 24.0);
         let size = vec2(860.0, 660.0).min(screen).max(vec2(480.0, 320.0));
-        let frame = egui::Frame::popup(&ctx.global_style()).inner_margin(12.0).fill(more::pal().chrome);
-        let modal = egui::Modal::new(egui::Id::unique("options")).frame(frame).show(ctx, |ui| {
-            let (win, _) = ui.allocate_exact_size(size - vec2(24.0, 24.0), Sense::hover());
-            self.draw(ui, win, de, &mut act);
-        });
+        let frame =
+            egui::Frame::popup(&ctx.global_style()).inner_margin(12.0).corner_radius(8.0).fill(more::pal().chrome);
+        let modal = egui::Modal::new(egui::Id::unique("options"))
+            .frame(frame)
+            .backdrop_color(Color32::from_black_alpha(40))
+            .show(ctx, |ui| {
+                more::title(ui, tr(de, "Einstellungen", "Options"));
+                let (win, _) = ui.allocate_exact_size(size - vec2(24.0, 55.0), Sense::hover());
+                self.draw(ui, win, de, &mut act);
+            });
         // bigger dialogs: the whole window grows around its middle
         let mid = modal.response.rect.center().to_vec2();
         ctx.set_transform_layer(modal.response.layer_id, egui::emath::TSTransform::new(mid * (1.0 - k), k));
@@ -588,7 +593,7 @@ impl Win {
         let Some((key, mut col)) = self.mix else { return };
         let (mut ok, mut cancel) = (false, false);
         let r = more::modal(ctx, "mix").show(ctx, |ui| {
-            ui.strong(tr(de, "Farbe", "Colour"));
+            more::title(ui, tr(de, "Farbe", "Colour"));
             egui::color_picker::color_picker_color32(ui, &mut col, egui::color_picker::Alpha::Opaque);
             ui.horizontal(|ui| {
                 ok = more::push(ui, "OK");

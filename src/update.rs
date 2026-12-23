@@ -433,11 +433,14 @@ fn button(ui: &mut egui::Ui, text: &str) -> bool {
 
 fn window(ctx: &egui::Context, width: f32, add: impl FnOnce(&mut egui::Ui)) -> bool {
     let frame = egui::Frame::popup(&ctx.global_style()).inner_margin(20.0);
-    let r = egui::Modal::new(egui::Id::unique("update")).frame(frame).show(ctx, |ui| {
-        ui.set_width(width);
-        ui.spacing_mut().item_spacing.y = 6.0;
-        add(ui);
-    });
+    let r = egui::Modal::new(egui::Id::unique("update"))
+        .frame(frame)
+        .backdrop_color(Color32::from_black_alpha(40))
+        .show(ctx, |ui| {
+            ui.set_width(width);
+            ui.spacing_mut().item_spacing.y = 6.0;
+            add(ui);
+        });
     !r.should_close()
 }
 

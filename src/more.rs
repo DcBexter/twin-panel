@@ -274,6 +274,44 @@ pub fn modal(ctx: &egui::Context, id: &str) -> egui::Modal {
     egui::Modal::new(egui::Id::unique(id)).frame(frame).backdrop_color(Color32::from_black_alpha(40))
 }
 
+/// The title bar of a dialog, as wide as its frame, with a cross that closes it.
+pub fn title(ui: &mut egui::Ui, text: impl Into<egui::WidgetText>) {
+    let bar = head(ui, text);
+    let r = Rect::from_min_max(pos2(bar.right() - 44.0, bar.top()), bar.max);
+    let cross = ui.interact(r, ui.scope_id().with("cross"), egui::Sense::click());
+    cross.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "×"));
+    let hot = cross.hovered();
+    if hot {
+        let round = egui::CornerRadius { ne: 8, ..Default::default() };
+        ui.painter().rect_filled(r.shrink2(vec2(0.5, 0.0)), round, rgb(196, 43, 28));
+    }
+    let line = Stroke::new(1.0, if hot { Color32::WHITE } else { pal().ink });
+    let c = r.center();
+    ui.painter().line_segment([c - vec2(4.5, 4.5), c + vec2(4.5, 4.5)], line);
+    ui.painter().line_segment([c + vec2(-4.5, 4.5), c + vec2(4.5, -4.5)], line);
+    if cross.clicked() {
+        ui.close();
+    }
+}
+
+/// The title bar without a cross, for work that only its own button ends.
+pub fn head(ui: &mut egui::Ui, text: impl Into<egui::WidgetText>) -> Rect {
+    // the frame is as big as its content turned out in the frame before
+    let area = ui.ctx().memory(|m| m.area_rect(ui.layer_id().id)).unwrap_or(ui.max_rect().expand(12.0));
+    let at = ui.cursor().min - vec2(12.0, 12.0);
+    let bar = Rect::from_min_size(at, vec2(area.width(), 28.0));
+    let round = egui::CornerRadius { nw: 8, ne: 8, ..Default::default() };
+    ui.painter().rect_filled(bar.shrink2(vec2(1.0, 0.0)).with_min_y(bar.top() + 1.0), round, pal().paper);
+    let row =
+        Rect::from_min_max(pos2(at.x + 12.0, at.y), pos2(at.x + 12.0 + ui.available_width() - 32.0, bar.bottom()));
+    let layout = egui::Layout::left_to_right(egui::Align::Center);
+    // a child of its own: it reaches into the margin and must not make the frame grow
+    let mut line = ui.new_child(egui::UiBuilder::new().max_rect(row).layout(layout));
+    line.add(egui::Label::new(text).selectable(false).truncate());
+    ui.add_space(23.0);
+    bar
+}
+
 /// A button that ends a dialog or starts its work: all of them are equally big. True = clicked.
 pub fn push(ui: &mut egui::Ui, text: &str) -> bool {
     push_if(ui, true, text)

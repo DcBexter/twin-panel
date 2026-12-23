@@ -3221,7 +3221,7 @@ impl App {
         let mut cancel = false;
         more::modal(ctx, "job").show(ctx, |ui| {
             ui.set_width(440.0);
-            ui.strong(job.title.as_str());
+            more::head(ui, job.title.as_str());
             ui.add(egui::Label::new(job.current.as_str()).truncate());
             ui.add(egui::ProgressBar::new(job.progress()).show_percentage());
             if let Some(s) = ops::job_scope(de, job) {
@@ -3282,7 +3282,7 @@ impl App {
         let mut ok = false;
         let r = more::modal(ctx, "input").show(ctx, |ui| {
             ui.set_width(460.0);
-            ui.strong(title);
+            more::title(ui, title);
             ui.label(label);
             let te = ui.add(egui::TextEdit::singleline(text).desired_width(f32::INFINITY));
             if *fresh {
@@ -3314,7 +3314,7 @@ impl App {
         let mut keep = true;
         let r = more::modal(ctx, "info").show(ctx, |ui| {
             ui.set_max_width(560.0);
-            ui.strong(title);
+            more::title(ui, title);
             egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| ui.label(text));
             keep &= !more::push(ui, "OK");
         });
@@ -3722,7 +3722,7 @@ fn triangle(p: &egui::Painter, c: Pos2, s: f32, color: Color32) {
 fn chevron(p: &egui::Painter, c: Pos2) {
     p.add(Shape::line(
         vec![c + vec2(-4.0, -2.0), c + vec2(0.0, 2.0), c + vec2(4.0, -2.0)],
-        Stroke::new(1.0, rgb(60, 60, 60)),
+        Stroke::new(1.0, more::pal().ink.gamma_multiply(0.75)),
     ));
 }
 

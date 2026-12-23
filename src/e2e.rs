@@ -4703,3 +4703,16 @@ fn ftp_further_commands() {
     r.click(Role::Button, "Liste leeren", 0);
     assert!(r.calm() && recs(&r).is_empty());
 }
+
+#[test]
+fn the_cross_in_the_title_closes_a_window() {
+    let mut r = Rig::new("cross", &[("a.txt", "")]);
+    for name in ["cm_ChangeStartMenu", "cm_DirectoryHotlist", "cm_ButtonConfig", "cm_SysInfo", "cm_Config"] {
+        r.app.command(name);
+        r.settle();
+        assert!(!r.calm(), "{name}");
+        r.click(Role::Button, "×", 0);
+        r.settle();
+        assert!(r.calm(), "{name}");
+    }
+}

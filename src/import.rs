@@ -1365,7 +1365,10 @@ impl Import {
 
     fn body(&mut self, ui: &mut egui::Ui, de: bool, read: &mut bool) {
         ui.set_width(460.0);
-        ui.strong(tr(de, "Einstellungen aus Total Commander übernehmen", "Take over the settings of Total Commander"));
+        more::title(
+            ui,
+            tr(de, "Einstellungen aus Total Commander übernehmen", "Take over the settings of Total Commander"),
+        );
         if self.asked {
             let text = "Auf diesem Computer gibt es Einstellungen von Total Commander. Sollen sie übernommen werden? \
                         Später geht das über Konfigurieren > Aus Total Commander übernehmen.";
@@ -1444,7 +1447,7 @@ impl form::Tool for Report {
         let (de, mut ok, mut back) = (app.de, enter, false);
         let r = more::modal(ctx, "import").show(ctx, |ui| {
             ui.set_width(460.0);
-            ui.strong(tr(de, "Übernommen", "Taken over"));
+            more::title(ui, tr(de, "Übernommen", "Taken over"));
             self.done.iter().for_each(|l| _ = ui.label(l));
             if !self.lost.is_empty() {
                 ui.add_space(6.0);

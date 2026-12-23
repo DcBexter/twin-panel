@@ -152,7 +152,7 @@ impl App {
         let (mut back, mut add, mut edit) = (false, false, false);
         let r = more::modal(ctx, "hot").show(ctx, |ui| {
             ui.set_width(540.0);
-            ui.strong(tr(de, "Verzeichnis-Favoriten", "Directory hotlist"));
+            more::title(ui, tr(de, "Verzeichnis-Favoriten", "Directory hotlist"));
             if let Some(n) = *at {
                 back = ui.button(format!("‹  {}", plain(&self.hot[n][0][1..]))).clicked();
             }
@@ -205,11 +205,14 @@ impl App {
         let mut ok = false;
         let r = more::modal(ctx, "start").show(ctx, |ui| {
             ui.set_width(580.0);
-            ui.strong(if ed.hot {
-                tr(de, "Verzeichnis-Favoriten ändern", "Change directory hotlist")
-            } else {
-                tr(de, "Starter-Menü ändern", "Change Start menu")
-            });
+            more::title(
+                ui,
+                if ed.hot {
+                    tr(de, "Verzeichnis-Favoriten ändern", "Change directory hotlist")
+                } else {
+                    tr(de, "Starter-Menü ändern", "Change Start menu")
+                },
+            );
             if ed.list.is_empty() {
                 ui.label(tr(de, "Noch keine Einträge.", "No entries yet."));
             }

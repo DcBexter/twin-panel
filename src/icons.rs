@@ -108,6 +108,16 @@ const WHT: Color32 = Color32::WHITE;
 const GRY: Color32 = rgb(150, 150, 150);
 const CRM: Color32 = rgb(214, 60, 50);
 
+/// The dark mode shows the dark lines of a picture lighter.
+fn tone(c: Color32) -> Color32 {
+    match c {
+        _ if !more::pal().dark => c,
+        INK => rgb(185, 185, 185),
+        BLU => rgb(100, 155, 240),
+        _ => c,
+    }
+}
+
 /// Draws the small pictures on a 16x16 grid: `o` is the top-left corner, `k` the size factor.
 struct Pen<'a> {
     p: &'a egui::Painter,
@@ -121,17 +131,17 @@ impl Pen<'_> {
     }
 
     fn disc(&self, x: f32, y: f32, r: f32, c: Color32) {
-        self.p.circle_filled(self.at((x, y)), r * self.k, c);
+        self.p.circle_filled(self.at((x, y)), r * self.k, tone(c));
     }
 
     fn ring(&self, x: f32, y: f32, r: f32, c: Color32) {
-        self.p.circle_stroke(self.at((x, y)), r * self.k, Stroke::new(1.5 * self.k, c));
+        self.p.circle_stroke(self.at((x, y)), r * self.k, Stroke::new(1.5 * self.k, tone(c)));
     }
 
     /// A filled outline of any form; `PathShape` alone would only fill it right when it bulges outwards.
     fn shape(&self, pts: &[(f32, f32)], c: Color32) {
         let mid = pts.iter().fold(egui::Vec2::ZERO, |s, p| s + vec2(p.0, p.1)) / pts.len() as f32;
-        let mut m = egui::Mesh::default();
+        let (mut m, c) = (egui::Mesh::default(), tone(c));
         m.colored_vertex(self.at((mid.x, mid.y)), c);
         for p in pts {
             m.colored_vertex(self.at(*p), c);
@@ -145,10 +155,10 @@ impl Pen<'_> {
         let (from, to) = (self.at(a), self.at(b));
         let dir = (to - from).normalized() * self.k;
         let neck = to - dir * 4.0;
-        self.p.line_segment([from, neck], Stroke::new(2.0 * self.k, c));
+        self.p.line_segment([from, neck], Stroke::new(2.0 * self.k, tone(c)));
         self.p.add(Shape::convex_polygon(
             vec![to, neck + dir.rot90() * 3.2, neck - dir.rot90() * 3.2],
-            c,
+            tone(c),
             Stroke::NONE,
         ));
     }
@@ -170,7 +180,7 @@ impl Pen<'_> {
     }
 
     fn b(&self, x: f32, y: f32, w: f32, h: f32, c: Color32) {
-        self.p.rect_filled(Rect::from_min_size(self.o + vec2(x, y) * self.k, vec2(w, h) * self.k), 0.0, c);
+        self.p.rect_filled(Rect::from_min_size(self.o + vec2(x, y) * self.k, vec2(w, h) * self.k), 0.0, tone(c));
     }
 
     fn page(&self, x: f32, y: f32, edge: Color32) {
@@ -178,7 +188,7 @@ impl Pen<'_> {
             Rect::from_min_size(self.o + vec2(x, y) * self.k, vec2(9.0, 11.0) * self.k),
             0.0,
             WHT,
-            Stroke::new(1.0, edge),
+            Stroke::new(1.0, tone(edge)),
             StrokeKind::Inside,
         );
     }
@@ -186,14 +196,14 @@ impl Pen<'_> {
     fn l(&self, x0: f32, y0: f32, x1: f32, y1: f32, c: Color32) {
         self.p.line_segment(
             [self.o + vec2(x0, y0) * self.k, self.o + vec2(x1, y1) * self.k],
-            Stroke::new(1.5 * self.k, c),
+            Stroke::new(1.5 * self.k, tone(c)),
         );
     }
 
     fn tri(&self, pts: [(f32, f32); 3], c: Color32) {
         self.p.add(Shape::convex_polygon(
             pts.iter().map(|(x, y)| self.o + vec2(*x, *y) * self.k).collect(),
-            c,
+            tone(c),
             Stroke::NONE,
         ));
     }
@@ -247,7 +257,7 @@ impl Pen<'_> {
             Align2::CENTER_TOP,
             label,
             FontId::proportional(7.5 * self.k),
-            BLU,
+            tone(BLU),
         );
         self.b(1.0, 10.0, 5.0, 4.0, BLU);
         self.b(10.0, 10.0, 5.0, 4.0, BLU);

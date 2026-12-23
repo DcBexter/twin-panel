@@ -619,6 +619,15 @@ impl SysWin {
     }
 }
 
+/// A text at the left of a field `w` wide.
+fn cell(ui: &mut egui::Ui, w: f32, text: &str) {
+    let left = egui::Layout::left_to_right(egui::Align::Center);
+    ui.allocate_ui_with_layout(vec2(w, 18.0), left, |ui| {
+        ui.set_min_width(w);
+        ui.add(egui::Label::new(text).truncate());
+    });
+}
+
 impl form::Tool for SysWin {
     fn show(&mut self, app: &mut App, ctx: &egui::Context, _enter: bool) -> bool {
         let de = app.de;
@@ -651,8 +660,8 @@ impl form::Tool for SysWin {
                     }
                     egui::Grid::new(("sys_rows", *tab, *title)).num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
                         for (key, d, e) in rows.iter() {
-                            ui.add_sized([130.0, 18.0], egui::Label::new(tr(de, d, e)).truncate());
-                            ui.add_sized([145.0, 18.0], egui::Label::new(value(key)).truncate());
+                            cell(ui, 130.0, tr(de, d, e));
+                            cell(ui, 145.0, &value(key));
                             ui.end_row();
                         }
                     });

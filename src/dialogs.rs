@@ -83,7 +83,7 @@ impl App {
         let mut go = enter;
         let r = more::modal(ctx, "confirm").show(ctx, |ui| {
             ui.set_max_width(520.0);
-            ui.strong(title);
+            more::title(ui, title);
             egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| ui.label(text));
             ui.horizontal(|ui| {
                 go |= ui.button(tr(de, "   Ja   ", "   Yes   ")).clicked();
@@ -105,7 +105,7 @@ impl App {
         let mut pick = None;
         let r = more::modal(ctx, "choice").show(ctx, |ui| {
             ui.set_width(320.0);
-            ui.strong(title);
+            more::title(ui, title);
             egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
                 for (n, o) in options.iter().enumerate() {
                     if ui.button(o.as_str()).clicked() {
@@ -148,7 +148,7 @@ impl App {
         let hidden = self.hidden;
         let (mut go, mut open) = (enter, true);
         let r = more::modal(ctx, "cdtree").show(ctx, |ui| {
-            ui.strong(tr(de, "Verzeichnisbaum", "Directory tree"));
+            more::title(ui, tr(de, "Verzeichnisbaum", "Directory tree"));
             let (rect, _) = ui.allocate_exact_size(vec2(440.0, 22.0 * ROW), Sense::hover());
             let p = ui.painter().clone();
             let (click, toggle) = views::tree_ui(
@@ -204,7 +204,7 @@ impl App {
         let mut background = false;
         more::modal(ctx, "busy").show(ctx, |ui| {
             ui.set_width(440.0);
-            ui.strong(b.title.as_str());
+            more::head(ui, b.title.as_str());
             ui.horizontal(|ui| {
                 ui.spinner();
                 let note = b.note.lock().map(|n| n.clone()).unwrap_or_default();

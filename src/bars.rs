@@ -743,11 +743,14 @@ impl App {
         let (mut ok, mut load, mut pick_cmd) = (false, false, false);
         let r = more::modal(ctx, "bar").show(ctx, |ui| {
             ui.set_width(600.0);
-            ui.strong(match ed.k {
-                0 => tr(de, "Symbolleiste bearbeiten", "Edit the toolbar"),
-                1 => tr(de, "Vertikale Symbolleiste ändern", "Change vertical toolbar"),
-                _ => tr(de, "Eigene Befehle", "Your own commands"),
-            });
+            more::title(
+                ui,
+                match ed.k {
+                    0 => tr(de, "Symbolleiste bearbeiten", "Edit the toolbar"),
+                    1 => tr(de, "Vertikale Symbolleiste ändern", "Change vertical toolbar"),
+                    _ => tr(de, "Eigene Befehle", "Your own commands"),
+                },
+            );
             if ed.k < 2 {
                 bar_file_row(ui, de, &mut ed.file, &mut load);
                 bar_look_row(ui, de, ed);

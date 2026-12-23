@@ -54,7 +54,7 @@ pub fn window(ctx: &egui::Context, id: &str, title: &str, width: f32, body: impl
     more::modal(ctx, id)
         .show(ctx, |ui| {
             ui.set_width(width);
-            ui.strong(title);
+            more::title(ui, title);
             body(ui);
         })
         .should_close()
