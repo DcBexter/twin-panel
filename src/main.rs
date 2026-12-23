@@ -1,6 +1,9 @@
 #![windows_subsystem = "windows"]
 //! Twin Panel: a two-panel file manager. Window, keys, menus and dialogs live here.
+mod arcedit;
+mod arcfmt;
 mod arch;
+mod arcwin;
 mod assoc;
 mod attrdlg;
 mod bars;
@@ -736,7 +739,7 @@ impl Panel {
             if !s.ends_with(sep) {
                 s.push(sep);
             }
-            s += &z.file_name().unwrap_or_default().to_string_lossy();
+            s += &arcwin::shown(z);
             s.push(sep);
             s += pre.trim_end_matches('/').replace('/', &sep.to_string()).as_str();
         }
@@ -795,6 +798,8 @@ enum Ask {
     FtpChmod,
     FtpMove,
     FtpRaw,
+    /// a new folder (true) or file in the archive the panel shows
+    ArcNew(bool),
     X(cmds::Q),
 }
 
@@ -1200,9 +1205,9 @@ impl App {
         }
         match (zip, e.is_dir) {
             (Some((z, pre)), true) => self.goto(a, dir, Some((z, format!("{pre}{}/", e.name))), None),
-            (Some(_), false) => self.view(true),
+            (Some((z, pre)), false) => self.arc_open(z, &pre, &e.name),
             (None, true) => self.goto(a, dir.join(&e.name), None, None),
-            (None, false) if self.opts.zip_dirs && self.pack_conf().kind(&e.name).is_some() => {
+            (None, false) if self.opts.zip_dirs && pack::openable(&self.pack_conf(), &dir.join(&e.name)) => {
                 let z = dir.join(&e.name);
                 self.arc_then(z.clone(), move |app: &mut App| app.goto(a, dir, Some((z, String::new())), None))
             }
@@ -1223,6 +1228,11 @@ impl App {
         let dir = self.panels[a].dir.clone();
         match self.panels[a].zip.clone() {
             Some((z, pre)) if pre.is_empty() => {
+                // out of an archive that lies in another one: back to its place there
+                if let Some((outer, inner)) = arcwin::outer(&z) {
+                    let cut = inner.rfind('/').map_or(0, |i| i + 1);
+                    return self.goto(a, dir, Some((outer, inner[..cut].into())), Some(&inner[cut..]));
+                }
                 let name = z.file_name().unwrap_or_default().to_string_lossy().into_owned();
                 self.goto(a, dir, None, Some(&name));
             }
@@ -1365,7 +1375,8 @@ impl App {
     }
 
     fn paste(&mut self, clipboard: &str) {
-        if self.in_zip() {
+        let arc = self.panels[self.active].zip.clone();
+        if arc.is_none() && self.in_zip() {
             return;
         }
         let dir = self.panels[self.active].dir.clone();
@@ -1374,6 +1385,10 @@ impl App {
             if Self::clip_paths(&paths) != clipboard {
                 self.clip = None;
                 return;
+            }
+            if let Some(to) = arc {
+                self.clip = self.clip.take().filter(|_| !cut);
+                return self.arc_paste(to, paths, cut);
             }
             let items =
                 paths.into_iter().filter_map(|s| Some((dir.join(s.file_name()?), s))).map(|(d, s)| (s, d)).collect();
@@ -1508,7 +1523,10 @@ impl App {
             Key::ArrowUp => self.step_none(-down, m.shift),
             Key::ArrowDown => self.step_none(down, m.shift),
             Key::PageUp if c => Some(Cmd::Parent),
-            Key::PageDown if c => Some(Cmd::Open),
+            Key::PageDown if c => {
+                self.arc_enter();
+                None
+            }
             Key::PageUp => self.step_none(-page, false),
             Key::PageDown => self.step_none(page, false),
             Key::Home => self.step_none(isize::MIN / 2, false),
@@ -1794,9 +1812,13 @@ impl App {
         }
     }
 
-    /// Opens the file under the cursor in the editor, unless it is inside an archive.
+    /// Opens the file under the cursor in the editor; inside an archive a copy of it, which goes back once it is changed.
     fn edit_cur(&mut self, a: usize, dir: &Path) {
         let cur = self.panels[a].cur().filter(|e| !e.is_dir).map(|e| dir.join(&e.name));
+        if let (Some(p), Some((arc, pre))) = (&cur, self.panels[a].zip.clone()) {
+            let name = p.file_name().unwrap_or_default().to_string_lossy();
+            return self.arc_edit(arc, format!("{pre}{name}"));
+        }
         if let Some(p) = cur {
             if !self.in_zip() {
                 if let Err(e) = fsops::edit(&p, &self.opts.editor) {
@@ -1808,7 +1830,7 @@ impl App {
 
     /// Copy or move to the other panel; into an archive it is packing.
     fn copy_move(&mut self, mv: bool, names: &[String], o: usize) {
-        if names.is_empty() || (mv && self.in_zip()) {
+        if names.is_empty() {
             return;
         }
         if self.panels[o].zip.is_some() {
@@ -1818,13 +1840,17 @@ impl App {
     }
 
     fn make_folder(&mut self) {
-        if !self.in_zip() {
+        if self.panels[self.active].zip.is_some() {
+            self.arc_ask_new(true);
+        } else if !self.in_zip() {
             attrdlg::open_folder(self);
         }
     }
 
     fn new_file(&mut self) {
-        if !self.in_zip() {
+        if self.panels[self.active].zip.is_some() {
+            self.arc_ask_new(false);
+        } else if !self.in_zip() {
             attrdlg::open_file(self);
         }
     }
@@ -1844,19 +1870,22 @@ impl App {
         copydlg::open_delete(self, names.iter().map(|n| dir.join(n)).collect(), trash);
     }
 
-    /// Unpack the archive under the cursor into the other panel's folder; inside an archive it is copying out.
+    /// Unpack the marked archives (or the one under the cursor) into the other panel's folder; inside an archive it is copying out.
     fn unpack(&mut self, a: usize, dir: &Path, other: &Path, de: bool) {
-        let cur = self.panels[a].cur().map(|e| e.name.clone()).unwrap_or_default();
+        let names = self.panels[a].targets();
         if self.panels[a].zip.is_some() {
             return self.todo.push(Cmd::Copy); // inside an archive, unpacking is copying out
         }
-        if self.pack_conf().kind(&cur).is_none() {
+        let conf = self.pack_conf();
+        let arcs: Vec<PathBuf> =
+            names.iter().map(|n| dir.join(n)).filter(|p| p.is_file() && conf.kind_at(p).is_some()).collect();
+        if arcs.is_empty() {
             return self.info(
                 "ZIP",
                 tr(de, "Bitte den Cursor auf ein Archiv stellen.", "Please put the cursor on an archive."),
             );
         }
-        copydlg::open_unpack(self, dir.join(&cur), other.to_path_buf());
+        copydlg::open_unpack(self, arcs, other.to_path_buf());
     }
 
     fn search(&mut self) {
@@ -1917,7 +1946,7 @@ impl App {
     /// Renames the cursor's name in place, when there is exactly one name and it is not inside an archive.
     fn rename_one(&mut self, names: &[String]) {
         if let [one] = names {
-            if !self.in_zip() {
+            if self.panels[self.active].zip.is_some() || !self.in_zip() {
                 self.rename = Some((one.clone(), true));
             }
         }
@@ -2098,6 +2127,9 @@ impl App {
         if p.remote.is_some() {
             return self.ftp_rename(&old, new);
         }
+        if let Some((arc, pre)) = p.zip.clone() {
+            return self.arc_rename(arc, &pre, &old, new);
+        }
         // in the branch view the name carries its sub-folder: the file stays in it
         let land = Path::new(&old).with_file_name(new).to_string_lossy().into_owned();
         let (from, to) = (p.dir.join(&old), p.dir.join(&land));
@@ -2182,7 +2214,8 @@ impl App {
             if !job.errors.is_empty() {
                 self.show_job_errors(&job.errors);
             }
-            self.job_after(job.errors.is_empty());
+            let ok = job.errors.is_empty();
+            self.job_after(ok, ok && job.left_out == 0);
         }
         ctx.request_repaint();
     }
@@ -3269,7 +3302,8 @@ impl App {
         if cancel {
             self.job = None;
             self.land = None;
-            self.x.after = None;
+            self.x.then = None;
+            self.x.arc_gone = None;
             self.x.packq.clear();
             self.reload();
         }
@@ -3777,6 +3811,7 @@ impl eframe::App for App {
         self.update_frame(&ctx);
         self.import_frame();
         self.ftp_frame(&ctx);
+        self.arc_frame(&ctx);
         self.layout(ui);
         self.drag_frame(ui);
         self.ops_frame(ui.ctx());
@@ -3909,6 +3944,7 @@ fn main() -> eframe::Result {
             Ok(Box::new(app))
         }),
     );
+    arcwin::cleanup();
     pack::cleanup();
     done
 }
@@ -3981,6 +4017,8 @@ fn apply_args(app: &mut App, args: &[String], page: Option<String>, search: Opti
 
 #[cfg(test)]
 mod e2e;
+#[cfg(test)]
+mod e2e_archive;
 #[cfg(test)]
 mod e2e_ftp;
 #[cfg(test)]

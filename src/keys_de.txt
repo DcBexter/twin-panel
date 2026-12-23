@@ -3,9 +3,9 @@ Tab  zum anderen Dateifenster
 Umschalt+Tab  zum Verzeichnisbaum neben den Listen und zurück
 Pfeiltasten, Bild auf/ab, Pos1, Ende  Cursor bewegen
 Enter  Ordner/Archiv öffnen, Datei starten
-Umschalt+Enter  starten und das Fenster des Programms offen lassen; Archiv im Archiv öffnen
+Umschalt+Enter  starten und das Fenster des Programms offen lassen
 Rücktaste, Strg+Bild auf  übergeordneter Ordner
-Strg+Bild ab  Ordner/Archiv unter dem Cursor öffnen
+Strg+Bild ab  Ordner öffnen, oder ein Archiv, das am Inhalt erkannt wird (auch selbstentpackende)
 Strg+\  Hauptverzeichnis
 Strg+Links / Strg+Rechts  Ordner unter dem Cursor im anderen Fenster zeigen
 Alt+Links / Alt+Rechts  zurück / vorwärts
@@ -66,6 +66,7 @@ Strg+Auf  Ordner unter dem Cursor in neuem Tab      mit Umschalt: im anderen Fen
 ARCHIVE UND NETZ
 Alt+F5  packen      Alt+Umschalt+F5  packen und die Dateien danach löschen
 Alt+F6, Alt+F9  entpacken      Alt+Umschalt+F9  Archiv testen
+In Archiven  F4 bis F8, Umschalt+F4, Umschalt+F6 und Strg+V wie in Ordnern
 Strg+F  FTP verbinden      Strg+N  neue Verbindung      Strg+Umschalt+F  trennen
 Strg+Umschalt+M  Übertragungsart wählen
 

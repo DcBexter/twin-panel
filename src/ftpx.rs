@@ -236,22 +236,22 @@ impl App {
             self.ftp_download(link, &dir, t, kit);
             return true;
         };
-        if self.panels[a].zip.is_some() {
-            let text = tr(
-                de,
-                "Aus einem Archiv bitte zuerst in einen Ordner entpacken.",
-                "Please unpack from an archive into a folder first.",
-            );
-            self.info("FTP", text);
-            return true;
-        }
         let Some(target) = self.link_to(&end) else {
             self.error(format!("{} {end}", tr(de, "Keine Verbindung zu", "Not connected to")));
             return true;
         };
         match from {
             Some((link, dir)) => self.ftp_across(link, &dir, target, path, kit),
-            None => self.ftp_upload(target, path, kit),
+            None => {
+                let p = &self.panels[a];
+                let (dir, names) = (p.dir.clone(), p.targets());
+                if p.zip.is_some() {
+                    let all = names.clone();
+                    self.arc_carry(&names, move |app, tmp| app.ftp_upload(target, path, tmp, all, kit));
+                    return true;
+                }
+                self.ftp_upload(target, path, dir, names, kit);
+            }
         }
         true
     }
@@ -266,12 +266,10 @@ impl App {
         self.ftp_transfer(tr(self.de, "Kopieren", "Copy"), kit, vec![link], move |f, l| f.down(&l[0], items));
     }
 
-    /// Copies what is marked on this computer to `path` on the server.
-    fn ftp_upload(&mut self, link: Arc<Link>, path: String, kit: Kit) {
-        let p = &self.panels[self.active];
+    /// Copies `names` in the folder `dir` of this computer to `path` on the server.
+    fn ftp_upload(&mut self, link: Arc<Link>, path: String, dir: PathBuf, names: Vec<String>, kit: Kit) {
         // the branch view lists files with their folder: they arrive side by side
-        let items: Vec<(PathBuf, String)> =
-            p.targets().iter().map(|n| (p.dir.join(n), extra::leaf(n).to_string())).collect();
+        let items: Vec<(PathBuf, String)> = names.iter().map(|n| (dir.join(n), extra::leaf(n).to_string())).collect();
         self.ftp_transfer(tr(self.de, "Kopieren", "Copy"), kit, vec![link], move |f, l| {
             let (path, into) = landing(&l[0], f.stop, &path, items.len() == 1)?;
             let to = |n: String| if into { rjoin(&path, &n) } else { path.clone() };

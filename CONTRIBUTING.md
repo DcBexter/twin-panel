@@ -9,7 +9,7 @@ cargo fmt
 cargo clippy --all-targets -- -D warnings
 ```
 
-Unter Linux brauchen die 7z-Tests `bsdtar` (Debian/Ubuntu: `libarchive-tools`).
+Unter Linux brauchen einige Archivtests `bsdtar` (Debian/Ubuntu: `libarchive-tools`).
 
 Für Bilder der Oberfläche: `twin-panel --screenshot bild.png`, wahlweise mit `--set schluessel=wert`, `--settings farben` (Kennung einer Seite aus `src/conf_data.rs`) oder `--run cm_PackFiles`.
 
