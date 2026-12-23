@@ -380,6 +380,34 @@ impl App {
         self.ftp_login(&e, None).map(Link::to)
     }
 
+    /// What a line of the list asks for; `links` holds the servers of the lines before, each is connected once.
+    fn get_job(
+        &self,
+        line: &str,
+        (url, to): (&str, Option<&str>),
+        dir: &Path,
+        links: &mut Vec<(String, Arc<Link>)>,
+    ) -> Result<Fetch, String> {
+        let de = self.de;
+        if let Some(m) = wrong(line, de) {
+            return Err(m);
+        }
+        let into = to.is_none_or(|t| t.ends_with(['/', '\\']) || dir.join(t).is_dir());
+        let to = (dir.join(to.unwrap_or_default()), into);
+        let from = if is_web(url) {
+            From::Web(Web::of(url, de)?)
+        } else {
+            let mut a = ftpdlg::parse_address(url)?;
+            let path = std::mem::take(&mut a.path);
+            let key = format!("{a:?}");
+            let known = links.iter().find(|l| l.0 == key).map(|l| l.1.clone());
+            let link = known.map_or_else(|| self.get_link(&a), Ok).map_err(|m| format!("{}: {m}", clean(url)))?;
+            links.push((key, link.clone()));
+            From::Ftp(link, if path.is_empty() { "/".into() } else { path })
+        };
+        Ok(Fetch { line: line.into(), to, from })
+    }
+
     /// Fetches the lines of `text`; targets without a full path are in `dir`. Lines that are done leave the kept
     /// list, the others stay for the next time. Err = a line that cannot be right, and nothing was started.
     fn get_run(&mut self, text: &str, dir: &Path) -> Result<(), String> {
@@ -391,24 +419,7 @@ impl App {
         let mut links: Vec<(String, Arc<Link>)> = Vec::new();
         let mut jobs = Vec::new();
         for (url, line) in text.lines().filter_map(|l| Some((parts(l)?, l))) {
-            if let Some(m) = wrong(line, de) {
-                return Err(m);
-            }
-            let (url, to) = url;
-            let into = to.is_none_or(|t| t.ends_with(['/', '\\']) || dir.join(t).is_dir());
-            let to = (dir.join(to.unwrap_or_default()), into);
-            let from = if is_web(url) {
-                From::Web(Web::of(url, de)?)
-            } else {
-                let mut a = ftpdlg::parse_address(url)?;
-                let path = std::mem::take(&mut a.path);
-                let key = format!("{a:?}");
-                let known = links.iter().find(|l| l.0 == key).map(|l| l.1.clone());
-                let link = known.map_or_else(|| self.get_link(&a), Ok).map_err(|m| format!("{}: {m}", clean(url)))?;
-                links.push((key, link.clone()));
-                From::Ftp(link, if path.is_empty() { "/".into() } else { path })
-            };
-            jobs.push(Fetch { line: line.into(), to, from });
+            jobs.push(self.get_job(line, url, dir, &mut links)?);
         }
         if jobs.is_empty() {
             return Err(tr(de, "Die Download-Liste ist leer.", "The download list is empty.").into());

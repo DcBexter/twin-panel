@@ -1573,6 +1573,22 @@ impl Find {
         });
     }
 
+    /// One hit: a click marks or chooses it, a double click goes there.
+    fn hit_row(&mut self, ui: &mut egui::Ui, i: usize, text: String, de: bool, act: &mut Act) {
+        let r = ui.selectable_label(self.sel == i || self.picks.contains(&i), text);
+        let m = ui.input(|x| x.modifiers);
+        if r.clicked() {
+            self.click(i, m.ctrl || m.command, m.shift);
+        } else if r.secondary_clicked() && !self.picks.contains(&i) {
+            self.click(i, false, false);
+        }
+        if r.double_clicked() {
+            self.sel = i;
+            *act = Act::Goto;
+        }
+        r.context_menu(|ui| hit_menu(ui, de, act));
+    }
+
     fn hit_list(&mut self, ui: &mut egui::Ui, de: bool, counts: &str, act: &mut Act) {
         let mut area = egui::ScrollArea::vertical().id_salt("find_hits").max_height(230.0).auto_shrink(false);
         more::sheet(ui, |ui| {
@@ -1587,18 +1603,7 @@ impl Find {
                         ui.allocate_space(vec2(1.0, row));
                         continue;
                     };
-                    let r = ui.selectable_label(self.sel == i || self.picks.contains(&i), text);
-                    let m = ui.input(|x| x.modifiers);
-                    if r.clicked() {
-                        self.click(i, m.ctrl || m.command, m.shift);
-                    } else if r.secondary_clicked() && !self.picks.contains(&i) {
-                        self.click(i, false, false);
-                    }
-                    if r.double_clicked() {
-                        self.sel = i;
-                        *act = Act::Goto;
-                    }
-                    r.context_menu(|ui| hit_menu(ui, de, act));
+                    self.hit_row(ui, i, text, de, act);
                 }
             });
         });
@@ -2138,6 +2143,62 @@ impl Find {
     }
 }
 
+impl Find {
+    /// The names of the saved searches, only for the tab that lists them.
+    fn saved_names(&self, set: &conf::Settings) -> Vec<String> {
+        if self.tab != 3 {
+            return Vec::new();
+        }
+        saved(set).into_iter().map(|s| s.0).collect()
+    }
+
+    fn title(&self, de: bool) -> &'static str {
+        if self.define {
+            tr(de, "Suche festlegen", "Define a search")
+        } else {
+            tr(de, "Dateien suchen", "Find files")
+        }
+    }
+
+    /// What the keys and closing the window add to what was clicked.
+    fn keyed_act(
+        &mut self,
+        ctx: &egui::Context,
+        mut act: Act,
+        closed: bool,
+        own_enter: bool,
+        free: bool,
+        sub: bool,
+    ) -> Act {
+        if self.run.is_some() && !sub {
+            self.nav_keys(ctx, free, &mut act);
+        }
+        let act = if free && act == Act::None { self.hit_keys(ctx) } else { act };
+        self.final_act(act, closed, own_enter, free, sub)
+    }
+
+    /// Puts the paths or names of the chosen hits on the clipboard.
+    fn copy_chosen(&self, ctx: &egui::Context, act: &Act) {
+        match act {
+            Act::CopyPaths => ctx.copy_text(self.chosen_text(false)),
+            Act::CopyNames => ctx.copy_text(self.chosen_text(true)),
+            _ => {}
+        }
+    }
+
+    /// The windows on top of this one come after it, so they are in front; the Enter that opened one of them
+    /// is not its answer. False = this window closes too.
+    fn windows_above(&mut self, app: &mut App, ctx: &egui::Context, enter: bool) -> bool {
+        let de = app.de;
+        if let Some(dir) = self.pick.show(app, ctx, enter) {
+            self.q.dirs = dir.display().to_string();
+        }
+        self.drives_window(ctx, de, enter);
+        self.copy_window(app, ctx, enter);
+        !self.naming_window(app, ctx, enter)
+    }
+}
+
 impl form::Tool for Find {
     fn show(&mut self, app: &mut App, ctx: &egui::Context, enter: bool) -> bool {
         let de = app.de;
@@ -2151,8 +2212,7 @@ impl form::Tool for Find {
         let free = !sub && ctx.memory(|m| m.focused().is_none());
         let own_enter = enter && !sub;
         let hist = ["find.pat", "find.dirs", "find.text"].map(|n| form::history(&app.set, n));
-        let names: Vec<String> =
-            if self.tab == 3 { saved(&app.set).into_iter().map(|s| s.0).collect() } else { Vec::new() };
+        let names = self.saved_names(&app.set);
         let counts = format!(
             "[{} {} {} {}]",
             self.counts.0,
@@ -2166,22 +2226,10 @@ impl form::Tool for Find {
         };
         let v = View { de, running, enter: own_enter, hist: &hist, names: &names, counts: &counts, foot: &foot };
         let mut act = Act::None;
-        let title = if self.define {
-            tr(de, "Suche festlegen", "Define a search")
-        } else {
-            tr(de, "Dateien suchen", "Find files")
-        };
+        let title = self.title(de);
         let closed = form::window(ctx, "find", title, 590.0, |ui| self.body(ui, &v, &mut act));
-        if self.run.is_some() && !sub {
-            self.nav_keys(ctx, free, &mut act);
-        }
-        let act = if free && act == Act::None { self.hit_keys(ctx) } else { act };
-        let act = self.final_act(act, closed, own_enter, free, sub);
-        match act {
-            Act::CopyPaths => ctx.copy_text(self.chosen_text(false)),
-            Act::CopyNames => ctx.copy_text(self.chosen_text(true)),
-            _ => {}
-        }
+        let act = self.keyed_act(ctx, act, closed, own_enter, free, sub);
+        self.copy_chosen(ctx, &act);
         let started = act == Act::Start;
         if self.apply(app, act, running, &names) {
             return false;
@@ -2190,15 +2238,7 @@ impl form::Tool for Find {
             // the keys are for the hits from now on
             ctx.memory_mut(|m| m.surrender_focus(f));
         }
-        // the windows on top of this one come after it, so they are in front;
-        // the Enter that opened one of them is not its answer
-        let enter = enter && sub;
-        if let Some(dir) = self.pick.show(app, ctx, enter) {
-            self.q.dirs = dir.display().to_string();
-        }
-        self.drives_window(ctx, de, enter);
-        self.copy_window(app, ctx, enter);
-        !self.naming_window(app, ctx, enter)
+        self.windows_above(app, ctx, enter && sub)
     }
 }
 

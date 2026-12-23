@@ -2086,23 +2086,29 @@ impl App {
         });
     }
 
+    /// Connects with the password the keyring holds, asking for it when there is none.
+    #[cfg(all(unix, not(target_os = "macos")))]
+    fn ftp_from_keyring(&mut self, e: Entry) {
+        let slot = keyring::slot(&e.pass, &target(&e));
+        self.spawn(tr(self.de, "Schlüsselbund", "Keyring"), move |_, _| {
+            let pass = slot.and_then(|s| s.load());
+            Out::Then(Box::new(move |app: &mut App| match pass {
+                Some(p) => {
+                    if let Err(m) = app.ftp_go(&e, Some(p)) {
+                        app.error(m);
+                    }
+                }
+                None => app.tool(PassAsk { e, typed: Zeroizing::default(), unlock: false, failed: false }),
+            }))
+        })
+    }
+
     /// Connects, asking for the password first when the connection has none saved.
     pub fn ftp_with_pass(&mut self, e: Entry) {
         let unlock = e.pass.starts_with(vault::PREFIX);
         #[cfg(all(unix, not(target_os = "macos")))]
         if e.pass.starts_with(keyring::PREFIX) && refusal(&e, self.de).is_none() {
-            let slot = keyring::slot(&e.pass, &target(&e));
-            return self.spawn(tr(self.de, "Schlüsselbund", "Keyring"), move |_, _| {
-                let pass = slot.and_then(|s| s.load());
-                Out::Then(Box::new(move |app: &mut App| match pass {
-                    Some(p) => {
-                        if let Err(m) = app.ftp_go(&e, Some(p)) {
-                            app.error(m);
-                        }
-                    }
-                    None => app.tool(PassAsk { e, typed: Zeroizing::default(), unlock: false, failed: false }),
-                }))
-            });
+            return self.ftp_from_keyring(e);
         }
         let needs = unlock || e.secret().map(|p| p.is_empty() && !is_anonymous(&e.user)).unwrap_or(true);
         if needs && refusal(&e, self.de).is_none() {

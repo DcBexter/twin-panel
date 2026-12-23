@@ -755,6 +755,35 @@ pub struct Row {
     pub bad: Option<&'static str>,
 }
 
+/// What stands against the new name of file `i`, whose name changes.
+fn clash(
+    it: &Item,
+    new: &str,
+    i: usize,
+    count: &HashMap<String, usize>,
+    olds: &HashSet<String>,
+    renamed: &HashMap<PathBuf, usize>,
+    de: bool,
+) -> Option<&'static str> {
+    let key = target_key;
+    if bad_name(new) {
+        return Some(tr(de, "ungültiger Name", "invalid name"));
+    }
+    if it.dir.join(new).starts_with(it.path()) {
+        return Some(tr(de, "läge in sich selbst", "would lie in itself"));
+    }
+    if count[&key(&it.dir, new)] > 1 {
+        return Some(tr(de, "doppelt", "duplicate"));
+    }
+    if key(&it.dir, new) != key(&it.dir, &it.name)
+        && !olds.contains(&key(&it.dir, new))
+        && taken_name(&it.dir.join(new))
+    {
+        return Some(tr(de, "Name schon vergeben", "name taken"));
+    }
+    inside_renamed(renamed, &it.dir, i).then(|| tr(de, "Ordner wird auch umbenannt", "its folder is renamed too"))
+}
+
 /// The new names of the list with their clashes: two files with one name, a name that is taken
 /// by a file outside the list, an invalid name, a file whose folder is renamed in the same run.
 /// `manual` replaces the masks: line i is the new name of file i, an empty line keeps the name.
@@ -797,24 +826,7 @@ pub fn plan(items: &[Item], rule: &Rule, manual: Option<&[String]>, de: bool) ->
         .zip(&news)
         .enumerate()
         .map(|(i, (it, new))| {
-            let bad = if !changed[i] {
-                None
-            } else if bad_name(new) {
-                Some(tr(de, "ungültiger Name", "invalid name"))
-            } else if it.dir.join(new).starts_with(it.path()) {
-                Some(tr(de, "läge in sich selbst", "would lie in itself"))
-            } else if count[&key(&it.dir, new)] > 1 {
-                Some(tr(de, "doppelt", "duplicate"))
-            } else if key(&it.dir, new) != key(&it.dir, &it.name)
-                && !olds.contains(&key(&it.dir, new))
-                && taken_name(&it.dir.join(new))
-            {
-                Some(tr(de, "Name schon vergeben", "name taken"))
-            } else if inside_renamed(&renamed, &it.dir, i) {
-                Some(tr(de, "Ordner wird auch umbenannt", "its folder is renamed too"))
-            } else {
-                None
-            };
+            let bad = changed[i].then(|| clash(it, new, i, &count, &olds, &renamed, de)).flatten();
             Row { new: new.clone(), bad }
         })
         .collect()

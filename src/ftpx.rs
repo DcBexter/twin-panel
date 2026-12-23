@@ -11,6 +11,32 @@ use ftplink::Link;
 use std::io;
 use std::sync::{atomic::Ordering::Relaxed, mpsc};
 
+/// Files, folders, bytes and the listing errors of `items` in the folder `path` of the server.
+fn held(
+    link: &Link,
+    path: &str,
+    items: Vec<Item>,
+    stop: &tools::Stop,
+    note: &Mutex<String>,
+) -> io::Result<(usize, usize, u64, Vec<String>)> {
+    let (mut files, mut dirs, mut bytes, mut errs) = (0, 0, 0, vec![]);
+    for top in items {
+        let mut all = vec![];
+        if top.is_dir {
+            let (v, e) = ftpcopy::tree(link, &rjoin(path, &top.name), stop, note)?;
+            all = v;
+            errs.extend(e);
+        }
+        for it in all.iter().map(|x| &x.1).chain([&top]) {
+            match it.is_dir {
+                true => dirs += 1,
+                false => (files, bytes) = (files + 1, bytes + it.size),
+            }
+        }
+    }
+    Ok((files, dirs, bytes, errs))
+}
+
 /// The server and the folder an address names: "ftp://host:port/a" -> ("host:port", "/a"). None = no such address.
 pub fn server_address(t: &str) -> Option<(String, String)> {
     let at = |n: usize| t.get(..n).map(str::to_ascii_lowercase);
@@ -159,25 +185,10 @@ impl App {
         let items = self.panels[a].picked();
         let title = tr(de, "Speicherbedarf", "Occupied space");
         self.ftp_spawn(title, move |stop, note| {
-            let (mut files, mut dirs, mut bytes, mut errs) = (0, 0, 0, vec![]);
-            for top in items {
-                let mut all = vec![];
-                if top.is_dir {
-                    match ftpcopy::tree(&link, &rjoin(&path, &top.name), stop, note) {
-                        Ok((v, e)) => {
-                            all = v;
-                            errs.extend(e);
-                        }
-                        Err(e) => return extra::fail(e),
-                    }
-                }
-                for it in all.iter().map(|x| &x.1).chain([&top]) {
-                    match it.is_dir {
-                        true => dirs += 1,
-                        false => (files, bytes) = (files + 1, bytes + it.size),
-                    }
-                }
-            }
+            let (files, dirs, bytes, mut errs) = match held(&link, &path, items, stop, note) {
+                Ok(h) => h,
+                Err(e) => return extra::fail(e),
+            };
             errs.truncate(5);
             let text = format!(
                 "{files} {}, {dirs} {}\n{} Bytes ({})\n{}",
