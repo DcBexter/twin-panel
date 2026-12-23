@@ -7,7 +7,7 @@ use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{atomic::Ordering, mpsc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// `https://github.com/<owner>/<repo>`
 const REPO: &str = env!("CARGO_PKG_REPOSITORY");
@@ -271,12 +271,16 @@ fn start_with(exe: &Path, tries: u32, pause: Duration) -> Result<(), String> {
     for _ in 0..tries {
         match Command::new(exe).arg(FLAG).spawn() {
             Ok(mut child) => {
-                // if it ends at once, the old window stays open
-                std::thread::sleep(pause * 3);
-                return match child.try_wait() {
-                    Ok(Some(end)) if !end.success() => Err(end.to_string()),
-                    _ => Ok(()),
-                };
+                // if it ends at once with an error, the old window stays open
+                let until = Instant::now() + pause * 3;
+                while Instant::now() < until {
+                    match child.try_wait() {
+                        Ok(Some(end)) if !end.success() => return Err(end.to_string()),
+                        Ok(Some(_)) => break,
+                        _ => std::thread::sleep(Duration::from_millis(20)),
+                    }
+                }
+                return Ok(());
             }
             Err(e) => last = e.to_string(),
         }
@@ -650,7 +654,8 @@ mod tests {
         assert!(start_with(Path::new("no-such-twin-panel"), 2, Duration::ZERO).is_err());
         // starts, but ends at once with an error
         let bad = if cfg!(windows) { "where.exe" } else { "false" };
-        assert!(start_with(Path::new(bad), 1, Duration::from_millis(300)).is_err());
+        // a busy computer may take its time; the wait ends as soon as the program does
+        assert!(start_with(Path::new(bad), 1, Duration::from_secs(10)).is_err());
     }
 
     #[test]
