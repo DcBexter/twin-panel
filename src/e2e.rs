@@ -262,6 +262,8 @@ impl Rig {
 
     /// Lets a tool that runs in a thread of its own, a copy or the background queue finish.
     pub fn wait(&mut self) {
+        // some work only begins with the next frame
+        self.run(vec![], NONE);
         let t = Instant::now();
         while self.app.busy.is_some() || self.app.job.is_some() || !self.app.bg.is_empty() {
             assert!(t.elapsed() < Duration::from_secs(20), "the work did not finish");
