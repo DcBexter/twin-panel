@@ -3211,7 +3211,7 @@ impl App {
             return;
         };
         let mut cancel = false;
-        egui::Modal::new(egui::Id::unique("job")).show(ctx, |ui| {
+        more::modal(ctx, "job").show(ctx, |ui| {
             ui.set_width(440.0);
             ui.strong(job.title.as_str());
             ui.add(egui::Label::new(job.current.as_str()).truncate());
@@ -3272,7 +3272,7 @@ impl App {
         let cancel_text = tr(de, "Abbrechen", "Cancel");
         let mut keep = true;
         let mut ok = false;
-        let r = egui::Modal::new(egui::Id::unique("input")).show(ctx, |ui| {
+        let r = more::modal(ctx, "input").show(ctx, |ui| {
             ui.set_width(460.0);
             ui.strong(title);
             ui.label(label);
@@ -3284,7 +3284,7 @@ impl App {
             }
             ok = te.lost_focus() && enter;
             ui.horizontal(|ui| {
-                ok |= ui.button("   OK   ").clicked();
+                ok |= more::push(ui, "OK");
                 // the copy runs in the background, the panels stay free
                 if matches!(ask, Ask::Copy) && ui.button(tr(de, "Warteschlange", "Queue")).clicked() {
                     self.queue = true;
@@ -3304,11 +3304,11 @@ impl App {
     /// The information window with its OK button; Enter or Escape closes it too.
     fn info_window(&mut self, ctx: &egui::Context, title: &str, text: &str, enter: bool) -> bool {
         let mut keep = true;
-        let r = egui::Modal::new(egui::Id::unique("info")).show(ctx, |ui| {
+        let r = more::modal(ctx, "info").show(ctx, |ui| {
             ui.set_max_width(560.0);
             ui.strong(title);
             egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| ui.label(text));
-            keep &= !ui.button("   OK   ").clicked();
+            keep &= !more::push(ui, "OK");
         });
         keep && !r.should_close() && !enter
     }
@@ -4059,16 +4059,11 @@ impl eframe::App for App {
         self.drag_frame(ui);
         self.ops_frame(ui.ctx());
         // the dialogs have a font and a size of their own
-        let styled = self.opts.m.styled();
-        if styled {
-            more::style(&ctx, &self.opts.m, true);
-        }
+        more::style(&ctx, &self.opts.m, true);
         self.dialogs(&ctx, had);
         self.transfers_ui(&ctx);
         self.sep_quick(&ctx);
-        if styled {
-            more::style(&ctx, &self.opts.m, false);
-        }
+        more::style(&ctx, &self.opts.m, false);
         // a command may queue further ones
         for _ in 0..8 {
             for c in std::mem::take(&mut self.todo) {
