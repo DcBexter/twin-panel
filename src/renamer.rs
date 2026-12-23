@@ -939,7 +939,7 @@ fn put(ctx: &egui::Context, id: egui::Id, text: &mut String, s: &str) {
 }
 
 /// Saved settings: one record per name in `Settings::recs("renames")`.
-fn to_rec(name: &str, r: &Rule) -> Vec<String> {
+pub fn to_rec(name: &str, r: &Rule) -> Vec<String> {
     let flags: String = [r.match_case, r.once, r.in_ext, r.regex, r.subst, r.number_dupes]
         .iter()
         .map(|&b| if b { '1' } else { '0' })

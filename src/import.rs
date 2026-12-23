@@ -4,7 +4,8 @@
 //! `plan` only reads and sorts by area; `App::import_apply` saves a copy of the own settings first and then takes
 //! the areas ticked. What has no counterpart here is named in the report at the end.
 use super::{
-    bars, cmds, conf_path, egui, favs, form, ftpdlg, more, tools, tr, wire, App, Dlg, HashMap, Out, Path, PathBuf,
+    bars, cmds, conf_path, egui, favs, find, form, ftpdlg, more, props, renamer, startargs, tools, tr, wire, App, Dlg,
+    HashMap, Out, Path, PathBuf,
 };
 use std::fs;
 
@@ -271,6 +272,8 @@ enum Put {
     Colour(u8, String),
     /// a record of a list; one with the same first field is replaced
     Rec(&'static str, Vec<String>),
+    /// folders and the title of the view mode they are shown in
+    Auto(Vec<String>, String),
     /// a line of the settings file
     Line(String, String),
     Button(usize, bars::Btn),
@@ -889,7 +892,7 @@ fn view_modes(ini: &Ini, plan: &mut Plan) {
         }
         let paint = |v: &str| colour(v).filter(|c| c != "0").unwrap_or_default();
         let rec = vec![
-            title,
+            if standard(&title) { "-".into() } else { title },
             if view == 1 { "2" } else { "0" }.into(),
             at(1).parse::<i64>().map_or(0, |s| (s + 1).clamp(0, 5)).to_string(),
             u8::from(at(2) == "1").to_string(),
@@ -903,10 +906,141 @@ fn view_modes(ini: &Ini, plan: &mut Plan) {
         ];
         plan.put(VIEWS, Put::Rec("modes", rec));
     }
-    let rules = ini.sec("ViewModeSwitch").iter().filter(|l| l.0.to_lowercase().ends_with("_rules")).count();
-    if rules > 0 {
+    auto_rules(ini, plan);
+}
+
+/// The view that is on where no rule fits; it has no name of its own.
+fn standard(title: &str) -> bool {
+    title.starts_with('<')
+}
+
+/// `+folder||+folder`: one of the folders is enough. Of the other kinds of conditions only the number is told.
+fn auto_rules(ini: &Ini, plan: &mut Plan) {
+    let mut left = 0;
+    for (k, text) in ini.sec("ViewModeSwitch") {
+        let k = k.to_lowercase();
+        let Some(n) = k.strip_suffix("_rules") else { continue };
+        let dirs: Option<Vec<String>> = text.split("||").map(|r| own_path(plan, r.trim().strip_prefix('+')?)).collect();
+        let mode = ini.get("ViewModeSwitch", &format!("{n}_mode")).unwrap_or_default();
+        match (dirs, ini.get("ViewModes", &format!("{mode}_name"))) {
+            (Some(dirs), Some(title)) => plan.put(VIEWS, Put::Auto(dirs, title.into())),
+            _ => left += 1,
+        }
+    }
+    if left > 0 {
         let text = "Regeln für den automatischen Ansichtsmodus";
-        plan.lose(VIEWS, format!("{} ({rules})", tr(plan.de, text, "Rules for the automatic view mode")));
+        plan.lose(VIEWS, format!("{} ({left})", tr(plan.de, text, "Rules for the automatic view mode")));
+    }
+}
+
+/// A folder pattern of a rule; one that holds more than a folder is none.
+fn own_path(plan: &Plan, dir: &str) -> Option<String> {
+    let dir = plan.at.put(dir);
+    let dir = if cfg!(windows) { dir } else { dir.replace('\\', "/") };
+    (!dir.is_empty() && !dir.contains('|')).then_some(dir)
+}
+
+/// The names under which `sec` keeps something: `name_suffix=…`.
+fn saved_names<'a>(ini: &'a Ini, sec: &str, suffix: &str) -> Vec<&'a str> {
+    let cut = |k: &'a str| k.get(k.len().checked_sub(suffix.len())?..)?.eq_ignore_ascii_case(suffix).then_some(k);
+    ini.sec(sec)
+        .iter()
+        .filter_map(|l| cut(&l.0))
+        .map(|k| &k[..k.len() - suffix.len()])
+        .filter(|n| !n.is_empty())
+        .collect()
+}
+
+fn searches(ini: &Ini, plan: &mut Plan) {
+    for name in saved_names(ini, "Searches", "_SearchFor") {
+        let g = |k: &str| ini.get("Searches", &format!("{name}_{k}")).unwrap_or_default();
+        let (mut q, all) = search(g("SearchFor"), g("SearchText"), g("SearchFlags"));
+        q.dirs = g("SearchIn").split(';').map(|d| plan.at.put(d.trim())).collect::<Vec<_>>().join(";");
+        if !all || !g("plugin").is_empty() {
+            let text = "Einzelne Bedingungen der Suche";
+            plan.lose(VIEWS, format!("{} „{name}“", tr(plan.de, text, "Some conditions of the search")));
+        }
+        plan.put(VIEWS, Put::Rec("searches", q.rec(name)));
+    }
+}
+
+/// A saved search, and whether everything in it was understood. The flags:
+/// `archives|words case text-codes not - packed hex utf16 regex text-regex utf8|from|to|age|unit|size is|size|unit|
+/// attributes|duplicates content name size|?|levels`, where 1 is on and 2 means that it does not matter.
+fn search(names: &str, text: &str, flags: &str) -> (find::Query, bool) {
+    let parts: Vec<&str> = flags.split('|').map(str::trim).collect();
+    let part = |n: usize| parts.get(n).copied().unwrap_or_default();
+    let digit = |n: usize, k: usize| part(n).as_bytes().get(k).map_or(b'2', |c| *c);
+    let on = |k: usize| digit(1, k) == b'1';
+    let codes = digit(1, 2).saturating_sub(b'0');
+    let mut q =
+        find::Query { archives: part(0) == "1", text_on: !text.is_empty(), text: text.into(), ..Default::default() };
+    q.pat = names.strip_prefix("ev:").unwrap_or(names).into();
+    q.everything = q.pat != names;
+    (q.words, q.case, q.not, q.hex) = (on(0), on(1), on(3), on(6));
+    (q.regex, q.text_regex) = (on(8), on(9));
+    q.enc = [codes & 2 != 0, codes & 1 != 0, on(7), on(10), codes & 4 != 0, false];
+    if q.enc == [false; 6] {
+        q.enc[0] = true;
+    }
+    let mut good = !q.everything || !q.pat.contains(':');
+    // the time behind the day is left out
+    let day = |n: usize| part(n).split_whitespace().next().unwrap_or_default();
+    let (from, to) = (day(2), day(3));
+    if !from.is_empty() || !to.is_empty() {
+        let known = |d: &str| d.is_empty() || props::parse_date(d).is_some();
+        q.date_on = known(from) && known(to);
+        good &= q.date_on;
+        (q.from, q.to) = (from.into(), to.into());
+    }
+    if let Ok(n) = part(4).parse() {
+        // their units begin with the minute at -1
+        let unit = part(5).parse::<i32>().map_or(2, |u| (u + 1).clamp(0, 5) as usize);
+        (q.newer_on, q.newer, q.newer_unit) = (true, n, unit);
+    }
+    if let Ok(n) = part(7).parse() {
+        let unit = part(8).parse().unwrap_or(0).min(3);
+        (q.size_on, q.size, q.size_unit) = (true, n, unit);
+        q.size_op = part(6).parse().ok().filter(|o| *o < 3).unwrap_or(0);
+    }
+    let sign = |c: u8| [Some(false), Some(true)].get(c.wrapping_sub(b'0') as usize).copied().flatten();
+    for k in 0..5 {
+        q.attrs[k] = sign(digit(9, k));
+    }
+    q.attrs[5] = sign(digit(1, 5));
+    q.attr_on = q.attrs.iter().any(Option::is_some);
+    let same = |k: usize| digit(10, k) == b'1';
+    q.dup = same(0);
+    if q.dup {
+        (q.dup_content, q.dup_name, q.dup_size) = (same(1), same(2), same(3));
+    }
+    q.depth = part(12).parse().unwrap_or(-1).max(-1);
+    (q, good)
+}
+
+/// Saved settings of the multi-rename tool. `params` holds the letters' case, then start, step and digits of the
+/// counter; what follows behind them is not written down anywhere.
+fn renames(ini: &Ini, plan: &mut Plan) {
+    for name in saved_names(ini, "rename", "_name") {
+        let g = |k: &str| ini.get("rename", &format!("{name}_{k}"));
+        let p: Vec<u32> = g("params").unwrap_or_default().split('|').map_while(|n| n.trim().parse().ok()).collect();
+        let at = |n: usize, d: u32| p.get(n).copied().unwrap_or(d);
+        let rule = renamer::Rule {
+            name: g("name").unwrap_or_default().into(),
+            ext: g("ext").unwrap_or("[E]").into(),
+            find: g("search").unwrap_or_default().into(),
+            replace: g("replace").unwrap_or_default().into(),
+            case: at(0, 0).min(5) as usize,
+            start: at(1, 1),
+            step: at(2, 1),
+            digits: at(3, 1).min(10) as u8,
+            ..Default::default()
+        };
+        if p.iter().skip(4).any(|n| *n != 0) {
+            let text = "Einzelne Schalter der Umbenennen-Vorlage";
+            plan.lose(VIEWS, format!("{} „{name}“", tr(plan.de, text, "Some switches of the rename settings")));
+        }
+        plan.put(VIEWS, Put::Rec("renames", renamer::to_rec(name, &rule)));
     }
 }
 
@@ -940,6 +1074,10 @@ fn folders(ini: &Ini, plan: &mut Plan, titles: &[String]) {
             plan.put(DIRS, Put::Dir(i, d.clone()));
         }
         list_style(ini, plan, titles, i, side);
+        if let Some(n) = ini.num(side, "sortorder").filter(|n| (0..=4).contains(n)) {
+            let turn = if ini.num(side, "Negative Sortorder") == Some(1) { '-' } else { '+' };
+            plan.put(DIRS, Put::Line(format!("sort{i}"), format!("{n}{turn}")));
+        }
         tabs(ini, plan, i, side, open);
         for h in ini.list(&format!("{side}History")).into_iter().rev() {
             let d = dir(plan, h);
@@ -1130,6 +1268,8 @@ fn plan(ini_file: &Path, de: bool, fonts: &[(String, String)]) -> std::io::Resul
     keys(&ini, &mut plan);
     let titles = columns(&ini, &mut plan);
     view_modes(&ini, &mut plan);
+    searches(&ini, &mut plan);
+    renames(&ini, &mut plan);
     folders(&ini, &mut plan, &titles);
     let named = registry("FtpIniName").map(|f| plan.at.file(&f)).filter(|f| f.is_file());
     if let Ok(ftp) = Ini::read(&named.unwrap_or_else(|| plan.at.file("wcx_ftp.ini"))) {
@@ -1177,12 +1317,24 @@ impl App {
             }
             Put::Rec(list, rec) => {
                 let mut all = self.set.recs(list);
+                // the first view mode is the one without a name
+                if list == "modes" && all.is_empty() && rec[0] != "-" {
+                    all.push([vec!["-".to_string()], vec![String::new(); 10]].concat());
+                }
                 match all.iter().position(|r| r[0].eq_ignore_ascii_case(&rec[0])) {
                     Some(n) => all[n] = rec,
                     None if all.len() >= 200 => return false,
                     None => all.push(rec),
                 }
                 self.set.set_recs(list, &all);
+            }
+            Put::Auto(dirs, title) => {
+                let modes = self.set.recs("modes");
+                let at = modes.iter().position(|m| m[0].eq_ignore_ascii_case(&title));
+                let Some(n) = at.or(standard(&title).then_some(0)) else { return false };
+                let mut rec = vec![dirs[0].clone(), n.to_string()];
+                rec.extend(dirs.into_iter().flat_map(|d| [d, String::new()]));
+                return self.import_put(Put::Rec("rules", rec));
             }
             Put::Line(k, v) => match k.as_str() {
                 "hidden" => self.hidden = v == "1",
@@ -1299,6 +1451,10 @@ impl App {
         let now = chrono::Local::now().format("%Y-%m-%d_%H%M%S");
         let copy = own.with_file_name(format!("twin-panel_{now}.conf"));
         fs::copy(&own, &copy)?;
+        // the servers can have a file of their own
+        if let Some(f) = startargs::SERVERS.get() {
+            fs::copy(f, copy.with_extension("ftp"))?;
+        }
         Ok(copy)
     }
 
@@ -1306,6 +1462,9 @@ impl App {
     fn import_undo(&mut self, copy: &Path) -> std::io::Result<()> {
         let own = conf_path().ok_or(std::io::ErrorKind::NotFound)?;
         fs::copy(copy, own)?;
+        if let Some(f) = startargs::SERVERS.get() {
+            fs::copy(copy.with_extension("ftp"), f)?;
+        }
         *self = App::new(None);
         self.set.set_free(ASKED, "1");
         self.save_conf();
@@ -1560,13 +1719,17 @@ mod tests {
         let ini = format!(
             "[Configuration]\nInstallDir=C:\\tc\nUseTrash=0\nUseRightButton=1\nCustomDateFormat=2\nAlignedX=1\nSizeStyle=77\n\
              DirTabOptions=3\nShowHiddenSystem=2\nCustomSeparators=0-0,\n\
-             [left]\npath={one}\nShowAllDetails=1\nSpecialView=3\n[right]\npath={two}\nShowAllDetails=0\n\
+             [left]\npath={one}\nShowAllDetails=1\nSpecialView=3\n[right]\npath={two}\nShowAllDetails=0\nsortorder=2\nNegative Sortorder=1\n\
              [lefttabs]\n0_path={three}\n0_caption=Drei\n0_options=1|0|0|0|0|1\n1_path={three}x\nactivetab=1\n\
              [LeftHistory]\n0={one}\n1={three}\n[Command line history]\n0=new\n1=old\n\
              [Colors]\nForeColor=255\nCompareText=16711680\nColorFilter1=*.exe\nColorFilter1Color=65280\n\
              [CustomFields]\nTitles=Meine|\nHeaders1=Bytes\\nPlugin\\nDatum\nWidths1=200,30,-60,10,90\n\
              Contents1=[=tc.size.bytes]\\n[=audio.len]\\n[=tc.writedate.D.M.Y]\n\
-             [ViewModes]\n0_name=Rot\n0_options=1|2|1|1,-4|255|-1|-1|-1|-1|-1\n0_commands=cm_SrcThumbs\n\
+             [ViewModes]\n0_name=<default>\n0_options=-1|-1\n1_name=Rot\n1_options=1|2|1|1,-4|255|-1|-1|-1|-1|-1\n1_commands=cm_SrcThumbs\n\
+             [ViewModeSwitch]\nEnabled=1\n0_rules=+{three}||+*xyz\n0_mode=1\n1_rules=A\n1_mode=1\n\
+             [Searches]\nBig one_SearchFor=*.iso\nBig one_SearchIn={one};{two}\nBig one_SearchText=\n\
+             Big one_SearchFlags=1|002002000020|||3|1|1|700|2|22122|0000||\n\
+             [rename]\nMine_name=[N]-[C]\nMine_ext=[E]\nMine_search=a\nMine_replace=b\nMine_params=2|5|10|3\n\
              [DirMenu]\nmenu1=&Eins\ncmd1=cd {one}\nmenu2=-Mehr\nmenu3=Tool\ncmd3=%COMMANDER_PATH%\\x.exe\nparam3=-a\nmenu4=--\n\
              [user]\nmenu1=Fehlt\ncmd1=cm_GibtEsNicht\n\
              [Shortcuts]\nC+F5=cm_SelectAll\nC+F6=cm_LeftOpenDrives\nC+F6_params=c:\\\nOEM_5=cm_List\n[Alias]\nalle=cm_SelectAll x\n\
@@ -1597,7 +1760,18 @@ mod tests {
         assert!(a.set.get("farben.andere_farbe").contains("9=#0000ff"));
         assert_eq!(a.set.recs("types"), [["*.exe", "#00ff00"]]);
         assert_eq!(a.set.recs("cols"), [["Meine", "Bytes", "90", "1", "4", "Datum", "135", "0", "7"]]);
-        assert_eq!(a.set.recs("modes")[0][..6], ["Rot", "2", "3", "1", "name,-date", "#ff0000"]);
+        assert_eq!(a.set.recs("modes")[1][..6], ["Rot", "2", "3", "1", "name,-date", "#ff0000"]);
+        assert_eq!(a.set.recs("modes")[0][0], "-");
+        assert_eq!(a.panels[1].sort, (2, true));
+        assert_eq!(a.set.recs("rules"), [[three.as_str(), "1", three.as_str(), "", "*xyz", ""]]);
+        let (name, q) = find::saved(&a.set).remove(0);
+        assert_eq!((name.as_str(), q.pat.as_str(), q.dirs), ("Big one", "*.iso", format!("{one};{two}")));
+        assert_eq!((q.archives, q.newer_on, q.newer, q.newer_unit), (true, true, 3, 2));
+        assert_eq!((q.size_on, q.size_op, q.size, q.size_unit), (true, 1, 700, 2));
+        assert_eq!((q.attrs[..3].to_vec(), q.depth, q.text_on), (vec![None, None, Some(true)], -1, false));
+        let rule = renamer::load(&a.set, "Mine").unwrap();
+        assert_eq!((rule.name.as_str(), rule.find.as_str(), rule.case), ("[N]-[C]", "a", 2));
+        assert_eq!((rule.start, rule.step, rule.digits), (5, 10, 3));
         assert_eq!((a.panels[0].mode, a.panels[0].x.cols, a.panels[1].mode), (4, 0, 1));
         assert_eq!((a.panels[0].dir.clone(), a.panels[1].dir.clone()), (r.p("one"), r.p("two")));
         assert_eq!((a.tabs[0].len(), a.tab[0]), (2, 1));
@@ -1633,9 +1807,16 @@ mod tests {
             );
         }
         let lost = report.lost.join("\n");
-        for part in
-            ["cm_GibtEsNicht", "OEM_5", "audio.len", "Plugins (1)", "Gibt es nicht", "Einstellungen: 1 ", "Tab: "]
-        {
+        for part in [
+            "cm_GibtEsNicht",
+            "OEM_5",
+            "audio.len",
+            "Plugins (1)",
+            "Gibt es nicht",
+            "Einstellungen: 1 ",
+            "Tab: ",
+            "Ansichtsmodus (1)",
+        ] {
             assert!(lost.contains(part), "{part} in {lost}");
         }
         // the files are only read, and a second time changes nothing
@@ -1648,5 +1829,46 @@ mod tests {
             s.lines().filter(|l| !l.starts_with("hist") && !l.starts_with("cmd=")).collect::<Vec<_>>().join("\n")
         };
         assert_eq!(same(&r.app.conf_extra()), same(&before));
+    }
+
+    /// Real settings files are needed here, so the test runs once more in a process with a folder of its own for them.
+    #[test]
+    fn an_import_can_be_taken_back() {
+        let Some(base) = std::env::var_os("TWIN_PANEL_IMPORT_TEST").map(PathBuf::from) else {
+            let base = std::env::temp_dir().join(format!("twin-panel-test-undo-{}", std::process::id()));
+            fs::create_dir_all(&base).unwrap();
+            let mut again = std::process::Command::new(std::env::current_exe().unwrap());
+            again.args(["--exact", "import::tests::an_import_can_be_taken_back", "--nocapture"]);
+            for var in ["APPDATA", "LOCALAPPDATA", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "HOME", "TWIN_PANEL_IMPORT_TEST"]
+            {
+                again.env(var, &base);
+            }
+            let out = again.output().unwrap();
+            fs::remove_dir_all(&base).unwrap();
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+            return;
+        };
+        let own = conf_path().unwrap();
+        assert!(own.starts_with(&base));
+        let mut app = App::new(None);
+        app.hot = vec![favs::fav("Own", "cd own", "")];
+        app.set.load("farben.text", "#123456");
+        app.save_conf();
+        let before = app.conf_extra();
+        let ini = "[Configuration]\nUseTrash=0\n[Colors]\nForeColor=255\n[DirMenu]\nmenu1=Theirs\ncmd1=cd x\n";
+        fs::write(base.join("wincmd.ini"), ini).unwrap();
+        let p = plan(&base.join("wincmd.ini"), true, &[]).unwrap();
+        let report = app.import_apply(p, [true; AREAS.len()]).unwrap();
+        assert!(report.copy.is_file());
+        assert_eq!((app.set.get("farben.text"), app.hot.len()), ("#ff0000", 2));
+        assert!(fs::read_to_string(&own).unwrap().contains("Theirs"));
+        // a program started now begins with what was taken over
+        assert_eq!(App::new(None).hot.len(), 2);
+        app.import_undo(&report.copy).unwrap();
+        assert_eq!((app.set.get("farben.text"), app.hot.len()), ("#123456", 1));
+        let bare = |s: &str| s.lines().filter(|l| !l.contains(ASKED)).map(String::from).collect::<Vec<_>>();
+        assert_eq!(bare(&app.conf_extra()), bare(&before));
+        assert_eq!(app.set.free(ASKED), "1");
+        assert!(!fs::read_to_string(&own).unwrap().contains("Theirs"));
     }
 }
