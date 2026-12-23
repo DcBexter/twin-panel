@@ -135,8 +135,10 @@ impl form::Tool for FolderWin {
                             "Keep in the list or take it out",
                         ))
                         .clicked();
-                    ok |= more::push(ui, "OK");
-                    cancel = more::push(ui, tr(de, "Abbrechen", "Cancel"));
+                    more::at_end(ui, |ui| {
+                        ok |= more::push(ui, "OK");
+                        cancel = more::push(ui, tr(de, "Abbrechen", "Cancel"));
+                    });
                 });
             });
         if plus {
