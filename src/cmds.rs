@@ -132,6 +132,8 @@ pub enum X {
     SortCol(u8),
     /// a further order by this column where the ones before leave names equal; 99 = none any more
     SortMore(u8),
+    /// the left edge of a column of that side moves by so many steps; see `modes::edge`
+    Widen(u8, u8, i16),
     /// values that cost a look at each file: 0 read all, 1 for the marked files, 2 stop
     Fields(u8),
 }
@@ -188,6 +190,9 @@ pub struct PanelX {
     pub cols: usize,
     /// created and last access per name, read when a column asks for them
     pub times: HashMap<String, [i64; 2]>,
+    /// width and height of pictures and the versions of programs, the same way
+    pub dims: HashMap<String, (u32, u32)>,
+    pub versions: HashMap<String, String>,
     /// bytes, files and folders the status line still shows after the list changed by itself
     pub totals: Option<(u64, u64, u64)>,
 }
@@ -303,6 +308,13 @@ pub struct AppX {
     pub chain_n: u16,
     /// the command whose text is being asked for
     pub ask_word: String,
+    /// the window fills the screen when it opens
+    pub maxed: bool,
+    /// from the settings file: the order each panel had, and the name its cursor stood on
+    pub start_sort: [String; 2],
+    pub start_at: [Option<String>; 2],
+    /// the first copy that runs: it saves what the panels show when it ends
+    pub first: bool,
     /// started for one window alone: the program ends with it
     pub alone: bool,
     /// connections of the usual settings file while another one holds those in use
@@ -941,6 +953,7 @@ pub fn remote_ok(c: Cmd) -> bool {
             | X::SaveAll
             | X::Dark(_)
             | X::SortMore(_)
+            | X::Widen(..)
             | X::Note(_)
             | X::Update(_)
             | X::TabN(_)
@@ -1993,6 +2006,7 @@ impl App {
             X::Note(k) => self.info(tr(de, "Hinweis", "Note"), note_text(k, de)),
             X::View(_) | X::VMode(_) | X::SortCol(_) | X::Fields(_) => self.view_cmd(x),
             X::SortMore(m) => self.sort_more(a, m, None),
+            X::Widen(side, col, by) => self.widen(side as usize, col, by),
             X::TabDo(k) => self.tab_do(k),
             X::TabN(n) => self.tab_activate(a, n),
             X::TabList => self.tab_list(&h),

@@ -452,6 +452,7 @@ fn alt_header(cx: &AltCx, head: Rect, pan: &Panel, todo: &mut Vec<Cmd>) {
     if cx.mode == 2 {
         p.vline(cx.split - 0.5, (head.top() + 1.0)..=(head.bottom() - 2.0), Stroke::new(1.0, more::pal().soft));
         text(p, cx.split + 2.0, head.top() + 10.0, Align2::LEFT_CENTER, tr(cx.de, "Kommentar", "Comment"), black);
+        crate::modes::edge((cx.ui, cx.i, cx.de), head, cx.split, (4, more::TAB_UNIT), todo);
     }
     p.hline(head.x_range(), head.bottom() - 0.5, Stroke::new(1.0, more::pal().edge));
 }
@@ -537,7 +538,7 @@ fn thumb_cell(cx: &AltCx, pan: &Panel, pics: &mut Pics, r: &Row) {
         Rect::from_min_max(pos2(r.c.left() + 2.0, frame.bottom()), pos2(r.c.right() - 2.0, frame.bottom() + 20.0));
     text(&pl.with_clip_rect(clip), clip.left() + 1.0, clip.center().y, Align2::LEFT_CENTER, &r.label, r.color);
     if cx.below > 0.0 {
-        let field = |f: u8| modes::field_text(r.e, f, &pan.dir, &pan.notes, &pan.x.times, opts);
+        let field = |f: u8| modes::field_text(r.e, f, pan, opts);
         let under =
             pl.with_clip_rect(Rect::from_min_max(pos2(clip.left(), clip.bottom()), pos2(clip.right(), r.c.bottom())));
         for (k, l) in thumbs::lines(&opts.th, &r.e.name, dims, field).iter().enumerate() {

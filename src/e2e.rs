@@ -2875,11 +2875,22 @@ fn settings_survive_a_restart() {
         ..Default::default()
     }];
     (r.app.panels[0].x.lock, r.app.panels[0].x.title) = (1, "Mine".into());
+    // the order, the cursor and the view of the other tab, and a window that fills the screen
+    (r.app.panels[0].sort, r.app.panels[0].x.more) = ((2, true), vec![(1, false)]);
+    std::fs::write(data.join("x/f.txt"), "1").unwrap();
+    r.app.reload();
+    r.app.panels[0].cursor = r.app.panels[0].entries.len() - 1;
+    let at = r.app.panels[0].cur().unwrap().name.clone();
+    (r.app.tabs[0][0].mode, r.app.tabs[0][0].sort, r.app.x.maxed) = (3, (3, true), true);
     r.app.save_conf();
     let conf = std::fs::read_to_string(cfg.join("twin-panel.conf")).unwrap();
     assert!(conf.lines().any(|l| l == format!("ftp={}", r.app.ftps[0].line())), "{conf}");
     assert!(conf.lines().any(|l| l.starts_with("ftp=Test\texample.org\t2121\tme\t1\t")), "{conf}");
     let again = App::new(None);
+    assert_eq!((again.panels[0].sort, &again.panels[0].x.more), ((2, true), &vec![(1, false)]));
+    assert_eq!((again.panels[0].cur().unwrap().name.as_str(), again.x.maxed), (at.as_str(), true));
+    assert!(at != "..");
+    assert_eq!((again.tabs[0][0].mode, again.tabs[0][0].sort), (3, (3, true)));
     assert_eq!((again.panels[0].mode, again.panels[1].mode, again.vertical), (1, 0, true));
     assert_eq!((again.tabs[0].len(), again.tab[0], again.tabs[1].len()), (2, 1, 0));
     assert_eq!((again.panels[0].x.lock, again.panels[0].x.title.as_str(), again.tabs[0][0].x.lock), (1, "Mine", 0));
@@ -4156,7 +4167,7 @@ fn thumbnails_their_store_and_viewer_programs() {
 
     // the lines below the pictures: fields picked from the list, or by file type
     last(&mut r, Role::Button, "Angabe einfügen …");
-    assert!(matches!(&win(&r).front, Some(confx::Front::Pick { items, .. }) if items.len() == modes::FIELDS.len() + 2));
+    assert!(matches!(&win(&r).front, Some(confx::Front::Pick { items, .. }) if items.len() == modes::FIELDS.len() + 1));
     last(&mut r, Role::Button, "Bildgröße");
     assert!(win(&r).front.is_none());
     assert_eq!(win(&r).set.get("miniatur.felder"), "[Größe][Bildgröße]");

@@ -7,7 +7,7 @@ use std::cell::RefCell;
 use std::io::{Read, Seek};
 
 /// Points per unit of the tab stop fields.
-const TAB_UNIT: f32 = 1.705;
+pub const TAB_UNIT: f32 = 1.705;
 
 #[derive(Clone, PartialEq)]
 pub struct More {
@@ -716,7 +716,7 @@ pub fn tip(e: &Entry, pan: &Panel, o: &Opts, cut: bool) -> Option<String> {
     if o.m.tip_notes {
         lines.extend(pan.notes.get(&e.name).cloned());
     }
-    let field = |f: u8| modes::field_text(e, f, &pan.dir, &pan.notes, &pan.x.times, o);
+    let field = |f: u8| modes::field_text(e, f, pan, o);
     if o.m.tip_sys && e.name != ".." {
         lines.push(format!("{}  {}", field(0), field(1)).trim().to_string());
     }

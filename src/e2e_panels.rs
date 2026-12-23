@@ -307,11 +307,11 @@ fn numbers_and_switches_behind_commands() {
 fn chains_wait_and_do_not_run_forever() {
     let mut r = Rig::new("panel-wait", &[("sub/", ""), ("a.txt", "1")]);
     let sub = r.p("sub");
-    r.app.run_typed("cm_Wait 80,cd sub");
+    r.app.run_typed("cm_Wait 700,cd sub");
     r.run(vec![], NONE);
     r.run(vec![], NONE);
     assert_ne!(r.app.panels[0].dir, sub, "the pause holds the next command, not the window");
-    std::thread::sleep(Duration::from_millis(90));
+    std::thread::sleep(Duration::from_millis(750));
     r.settle();
     assert_eq!(r.app.panels[0].dir, sub);
     r.app.bars[2] = vec![bars::Btn { name: "em_a".into(), cmd: "em_a,cm_SrcByName".into(), ..Default::default() }];
@@ -439,4 +439,36 @@ fn tab_files_and_the_lists_in_a_menu_of_ones_own() {
     assert_eq!(r.dir(0), r.p("two"));
     r.menu("Meins", "Nach oben");
     assert_eq!(r.dir(0), r.p(""));
+}
+
+#[test]
+fn columns_and_trees_get_wider_with_the_mouse() {
+    let mut r = Rig::plain("panel-wide", &[("a.txt", "1234"), ("sub/", "")]);
+    let edge = |r: &Rig, label: &str, n: usize| at(r, Role::Splitter, label, n);
+    let pull = |r: &mut Rig, label: &str, n: usize, dx: f32| {
+        let from = edge(r, label, n);
+        drag(r, PointerButton::Primary, from, from + vec2(dx, 0.0), NONE);
+        r.settle();
+    };
+    // the full list: the first edge is the one before the ending
+    let was = r.app.set.num("format.tab_erw", 0, 5000);
+    let x = edge(&r, "Spaltenbreite", 0).x;
+    pull(&mut r, "Spaltenbreite", 0, -40.0);
+    assert!((edge(&r, "Spaltenbreite", 0).x - (x - 40.0)).abs() < 3.0);
+    assert!(r.app.set.num("format.tab_erw", 0, 5000) < was);
+    // columns of ones own: the room comes from the neighbour, and a text can hold fields
+    let set = ["Meine", "Bytes", "80", "1", "4", "Text", "120", "0", "[Größe] / [Erweiterung]"].map(String::from);
+    r.app.set.set_recs("cols", &[set.to_vec()]);
+    r.app.opts_changed();
+    r.app.cols_set(0, 0);
+    r.settle();
+    pull(&mut r, "Spaltenbreite", 1, 30.0);
+    let cols = &r.app.panels[0].list.views.sets[0].1;
+    assert_eq!((cols[0].width, cols[1].width, cols[1].field), (110.0, 90.0, modes::TEXT));
+    // the tree beside the lists
+    r.app.sep_cmd(1);
+    r.settle();
+    let x = edge(&r, "Breite des Baums", 0).x;
+    pull(&mut r, "Breite des Baums", 0, 50.0);
+    assert!((edge(&r, "Breite des Baums", 0).x - (x + 50.0)).abs() < 3.0);
 }

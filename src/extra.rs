@@ -1,9 +1,9 @@
 //! What stands behind the menu entries that main.rs does not handle itself:
 //! the folder tree, tabs, saved settings, FTP, and the tools of the Files, Mark, Commands and Net menus.
 use super::{
-    assoc, attrdlg, bars, cmds, cmpdlg, copydlg, egui, favs, fsops, ftp, ftpdlg, mech, more, mpsc, picks, pos2,
-    renamer, syncdlg, tools, tr, viewer, views, watch, wire, App, Arc, Ask, Busy, Cmd, Dlg, Duration, Entry, Instant,
-    Job, Key, Mutex, Ordering, Out, Panel, Path, PathBuf, Tree, TOOLS, VIEW_MAX,
+    assoc, attrdlg, bars, cmds, cmpdlg, copydlg, egui, favs, fsops, ftp, ftpdlg, mech, modes, more, mpsc, picks, pos2,
+    renamer, startargs, syncdlg, tools, tr, viewer, views, watch, wire, App, Arc, Ask, Busy, Cmd, Dlg, Duration, Entry,
+    Instant, Job, Key, Mutex, Ordering, Out, Panel, Path, PathBuf, Tree, TOOLS, VIEW_MAX,
 };
 use std::collections::HashSet;
 use std::io::{self, Read, Write};
@@ -509,6 +509,13 @@ impl App {
             if p.x.vmode != 0 {
                 put_line(out, &format!("vmode{i}"), p.x.vmode.to_string());
             }
+            let sort = if self.opts.save_mode { modes::order_text(p) } else { self.x.start_sort[i].clone() };
+            if sort != modes::order_text(&Panel::default()) {
+                put_line(out, &format!("sort{i}"), sort);
+            }
+            if let Some(e) = p.cur().filter(|e| e.name != "..") {
+                put_line(out, &format!("focus{i}"), e.name.clone());
+            }
         }
     }
 
@@ -542,6 +549,9 @@ impl App {
         if let Some([x, y, w, h]) = self.pos {
             put_line(out, "pos", format!("{x},{y},{w},{h}"));
         }
+        if self.x.maxed {
+            put_line(out, "maxed", "1".into());
+        }
     }
 
     /// The button bars that differ from the built-in ones, the hotlist, the menu starts and the connections.
@@ -562,7 +572,7 @@ impl App {
             put_line(out, "start", s.join("\t"));
         }
         // Saved credentials are sealed by the connection editor.
-        if crate::startargs::SERVERS.get().is_none() {
+        if startargs::SERVERS.get().is_none() {
             out.push_str(&self.servers_text());
         }
         for l in &self.x.servers_kept {
@@ -599,6 +609,11 @@ impl App {
             if let Some(x) = tab_extra(t) {
                 put_line(out, &format!("tabx{i}"), x);
             }
+            // the open tab's list is the panel's own, saved with it
+            if self.opts.save_mode && k != self.tab[i] {
+                let view = format!("{}\t{}\t{}\t{}", t.mode, t.x.cols, t.x.vmode, modes::order_text(t));
+                put_line(out, &format!("tabv{i}"), view);
+            }
         }
         put_line(out, &format!("tabpos{i}"), self.tab[i].to_string());
     }
@@ -607,7 +622,8 @@ impl App {
     pub fn conf_line(&mut self, k: &str, v: &str) {
         let side = k.ends_with('1') as usize;
         match k {
-            "mode0" | "mode1" | "cols0" | "cols1" | "vmode0" | "vmode1" | "vertical" => self.conf_view_line(k, side, v),
+            "mode0" | "mode1" | "cols0" | "cols1" | "vmode0" | "vmode1" | "vertical" | "sort0" | "sort1" | "focus0"
+            | "focus1" => self.conf_view_line(k, side, v),
             "cmd" | "hist0" | "hist1" => self.conf_history_line(k, side, v),
             _ if k.starts_with("set.") => self.set.load(&k[4..], v),
             _ if k.starts_with("free.") => self.set.set_free(&k[5..], v),
@@ -615,9 +631,12 @@ impl App {
                 self.conf_old_line(k, v)
             }
             "pos" => self.pos = parse_pos(v),
+            "maxed" => self.x.maxed = v == "1",
             "bar" | "barset" | "btn" => self.conf_bar_line(k, v),
             "hot" | "start" | "ftp" => self.conf_list_line(k, v),
-            "tab0" | "tab1" | "tabpos0" | "tabpos1" | "tabx0" | "tabx1" => self.conf_tab_line(k, side, v),
+            "tab0" | "tab1" | "tabpos0" | "tabpos1" | "tabx0" | "tabx1" | "tabv0" | "tabv1" => {
+                self.conf_tab_line(k, side, v)
+            }
             _ => {}
         }
     }
@@ -633,6 +652,11 @@ impl App {
             "cols0" | "cols1" => self.panels[side].x.cols = v.parse().unwrap_or(0).min(200),
             "vmode0" | "vmode1" => self.panels[side].x.vmode = v.parse().unwrap_or(0).min(200),
             "vertical" => self.vertical = v == "1",
+            "sort0" | "sort1" => {
+                modes::order_read(&mut self.panels[side], v);
+                self.x.start_sort[side] = v.into();
+            }
+            "focus0" | "focus1" => self.x.start_at[side] = Some(v.into()),
             _ => {}
         }
     }
@@ -718,7 +742,7 @@ impl App {
                 }
             }
             // another file holds the connections in use: these are only kept
-            "ftp" if crate::startargs::SERVERS.get().is_some() => self.x.servers_kept.push(v.into()),
+            "ftp" if startargs::SERVERS.get().is_some() => self.x.servers_kept.push(v.into()),
             "ftp" => {
                 if let Some(e) = ftpdlg::Entry::parse(v) {
                     self.ftps.push(e);
@@ -748,6 +772,14 @@ impl App {
                     p.x.base = p.dir.clone();
                 }
             }
+            "tabv0" | "tabv1" => {
+                let Some(p) = self.tabs[side].last_mut() else { return };
+                let f: Vec<&str> = v.split('\t').collect();
+                let num = |n: usize| f.get(n).and_then(|t| t.parse::<usize>().ok()).unwrap_or(0);
+                p.mode = num(0).min(4) as u8;
+                (p.x.cols, p.x.vmode) = (num(1).min(200), num(2).min(200));
+                modes::order_read(p, f.get(3).copied().unwrap_or_default());
+            }
             _ => {}
         }
     }
@@ -762,14 +794,21 @@ impl App {
             } else {
                 self.tab[i] = self.tab[i].min(n - 1);
                 // the open tab lives in the panel, its slot only carried the saved lines
-                let x = self.tabs[i][self.tab[i]].x.clone();
-                self.panels[i].x = x;
+                let x = &self.tabs[i][self.tab[i]].x;
+                let (lock, title) = (x.lock, x.title.clone());
+                (self.panels[i].x.lock, self.panels[i].x.title) = (lock, title);
             }
             self.panels[i].x.base = self.panels[i].dir.clone();
         }
         self.opts_changed();
         self.often_load();
         self.reload();
+        // the cursor goes back to where it stood when the program ended
+        for i in 0..2 {
+            if let Some(n) = self.x.start_at[i].take() {
+                self.panels[i].resort(Some(&n));
+            }
+        }
     }
 
     // ----- long-running work -----
@@ -1963,7 +2002,11 @@ impl App {
         let size = inner.map_or(ctx.content_rect().size(), |r| r.size());
         // not every system tells where a window is
         let at = outer.map_or(pos2(f32::NAN, f32::NAN), |r| r.min);
-        self.pos = Some([at.x, at.y, size.x, size.y]);
+        self.x.maxed = ctx.input(|i| i.viewport().maximized).unwrap_or(false);
+        // of a window that fills the screen the size before stays
+        if !self.x.maxed {
+            self.pos = Some([at.x, at.y, size.x, size.y]);
+        }
         self.save_conf();
         let text =
             tr(de, "Position und Größe des Fensters sind gespeichert.", "The window's position and size are saved.");

@@ -627,6 +627,8 @@ impl Panel {
         let keep = focus.map(str::to_string).or_else(|| self.cur().map(|e| e.name.clone()));
         self.entries = v.into();
         self.x.times.clear();
+        self.x.dims.clear();
+        self.x.versions.clear();
         self.x.totals = None;
         self.notes = self.read_notes(plain);
         self.sort_keep(keep.as_deref());
@@ -3550,6 +3552,12 @@ fn full_header(cx: &views::ListCx, pan: &Panel, head: Rect, g: &FullGeo, todo: &
     for col in cols {
         header_cell(cx, pan, head, col, todo);
     }
+    for (col, x) in [(1, g.ext_x), (3, g.date_x), (9, g.attr_x)] {
+        // the attributes stay at the right edge when the columns follow the window's width
+        if col != 9 || !cx.opts.m.stops_fit {
+            modes::edge((cx.ui, cx.i, cx.de), head, x, (col, more::TAB_UNIT), todo);
+        }
+    }
     p.hline(head.x_range(), head.bottom() - 0.5, Stroke::new(1.0, more::pal().edge));
 }
 
@@ -3823,6 +3831,14 @@ fn arrow(p: &egui::Painter, c: Pos2, down: bool) {
 }
 
 impl eframe::App for App {
+    /// The folders, the order and the cursor as they are now; of several copies only the first one, so that a window
+    /// left open for long does not undo what was changed in another.
+    fn on_exit(&mut self) {
+        if self.x.first {
+            self.save_conf();
+        }
+    }
+
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         if self.shot.is_some() {
             // the window sits behind the others; keep drawing anyway
@@ -3978,7 +3994,8 @@ fn main() -> eframe::Result {
             let mut app = App::new(shot);
             apply_args(&mut app, &args, page, search);
             startargs::apply(&mut app, &start);
-            if first || updated {
+            app.x.first = first || updated;
+            if app.x.first {
                 startargs::listen(cc.egui_ctx.clone(), first);
             }
             Ok(Box::new(app))
@@ -3990,6 +4007,7 @@ fn main() -> eframe::Result {
 
 /// The window comes back at the size and place it had when the settings were saved (a place is not known everywhere).
 fn saved_position(viewport: egui::ViewportBuilder, conf: &str) -> egui::ViewportBuilder {
+    let viewport = viewport.with_maximized(conf.lines().any(|l| l == "maxed=1"));
     let Some([x, y, w, h]) = conf.lines().find_map(|l| extra::parse_pos(l.strip_prefix("pos=")?)) else {
         return viewport;
     };
