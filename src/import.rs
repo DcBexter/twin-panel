@@ -1252,7 +1252,7 @@ fn site(ftp: &Ini, plan: &mut Plan, name: &str) -> Option<ftpdlg::Entry> {
         local: plan.at.put(g("localdir")),
         cmds: g("InitCommands").into(),
         keep: secs.is_some(),
-        keep_cmd: ["NOOP", "PWD", "SYST"].iter().position(|c| c.eq_ignore_ascii_case(cmd.trim())).unwrap_or(0),
+        keep_cmd: ftpdlg::KEEP_CMDS.iter().position(|c| c.eq_ignore_ascii_case(cmd.trim())).unwrap_or(0),
         keep_secs: secs.unwrap_or(90),
         codepage: if num("Encoding") >= 0 { num("Encoding").to_string() } else { String::new() },
         mlsd: match num("MLSD") {
@@ -1782,11 +1782,13 @@ mod tests {
         put("wincmd.ini", &ini);
         put("default.bar", "[Buttonbar]\nButtoncount=2\ncmd1=cm_List\nbutton1=wcmicons.dll,3\ncmd2=%commander_path%\\a.exe\nbutton2=a.exe\n");
         put("usercmd.ini", "[em_test]\ncmd=cm_List\nmenu=Mein\n[em_two]\ncmd=x\niconic=1\n");
-        put(
-            "wcx_ftp.ini",
+        // any value will do: it is only told that there is one
+        let hidden = "0".repeat(4);
+        let servers = format!(
             "[General]\nTransferMode=A\nAutoResume=-1\n[connections]\n1=Web\n2=Work\\Two\n[Web]\nhost=ftp.example.com:2121\n\
-             username=me\npassword=00FF\npasvmode=0\nkeepalive=60,PWD\n[Work\\Two]\nhost=ftps://b.example.com\nanonymous=1\n",
+             username=me\npassword={hidden}\npasvmode=0\nkeepalive=60,PWD\n[Work\\Two]\nhost=ftps://b.example.com\nanonymous=1\n"
         );
+        put("wcx_ftp.ini", &servers);
         r.app.hot = vec![favs::fav("Own", "cd own", "")];
         let p = plan(&r.p("tc").join("wincmd.ini"), true, &[]).unwrap();
         let sites = |p: &Plan| p.parts[FTP].iter().filter(|p| matches!(p, Put::Site(_))).count();
