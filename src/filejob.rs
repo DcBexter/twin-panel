@@ -1420,15 +1420,11 @@ mod tests {
         assert!(read(p("src")).unwrap() == data);
     }
 
-    /// One test at a time on the memory drive: one of them fills it.
-    #[cfg(target_os = "linux")]
-    static SHM: Mutex<()> = Mutex::new(());
-
     /// The shared memory of the build container is a small drive of its own.
     #[cfg(target_os = "linux")]
     #[test]
     fn a_full_drive_loses_nothing() {
-        let _one = SHM.lock().unwrap_or_else(|e| e.into_inner());
+        let _one = crate::e2e::SHM.lock().unwrap_or_else(|e| e.into_inner());
         let shm = Path::new("/dev/shm");
         let room = vol_info(shm).1;
         if room == 0 || room > 256 << 20 || same_dev(shm, &std::env::temp_dir()) {
@@ -1967,7 +1963,7 @@ mod tests {
             fn setxattr(p: *const c_char, n: *const c_char, v: *const c_void, size: usize, flags: c_int) -> c_int;
             fn getxattr(p: *const c_char, n: *const c_char, v: *mut c_void, size: usize) -> isize;
         }
-        let _one = SHM.lock().unwrap_or_else(|e| e.into_inner());
+        let _one = crate::e2e::SHM.lock().unwrap_or_else(|e| e.into_inner());
         let (Ok(a), b) = (tempfile::tempdir_in("/dev/shm"), tempfile::tempdir().unwrap()) else { return };
         if same_dev(a.path(), b.path()) {
             return;

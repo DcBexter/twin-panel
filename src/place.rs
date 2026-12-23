@@ -76,8 +76,13 @@ impl Desk<'_> {
             if done {
                 break;
             }
-            if job.ask.is_some() {
-                job.answer(true, false);
+            if let Some(p) = job.ask.clone() {
+                // only one thing is not for this run to decide: an encrypted file that would lie open
+                let open = job.why == 8;
+                job.answer(!open, false);
+                if open {
+                    job.errors.push(format!("{}: {}", p.display(), fsops::BARE));
+                }
             }
         }
         match job.errors.is_empty() {

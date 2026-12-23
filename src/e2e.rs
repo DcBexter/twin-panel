@@ -12,6 +12,10 @@ pub const CTRL: M = M::CTRL;
 pub const ALT: M = M::ALT;
 pub const SHIFT: M = M::SHIFT;
 
+/// One test at a time on the memory drive: some of them fill it.
+#[cfg(target_os = "linux")]
+pub static SHM: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 pub struct Rig {
     pub ctx: egui::Context,
     pub frame: eframe::Frame,
