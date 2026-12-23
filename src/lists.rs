@@ -118,26 +118,30 @@ impl ListWin {
     fn list(&mut self, ui: &mut egui::Ui, hits: &[usize]) -> Option<Act> {
         let mut act = None;
         more::sheet(ui, |ui| {
-            egui::ScrollArea::vertical().min_scrolled_height(300.0).max_height(300.0).auto_shrink(false).show(
-                ui,
-                |ui| {
-                    for n in hits {
-                        let row = egui::Button::selectable(*n == self.cur, &self.rows[*n]).truncate();
-                        let r = ui.add(row.min_size(egui::vec2(ui.available_width(), 0.0)));
-                        if r.clicked() {
-                            self.cur = *n;
-                        }
-                        if r.double_clicked() {
-                            act = Some(Act::Take);
-                        }
-                        if *n == self.cur && std::mem::take(&mut self.reveal) {
-                            r.scroll_to_me(None);
-                        }
-                    }
-                },
-            )
+            egui::ScrollArea::vertical()
+                .min_scrolled_height(300.0)
+                .max_height(300.0)
+                .auto_shrink(false)
+                .show(ui, |ui| self.hit_rows(ui, hits, &mut act))
         });
         act
+    }
+
+    /// One row per hit; a double click takes it.
+    fn hit_rows(&mut self, ui: &mut egui::Ui, hits: &[usize], act: &mut Option<Act>) {
+        for n in hits {
+            let row = egui::Button::selectable(*n == self.cur, &self.rows[*n]).truncate();
+            let r = ui.add(row.min_size(egui::vec2(ui.available_width(), 0.0)));
+            if r.clicked() {
+                self.cur = *n;
+            }
+            if r.double_clicked() {
+                *act = Some(Act::Take);
+            }
+            if *n == self.cur && std::mem::take(&mut self.reveal) {
+                r.scroll_to_me(None);
+            }
+        }
     }
 
     fn buttons(&self, ui: &mut egui::Ui, de: bool, any: bool) -> Option<Act> {
