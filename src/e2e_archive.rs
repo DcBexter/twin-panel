@@ -244,6 +244,19 @@ fn archives_in_archives_and_from_one_to_another() {
     r.wait();
     assert_eq!((r.names(0), r.names(1)), (vec!["..", "a.txt"], vec!["..", "a.txt", "b.txt", "c.txt"]));
 
+    // Shift+F7: a folder in the archive on the other side
+    r.on("a.txt");
+    r.key(Key::F7, SHIFT);
+    r.fill(0, "dort");
+    r.key(Key::Enter, NONE);
+    r.wait();
+    assert_eq!(r.names(1)[1], "dort");
+    side(&mut r, 1);
+    r.on("dort");
+    r.key(Key::F8, NONE);
+    r.click(Role::Button, "Ja", 0);
+    r.wait();
+
     // both panels in the same archive: moving is renaming, and a folder does not go into itself
     side(&mut r, 1);
     r.key(Key::F7, NONE);

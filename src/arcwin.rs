@@ -391,6 +391,16 @@ impl App {
         }
     }
 
+    /// Shift+F7 towards an archive: a new folder in it.
+    pub fn arc_folder(&mut self, arc: PathBuf, pre: &str, name: &str) {
+        match pack::clean_name(name) {
+            Some(n) => {
+                self.arc_change(arc, Change { dirs: vec![format!("{pre}{n}")], ..Default::default() }, None, |_| {})
+            }
+            None => self.error(tr(self.de, "Ungültiger Name", "Invalid name")),
+        }
+    }
+
     /// Removes entries from an archive; F8, and the end of a move out of it.
     pub fn arc_remove(&mut self, arc: PathBuf, pre: &str, names: &[String]) {
         let remove = names.iter().map(|n| format!("{pre}{}", n.replace('\\', "/"))).collect();

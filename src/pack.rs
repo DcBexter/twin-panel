@@ -640,7 +640,7 @@ pub fn pax(mut b: &[u8]) -> Vec<(&[u8], &[u8])> {
         if let Some(eq) = line.iter().position(|c| *c == b'=') {
             all.push((&line[..eq], &line[eq + 1..]));
         }
-        b = &b[len..];
+        b = b.get(len..).unwrap_or_default();
     }
     all
 }
@@ -1451,14 +1451,16 @@ fn unpack_with(
 ) -> io::Result<(PathBuf, Vec<String>)> {
     let a = Some(arc.display().to_string());
     let d = Some(format!("{}{MAIN_SEPARATOR}", dir.display()));
+    // the Linux programs for these two know no target folder: they are started in it
+    let here = d.clone().filter(|_| cfg!(windows));
     let s = |t: &str| Some(t.to_string());
     let p = |sw: &str| pw.map(|p| format!("{sw}{p}"));
     let (i, args) = match kind {
         Kind::Arj => (ARJ, vec![s("x"), s("-y"), p("-g"), a, d]),
-        Kind::Lha => (LHA, vec![s("x"), a, d]),
+        Kind::Lha => (LHA, vec![s("x"), a, here]),
         Kind::Rar => (RAR, vec![s("x"), s("-y"), p("-p").or(s("-p-")), a, d]),
         Kind::Uc2 => (UC2, vec![s("x"), a, d.map(|d| format!("#{d}"))]),
-        Kind::Ace => (ACE, vec![s("x"), s("-y"), p("-p"), a, d]),
+        Kind::Ace => (ACE, vec![s("x"), s("-y"), p("-p"), a, here]),
         Kind::Seven => (SEVEN, vec![s("x"), s("-y"), Some(format!("-o{}", dir.display())), p("-p"), a]),
         Kind::Zip if conf.zip_nt => (
             UNZIP,
@@ -2492,6 +2494,40 @@ mod tests {
             pack_line(&r(Kind::Rar, "x.rar"), &Conf { rig: true, ..Default::default() }).unwrap_err().kind(),
             io::ErrorKind::NotFound
         );
+    }
+
+    /// What only the system's own tool reads: further formats, and files with holes. Skipped where the tool
+    /// that makes them is missing.
+    #[test]
+    fn the_systems_tool_reads_the_rest() {
+        let d = scratch("sys");
+        fs::write(d.join("a.txt"), "alpha").unwrap();
+        let tool = if cfg!(windows) { "tar" } else { "bsdtar" };
+        for (name, format) in [("x.iso", "iso9660"), ("x.cpio", "newc")] {
+            let arg = format!("--format={format}");
+            let made = Command::new(tool).current_dir(&d).args(["-cf", name, &arg, "a.txt"]).output();
+            if !made.is_ok_and(|o| o.status.success()) {
+                eprintln!("{tool} does not make {name}: skipped");
+                continue;
+            }
+            let got = go(&d.join(name), &conf(&d)).unwrap();
+            let file = got.iter().find(|g| g.0.eq_ignore_ascii_case("a.txt")).unwrap();
+            assert_eq!(file.1, b"alpha", "{name}");
+        }
+        #[cfg(unix)]
+        {
+            let holes = fs::File::create(d.join("holes")).unwrap();
+            std::os::unix::fs::FileExt::write_all_at(&holes, b"end", 1 << 20).unwrap();
+            for format in ["gnu", "pax"] {
+                let arc = format!("{format}.tar");
+                let arg = format!("--format={format}");
+                let made = Command::new("tar").current_dir(&d).args(["-Scf", &arc, &arg, "holes"]).status();
+                assert!(made.unwrap().success());
+                let got = go(&d.join(&arc), &conf(&d)).unwrap();
+                assert!(names(&got) == ["holes"] && got[0].1.len() == (1 << 20) + 3 && got[0].1.ends_with(b"end"));
+            }
+        }
+        done(&d);
     }
 
     /// Programs at work: stand-ins written as scripts, and the system's own archive tool.

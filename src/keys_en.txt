@@ -3,9 +3,9 @@ Tab  to the other file panel
 Shift+Tab  to the tree beside the panels and back
 Arrows, Page up/down, Home, End  move the cursor
 Enter  open folder/archive, start file
-Shift+Enter  start and leave the program's window open; open an archive inside an archive
+Shift+Enter  start and leave the program's window open
 Backspace, Ctrl+Page up  parent folder
-Ctrl+Page down  open the folder/archive under the cursor
+Ctrl+Page down  open the folder, or an archive known by its content (self-extracting ones too)
 Ctrl+\  root folder
 Ctrl+Left / Ctrl+Right  show the folder under the cursor in the other panel
 Alt+Left / Alt+Right  back / forward
@@ -66,6 +66,7 @@ Ctrl+Up  folder under the cursor in a new tab      with Shift: in the other pane
 ARCHIVES AND NETWORK
 Alt+F5  pack      Alt+Shift+F5  pack and delete the files afterwards
 Alt+F6, Alt+F9  unpack      Alt+Shift+F9  test archive
+Inside archives  F4 to F8, Shift+F4, Shift+F6 and Ctrl+V as in folders
 Ctrl+F  FTP connect      Ctrl+N  new connection      Ctrl+Shift+F  disconnect
 Ctrl+Shift+M  choose the transfer mode
 

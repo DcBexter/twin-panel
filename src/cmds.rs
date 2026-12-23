@@ -1613,6 +1613,9 @@ impl App {
                 if text.is_empty() {
                     return;
                 }
+                if let Some((arc, pre)) = self.panels[o].zip.clone() {
+                    return self.arc_folder(arc, &pre, text);
+                }
                 match fs::create_dir_all(self.panels[o].dir.join(text)) {
                     Ok(()) => self.reload(),
                     Err(e) => self.error(e),
