@@ -180,3 +180,48 @@ fn tabs_and_buttons_move_with_the_mouse() {
     drag(&mut r, PointerButton::Primary, from, to, NONE);
     assert!(r.app.bars[0][2] == first, "the button took the place of the one it was dropped on");
 }
+
+/// A click with the right button.
+fn right_click(r: &mut Rig, pos: Pos2) {
+    r.mouse(pos, PointerButton::Secondary, 1);
+}
+
+#[test]
+fn buttons_have_a_menu_and_symbols_by_number() {
+    let mut r = Rig::new("panel-bar", &[("a.txt", "1"), ("other.bar", "[Buttonbar]\nButtoncount=1\ncmd1=cm_MkDir\n")]);
+    let list = |r: &Rig| r.app.bars[0].iter().map(|b| b.tip(true)).collect::<Vec<_>>();
+    let (before, first) = (list(&r), r.app.bars[0][0].tip(true));
+    let pos = at(&r, Role::Button, &first, 0);
+    right_click(&mut r, pos);
+    r.click(Role::Button, "Ausschneiden", 0);
+    assert_eq!(list(&r), before[1..]);
+    let pos = at(&r, Role::Toolbar, "Symbolleiste", 0);
+    // the free room of the bar takes the button at the end
+    let room = r.find(Role::Toolbar, "Symbolleiste", 0).unwrap().1;
+    right_click(&mut r, pos2(room.right() - 200.0, pos.y));
+    r.click(Role::Button, "Einfügen", 0);
+    assert_eq!(list(&r).last(), Some(&first));
+    // a button for another bar shows it as a list, or in its place with a way back
+    let mut b = bars::Btn { cmd: r.p("other.bar").display().to_string(), show: 1, ..Default::default() };
+    r.app.bar_run(0, &b);
+    assert!(matches!(&r.app.dlg, Dlg::Choice { options, .. } if options.len() == 1));
+    r.settle();
+    r.key(Key::Escape, NONE);
+    b.show = 0;
+    let before = list(&r);
+    r.app.bar_run(0, &b);
+    r.settle();
+    assert_eq!(list(&r).len(), 1);
+    let only = r.app.bars[0][0].tip(true);
+    let pos = at(&r, Role::Button, &only, 0);
+    right_click(&mut r, pos);
+    r.click(Role::Button, "Vorige Symbolleiste", 0);
+    assert_eq!(list(&r), before);
+    #[cfg(windows)]
+    {
+        let dll = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32/shell32.dll");
+        let (w, h, px) = sys::icon_at(&dll, 3, 32).unwrap();
+        assert_eq!((w, h, px.len()), (32, 32, 32 * 32 * 4));
+        assert!(px != sys::icon_at(&dll, 22, 32).unwrap().2 && sys::icon_at(&dll, 90_000, 32).is_none());
+    }
+}

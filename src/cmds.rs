@@ -277,6 +277,9 @@ pub struct AppX {
     pub es: Option<Option<PathBuf>>,
     /// the button whose parameters are being asked for
     pub bar_wait: Option<bars::Btn>,
+    /// a button cut or copied on a bar, and per bar the ones it showed before, each with its file
+    pub bar_clip: Option<bars::Btn>,
+    pub bar_back: [Vec<(String, Vec<bars::Btn>)>; 2],
     /// how many commands of the user's own are running one inside the other
     pub own_deep: u8,
     /// pictures of buttons by the file they come from; None = that file gives none

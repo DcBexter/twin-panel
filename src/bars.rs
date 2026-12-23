@@ -86,11 +86,13 @@ impl Btn {
 
     /// The button works on the marked files by itself: a command of the program, or a program told their names.
     pub fn takes_names(&self) -> bool {
+        self.internal() || self.par.replace("%%", "").contains('%')
+    }
+
+    /// A command of this program or of the user's own, not a program that is started.
+    fn internal(&self) -> bool {
         let cmd = self.cmd.trim().to_ascii_lowercase();
-        self.hit.is_some()
-            || cmd.starts_with("cm_")
-            || cmd.starts_with("em_")
-            || self.par.replace("%%", "").contains('%')
+        self.hit.is_some() || ["cm_", "em_", "cd "].iter().any(|p| cmd.starts_with(p))
     }
 
     /// One line of the settings file.
@@ -244,8 +246,11 @@ fn whole(file: &str) -> Option<PathBuf> {
 
 /// The picture in a file, or on Windows the symbol the system shows for it.
 fn load_pic(ctx: &egui::Context, file: &str) -> Option<egui::TextureHandle> {
-    // a picture inside a library ("file,3") is not read: the file's first symbol stands for it
-    let file = file.rsplit_once(',').filter(|(_, n)| n.trim().parse::<u32>().is_ok()).map_or(file, |f| f.0);
+    // "file,3" is a symbol inside a program or library
+    let (file, nth) = match file.rsplit_once(',').and_then(|(f, n)| Some((f, n.trim().parse::<i32>().ok()?))) {
+        Some((f, n)) => (f, Some(n)),
+        None => (file, None),
+    };
     let path = whole(file)?;
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or_default().to_lowercase();
     let img = if ["png", "jpg", "jpeg", "gif", "bmp"].contains(&ext.as_str()) {
@@ -255,11 +260,18 @@ fn load_pic(ctx: &egui::Context, file: &str) -> Option<egui::TextureHandle> {
     } else {
         #[cfg(windows)]
         {
-            let (w, h, px) = sys::shell_image(&path, 32, 4)?;
+            // the system's own picture of the file, unless one of its symbols is asked for by number
+            let (w, h, px) = match nth {
+                Some(n) => sys::icon_at(&path, n, 32)?,
+                None => sys::shell_image(&path, 32, 4)?,
+            };
             egui::ColorImage::from_rgba_premultiplied([w as usize, h as usize], &px)
         }
         #[cfg(not(windows))]
-        return None;
+        {
+            let _ = nth;
+            return None;
+        }
     };
     Some(ctx.load_texture("button", img, Default::default()))
 }
@@ -474,9 +486,13 @@ impl App {
             return;
         }
         if cmd.to_lowercase().ends_with(".bar") {
-            // a button that changes its bar to another one
-            if let Err(e) = self.bar_open(k, cmd) {
-                self.error(e);
+            // a button that shows another bar: as a list, or in the place of its own, with a way back in the menu
+            let back = (self.set.free(&format!("bar.file{k}")).to_string(), self.bars[k].clone());
+            let done = if b.show == 1 { self.bar_menu(cmd) } else { self.bar_open(k, cmd) };
+            match done {
+                Ok(()) if b.show != 1 => self.x.bar_back[k].push(back),
+                Ok(()) => {}
+                Err(e) => self.error(e),
             }
             return;
         }
@@ -584,7 +600,15 @@ impl App {
         } else {
             vec2(s + 8.0, ui.max_rect().bottom() - at.y)
         };
-        dnd::zone(Rect::from_min_size(at, room), dnd::Zone::Btn(k, list.len()));
+        let room = Rect::from_min_size(at, room);
+        dnd::zone(room, dnd::Zone::Btn(k, list.len()));
+        let state = (self.de, self.x.bar_clip.is_some(), !self.x.bar_back[k].is_empty());
+        let mut act = None;
+        // the column between the panels lies on the line that divides them, and the line has a menu of its own
+        if k == 0 {
+            ctl(ui, room, "toolroom", Sense::click(), egui::Role::Toolbar, tr(self.de, "Symbolleiste", "Toolbar"))
+                .context_menu(|ui| button_menu(ui, None, state, list.len(), &mut act));
+        }
         for (n, b) in list.iter().enumerate() {
             let rect = if k == 0 {
                 if b.gap() {
@@ -593,33 +617,104 @@ impl App {
                         (at.y + 5.0)..=(at.y + s + 5.0),
                         Stroke::new(1.0, more::pal().edge),
                     );
+                    let gap = Rect::from_min_size(pos2(x, at.y + 2.0), vec2(9.0, s + 6.0));
+                    self.bar_gap(ui, gap, (k, n), b, state, &mut act);
                     x += 9.5;
                     continue;
                 }
                 x += s + 5.0;
                 Rect::from_min_size(pos2((x - s - 5.0).round(), at.y + 2.0), vec2(s + 5.0, s + 6.0))
-            } else if b.gap() {
-                continue;
             } else {
                 Rect::from_min_size(pos2(at.x + 1.0, at.y + 1.0 + n as f32 * (s + 8.0)), vec2(s + 6.0, s + 6.0))
             };
+            if b.gap() {
+                self.bar_gap(ui, rect, (k, n), b, state, &mut act);
+                continue;
+            }
             let tip = b.tip(self.de);
             let resp = ctl(ui, rect, ("tool", k * 100 + n), Sense::click(), egui::Role::Button, &tip);
             dnd::zone(rect, dnd::Zone::Btn(k, n));
             let resp = if self.opts.tips { more::hint(resp, &tip) } else { resp };
             frame(ui.painter(), rect, &lk, b.hit.is_some_and(|c| self.checked(c)), resp.hovered());
             self.bar_paint(ui, rect, b, px);
+            resp.context_menu(|ui| button_menu(ui, Some(b), state, n, &mut act));
             if resp.clicked() {
                 hit = Some(n);
             }
         }
         self.bars[k] = list;
+        if let Some((n, what)) = act {
+            self.bar_act(k, n, what);
+        }
         if k == 0 {
             self.panel_shortcuts(ui, &lk, at.y, x);
         }
         if let Some(b) = hit.and_then(|n| self.bars[k].get(n).cloned()) {
             self.bar_run(k, &b);
         }
+    }
+
+    /// The place of a gap: it takes drops and has the menu of the buttons.
+    fn bar_gap(
+        &self,
+        ui: &egui::Ui,
+        rect: Rect,
+        (k, n): (usize, usize),
+        b: &Btn,
+        state: (bool, bool, bool),
+        act: &mut Option<(usize, Act)>,
+    ) {
+        dnd::zone(rect, dnd::Zone::Btn(k, n));
+        ctl(ui, rect, ("tool", k * 100 + n), Sense::click(), egui::Role::Splitter, &b.tip(self.de))
+            .context_menu(|ui| button_menu(ui, Some(b), state, n, act));
+    }
+
+    /// What the menu of a button was asked for.
+    fn bar_act(&mut self, k: usize, n: usize, what: Act) {
+        let at = n.min(self.bars[k].len());
+        match what {
+            Act::Edit => {
+                self.bar_edit(k);
+                if let Dlg::Bar(ed) = &mut self.dlg {
+                    ed.pick = n;
+                }
+                return;
+            }
+            Act::Copy => return self.x.bar_clip = self.bars[k].get(n).cloned(),
+            Act::Admin => {
+                let Some(mut b) = self.bars[k].get(n).cloned() else { return };
+                b.cmd = format!("*{}", b.cmd.trim().trim_start_matches('*'));
+                return self.bar_run(k, &b);
+            }
+            Act::List => {
+                let file = self.bars[k].get(n).map(|b| b.cmd.trim().to_string()).unwrap_or_default();
+                if let Err(e) = self.bar_menu(&file) {
+                    self.error(e);
+                }
+                return;
+            }
+            Act::Back => {
+                if let Some((file, list)) = self.x.bar_back[k].pop() {
+                    self.bars[k] = list;
+                    self.set.set_free(&format!("bar.file{k}"), &file);
+                    self.save_conf();
+                }
+                return;
+            }
+            Act::Cut | Act::Delete if at < self.bars[k].len() => {
+                let b = self.bars[k].remove(at);
+                if what == Act::Cut {
+                    self.x.bar_clip = Some(b);
+                }
+            }
+            Act::Cut | Act::Delete => return,
+            Act::Paste => {
+                let Some(b) = self.x.bar_clip.clone() else { return };
+                self.bars[k].insert(at, b);
+            }
+            Act::Gap => self.bars[k].insert(at, Btn::default()),
+        }
+        self.bar_save(k);
     }
 
     // Keep both file lists usable from launch. The numbered controls are shortcuts
@@ -964,6 +1059,51 @@ fn bar_list_buttons(ui: &mut egui::Ui, de: bool, ed: &mut Edit) {
     });
 }
 
+/// What the menu of a toolbar button offers.
+#[derive(Clone, Copy, PartialEq)]
+enum Act {
+    Edit,
+    Cut,
+    Copy,
+    Paste,
+    Delete,
+    Gap,
+    List,
+    Admin,
+    Back,
+}
+
+/// The menu of button `b` at place `n` of a bar, or of the bar's free room. `state`: German, a button waits to be
+/// pasted, the bar replaced another one.
+fn button_menu(
+    ui: &mut egui::Ui,
+    b: Option<&Btn>,
+    (de, clip, back): (bool, bool, bool),
+    n: usize,
+    act: &mut Option<(usize, Act)>,
+) {
+    let cmd = b.map(|b| b.cmd.trim().to_lowercase()).unwrap_or_default();
+    let bar = cmd.ends_with(".bar");
+    let program = !bar && b.is_some_and(|b| !b.gap() && !b.internal() && b.folder().is_none());
+    let rows = [
+        (true, "Ändern...", "Change...", Act::Edit),
+        (bar, "Als Liste öffnen", "Open as a list", Act::List),
+        (program, "Als Administrator starten", "Run as administrator", Act::Admin),
+        (b.is_some(), "Ausschneiden", "Cut", Act::Cut),
+        (b.is_some(), "Kopieren", "Copy", Act::Copy),
+        (clip, "Einfügen", "Paste", Act::Paste),
+        (b.is_some(), "Löschen", "Delete", Act::Delete),
+        (true, "Abstand einfügen", "Insert gap", Act::Gap),
+        (back, "Vorige Symbolleiste", "Previous toolbar", Act::Back),
+    ];
+    for (_, d, e, a) in rows.into_iter().filter(|r| r.0) {
+        if ui.button(tr(de, d, e)).clicked() {
+            *act = Some((n, a));
+            ui.close();
+        }
+    }
+}
+
 /// The commands of the user's own by their names; a click picks one.
 fn own_rows(ui: &mut egui::Ui, ed: &mut Edit) {
     egui::ScrollArea::vertical().id_salt("own").max_height(180.0).show(ui, |ui| {
@@ -998,7 +1138,10 @@ fn bar_fields(ui: &mut egui::Ui, de: bool, b: &mut Btn, pics: &mut bool, pick_cm
     ui.horizontal(|ui| bar_wide(ui, "Tooltip:", &mut b.tip));
     ui.horizontal(|ui| {
         let (mut small, mut big) = (b.show == 1, b.show == 2);
-        if ui.checkbox(&mut small, tr(de, "Als Symbol", "As a symbol")).changed() {
+        if ui
+            .checkbox(&mut small, tr(de, "Als Symbol (Leiste: als Liste)", "As a symbol (toolbar: as a list)"))
+            .changed()
+        {
             b.show = u8::from(small);
         }
         if ui.checkbox(&mut big, tr(de, "maximiert", "maximised")).changed() {
