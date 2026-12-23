@@ -2,12 +2,12 @@
 //! counter, saved settings, the list of files, the run with its undo and the result list.
 //! `new_name` reads the masks for one file; the window draws the list and calls the engine.
 use super::{conf, ctl, egui, pos2, props, tr, App, HashMap, Panel, Path, PathBuf, Rect, RED};
-use crate::form;
+use crate::{form, fsops, more, tools};
 use chrono::TimeZone;
+use std::cell::RefCell;
 use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::rc::Rc;
-use std::sync::Mutex;
 use std::time::UNIX_EPOCH;
 use std::{fs, io};
 
@@ -27,7 +27,7 @@ pub struct Rule {
     pub case: usize,
     pub start: u32,
     pub step: u32,
-    /// digits of the counter, 1 to 10
+    /// digits of the counter, 1 to 10; 0 = as many as the last number has
     pub digits: u8,
     /// the counter counts letters (a, b, c ...) instead of numbers
     pub letters: bool,
@@ -74,8 +74,11 @@ pub struct Src<'a> {
     pub name: &'a str,
     /// time stamp, seconds since 1970
     pub mtime: i64,
-    /// position in the list: the counter counts from here
+    pub size: u64,
+    pub is_dir: bool,
+    /// position in the list (the counter counts from here) and how many files the list has
     pub index: usize,
+    pub total: usize,
 }
 
 /// Split at the last dot; a leading dot does not count.
@@ -110,93 +113,125 @@ fn push(out: &mut String, text: &str, mode: Mode, word: &mut bool) {
     }
 }
 
-/// The date and time fields of a time stamp in local time: day, month, year, hour, minute, second.
-fn fields(mtime: i64) -> [String; 6] {
-    match chrono::Local.timestamp_opt(mtime, 0).single() {
-        Some(d) => ["%d", "%m", "%Y", "%H", "%M", "%S"].map(|f| d.format(f).to_string()),
-        None => Default::default(),
-    }
-}
-
-/// The part of `text` that `spec` picks: `2` (one character), `2-5`, `2-` (to the end), `2,3`
-/// (three from the second), `-5-` (the last five), `-5,3` (three, starting five from the end).
+/// The part of `text` that `spec` picks. A place is a number, with a minus counted from the end:
+/// `2` one character, `2-5` and `2--3` from one place to another, `2-` and `-5-` to the end, `2,3`
+/// and `-5,3` that many characters. In front of it a `0` or a space fills a short text up from the left.
 /// None when the spec does not parse.
 fn part(text: &str, spec: &str) -> Option<String> {
     if spec.is_empty() {
         return Some(text.into());
     }
-    let l = text.chars().count();
-    let (back, body) = match spec.strip_prefix('-') {
-        Some(b) => (true, b),
-        None => (false, spec),
+    let b = spec.as_bytes();
+    let pad = (b[0] == b' ' || (b[0] == b'0' && b.get(1).is_some_and(u8::is_ascii_digit))).then_some(b[0] as char);
+    let chars: Vec<char> = text.chars().collect();
+    let len = chars.len() as i64;
+    let place = |s: &str| {
+        let sign = s.starts_with('-') as usize;
+        let end = s[sign..].find(|c: char| !c.is_ascii_digit()).map_or(s.len(), |e| e + sign);
+        // more digits than a name can have characters are no place
+        let n: i32 = s[sign..end].parse().ok()?;
+        Some((i64::from(n), sign == 1, s[end..].to_string()))
     };
-    let end = body.find(|c: char| !c.is_ascii_digit()).unwrap_or(body.len());
-    let a: usize = body[..end].parse().ok()?;
-    let tail = &body[end..];
-    let (start, count) = if back {
-        let start = l.saturating_sub(a);
-        match tail {
-            "-" => (start, usize::MAX),
-            _ => (start, tail.strip_prefix(',')?.parse().ok()?),
-        }
-    } else {
-        let from = a.max(1) - 1;
-        match tail {
-            "" => (from, 1),
-            "-" => (from, usize::MAX),
-            _ => match (tail.strip_prefix('-'), tail.strip_prefix(',')) {
-                (Some(b), _) => {
-                    let b: usize = b.parse().ok()?;
-                    (from, (b + 1).saturating_sub(from + 1))
+    let (a, from_end, tail) = place(&spec[pad.is_some() as usize..])?;
+    let from = if from_end { len - a + 1 } else { a.max(1) };
+    let to = match (tail.as_str(), tail.strip_prefix(','), tail.strip_prefix('-')) {
+        ("", ..) => from,
+        ("-", ..) => len,
+        (_, Some(n), _) => from.max(1) + i64::from(n.parse::<u16>().ok()?) - 1,
+        (_, _, Some(b)) => match place(b)? {
+            (b, back, rest) if rest.is_empty() => {
+                if back || from_end {
+                    len - b + 1
+                } else {
+                    b
                 }
-                (_, Some(n)) => (from, n.parse().ok()?),
-                _ => return None,
-            },
-        }
+            }
+            _ => return None,
+        },
+        _ => return None,
     };
-    Some(text.chars().skip(start).take(count).collect())
+    let picked = chars.iter().zip(1..).filter(|(_, i)| (from..=to).contains(i)).map(|(c, _)| *c);
+    let mut out: String = picked.collect();
+    if let Some(p) = pad {
+        let missing = (to - from + 1).clamp(0, 255) as usize;
+        out = std::iter::repeat_n(p, missing.saturating_sub(out.chars().count())).collect::<String>() + &out;
+    }
+    Some(out)
 }
 
-/// The counter value of the `n`-th file: `start`, then `step` more each time, with `digits` digits,
-/// or letters (a, b, ... z, aa ...).
-fn count(start: u64, step: u64, digits: u8, letters: bool, n: usize) -> String {
-    let v = start + step * n as u64;
-    if letters {
-        let mut v = v.max(1);
-        let mut s = Vec::new();
+/// A counter: the first number, how much is added after how many files, the digits (0 = as many as
+/// the last number has), or letters (a, b, ... z, aa ...).
+struct Counter {
+    start: u64,
+    step: u64,
+    every: u64,
+    digits: u8,
+    letters: bool,
+}
+
+impl Counter {
+    fn of(rule: &Rule) -> Counter {
+        Counter {
+            start: rule.start.into(),
+            step: rule.step.into(),
+            every: 1,
+            digits: rule.digits,
+            letters: rule.letters,
+        }
+    }
+
+    /// The counter written into a mask, `[C10+5:3]`: start, step, digits. The start may be letters,
+    /// the step a fraction (`1/100`: one more after every 100 files), the digits `a` for letters.
+    /// Missing parts are 1.
+    fn inline(spec: &str) -> Option<Counter> {
+        let (head, digits) = spec.split_once(':').unwrap_or((spec, "1"));
+        let (start, step) = head.split_once('+').unwrap_or((head, "1"));
+        let (step, every) = step.split_once('/').unwrap_or((step, "1"));
+        let word = !start.is_empty() && start.len() <= 8 && start.bytes().all(|b| b.is_ascii_lowercase());
+        let start = match start {
+            "" => 1,
+            w if word => w.bytes().fold(0, |v, b| v * 26 + u64::from(b - b'a') + 1),
+            n => n.parse().ok()?,
+        };
+        let letters = word || digits == "a";
+        let digits = if letters { 1 } else { digits.parse::<u8>().ok().filter(|d| *d <= 10)? };
+        Some(Counter {
+            start,
+            step: step.parse().ok()?,
+            every: every.parse().ok().filter(|e| *e > 0)?,
+            digits,
+            letters,
+        })
+    }
+
+    fn value(&self, n: usize) -> u64 {
+        self.start.saturating_add((n as u64).saturating_mul(self.step) / self.every)
+    }
+
+    /// The counter of the `n`-th file of `total`.
+    fn text(&self, n: usize, total: usize) -> String {
+        let v = self.value(n);
+        if !self.letters {
+            let digits = match self.digits {
+                0 => self.value(total.saturating_sub(1)).to_string().len(),
+                d => d.into(),
+            };
+            return format!("{v:0digits$}");
+        }
+        let (mut v, mut s) = (v.max(1), Vec::new());
         while v > 0 {
             v -= 1;
-            s.push(b'a' + (v % 26) as u8);
+            s.insert(0, (b'a' + (v % 26) as u8) as char);
             v /= 26;
         }
-        s.reverse();
-        String::from_utf8(s).unwrap_or_default()
-    } else {
-        format!("{v:0w$}", w = digits as usize)
+        s.into_iter().collect()
     }
 }
 
-/// An inline counter `[C10+5:3]`: start, step, digits (or `a` for letters). Missing parts are 1.
-fn inline(spec: &str) -> Option<(u64, u64, u8, bool)> {
-    let (head, digits) = match spec.split_once(':') {
-        Some((h, d)) => (h, Some(d)),
-        None => (spec, None),
-    };
-    let (start, step) = match head.split_once('+') {
-        Some((s, p)) => (s, Some(p)),
-        None => (head, None),
-    };
-    let start = if start.is_empty() { 1 } else { start.parse().ok()? };
-    let step = match step {
-        Some(p) => p.parse().ok()?,
-        None => 1,
-    };
-    let (digits, letters) = match digits {
-        None => (1, false),
-        Some("a") => (1, true),
-        Some(d) => (d.parse::<u8>().ok().filter(|d| (1..=10).contains(d))?, false),
-    };
-    Some((start, step, digits, letters))
+/// `text` as a part of a name: what would lead into another folder or cannot be in a name becomes `_`.
+fn clean(text: &str) -> String {
+    let bad = if cfg!(windows) { "/\\:*?\"<>|" } else { "/" };
+    text.chars().map(|c| if bad.contains(c) || c.is_control() { '_' } else { c }).collect()
 }
 
 /// `[=intern.<Property>]`: the value of a property of the file (the names of `props::PROPS`, English or German).
@@ -211,13 +246,88 @@ fn property(spec: &str, src: &Src) -> Option<String> {
     let Ok(md) = fs::metadata(&path) else {
         return Some(String::new());
     };
-    Some(props::get(i, &path, &md, &mut props::Cx::default()).text)
+    Some(clean(&props::get(i, &path, &md, &mut props::Cx::default()).text))
 }
 
-/// The name of the folder of the file (`grand` = the folder above it).
-fn folder(dir: &Path, grand: bool) -> String {
-    let d = if grand { dir.parent().unwrap_or(Path::new("")) } else { dir };
-    d.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
+/// `1_2-5`: the name of the folder `n` levels above the file (0 = its own), or with a plus the `n`-th
+/// folder of the path from the left (0 = the drive), and a part of that name.
+fn folder(dir: &Path, spec: &str) -> Option<String> {
+    let (n, range) = spec.split_once('_').unwrap_or((spec, ""));
+    let names: Vec<String> = dir
+        .components()
+        .filter(|c| !matches!(c, std::path::Component::RootDir))
+        .map(|c| c.as_os_str().to_string_lossy().replace([':', '\\'], ""))
+        .collect();
+    let at: usize = n.trim_start_matches('+').parse().ok()?;
+    let i = if n.starts_with('+') { at } else { names.len().wrapping_sub(at + 1) };
+    part(names.get(i).map_or("", |s| s), range)
+}
+
+/// When a photo was taken: the earliest time stamp its camera data hold.
+// ponytail: looks for the text of the time stamps in the first 256 KB instead of reading the tables
+// of the camera data; a video has none of this text
+fn taken(path: &Path) -> Option<i64> {
+    use std::io::Read;
+    let mut head = Vec::new();
+    fs::File::open(path).ok()?.take(256 << 10).read_to_end(&mut head).ok()?;
+    let is_tiff = head.starts_with(b"II*\0") || head.starts_with(b"MM\0*");
+    let start = if is_tiff { 0 } else { head.windows(6).position(|w| w == b"Exif\0\0")? };
+    static STAMP: std::sync::LazyLock<Option<regex::bytes::Regex>> =
+        std::sync::LazyLock::new(|| regex::bytes::Regex::new(r"[12]\d{3}:[01]\d:[0-3]\d [0-2]\d:[0-5]\d:[0-5]\d").ok());
+    let first = STAMP.as_ref()?.find_iter(&head[start..]).map(|m| m.as_bytes()).min()?;
+    let t = chrono::NaiveDateTime::parse_from_str(std::str::from_utf8(first).ok()?, "%Y:%m:%d %H:%M:%S").ok()?;
+    Some(chrono::Local.from_local_datetime(&t).earliest()?.timestamp())
+}
+
+/// The time stamp `at`, `n` units later: s, m, h, D, M or Y.
+fn later(at: i64, n: i64, unit: &str) -> Option<i64> {
+    use chrono::{Months, TimeDelta};
+    let d = chrono::Local.timestamp_opt(at, 0).single()?;
+    let months = |n: i64| {
+        let m = Months::new(u32::try_from(n.unsigned_abs()).ok()?);
+        if n < 0 {
+            d.checked_sub_months(m)
+        } else {
+            d.checked_add_months(m)
+        }
+    };
+    let to = match unit {
+        "s" => d.checked_add_signed(TimeDelta::try_seconds(n)?),
+        "m" => d.checked_add_signed(TimeDelta::try_minutes(n)?),
+        "h" => d.checked_add_signed(TimeDelta::try_hours(n)?),
+        "D" => d.checked_add_signed(TimeDelta::try_days(n)?),
+        "M" => months(n),
+        _ => months(n.checked_mul(12)?),
+    };
+    Some(to?.timestamp())
+}
+
+/// `[T1]` the time stamp of the file, `[T2]` now, `[T4]` when a photo was taken; `[T1+90m]` is moved.
+/// Outer None = no such placeholder, inner None = the file has no such time.
+fn source(t: &str, src: &Src) -> Option<Option<i64>> {
+    let (which, shift) = t.split_at(t.find(['+', '-']).unwrap_or(t.len()));
+    let at = match which {
+        "T1" => Some(src.mtime),
+        "T2" => Some(chrono::Local::now().timestamp()),
+        "T4" => {
+            // the list is worked out again with every letter typed: the files are read once
+            thread_local! {
+                static SEEN: RefCell<HashMap<(PathBuf, i64), Option<i64>>> = RefCell::default();
+            }
+            let path = src.dir.join(src.name);
+            SEEN.with_borrow_mut(|m| *m.entry((path, src.mtime)).or_insert_with_key(|k| taken(&k.0)))
+        }
+        _ => return None,
+    };
+    if shift.is_empty() {
+        return Some(at);
+    }
+    let unit = &shift[shift.char_indices().last()?.0..];
+    if !["s", "m", "h", "D", "M", "Y"].contains(&unit) {
+        return None;
+    }
+    let n = shift[..shift.len() - unit.len()].parse().ok()?;
+    Some(at.and_then(|at| later(at, n, unit)))
 }
 
 /// The time stamp in `fmt` (chrono's strftime codes); None when the format is invalid.
@@ -230,120 +340,124 @@ fn date_text(mtime: i64, fmt: &str) -> Option<String> {
     Some(s)
 }
 
-/// `%NAME%` in a mask becomes the value of that environment variable. An unknown name stays as typed.
-// ponytail: the value goes into the mask before the brackets are read, so a value with "[" is read as a placeholder
-fn env_vars(mask: &str) -> String {
-    let mut out = String::new();
-    let mut rest = mask;
-    while let Some(i) = rest.find('%') {
-        let after = &rest[i + 1..];
-        let name = after.find('%').map(|j| (j, &after[..j]));
-        match name {
-            Some((j, n)) if !n.is_empty() && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') => {
-                out.push_str(&rest[..i]);
-                match std::env::var(n) {
-                    Ok(v) => out.push_str(&v),
-                    Err(_) => out.push_str(&rest[i..i + j + 2]),
-                }
-                rest = &after[j + 1..];
-            }
-            _ => {
-                out.push_str(&rest[..=i]);
-                rest = after;
-            }
-        }
-    }
-    out.push_str(rest);
-    out
+/// `%NAME%` in the text between the placeholders becomes the value of that environment variable. An
+/// unknown name stays as typed.
+fn env_vars(text: &str) -> std::borrow::Cow<'_, str> {
+    static NAME: std::sync::LazyLock<Option<regex::Regex>> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"%(\w+)%").ok());
+    let value = |c: &regex::Captures| std::env::var(&c[1]).unwrap_or_else(|_| c[0].to_string());
+    NAME.as_ref().map_or(text.into(), |re| re.replace_all(text, value))
 }
 
-/// What a placeholder `[t]` gives (without the brackets); None = not a placeholder.
-fn token(t: &str, src: &Src, rule: &Rule, base: &str, ext: &str) -> Option<String> {
-    match t {
-        "d" => return date_text(src.mtime, "%d.%m.%Y"),
-        "t" => return date_text(src.mtime, "%H.%M.%S"),
-        _ => {}
-    }
-    // [T:fmt] is any strftime text, e.g. [T:%Y%m%d_%H%M]; an invalid format stays as typed
-    if let Some(f) = t.strip_prefix("T:") {
-        return date_text(src.mtime, f);
-    }
-    if !t.is_empty() && t.chars().all(|c| "YMDhms".contains(c)) {
-        let f = fields(src.mtime);
-        let at = |c| match c {
-            'D' => 0,
-            'M' => 1,
-            'Y' => 2,
-            'h' => 3,
-            'm' => 4,
-            _ => 5,
-        };
-        return Some(t.chars().map(|c| f[at(c)].as_str()).collect::<Vec<_>>().join("-"));
-    }
-    let first = t.chars().next()?;
-    let rest = &t[first.len_utf8()..];
-    let full = if ext.is_empty() { base.to_string() } else { format!("{base}.{ext}") };
-    match first {
-        '=' => property(rest, src),
-        'N' => part(base, rest),
-        'E' => part(ext, rest),
-        'A' => part(&full, rest),
-        'P' | 'G' if rest.is_empty() => Some(folder(src.dir, first == 'G')),
-        'C' if rest.is_empty() => {
-            Some(count(rule.start as u64, rule.step as u64, rule.digits, rule.letters, src.index))
-        }
-        'C' => {
-            let (start, step, digits, letters) = inline(rest)?;
-            Some(count(start, step, digits, letters, src.index))
-        }
-        _ => None,
-    }
+/// The date and time letters of the masks with their strftime codes.
+const TIMES: [(char, &str); 10] = [
+    ('Y', "%Y"),
+    ('y', "%y"),
+    ('M', "%m"),
+    ('D', "%d"),
+    ('h', "%H"),
+    ('H', "%I"),
+    ('i', "%P"),
+    ('m', "%M"),
+    ('s', "%S"),
+    // a space between two of them, as in [YMD hms]
+    (' ', " "),
+];
+
+/// What the masks of one file read from and what their switches have set.
+struct Fill<'a> {
+    src: &'a Src<'a>,
+    rule: &'a Rule,
+    base: &'a str,
+    ext: &'a str,
+    /// the time the date placeholders write
+    time: i64,
+    /// a time was asked for that the file does not have: it keeps its name
+    missing: bool,
 }
 
-/// The mask of one file with its placeholders filled in. `[U]` `[L]` `[F]` `[n]` switch the case
-/// of the text from there on; `[[]` and `[]]` are brackets.
-fn expand(mask: &str, src: &Src, rule: &Rule, base: &str, ext: &str) -> String {
-    let (mut out, mut mode, mut word) = (String::new(), Mode::Keep, false);
-    let mut rest = mask;
-    while let Some(i) = rest.find('[') {
-        push(&mut out, &rest[..i], mode, &mut word);
-        let after = &rest[i + 1..];
-        if let Some(r) = after.strip_prefix("[]") {
-            push(&mut out, "[", mode, &mut word);
-            rest = r;
-            continue;
+impl Fill<'_> {
+    /// What a placeholder `[t]` gives (without the brackets); None = not a placeholder.
+    fn token(&mut self, t: &str) -> Option<String> {
+        match t {
+            "d" => return date_text(self.time, "%d.%m.%Y"),
+            "t" => return date_text(self.time, "%H.%M.%S"),
+            "S" => return Some(self.src.size.to_string()),
+            "c" => return Some(self.src.total.to_string()),
+            "I" => return Some(String::new()),
+            _ => {}
         }
-        if let Some(r) = after.strip_prefix("]]") {
-            push(&mut out, "]", mode, &mut word);
-            rest = r;
-            continue;
+        // [T:fmt] is any strftime text, e.g. [T:%Y%m%d_%H%M]; an invalid format stays as typed
+        if let Some(f) = t.strip_prefix("T:") {
+            return date_text(self.time, f);
         }
-        let Some(j) = after.find(']') else {
-            rest = &rest[i..];
-            break;
-        };
-        let t = &after[..j];
-        let switch = match t {
-            "U" => Some(Mode::Upper),
-            "L" => Some(Mode::Lower),
-            "F" => Some(Mode::Words),
-            "n" => Some(Mode::Keep),
+        if let Some(at) = source(t, self.src) {
+            self.missing |= at.is_none();
+            self.time = at.unwrap_or(self.time);
+            return Some(String::new());
+        }
+        let codes: Option<Vec<&str>> =
+            t.chars().map(|c| TIMES.iter().find(|x| x.0 == c && !t.starts_with(' ')).map(|x| x.1)).collect();
+        if let Some(codes) = codes.filter(|c| !c.is_empty()) {
+            return date_text(self.time, &codes.join("-").replace("- -", "_"));
+        }
+        self.name_part(t)
+    }
+
+    fn name_part(&self, t: &str) -> Option<String> {
+        let first = t.chars().next()?;
+        let rest = &t[first.len_utf8()..];
+        match first {
+            '=' => property(rest, self.src),
+            'N' => part(self.base, rest),
+            'E' => part(self.ext, rest),
+            'A' if self.ext.is_empty() => part(self.base, rest),
+            'A' => part(&format!("{}.{}", self.base, self.ext), rest),
+            'P' => folder(self.src.dir, &format!("0_{rest}")),
+            'G' => folder(self.src.dir, &format!("1_{rest}")),
+            'B' => folder(self.src.dir, rest),
+            '%' => {
+                let (name, range) = rest.split_once('%')?;
+                part(&std::env::var(name).ok()?, range)
+            }
+            'C' if rest.is_empty() => Some(Counter::of(self.rule).text(self.src.index, self.src.total)),
+            'C' => Some(Counter::inline(rest)?.text(self.src.index, self.src.total)),
             _ => None,
-        };
-        if let Some(m) = switch {
-            mode = m;
-        } else if let Some(s) = token(t, src, rule, base, ext) {
-            push(&mut out, &s, mode, &mut word);
-        } else {
-            // not a placeholder: the bracket stays, the text after it is read as usual
-            push(&mut out, "[", mode, &mut word);
-            rest = after;
-            continue;
         }
-        rest = &after[j + 1..];
     }
-    push(&mut out, rest, mode, &mut word);
-    out
+
+    /// The mask with its placeholders filled in. `[U]` `[L]` `[F]` `[n]` switch the case
+    /// of the text from there on; `[[]` and `[]]` are brackets.
+    fn expand(&mut self, mask: &str) -> String {
+        let (mut out, mut mode, mut word) = (String::new(), Mode::Keep, false);
+        let mut rest = mask;
+        while let Some(i) = rest.find('[') {
+            push(&mut out, &env_vars(&rest[..i]), mode, &mut word);
+            let after = &rest[i + 1..];
+            // where the placeholder ends and what it gives; one that is unknown stays as typed
+            let (end, text) = match after.find(']') {
+                _ if after.starts_with("[]") => (2, Some("[".into())),
+                _ if after.starts_with("]]") => (2, Some("]".into())),
+                Some(j) => match &after[..j] {
+                    m @ ("U" | "L" | "F" | "n") => {
+                        mode = match m {
+                            "U" => Mode::Upper,
+                            "L" => Mode::Lower,
+                            "F" => Mode::Words,
+                            _ => Mode::Keep,
+                        };
+                        (j + 1, Some(String::new()))
+                    }
+                    t => (j + 1, self.token(t)),
+                },
+                None => (0, None),
+            };
+            push(&mut out, text.as_deref().unwrap_or("["), mode, &mut word);
+            rest = if text.is_some() { &after[end..] } else { after };
+        }
+        push(&mut out, &env_vars(rest), mode, &mut word);
+        out
+    }
 }
 
 /// The replacement of a regular expression match: `$1` groups as usual, and `\U`, `\L` switch
@@ -473,9 +587,15 @@ fn case(s: &str, mode: usize) -> String {
 
 /// The new name of one file: masks, then search and replace, then the case entry.
 pub fn new_name(rule: &Rule, src: &Src) -> String {
-    let (base, ext) = split_ext(src.name);
-    let nm = expand(&env_vars(&rule.name), src, rule, base, ext);
-    let ex = expand(&env_vars(&rule.ext), src, rule, base, ext);
+    // [I]: the name of a folder has no extension
+    let whole = src.is_dir && rule.name.contains("[I]");
+    let (base, ext) = if whole { (src.name, "") } else { split_ext(src.name) };
+    let mut fill = Fill { src, rule, base, ext, time: src.mtime, missing: false };
+    let nm = fill.expand(&rule.name);
+    let ex = fill.expand(&rule.ext);
+    if fill.missing {
+        return src.name.into();
+    }
     // with [E] the search sees "name.ext" as one text, so a term may span the dot
     let s = if rule.in_ext {
         search(&if ex.is_empty() { nm } else { format!("{nm}.{ex}") }, rule)
@@ -568,7 +688,7 @@ fn number_dupes(items: &[Item], news: &mut [String]) {
         loop {
             let cand = if ext.is_empty() { format!("{base}-{no}") } else { format!("{base}-{no}.{ext}") };
             let ck = target_key(&it.dir, &cand);
-            if !taken.contains(&ck) && !it.dir.join(&cand).exists() {
+            if !taken.contains(&ck) && !taken_name(&it.dir.join(&cand)) {
                 taken.insert(ck);
                 *n = cand;
                 break;
@@ -593,6 +713,12 @@ pub struct Item {
 impl Item {
     fn path(&self) -> PathBuf {
         self.dir.join(&self.name)
+    }
+
+    /// The file is at `path` now, maybe in another folder.
+    fn put(&mut self, path: &Path) {
+        self.dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
+        self.name = base_name(path);
     }
 }
 
@@ -645,7 +771,10 @@ pub fn plan(items: &[Item], rule: &Rule, manual: Option<&[String]>, de: bool) ->
                     s.to_string()
                 }
             }
-            None => new_name(rule, &Src { dir: &it.dir, name: &it.name, mtime: it.mtime, index: i }),
+            None => {
+                let (size, is_dir, total) = (it.size, it.is_dir, items.len());
+                new_name(rule, &Src { dir: &it.dir, name: &it.name, mtime: it.mtime, size, is_dir, index: i, total })
+            }
         })
         .collect();
     if rule.number_dupes {
@@ -672,11 +801,13 @@ pub fn plan(items: &[Item], rule: &Rule, manual: Option<&[String]>, de: bool) ->
                 None
             } else if bad_name(new) {
                 Some(tr(de, "ungültiger Name", "invalid name"))
+            } else if it.dir.join(new).starts_with(it.path()) {
+                Some(tr(de, "läge in sich selbst", "would lie in itself"))
             } else if count[&key(&it.dir, new)] > 1 {
                 Some(tr(de, "doppelt", "duplicate"))
             } else if key(&it.dir, new) != key(&it.dir, &it.name)
                 && !olds.contains(&key(&it.dir, new))
-                && it.dir.join(new).exists()
+                && taken_name(&it.dir.join(new))
             {
                 Some(tr(de, "Name schon vergeben", "name taken"))
             } else if inside_renamed(&renamed, &it.dir, i) {
@@ -687,6 +818,11 @@ pub fn plan(items: &[Item], rule: &Rule, manual: Option<&[String]>, de: bool) ->
             Row { new: new.clone(), bad }
         })
         .collect()
+}
+
+/// True when something has this name, be it a link that leads nowhere.
+fn taken_name(p: &Path) -> bool {
+    p.symlink_metadata().is_ok()
 }
 
 /// A file that is renamed while a folder it lies in is renamed too: its path would change under it.
@@ -700,7 +836,8 @@ fn base_name(p: &Path) -> String {
 }
 
 /// Moves every (from, to) pair. Each name goes through a temporary name first, so swaps work.
-/// On the first error the moves made so far are taken back; the message says what happened.
+/// Folders the new names need are made on the way. On the first error the moves made so far are
+/// taken back; the message says what happened.
 pub fn move_all(pairs: &[(PathBuf, PathBuf)], de: bool) -> Result<(), String> {
     let tmp: Vec<PathBuf> = pairs
         .iter()
@@ -709,24 +846,40 @@ pub fn move_all(pairs: &[(PathBuf, PathBuf)], de: bool) -> Result<(), String> {
         .collect();
     // per pair: 0 untouched, 1 at the temporary name, 2 at the new name
     let mut at = vec![0u8; pairs.len()];
-    let Err((k, e)) = shift_all(pairs, &tmp, &mut at) else {
+    let mut made = Vec::new();
+    let Err((k, e)) = shift_all(pairs, &tmp, &mut at, &mut made) else {
         return Ok(());
     };
     let stuck = put_back(pairs, &tmp, &at);
+    for d in made.iter().rev() {
+        // only an empty folder goes
+        let _ = fs::remove_dir(d);
+    }
     Err(stop_message(de, &pairs[k].0, &e, &stuck))
 }
 
 /// Moves every file to its temporary name, then each of those to its new name. `at` records how far each got.
-fn shift_all(pairs: &[(PathBuf, PathBuf)], tmp: &[PathBuf], at: &mut [u8]) -> Result<(), (usize, io::Error)> {
+/// `made` gets the folders that were made for the new names.
+fn shift_all(
+    pairs: &[(PathBuf, PathBuf)],
+    tmp: &[PathBuf],
+    at: &mut [u8],
+    made: &mut Vec<PathBuf>,
+) -> Result<(), (usize, io::Error)> {
     for (k, (from, _)) in pairs.iter().enumerate() {
-        if tmp[k].exists() {
+        if taken_name(&tmp[k]) {
             return Err((k, io::Error::other("temporary name taken")));
         }
         fs::rename(from, &tmp[k]).map_err(|e| (k, e))?;
         at[k] = 1;
     }
     for (k, (_, to)) in pairs.iter().enumerate() {
-        if to.exists() {
+        let missing: Vec<&Path> = to.ancestors().skip(1).take_while(|d| !d.exists()).collect();
+        for d in missing.into_iter().rev() {
+            fs::create_dir(d).map_err(|e| (k, e))?;
+            made.push(d.to_path_buf());
+        }
+        if taken_name(to) {
             return Err((k, io::Error::other("the name exists")));
         }
         fs::rename(&tmp[k], to).map_err(|e| (k, e))?;
@@ -818,7 +971,7 @@ fn from_rec(v: &[String]) -> Option<Rule> {
     }
     let case: usize = case.parse().ok().filter(|c| *c <= 5)?;
     let (digits, letters) =
-        if digits == "a" { (1, true) } else { (digits.parse::<u8>().ok().filter(|d| (1..=10).contains(d))?, false) };
+        if digits == "a" { (1, true) } else { (digits.parse::<u8>().ok().filter(|d| *d <= 10)?, false) };
     Some(Rule {
         name: name.clone(),
         ext: ext.clone(),
@@ -866,7 +1019,8 @@ pub fn forget(set: &mut conf::Settings, name: &str) {
 }
 
 /// One renamed file as the undo keeps it: where it was, where it is, and how the new file looked
-/// after the run, so an undo can see whether it was changed since.
+/// after the run, so an undo can see whether it was changed since (`ANY` for a folder, whose time
+/// changes with what is in it).
 #[derive(Clone, PartialEq, Debug)]
 struct Undo {
     old: PathBuf,
@@ -875,98 +1029,103 @@ struct Undo {
     mtime: i64,
 }
 
+const ANY: u64 = u64::MAX;
 const UNDO_FILE: &str = "renames-undo.txt";
+/// The line every run in the undo file starts with.
 const UNDO_HEAD: &str = "twin-panel-undo 1";
-/// The last run when there is no settings folder (the picture mode keeps the person's files out).
-static LAST: Mutex<Vec<Undo>> = Mutex::new(Vec::new());
+/// how many runs can be taken back
+const RUNS: usize = 20;
+thread_local! {
+    /// The runs when there is no settings folder (the picture mode keeps the person's files out).
+    static LAST: RefCell<Vec<Vec<Undo>>> = const { RefCell::new(Vec::new()) };
+}
 
 fn mtime_secs(md: &fs::Metadata) -> i64 {
     md.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs() as i64)
 }
 
-/// The undo of the files a run has just moved. A file that cannot be read now gets a size that never matches.
+/// The undo of the files a run has just moved.
 fn undo_record(pairs: &[(PathBuf, PathBuf)]) -> Vec<Undo> {
     pairs
         .iter()
         .map(|(old, new)| {
-            let (size, mtime) = fs::metadata(new).map_or((u64::MAX, 0), |m| (m.len(), mtime_secs(&m)));
+            let (size, mtime) = match new.symlink_metadata() {
+                Ok(m) if !m.is_dir() => (m.len(), mtime_secs(&m)),
+                _ => (ANY, 0),
+            };
             Undo { old: old.clone(), new: new.clone(), size, mtime }
         })
         .collect()
 }
 
-/// The text of the undo file: one line per file, tab-separated. None when a path holds a tab or a line break.
-fn undo_text(recs: &[Undo]) -> Option<String> {
-    let mut s = format!("{UNDO_HEAD}\n");
-    for r in recs {
-        let (o, n) = (r.old.to_str()?, r.new.to_str()?);
-        if [o, n].iter().any(|p| p.contains(['\t', '\n', '\r'])) {
-            return None;
+/// A path as a field of the undo file, and back: a tab or line break in a name would tear the line.
+fn field(p: &Path) -> Option<String> {
+    Some(p.to_str()?.replace('%', "%25").replace('\t', "%09").replace('\n', "%0A").replace('\r', "%0D"))
+}
+
+fn unfield(s: &str) -> PathBuf {
+    s.replace("%09", "\t").replace("%0A", "\n").replace("%0D", "\r").replace("%25", "%").into()
+}
+
+/// The text of the undo file: per run its head and one line per file, tab-separated. None when a
+/// path is no Unicode.
+fn undo_text(runs: &[Vec<Undo>]) -> Option<String> {
+    let mut s = String::new();
+    for run in runs {
+        let _ = writeln!(s, "{UNDO_HEAD}");
+        for r in run {
+            let _ = writeln!(s, "{}\t{}\t{}\t{}", r.size, r.mtime, field(&r.old)?, field(&r.new)?);
         }
-        let _ = writeln!(s, "{}\t{}\t{o}\t{n}", r.size, r.mtime);
     }
     Some(s)
 }
 
-fn undo_parse(text: &str) -> Option<Vec<Undo>> {
-    let mut lines = text.lines();
-    if lines.next()? != UNDO_HEAD {
-        return None;
+/// The runs of the undo file; none when anything in it is not as it was written.
+fn undo_parse(text: &str) -> Option<Vec<Vec<Undo>>> {
+    let mut runs: Vec<Vec<Undo>> = Vec::new();
+    for l in text.lines() {
+        if l == UNDO_HEAD {
+            runs.push(Vec::new());
+            continue;
+        }
+        let mut f = l.split('\t');
+        let size = f.next()?.parse().ok()?;
+        let mtime = f.next()?.parse().ok()?;
+        runs.last_mut()?.push(Undo { size, mtime, old: unfield(f.next()?), new: unfield(f.next()?) });
     }
-    lines
-        .map(|l| {
-            let mut f = l.splitn(4, '\t');
-            let size = f.next()?.parse().ok()?;
-            let mtime = f.next()?.parse().ok()?;
-            Some(Undo { size, mtime, old: f.next()?.into(), new: f.next()?.into() })
-        })
-        .collect()
+    Some(runs)
 }
 
-/// The last run, from the undo file beside the settings (`dir`) or from memory when there is none.
-fn last_run(dir: Option<&Path>) -> Vec<Undo> {
+/// The runs that can be taken back, the newest last: from the undo file beside the settings
+/// (`dir`) or from memory when there is none.
+fn runs(dir: Option<&Path>) -> Vec<Vec<Undo>> {
     match dir {
         Some(d) => fs::read_to_string(d.join(UNDO_FILE)).ok().and_then(|t| undo_parse(&t)).unwrap_or_default(),
-        None => LAST.lock().map_or_else(|e| e.into_inner().clone(), |g| g.clone()),
+        None => LAST.with_borrow(Clone::clone),
     }
 }
 
-/// Keeps `recs` as the last run. The file is replaced in one step; when it cannot be written it is
-/// removed, so an old run is never taken back by mistake.
-fn keep_run(dir: Option<&Path>, recs: Vec<Undo>) {
-    match dir {
-        Some(d) => {
-            let path = d.join(UNDO_FILE);
-            let written = undo_text(&recs).is_some_and(|t| {
-                let tmp = d.join(format!("{UNDO_FILE}.tmp"));
-                fs::write(&tmp, t).and_then(|()| fs::rename(&tmp, &path)).is_ok()
-            });
-            if !written {
-                let _ = fs::remove_file(&path);
-            }
-        }
-        None => *LAST.lock().unwrap_or_else(|e| e.into_inner()) = recs,
+/// Keeps `list` as the runs that can be taken back. The file is replaced in one step; when it
+/// cannot be written it is removed, so an older run is never taken back by mistake.
+fn keep_runs(dir: Option<&Path>, mut list: Vec<Vec<Undo>>) {
+    list.drain(..list.len().saturating_sub(RUNS));
+    let Some(d) = dir else {
+        LAST.set(list);
+        return;
+    };
+    let path = d.join(UNDO_FILE);
+    let written = undo_text(&list).is_some_and(|t| {
+        let tmp = d.join(format!("{UNDO_FILE}.tmp"));
+        fs::write(&tmp, t).and_then(|()| fs::rename(&tmp, &path)).is_ok()
+    });
+    if !written {
+        let _ = fs::remove_file(&path);
     }
 }
 
-/// Each file must still be the one the run left: same size and time stamp.
-fn check_undo(recs: &[Undo], de: bool) -> Result<(), String> {
-    if recs.is_empty() {
-        return Err(tr(de, "Nichts zum Zurücknehmen.", "Nothing to take back.").into());
-    }
-    let changed: Vec<String> = recs
-        .iter()
-        .filter(|r| !fs::metadata(&r.new).is_ok_and(|m| m.len() == r.size && mtime_secs(&m) == r.mtime))
-        .map(|r| base_name(&r.new))
-        .collect();
-    if changed.is_empty() {
-        return Ok(());
-    }
-    Err(format!(
-        "{}: {}",
-        tr(de, "Seit der Umbenennung geändert, nicht zurückgenommen", "Changed since the rename, not taken back"),
-        changed.join(", ")
-    ))
+/// True when the file is still the one the run left: same size and time stamp.
+fn as_left(r: &Undo) -> bool {
+    r.new.symlink_metadata().is_ok_and(|m| r.size == ANY || (m.len() == r.size && mtime_secs(&m) == r.mtime))
 }
 
 /// The text of a file of names. A file over 1 MiB is no list of names and is not read.
@@ -976,7 +1135,8 @@ fn read_names(path: &str, de: bool) -> Result<String, String> {
     if md.len() > 1 << 20 {
         return Err(tr(de, "Datei zu groß für eine Namenliste", "File too big for a name list").into());
     }
-    fs::read_to_string(p).map_err(|e| format!("{}: {e}", p.display()))
+    let raw = fs::read(p).map_err(|e| format!("{}: {e}", p.display()))?;
+    Ok(tools::note_text(&raw, false))
 }
 
 /// The folder of the settings file, where the undo file goes. None in the picture mode.
@@ -985,16 +1145,6 @@ fn settings_dir(app: &App) -> Option<PathBuf> {
         return None;
     }
     super::conf_path()?.parent().map(Path::to_path_buf)
-}
-
-/// Creates the folders that the new names of `pairs` need.
-fn make_dirs(pairs: &[(PathBuf, PathBuf)], de: bool) -> Result<(), String> {
-    for (_, to) in pairs {
-        if let Some(p) = to.parent().filter(|p| !p.exists()) {
-            fs::create_dir_all(p).map_err(|e| format!("{}: {e}", tr(de, "Ordner anlegen", "Cannot create folder")))?;
-        }
-    }
-    Ok(())
 }
 
 const CASES: [&str; 6] = [
@@ -1013,7 +1163,30 @@ const CASES_EN: [&str; 6] = [
     "First letter of each word upper",
     "First letter of each word upper (English titles)",
 ];
-const DIGITS: [&str; 11] = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "a"];
+const DIGITS: [&str; 12] = ["auto", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "a"];
+/// The placeholders of the menu "more": text, what it gives in German and English.
+const MORE: [(&str, &str, &str); 20] = [
+    ("[A]", "Name mit Erweiterung", "Name with extension"),
+    ("[N-3-]", "die letzten 3 Zeichen", "the last 3 characters"),
+    ("[N2--2]", "ohne das erste und letzte Zeichen", "without the first and last character"),
+    ("[C10+5:3]", "Zähler ab 10, Schritt 5, 3 Stellen", "Counter from 10, step 5, 3 digits"),
+    ("[C:0]", "Zähler, Stellen automatisch", "Counter, digits as needed"),
+    ("[Ca]", "Zähler mit Buchstaben", "Counter with letters"),
+    ("[c]", "Anzahl der Dateien", "Number of files"),
+    ("[S]", "Größe in Bytes", "Size in bytes"),
+    ("[P]", "Name des Ordners", "Name of the folder"),
+    ("[G]", "Name des Ordners darüber", "Name of the folder above it"),
+    ("[B2]", "Ordner zwei Ebenen höher", "Folder two levels up"),
+    ("[T4]", "Datum ab hier: Aufnahme des Fotos", "Date from here: when the photo was taken"),
+    ("[T2]", "Datum ab hier: jetzt", "Date from here: now"),
+    ("[T1+1h]", "Datum ab hier: Datei, eine Stunde später", "Date from here: the file's, an hour later"),
+    ("[U]", "ab hier GROSS", "From here UPPER CASE"),
+    ("[L]", "ab hier klein", "From here lower case"),
+    ("[F]", "ab hier Wortanfänge Groß", "From here Capital Word Starts"),
+    ("[n]", "ab hier wie geschrieben", "From here as typed"),
+    ("%USERNAME%", "Umgebungsvariable", "Environment variable"),
+    ("/", "Trenner: alles davor wird ein Unterordner", "Separator: what is before it becomes a subfolder"),
+];
 /// columns of the list: where each one starts, from the left edge
 const COL: [f32; 6] = [0.0, 170.0, 210.0, 380.0, 440.0, 580.0];
 const ROW: f32 = 18.0;
@@ -1054,6 +1227,8 @@ pub struct Renamer {
     manual: Option<Vec<String>>,
     /// the window for the list: its text and the file name it was loaded from
     list_win: Option<(String, String)>,
+    /// the text file the list is edited in with the editor; it goes with the window
+    list_file: Option<tempfile::TempPath>,
     /// whether the last run can be taken back (the undo file or the memory has one)
     can_undo: bool,
     /// the lines of the last run: old -> new, and the error that stopped it
@@ -1075,13 +1250,12 @@ struct MaskEdits {
 
 /// Opens the window. `arg` is what was typed behind the command MULTIRENAME: the name of saved settings;
 /// "=" in front renames at once, "==" also closes the window when that went well.
-// ponytail: the undo here lives as long as the window
 pub fn open(app: &mut App, items: Vec<Item>, arg: &str) {
     let arg = arg.trim();
     let name = arg.trim_start_matches('=');
     let auto = (arg.len() - name.len()).min(2) as u8;
     let mut w = Renamer::new(items);
-    w.can_undo = !last_run(settings_dir(app).as_deref()).is_empty();
+    w.can_undo = !runs(settings_dir(app).as_deref()).is_empty();
     if !name.is_empty() {
         match load(&app.set, name) {
             Some(r) => (w.rule, w.load, w.auto) = (r, Some(name.into()), auto),
@@ -1111,6 +1285,7 @@ impl Renamer {
             cache: None,
             manual: None,
             list_win: None,
+            list_file: None,
             can_undo: false,
             result: Vec::new(),
             status: None,
@@ -1151,18 +1326,22 @@ impl Renamer {
         form::remember(&mut app.set, "renames.find", &self.rule.find);
         form::remember(&mut app.set, "renames.replace", &self.rule.replace);
         app.save_conf();
-        let lines: Vec<String> = pairs.iter().map(|(a, b)| format!("{} -> {}", base_name(a), base_name(b))).collect();
-        let res = make_dirs(&pairs, de).and_then(|()| move_all(&pairs, de));
+        let changed = self.items.iter().zip(rows.iter()).filter(|(it, r)| r.new != it.name);
+        let lines: Vec<String> = changed.map(|(it, r)| format!("{} -> {}", it.name, r.new)).collect();
+        let res = move_all(&pairs, de);
         app.reload();
         match res {
             Ok(()) => {
                 for (it, row) in self.items.iter_mut().zip(rows.iter()) {
                     if row.new != it.name {
-                        it.name = row.new.clone();
+                        it.put(&it.dir.join(&row.new));
                     }
                 }
                 self.status = Some((format!("{n} {}", tr(de, "Namen umbenannt.", "names renamed.")), false));
-                keep_run(settings_dir(app).as_deref(), undo_record(&pairs));
+                let dir = settings_dir(app);
+                let mut all = runs(dir.as_deref());
+                all.push(undo_record(&pairs));
+                keep_runs(dir.as_deref(), all);
                 self.can_undo = true;
                 self.result = lines;
                 None
@@ -1176,35 +1355,44 @@ impl Renamer {
     }
 
     /// Takes back the last run: the files get their old names again. The run is read from the undo
-    /// file, so it works after the window was closed; nothing moves when a file changed since.
+    /// file, so it works after the window was closed; the next click takes back the run before it.
+    /// A file that is gone or was changed since keeps its new name.
     fn undo(&mut self, app: &mut App) -> Option<String> {
         let de = app.de;
         let dir = settings_dir(app);
-        let recs = last_run(dir.as_deref());
-        let back: Vec<(PathBuf, PathBuf)> = recs.iter().rev().map(|r| (r.new.clone(), r.old.clone())).collect();
-        let res = check_undo(&recs, de).and_then(|()| move_all(&back, de));
+        let mut all = runs(dir.as_deref());
+        let (same, changed): (Vec<Undo>, Vec<Undo>) = all.pop()?.into_iter().partition(as_left);
+        let back: Vec<(PathBuf, PathBuf)> = same.iter().rev().map(|r| (r.new.clone(), r.old.clone())).collect();
+        let res = move_all(&back, de);
         app.reload();
-        match res {
-            Ok(()) => {
-                for r in &recs {
-                    if let Some(it) = self.items.iter_mut().find(|it| it.path() == r.new) {
-                        it.name = base_name(&r.old);
-                    }
-                }
-                keep_run(dir.as_deref(), Vec::new());
-                self.can_undo = false;
-                self.status =
-                    Some((tr(de, "Letzte Umbenennung zurückgenommen.", "Last rename taken back.").into(), false));
-                None
-            }
-            Err(e) => {
-                self.status = Some((e.clone(), true));
-                Some(e)
+        if let Err(e) = res {
+            self.status = Some((e.clone(), true));
+            return Some(e);
+        }
+        for r in &same {
+            if let Some(it) = self.items.iter_mut().find(|it| it.path() == r.new) {
+                it.put(&r.old);
             }
         }
+        self.can_undo = !all.is_empty();
+        keep_runs(dir.as_deref(), all);
+        self.status = Some((tr(de, "Letzte Umbenennung zurückgenommen.", "Last rename taken back.").into(), false));
+        if changed.is_empty() {
+            return None;
+        }
+        let names: Vec<String> = changed.iter().take(12).map(|r| base_name(&r.new)).collect();
+        Some(format!(
+            "{}\n\n{}{}",
+            tr(
+                de,
+                "Diese Dateien fehlen oder wurden seit dem Umbenennen geändert. Sie behalten ihren Namen:",
+                "These files are gone or were changed since the rename. They keep their names:"
+            ),
+            names.join("\n"),
+            if changed.len() > 12 { "\n..." } else { "" }
+        ))
     }
 
-    /// The mask fields with the buttons that write placeholders into them.
     /// The mask fields with their placeholder buttons, the search and the counter.
     fn masks(&mut self, ui: &mut egui::Ui, app: &App, ctx: &egui::Context) {
         let de = app.de;
@@ -1218,7 +1406,7 @@ impl Renamer {
                 ids[0] = self.name_mask(ui, de, &hn, &mut edits);
             });
             group(ui, 100.0, tr(de, "Erweiterung", "Extension"), |ui| {
-                ids[1] = self.ext_mask(ui, &he, &mut edits);
+                ids[1] = self.ext_mask(ui, de, &he, &mut edits);
             });
             group(ui, 240.0, tr(de, "Text ersetzen", "Replace text"), |ui| {
                 self.search(ui, de, &hf, &hr);
@@ -1244,38 +1432,41 @@ impl Renamer {
             if key_btn(ui, "[N] Name") {
                 edits.ins.push((0, "[N]".into()));
             }
-            if key_btn(ui, "[YMD] Datum") {
+            if key_btn(ui, tr(de, "[YMD] Datum", "[YMD] Date")) {
                 edits.ins.push((0, "[YMD]".into()));
             }
             ui.end_row();
-            if key_btn(ui, "[N#-#] Teil") {
+            if key_btn(ui, tr(de, "[N#-#] Teil", "[N#-#] Part")) {
                 edits.range = Some(false);
             }
-            if key_btn(ui, "[hms] Zeit") {
+            if key_btn(ui, tr(de, "[hms] Zeit", "[hms] Time")) {
                 edits.ins.push((0, "[hms]".into()));
             }
             ui.end_row();
-            if key_btn(ui, "[C] Zähler") {
+            if key_btn(ui, tr(de, "[C] Zähler", "[C] Counter")) {
                 edits.ins.push((0, "[C]".into()));
             }
             plugin_menu(ui, de, edits);
+            ui.end_row();
+            more_menu(ui, de, 0, edits);
             ui.end_row();
         });
         id
     }
 
     /// The extension mask: its field and the placeholder buttons. Returns the field's id.
-    fn ext_mask(&mut self, ui: &mut egui::Ui, hist: &[String], edits: &mut MaskEdits) -> egui::Id {
+    fn ext_mask(&mut self, ui: &mut egui::Ui, de: bool, hist: &[String], edits: &mut MaskEdits) -> egui::Id {
         let id = form::field(ui, "renames.ext", &mut self.rule.ext, hist, 88.0).id;
-        if key_btn(ui, "[E] Erw.") {
+        if key_btn(ui, tr(de, "[E] Erw.", "[E] Ext.")) {
             edits.ins.push((1, "[E]".into()));
         }
-        if key_btn(ui, "[E#-#] Teil") {
+        if key_btn(ui, tr(de, "[E#-#] Teil", "[E#-#] Part")) {
             edits.range = Some(true);
         }
-        if key_btn(ui, "[C] Zähler") {
+        if key_btn(ui, tr(de, "[C] Zähler", "[C] Counter")) {
             edits.ins.push((1, "[C]".into()));
         }
+        more_menu(ui, de, 1, edits);
         id
     }
 
@@ -1337,10 +1528,10 @@ impl Renamer {
             ui.add(egui::DragValue::new(&mut self.rule.step).range(1..=1000));
             ui.end_row();
             ui.label(tr(de, "Anz. Stellen:", "Digits:"));
-            let mut idx = if self.rule.letters { 10 } else { self.rule.digits.max(1) as usize - 1 };
+            let mut idx = if self.rule.letters { 11 } else { self.rule.digits as usize };
             if form::combo(ui, "renames.digits", &mut idx, &DIGITS, 56.0) {
-                self.rule.letters = idx == 10;
-                self.rule.digits = if idx == 10 { 1 } else { idx as u8 + 1 };
+                self.rule.letters = idx == 11;
+                self.rule.digits = if idx == 11 { 1 } else { idx as u8 };
             }
             ui.end_row();
         });
@@ -1358,7 +1549,9 @@ impl Renamer {
                     "Equal new names get -2, -3 ... before the extension",
                 ));
             if ui.button(tr(de, "Namenliste", "Name list")).clicked() {
-                self.list_win = Some((self.manual.as_ref().map_or_else(String::new, |m| m.join("\n")), String::new()));
+                let rows = self.rows(de);
+                self.list_win =
+                    Some((rows.iter().map(|r| r.new.as_str()).collect::<Vec<_>>().join("\n"), String::new()));
             }
             ui.add_space(12.0);
             if ui
@@ -1426,7 +1619,10 @@ impl Renamer {
         let rows = self.rows(de);
         let w = ui.available_width();
         let painter = ui.painter().clone();
-        let (hdr, _) = ui.allocate_exact_size(egui::vec2(w, ROW), egui::Sense::hover());
+        let (hdr, click) = ui.allocate_exact_size(egui::vec2(w, ROW), egui::Sense::click());
+        if let (true, Some(at)) = (click.clicked(), click.interact_pointer_pos()) {
+            self.sort((0..COL.len()).rfind(|c| at.x >= hdr.left() + COL[*c]).unwrap_or(0));
+        }
         let head = [
             tr(de, "Alter Name", "Old name"),
             tr(de, "Erw.", "Ext."),
@@ -1454,9 +1650,35 @@ impl Renamer {
         );
     }
 
-    /// Shift+Up and Shift+Down move the selected file one place in the list.
+    /// A click on a column head sorts the list by it; a second click turns it round. The counter follows.
+    fn sort(&mut self, col: usize) {
+        let before: Vec<usize> = self.items.iter().map(|i| i.ord).collect();
+        let name = |i: &Item| i.name.to_lowercase();
+        match col {
+            0 | 2 => self.items.sort_by_cached_key(name),
+            1 => self.items.sort_by_cached_key(|i| (split_ext(&i.name).1.to_lowercase(), name(i))),
+            3 => self.items.sort_by_key(|i| i.size),
+            4 => self.items.sort_by_key(|i| i.mtime),
+            _ => self.items.sort_by_cached_key(|i| (i.dir.clone(), name(i))),
+        }
+        if self.items.iter().map(|i| i.ord).eq(before) {
+            self.items.reverse();
+        }
+        self.sel = None;
+    }
+
+    /// Shift+Up and Shift+Down move the selected file one place in the list; Del takes it out of it.
     fn move_selected(&mut self, ui: &egui::Ui) {
-        let Some(s) = self.sel else { return };
+        let Some(s) = self.sel.filter(|s| *s < self.items.len()) else { return };
+        let typing = ui.ctx().egui_wants_keyboard_input();
+        if !typing && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Delete)) {
+            self.items.remove(s);
+            if let Some(m) = self.manual.as_mut().filter(|m| s < m.len()) {
+                m.remove(s);
+            }
+            self.sel = (!self.items.is_empty()).then(|| s.min(self.items.len() - 1));
+            return;
+        }
         if ui.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::ArrowUp)) && s > 0 {
             self.items.swap(s, s - 1);
             self.sel = Some(s - 1);
@@ -1535,42 +1757,61 @@ impl Renamer {
     fn sub(&mut self, ctx: &egui::Context, app: &mut App) {
         let de = app.de;
         self.part_window(ctx, de);
-        self.list_window(ctx, de);
+        self.list_window(ctx, &app.opts.editor, de);
         self.save_window(ctx, app, de);
     }
 
-    /// The name list: one new name per line in the order of the list, loaded from a file or typed.
-    fn list_window(&mut self, ctx: &egui::Context, de: bool) {
+    /// The name list: one new name per line in the order of the list, typed, loaded from a file or
+    /// written in the editor.
+    fn list_window(&mut self, ctx: &egui::Context, editor: &str, de: bool) {
         let Some((mut text, mut path)) = self.list_win.take() else {
             return;
         };
-        let (mut ok, mut quit, mut load, mut unlist) = (false, false, false, false);
+        let (mut ok, mut quit, mut load, mut edit, mut unlist) = (false, false, false, false, false);
+        let on = self.manual.is_some();
         let closed = form::window(ctx, "renamer.list", tr(de, "Namenliste", "Name list"), 440.0, |ui| {
             ui.label(tr(
                 de,
                 "Ein neuer Name pro Zeile, in der Reihenfolge der Liste. Eine leere Zeile lässt den Namen.",
                 "One new name per line, in the order of the list. An empty line keeps the name.",
             ));
-            ui.add(egui::TextEdit::multiline(&mut text).desired_rows(12).desired_width(420.0));
+            egui::ScrollArea::both().max_height(220.0).show(ui, |ui| {
+                ui.add(egui::TextEdit::multiline(&mut text).desired_rows(12).desired_width(420.0));
+            });
             ui.horizontal(|ui| {
                 ui.add(
                     egui::TextEdit::singleline(&mut path)
                         .hint_text(tr(de, "Textdatei mit Namen", "Text file with names"))
-                        .desired_width(300.0),
+                        .desired_width(250.0),
                 );
                 load = ui.button(tr(de, "Laden", "Load")).clicked();
+                edit = ui
+                    .button(tr(de, "Im Editor", "In the editor"))
+                    .on_hover_text(tr(
+                        de,
+                        "Öffnet die Liste im Editor. Dort speichern, dann hier \"Laden\".",
+                        "Opens the list in the editor. Save it there, then \"Load\" here.",
+                    ))
+                    .clicked();
             });
+            if let Some((s, true)) = &self.status {
+                ui.colored_label(RED, s);
+            }
             ui.horizontal(|ui| {
-                ok = ui.button(tr(de, "Übernehmen", "Apply")).clicked();
-                unlist = ui.button(tr(de, "Liste lösen", "Drop the list")).clicked();
-                quit = ui.button(tr(de, "Abbrechen", "Cancel")).clicked();
+                ok = more::push(ui, "OK");
+                unlist = more::push_if(ui, on, tr(de, "Wieder Masken", "Use the masks"));
+                quit = more::push(ui, tr(de, "Abbrechen", "Cancel"));
             });
         });
-        if load {
-            match read_names(&path, de) {
-                Ok(t) => text = t,
-                Err(e) => self.status = Some((e, true)),
-            }
+        let told = if load {
+            read_names(&path, de).map(|t| text = t)
+        } else if edit {
+            self.edit_list(&text, editor).map(|p| path = p).map_err(|e| e.to_string())
+        } else {
+            Ok(())
+        };
+        if load || edit {
+            self.status = told.err().map(|e| (e, true));
         }
         if ok {
             self.manual = Some(text.lines().map(str::to_string).collect());
@@ -1579,6 +1820,17 @@ impl Renamer {
         } else if !(quit || closed) {
             self.list_win = Some((text, path));
         }
+    }
+
+    /// Writes the list to a text file of its own and opens that in the editor. Returns its path.
+    fn edit_list(&mut self, text: &str, editor: &str) -> io::Result<String> {
+        let p = tempfile::Builder::new().prefix("twin-panel-").suffix(".txt").tempfile()?.into_temp_path();
+        // with a byte order mark every editor reads the umlauts
+        fs::write(&p, format!("\u{feff}{text}\n"))?;
+        fsops::edit(&p, editor)?;
+        let path = p.display().to_string();
+        self.list_file = Some(p);
+        Ok(path)
     }
 
     /// The part chooser: from and to of the name or the extension, inserted as [N#-#] or [E#-#].
@@ -1776,6 +2028,18 @@ fn plugin_menu(ui: &mut egui::Ui, de: bool, edits: &mut MaskEdits) {
     });
 }
 
+/// The menu with all the other placeholders of mask `k`.
+fn more_menu(ui: &mut egui::Ui, de: bool, k: usize, edits: &mut MaskEdits) {
+    ui.menu_button(tr(de, "Weitere ...", "More ..."), |ui| {
+        for (t, g, e) in MORE {
+            if ui.button(format!("{t}   {}", tr(de, g, e))).clicked() {
+                edits.ins.push((k, t.into()));
+                ui.close();
+            }
+        }
+    });
+}
+
 /// A button of a key row of the masks, as wide as the row.
 fn key_btn(ui: &mut egui::Ui, label: &str) -> bool {
     ui.add_sized([94.0, 20.0], egui::Button::new(label)).clicked()
@@ -1796,8 +2060,34 @@ fn group(ui: &mut egui::Ui, w: f32, title: &str, body: impl FnOnce(&mut egui::Ui
 fn help(de: bool) -> &'static str {
     tr(
         de,
-        "[N] Name, [E] Erweiterung, [A] Name mit Erweiterung\n[N2-5] Zeichen 2 bis 5, [N2,5] 5 Zeichen ab Zeichen 2, [N2-] ab Zeichen 2, [N-5-] die letzten 5\n[C] Zähler, [C10+5:3] Zähler ab 10, Schritt 5, 3 Stellen, [C:a] Buchstaben\n[Y] [M] [D] [h] [m] [s] Jahr, Monat, Tag, Stunde, Minute, Sekunde; [YMD] [hms] Kombinationen\n[d] Datum als Text, [t] Uhrzeit als Text, [T:%Y%m%d] beliebiges Datumsformat\n[P] Ordner, [G] Ordner darüber\n[U] [L] [F] [n] ab hier groß, klein, Wortanfänge groß, wie geschrieben\n[[] und []] eckige Klammern\n[=intern.Größe] Eigenschaft der Datei\n%VAR% Umgebungsvariable\nNeuer Name mit / (oder \\ unter Windows) legt Unterordner an",
-        "[N] name, [E] extension, [A] name with extension\n[N2-5] characters 2 to 5, [N2,5] 5 characters from 2, [N2-] from 2 to the end, [N-5-] the last 5\n[C] counter, [C10+5:3] counter from 10, step 5, 3 digits, [C:a] letters\n[Y] [M] [D] [h] [m] [s] year, month, day, hour, minute, second; [YMD] [hms] combinations\n[d] date as text, [t] time as text, [T:%Y%m%d] any date format\n[P] folder, [G] folder above it\n[U] [L] [F] [n] from here upper, lower, word starts upper, as typed\n[[] and []] square brackets\n[=intern.Size] a property of the file\n%VAR% environment variable\nA new name with / (or \\ on Windows) makes subfolders",
+        "[N] Name, [E] Erweiterung, [A] beides; [P] Ordner, [G] Ordner darüber, [B2] zwei Ebenen höher, [B+1] erster Ordner nach dem Laufwerk\n\
+         [N2-5] Zeichen 2 bis 5, [N2,5] 5 Zeichen ab Zeichen 2, [N2-] ab Zeichen 2, [N2--3] bis zum drittletzten\n\
+         [N-5-] die letzten 5, [N-5,2] 2 Zeichen ab dem fünftletzten, [N-5] nur das fünftletzte; ebenso bei E, A, P, G und [B2_1-3]\n\
+         [N01-4] füllt kurze Teile links mit Nullen auf, [N 1-4] mit Leerzeichen\n\
+         [C] Zähler, [C10+5:3] ab 10, Schritt 5, 3 Stellen, [C:0] Stellen automatisch, [Ca] Buchstaben, [C1+1/10] zählt alle 10 Dateien weiter, [c] Anzahl\n\
+         [Y] [y] [M] [D] Jahr, Jahr kurz, Monat, Tag; [h] [H] [i] Stunde, 12-Stunden-Uhr, am/pm; [m] [s] Minute, Sekunde; [YMD] [hms] zusammen\n\
+         [d] Datum als Text, [t] Uhrzeit als Text, [T:%Y%m%d] beliebiges Datumsformat\n\
+         [T1] [T2] [T4] ab hier zählt: Dateidatum, jetzt, Aufnahme des Fotos (ohne sie bleibt der Name); [T1+90m] verschoben um s, m, h, D, M, Y\n\
+         [U] [L] [F] [n] ab hier groß, klein, Wortanfänge groß, wie geschrieben\n\
+         [S] Größe in Bytes, [=intern.Größe] Eigenschaft der Datei, [I] Ordner haben keine Erweiterung\n\
+         [[] und []] eckige Klammern; %VAR% und [%VAR%1-5] Umgebungsvariable\n\
+         Ein / (unter Windows auch \\) im neuen Namen legt Unterordner an.\n\
+         RegEx beim Ersetzen: $1 Gruppe, \\U \\L \\E ab hier groß, klein, wieder normal\n\
+         Liste: Klick auf den Spaltenkopf sortiert, Umschalt+Pfeil verschiebt, Entf nimmt die Datei heraus",
+        "[N] name, [E] extension, [A] both; [P] folder, [G] folder above it, [B2] two levels up, [B+1] first folder after the drive\n\
+         [N2-5] characters 2 to 5, [N2,5] 5 characters from 2, [N2-] from 2 to the end, [N2--3] up to the third from the end\n\
+         [N-5-] the last 5, [N-5,2] 2 characters from the fifth last, [N-5] only that one; the same with E, A, P, G and [B2_1-3]\n\
+         [N01-4] fills short parts up with zeros on the left, [N 1-4] with spaces\n\
+         [C] counter, [C10+5:3] from 10, step 5, 3 digits, [C:0] digits as needed, [Ca] letters, [C1+1/10] one more every 10 files, [c] number of files\n\
+         [Y] [y] [M] [D] year, short year, month, day; [h] [H] [i] hour, 12-hour clock, am/pm; [m] [s] minute, second; [YMD] [hms] together\n\
+         [d] date as text, [t] time as text, [T:%Y%m%d] any date format\n\
+         [T1] [T2] [T4] from here on: the file's date, now, when the photo was taken (without it the name stays); [T1+90m] moved by s, m, h, D, M, Y\n\
+         [U] [L] [F] [n] from here upper, lower, word starts upper, as typed\n\
+         [S] size in bytes, [=intern.Size] a property of the file, [I] folders have no extension\n\
+         [[] and []] square brackets; %VAR% and [%VAR%1-5] environment variable\n\
+         A / (on Windows \\ too) in the new name makes subfolders.\n\
+         RegEx replacement: $1 group, \\U \\L \\E from here upper, lower, back to normal\n\
+         List: click a column head to sort, Shift+arrow moves, Del takes the file out",
     )
 }
 
@@ -1819,7 +2109,11 @@ mod tests {
     }
 
     fn at(name: &str, index: usize, rule: &Rule) -> String {
-        new_name(rule, &Src { dir: Path::new(""), name, mtime: stamp(), index })
+        new_name(rule, &src(Path::new(""), name, index))
+    }
+
+    fn src<'a>(dir: &'a Path, name: &'a str, index: usize) -> Src<'a> {
+        Src { dir, name, mtime: stamp(), size: 5, is_dir: false, index, total: 12 }
     }
 
     fn mask(name: &str, ext: &str) -> Rule {
@@ -1835,6 +2129,8 @@ mod tests {
         assert_eq!(ren(&mask("[N-2-]", "[E]"), "abcdef.txt"), "ef.txt");
         assert_eq!(ren(&mask("[N-3,2]", "[E]"), "abcdef.txt"), "de.txt");
         assert_eq!(ren(&mask("[N-9-]", "[E]"), "ab.txt"), "ab.txt");
+        assert_eq!(ren(&mask("[N-2]_[N2--2]_[N-4--3]", "[E]"), "abcdef.txt"), "e_bcde_cd.txt");
+        assert_eq!(ren(&mask("[N01-4]_[N 1-3]_[N-5]", "[E]"), "ab.txt"), "00ab_ ab_.txt");
         assert_eq!(ren(&mask("[E3-9]", "[N]"), "ab.txt"), "t.ab");
         assert_eq!(ren(&mask("[A2-3]", "[E]"), "abcd.txt"), "bc.txt");
     }
@@ -1843,7 +2139,7 @@ mod tests {
     fn unknown_brackets_stay_and_literal_brackets_work() {
         assert_eq!(ren(&mask("[X][N][", "[E]"), "ab.txt"), "[X]ab[.txt");
         assert_eq!(ren(&mask("[[][N][]]", "[E]"), "ab.txt"), "[ab].txt");
-        assert_eq!(ren(&mask("[N-5]", "[E]"), "ab.txt"), "[N-5].txt");
+        assert_eq!(ren(&mask("[N-5x]", "[E]"), "ab.txt"), "[N-5x].txt");
         assert_eq!(ren(&Rule::default(), ".gitignore"), ".gitignore");
         assert_eq!(ren(&mask("[N]", "bak"), ".gitignore"), ".gitignore.bak");
     }
@@ -1853,7 +2149,7 @@ mod tests {
         assert_eq!(ren(&mask("[Y]-[M]-[D] [h]h[m]m[s]", ""), "x.txt"), "2024-03-05 14h07m09");
         assert_eq!(ren(&mask("[YMD]_[hms]", ""), "x.txt"), "2024-03-05_14-07-09");
         assert_eq!(ren(&mask("[d] [t]", ""), "x.txt"), "05.03.2024 14.07.09");
-        let no_date = Src { dir: Path::new(""), name: "x.txt", mtime: i64::MIN, index: 0 };
+        let no_date = Src { mtime: i64::MIN, ..src(Path::new(""), "x.txt", 0) };
         assert_eq!(new_name(&mask("[Y]-[M]-[D] [h]h[m]", ""), &no_date), "-- h");
     }
 
@@ -1866,9 +2162,10 @@ mod tests {
         assert_eq!(at("q.txt", 1, &mask("[C+2]", "[E]")), "3.txt", "a step without a start counts from 1");
         assert_eq!(at("q.txt", 3, &Rule { letters: true, ..mask("[C]", "") }), "d");
         assert_eq!(at("q.txt", 0, &mask("[C:a]", "")), "a");
-        assert_eq!(count(26, 1, 1, true, 0), "z");
-        assert_eq!(count(26, 1, 1, true, 1), "aa");
-        assert_eq!(at("q.txt", 0, &mask("[C10:0]", "")), "[C10:0]", "digits 1 to 10 only");
+        assert_eq!(at("q.txt", 1, &mask("[Cz]", "")), "aa");
+        assert_eq!(at("q.txt", 0, &mask("[C:0]", "")), "01", "as many digits as the twelfth file needs");
+        assert_eq!(at("q.txt", 9, &mask("[C1+1/5:2]-[c]", "")), "02-12");
+        assert_eq!(at("q.txt", 0, &mask("[C10:11]", "")), "[C10:11]", "up to 10 digits only");
     }
 
     #[test]
@@ -2057,23 +2354,52 @@ mod tests {
     }
 
     #[test]
-    fn undo_file_round_trip_and_changed_check() {
+    fn folders_sizes_and_other_times() {
+        let dir = if cfg!(windows) { Path::new("C:\\alben\\2024\\meer") } else { Path::new("/alben/2024/meer") };
+        let new = |m: &str| new_name(&mask(m, ""), &src(dir, "a.txt", 0));
+        assert_eq!(new("[P]_[G]_[B0]_[B2]"), "meer_2024_meer_alben");
+        assert_eq!(new("[P1-2]_[G-2-]_[B2_1]_[B9]"), "me_24_a_");
+        assert_eq!(new("[B+1]"), if cfg!(windows) { "alben" } else { "2024" });
+        assert_eq!(new("[S]_[y]_[H][i]"), "5_24_02pm");
+        assert_eq!(new("[YMD hms]"), "2024-03-05_14-07-09");
+        assert_eq!(new("[T1+60m][h]_[T1-5D][M][D]_[T1+1Y][Y]"), "15_0229_2025");
+        assert_eq!(new("[T1+1x]"), "[T1+1x]");
+        let folder = Src { is_dir: true, ..src(dir, "v1.2", 0) };
+        assert_eq!(new_name(&mask("[N]-x[I]", "[E]"), &folder), "v1.2-x");
+        assert_eq!(new_name(&mask("[N]-x", "[E]"), &folder), "v1-x.2");
+    }
+
+    #[test]
+    fn photo_time_comes_from_the_camera_data() {
+        let d = std::env::temp_dir().join(format!("twin-renamer-exif-{}", std::process::id()));
+        fs::create_dir_all(&d).unwrap();
+        let data = b"\xFF\xD8..Exif\0\0II*\0..2023:07:01 09:00:00\0..2022:06:30 18:15:00\0";
+        fs::write(d.join("p.jpg"), data).unwrap();
+        fs::write(d.join("q.jpg"), "2022:06:30 18:15:00 but no camera data").unwrap();
+        let m = mask("[T4][YMD]", "[E]");
+        assert_eq!(new_name(&m, &src(&d, "p.jpg", 0)), "2022-06-30.jpg");
+        assert_eq!(new_name(&m, &src(&d, "q.jpg", 0)), "q.jpg", "without a time the name stays");
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn undo_file_keeps_several_runs() {
         let d = std::env::temp_dir().join(format!("twin-renamer-undo-{}", std::process::id()));
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(&d).unwrap();
         fs::write(d.join("new.txt"), "abc").unwrap();
-        let pairs = vec![(d.join("old.txt"), d.join("new.txt"))];
-        let recs = undo_record(&pairs);
-        let text = undo_text(&recs).unwrap();
-        assert_eq!(undo_parse(&text), Some(recs.clone()));
-        keep_run(Some(&d), recs.clone());
-        assert_eq!(last_run(Some(&d)), recs);
-        assert!(check_undo(&recs, true).is_ok());
-        // a file changed after the run is not taken back
+        let mut one = undo_record(&[(d.join("old%09.txt"), d.join("new.txt"))]);
+        let two = undo_record(&[(PathBuf::from("a\tb"), d.clone())]);
+        assert_eq!(two[0].size, ANY, "a folder may change inside");
+        let both = vec![one.clone(), two];
+        assert_eq!(undo_parse(&undo_text(&both).unwrap()), Some(both.clone()));
+        keep_runs(Some(&d), vec![both.clone(); RUNS].concat());
+        assert_eq!(runs(Some(&d)).len(), RUNS, "the oldest runs go");
+        assert!(as_left(&one[0]));
         fs::write(d.join("new.txt"), "abcdef").unwrap();
-        assert!(check_undo(&recs, true).is_err());
-        keep_run(Some(&d), Vec::new());
-        assert!(last_run(Some(&d)).is_empty(), "an empty run removes the file");
+        assert!(!as_left(&one[0]), "changed after the run");
+        one[0].new = d.join("gone");
+        assert!(!as_left(&one[0]));
         assert!(undo_parse("other header\n").is_none());
         let _ = fs::remove_dir_all(&d);
     }
@@ -2110,8 +2436,10 @@ mod tests {
         let p = plan(&other, &rule("same"), None, true);
         assert!(p.iter().all(|r| r.bad.is_none()), "{p:?}");
         // invalid names
-        let p = plan(&list, &rule("x:y"), None, true);
+        let p = plan(&list, &rule("x//y"), None, true);
         assert!(p.iter().all(|r| r.bad == Some("ungültiger Name")));
+        let p = plan(&list[..1], &rule("a.txt/x"), None, true);
+        assert_eq!(p[0].bad, Some("läge in sich selbst"));
         // a folder renamed together with a file inside it
         let mut tree = vec![it(&b, "sub", 0), it(&sub, "in.txt", 1)];
         tree[0].is_dir = true;
@@ -2161,7 +2489,7 @@ mod tests {
         let inner = d.join("outer").join("inner");
         fs::create_dir_all(&inner).unwrap();
         fs::write(inner.join("five.txt"), "12345").unwrap();
-        let src = Src { dir: &inner, name: "five.txt", mtime: stamp(), index: 0 };
+        let src = src(&inner, "five.txt", 0);
         assert_eq!(new_name(&mask("[=intern.Size]", "[E]"), &src), "5.txt");
         assert_eq!(new_name(&mask("[P]_[G]", "[E]"), &src), "inner_outer.txt");
         // an unknown source or property stays as written
@@ -2212,8 +2540,8 @@ mod tests {
         r.fill(0, "same");
         r.fill(1, "[E]");
         assert!(!r.sees(Role::Button, "Start!"), "two files, one name: no start");
-        r.fill(0, "[N]x:");
-        assert!(!r.sees(Role::Button, "Start!"), "a name with ':' is refused");
+        r.fill(0, "[N]//x");
+        assert!(!r.sees(Role::Button, "Start!"), "a folder without a name is refused");
         r.fill(0, "[C]");
         assert!(r.sees(Role::Button, "Start!"));
         r.click(Role::CheckBox, "RegEx", 0);

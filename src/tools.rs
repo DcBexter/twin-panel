@@ -564,7 +564,7 @@ pub fn plain_enc(s: &str, dos: bool) -> Option<Vec<u8>> {
         .collect()
 }
 
-fn note_text(b: &[u8], dos: bool) -> String {
+pub fn note_text(b: &[u8], dos: bool) -> String {
     let wide = |r: &[u8], f: fn([u8; 2]) -> u16| {
         String::from_utf16_lossy(&r.as_chunks::<2>().0.iter().map(|&c| f(c)).collect::<Vec<_>>())
     };
