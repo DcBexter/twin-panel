@@ -1,7 +1,7 @@
 //! The list styles besides the full one, the folder tree, the quick view, and the parts all lists share.
 use super::{
-    arrow, ctl, drive_caption, drive_name, egui, icon, icon_at, modes, more, mpsc, pos2, rgb, text, thumbs, tr, vec2,
-    Align2, Arc, Cmd, Color32, Duration, Entry, FontId, HashMap, Opts, Panel, Path, PathBuf, Quick, Rect, Sense,
+    arrow, ctl, dnd, drive_caption, drive_name, egui, icon, icon_at, modes, more, mpsc, pos2, rgb, text, thumbs, tr,
+    vec2, Align2, Arc, Cmd, Color32, Duration, Entry, FontId, HashMap, Opts, Panel, Path, PathBuf, Quick, Rect, Sense,
     Stroke, StrokeKind, Tree, RED,
 };
 use egui::Role;
@@ -169,6 +169,7 @@ pub fn drive_buttons(
         }
         let b = Rect::from_min_size(pos2(x, band.top() + 1.0), vec2(w, 22.0));
         let resp = ctl(ui, b, ("drivebtn", key, n), Sense::click(), Role::Button, &name);
+        dnd::zone(b, dnd::Zone::Drive(d.clone()));
         drive_btn_paint(p, b, name == cur || resp.hovered(), &caption, opts);
         if caption != name {
             resp.clone().on_hover_text(&name);
@@ -736,6 +737,7 @@ pub fn tree_ui(
             None => path.display().to_string(),
         };
         let resp = ctl(ui, row, (key, "row", n), Sense::click(), Role::TreeItem, &name);
+        dnd::zone(row, dnd::Zone::Dir(path.clone()));
         let x = area.left() + 3.0 + *depth as f32 * 14.0;
         tree_row_paint(&pa, TreeRow { row, y, rh, x }, *open, &name, active && n == tree.cur);
         let on_mark = resp.interact_pointer_pos().is_some_and(|q| q.x >= x - 2.0 && q.x < x + 12.0);

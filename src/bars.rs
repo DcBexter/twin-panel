@@ -1,7 +1,7 @@
 //! The two button bars: buttons of the user's own, bar files, and the window that changes them.
 use super::{
-    cmds, conf, conf_path, ctl, egui, extra, favs, icons, mech, more, picks, pos2, rgb, runas, sys, text, tr, vec2,
-    wire, wired, Align2, App, Ask, Cmd, Color32, Dlg, FontId, HashMap, Path, PathBuf, Pos2, Rect, Sense, Stroke,
+    cmds, conf, conf_path, ctl, dnd, egui, extra, favs, icons, mech, more, picks, pos2, rgb, runas, sys, text, tr,
+    vec2, wire, wired, Align2, App, Ask, Cmd, Color32, Dlg, FontId, HashMap, Path, PathBuf, Pos2, Rect, Sense, Stroke,
     StrokeKind, Tool, GAP, SIDE, TOOLS,
 };
 use std::{fs, io};
@@ -68,6 +68,29 @@ impl Btn {
             ("", None) => format!("{} {}", self.cmd.trim(), self.par.trim()).trim().into(),
             (t, _) => t.into(),
         }
+    }
+
+    /// A button for a file or folder that was dropped on the bar.
+    pub fn for_path(p: &Path) -> Btn {
+        let tip = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let path = p.display().to_string();
+        let cmd = if p.is_dir() { format!("cd {path}") } else { path };
+        Btn { cmd, tip, ..Default::default() }
+    }
+
+    /// The folder a button goes to, when that is all it does.
+    pub fn folder(&self) -> Option<PathBuf> {
+        let line = format!("{} {}", self.cmd.trim(), self.par.trim());
+        favs::folder(line.trim()).map(|d| PathBuf::from(wire::expand(d))).filter(|d| d.is_dir())
+    }
+
+    /// The button works on the marked files by itself: a command of the program, or a program told their names.
+    pub fn takes_names(&self) -> bool {
+        let cmd = self.cmd.trim().to_ascii_lowercase();
+        self.hit.is_some()
+            || cmd.starts_with("cm_")
+            || cmd.starts_with("em_")
+            || self.par.replace("%%", "").contains('%')
     }
 
     /// One line of the settings file.
@@ -306,7 +329,7 @@ impl App {
     }
 
     /// A name as it may stand between double quotes on a command line.
-    fn shell_text(&self, v: &str) -> Result<String, String> {
+    pub fn shell_text(&self, v: &str) -> Result<String, String> {
         if cfg!(windows) && !extra::shell_safe(v) {
             let why = tr(
                 self.de,
@@ -487,6 +510,12 @@ impl App {
         {
             return self.run_line(&line);
         }
+        self.bar_start(b, &par);
+    }
+
+    /// Starts the program of a button; `par` is ready for the command line.
+    pub fn bar_start(&mut self, b: &Btn, par: &str) {
+        let cmd = b.cmd.trim();
         // a leading `*` starts the program as administrator; a window size cannot go with that
         let admin = cmd.starts_with('*');
         // a program whose path has blanks in it goes between quotes
@@ -549,6 +578,13 @@ impl App {
         let list = std::mem::take(&mut self.bars[k]);
         let mut hit = None;
         let mut x = at.x + 1.0;
+        // the free place of the bar takes a button at the end
+        let room = if k == 0 {
+            vec2(ui.max_rect().right() - at.x, s + 10.0)
+        } else {
+            vec2(s + 8.0, ui.max_rect().bottom() - at.y)
+        };
+        dnd::zone(Rect::from_min_size(at, room), dnd::Zone::Btn(k, list.len()));
         for (n, b) in list.iter().enumerate() {
             let rect = if k == 0 {
                 if b.gap() {
@@ -569,6 +605,7 @@ impl App {
             };
             let tip = b.tip(self.de);
             let resp = ctl(ui, rect, ("tool", k * 100 + n), Sense::click(), egui::Role::Button, &tip);
+            dnd::zone(rect, dnd::Zone::Btn(k, n));
             let resp = if self.opts.tips { more::hint(resp, &tip) } else { resp };
             frame(ui.painter(), rect, &lk, b.hit.is_some_and(|c| self.checked(c)), resp.hovered());
             self.bar_paint(ui, rect, b, px);
@@ -675,6 +712,18 @@ impl App {
                 ui.painter().image(t.id(), to, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
             }
         }
+    }
+
+    /// Bar `k` was changed outside its window: into its file, if it has one, and into the settings.
+    pub fn bar_save(&mut self, k: usize) {
+        let file = self.set.free(&format!("bar.file{k}")).trim().to_string();
+        if !file.is_empty() {
+            let path = self.bar_path(&file);
+            if let Err(e) = fs::write(&path, file_text(&self.bars[k])) {
+                self.error(format!("{}: {e}", path.display()));
+            }
+        }
+        self.save_conf();
     }
 
     pub fn bar_edit(&mut self, k: usize) {

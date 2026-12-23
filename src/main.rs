@@ -13,6 +13,7 @@ mod conf_data;
 mod confx;
 mod copydlg;
 mod dialogs;
+mod dnd;
 mod extra;
 mod favs;
 mod find;
@@ -2605,6 +2606,12 @@ impl App {
         }
     }
 
+    /// The folder last seen on drive `d`, or its root when the settings say so.
+    fn drive_dir(&self, d: &Path) -> PathBuf {
+        let last = self.last_dir.get(&drive_name(d)).filter(|l| !self.opts.root_on_drive && l.is_dir());
+        last.map_or_else(|| d.to_path_buf(), Clone::clone)
+    }
+
     /// The panel's folder as the drive it is on, or "ftp" for a server.
     fn drive_of(&self, i: usize) -> String {
         let pan = &self.panels[i];
@@ -2765,6 +2772,7 @@ impl App {
             let (x, row, w) = strip.spots[k];
             let t = Rect::from_min_size(pos2(b.left() + x, b.top() + bands.tab_h * row as f32), vec2(w, bands.tab_h));
             let resp = ctl(ui, t, ("tab", i, k), Sense::click(), egui::Role::Tab, name);
+            dnd::zone(t, dnd::Zone::Tab(i, k));
             let (own, prio, pic) = strip.modes[k];
             p.rect(
                 t,
@@ -2821,6 +2829,9 @@ impl App {
         let inner = p.with_clip_rect(bar.shrink(1.0));
         text(&inner, bar.left() + 14.0, bar.center().y - 1.0, Align2::LEFT_CENTER, &shown, bar_ink);
         let resp = ctl(ui, bar, ("path", i), Sense::click(), egui::Role::Label, &shown);
+        if pan.zip.is_none() && pan.remote.is_none() {
+            dnd::path_zones(p, bar, &pan.dir);
+        }
         // breadcrumbs: the folder whose name the mouse is on gets a line and opens with a click
         let part = if crumbs_on { self.crumbs(ui, pass, bar, &inner, &resp) } else { None };
         if resp.clicked() {
@@ -3778,7 +3789,7 @@ impl eframe::App for App {
         self.ftp_frame(&ctx);
         self.ftp_keep(&ctx);
         self.layout(ui);
-        self.drag_frame(ui);
+        self.drag_frame(ui.ctx());
         self.ops_frame(ui.ctx());
         // the dialogs have a font and a size of their own
         more::style(&ctx, &self.opts.m, true);
@@ -3798,8 +3809,7 @@ impl eframe::App for App {
         }
         // a drive was chosen: the panel shows the folder it showed there last, or the root when the settings say so
         if let Some((i, d)) = self.drive_to.take() {
-            let last = self.last_dir.get(&drive_name(&d)).filter(|l| !self.opts.root_on_drive && l.is_dir());
-            self.go = Some((i, last.cloned().unwrap_or(d)));
+            self.go = Some((i, self.drive_dir(&d)));
         }
         if let Some(i) = self.pop_drives.take() {
             egui::Popup::open_id(&ctx, egui::Id::unique(("drives", i)));

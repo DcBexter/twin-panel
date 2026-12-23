@@ -2,6 +2,7 @@
 //! and the panels' names in a line the command line runs.
 use super::e2e::{Rig, NONE, SHIFT};
 use super::*;
+use egui::{Event, Modifiers as M, PointerButton, Pos2, Role};
 
 #[test]
 fn shift_with_the_long_jumps_marks_the_rows_passed() {
@@ -54,4 +55,128 @@ fn start_arguments_set_the_panels_folders() {
     startargs::apply(&mut r.app, &s);
     r.settle();
     assert_eq!(r.app.panels[1].dir, sub);
+}
+
+/// Presses `button` at `from`, moves to `to` in steps and lets go there.
+fn drag(r: &mut Rig, button: PointerButton, from: Pos2, to: Pos2, m: M) {
+    for _ in 0..24 {
+        r.run(vec![], m);
+    }
+    let press = |pos, pressed| vec![Event::PointerButton { pos, button, pressed, modifiers: m }];
+    r.run(vec![Event::PointerMoved(from)], m);
+    r.run(press(from, true), m);
+    for q in [from + vec2(12.0, 3.0), from + (to - from) / 2.0, to, to] {
+        r.run(vec![Event::PointerMoved(q)], m);
+    }
+    r.run(press(to, false), m);
+    r.settle();
+    r.run(vec![Event::PointerGone], NONE);
+}
+
+/// The middle of what carries `label`.
+fn at(r: &Rig, role: Role, label: &str, nth: usize) -> Pos2 {
+    r.find(role, label, nth).unwrap_or_else(|| panic!("no {label:?} in {:?}", r.labels(role))).1.center()
+}
+
+/// The name of a row in the left list.
+fn name_at(r: &Rig, name: &str) -> Pos2 {
+    r.find(Role::ListBoxOption, name, 0).unwrap().1.left_center() + vec2(30.0, 0.0)
+}
+
+#[test]
+fn files_drop_on_folder_rows_path_parts_tabs_and_buttons() {
+    use PointerButton::{Primary, Secondary};
+    let mut r = Rig::new("panel-drop", &[("a.txt", "1"), ("b.txt", "2"), ("c.txt", "3"), ("sub/", ""), ("to/x/", "")]);
+    r.set("diverses.drag_drop_kopieren", "0");
+    r.go(1, "to");
+    // a folder row of the same list, and with Shift a move into a folder of the other one
+    let (from, to) = (name_at(&r, "a.txt"), name_at(&r, "sub"));
+    drag(&mut r, Primary, from, to, NONE);
+    r.wait();
+    assert!(r.has("a.txt") && r.has("sub/a.txt") && !r.has("to/a.txt"));
+    let (from, to) = (name_at(&r, "b.txt"), at(&r, Role::ListBoxOption, "x", 0));
+    drag(&mut r, Primary, from, to, SHIFT);
+    r.wait();
+    assert!(!r.has("b.txt") && r.has("to/x/b.txt"));
+    assert_eq!(r.dir(1), r.p("to"), "the other panel keeps its folder");
+    // the first part of the path line of `sub` that is not the root: the folder above
+    r.go(0, "sub");
+    let line = format!("{}{}*.*", r.app.panels[0].shown(), std::path::MAIN_SEPARATOR);
+    let path = r.find(Role::Label, &line, 0).unwrap_or_else(|| panic!("{line} in {:?}", r.labels(Role::Label))).1;
+    std::fs::write(r.p("sub/up.txt"), "9").unwrap();
+    r.app.reload();
+    r.settle();
+    let part = more_width(&r, &r.p(".").parent().unwrap().display().to_string());
+    let (from, to) = (name_at(&r, "up.txt"), path.left_center() + vec2(14.0 + part + 8.0, 0.0));
+    drag(&mut r, Primary, from, to, NONE);
+    r.wait();
+    assert!(r.has("up.txt"), "dropped on the part of the parent folder");
+    // the right button asks first
+    r.go(0, "");
+    r.set("operation.markieren_mit_der", "1");
+    let (from, to) = (name_at(&r, "c.txt"), name_at(&r, "sub"));
+    drag(&mut r, Secondary, from, to, NONE);
+    assert!(matches!(&r.app.dlg, Dlg::Choice { options, .. } if options.len() == 3));
+    r.click(Role::Button, "Hierher verschieben", 0);
+    r.wait();
+    assert!(!r.has("c.txt") && r.has("sub/c.txt"));
+    // a button that goes to a folder takes the files; the free room of the bar makes a new button
+    r.app.bars[0].insert(0, bars::Btn::for_path(&r.p("to")));
+    r.settle();
+    let (from, to) = (name_at(&r, "a.txt"), at(&r, Role::Button, "to", 0));
+    drag(&mut r, Primary, from, to, NONE);
+    r.wait();
+    assert!(r.has("to/a.txt"));
+}
+
+fn more_width(r: &Rig, s: &str) -> f32 {
+    r.ctx.fonts_mut(|f| f.layout_no_wrap(s.to_string(), more::font(), Color32::BLACK).size().x)
+}
+
+#[test]
+fn the_right_button_marks_the_rows_it_passes() {
+    let mut r = Rig::new("panel-mark", &[("a", "1"), ("b", "1"), ("c", "1"), ("d", "1")]);
+    r.set("operation.markieren_mit_der", "0");
+    let (from, to) = (name_at(&r, "b"), name_at(&r, "d"));
+    drag(&mut r, PointerButton::Secondary, from, to, NONE);
+    assert_eq!((r.marked(0), r.cur(0)), (vec!["b", "c", "d"], "d"));
+    let (from, to) = (name_at(&r, "d"), name_at(&r, "c"));
+    drag(&mut r, PointerButton::Secondary, from, to, NONE);
+    assert_eq!(r.marked(0), ["b"], "from a marked row on it takes the marks away");
+}
+
+#[test]
+fn tabs_and_buttons_move_with_the_mouse() {
+    let mut r = Rig::new("panel-tabs", &[("one/", ""), ("two/", ""), ("three/", "")]);
+    r.go(0, "one");
+    for d in ["two", "three"] {
+        let copy = r.app.panels[0].clone();
+        r.app.tab_add(0, copy, true);
+        r.go(0, d);
+    }
+    let tabs = |r: &Rig, i: usize| {
+        (0..r.app.tabs[i].len().max(1))
+            .map(|k| r.app.tab_panel(i, k).dir.file_name().unwrap().to_string_lossy().into_owned())
+            .collect::<Vec<_>>()
+    };
+    let middle = |r: &Rig, n: usize| at(r, Role::Tab, &tab_title(r.app.tab_panel(0, n), &r.app.opts), 0);
+    assert_eq!((tabs(&r, 0), r.app.tab[0]), (vec!["one".into(), "two".into(), "three".into()], 2));
+    let (from, to) = (middle(&r, 2), middle(&r, 0));
+    drag(&mut r, PointerButton::Primary, from, to, NONE);
+    assert_eq!((tabs(&r, 0), r.app.tab[0]), (vec!["three".into(), "one".into(), "two".into()], 0));
+    // a tab that is not open moves on, the open one stays open
+    let (from, to) = (middle(&r, 1), middle(&r, 2));
+    drag(&mut r, PointerButton::Primary, from, to, NONE);
+    assert_eq!((tabs(&r, 0), r.app.tab[0]), (vec!["three".into(), "two".into(), "one".into()], 0));
+    // to the other panel
+    let right = r.app.x.rects[1].unwrap().center();
+    let from = middle(&r, 1);
+    drag(&mut r, PointerButton::Primary, from, right, NONE);
+    assert_eq!((tabs(&r, 0), tabs(&r, 1)[1].as_str(), r.app.tab[1]), (vec!["three".into(), "one".into()], "two", 1));
+    assert_eq!(r.dir(1), r.p("two"));
+
+    let first = r.app.bars[0][0].clone();
+    let (from, to) = (at(&r, Role::Button, &first.tip(true), 0), at(&r, Role::Button, &r.app.bars[0][2].tip(true), 0));
+    drag(&mut r, PointerButton::Primary, from, to, NONE);
+    assert!(r.app.bars[0][2] == first, "the button took the place of the one it was dropped on");
 }

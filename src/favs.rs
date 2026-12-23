@@ -91,7 +91,7 @@ fn is_cd(cmd: &str) -> bool {
 }
 
 /// The folder a command goes to: a plain path, or what follows `cd`.
-fn folder(cmd: &str) -> Option<&str> {
+pub fn folder(cmd: &str) -> Option<&str> {
     let cd = is_cd(cmd);
     let path = if cd { &cmd[3..] } else { cmd }.trim().trim_matches('"');
     (cd || Path::new(path).is_absolute()).then_some(path)

@@ -3362,7 +3362,7 @@ fn own_menu_keys_history_and_dragging() {
     let right = r.find(Role::ListBox, "RECHTS", 0).unwrap().1.center();
     let from = name(&r, "a.txt");
     drag(&mut r, from, right);
-    assert!(matches!(r.app.x.drag, Some(wired::Drag::Files(0))));
+    assert!(matches!(r.app.x.drag, Some(dnd::Drag::Files { side: 0, .. })));
     release(&mut r, right);
     assert!(r.app.x.drag.is_none() && r.app.active == 0);
     assert!(crate::copydlg::copy_of(&r.app.dlg).is_some());
@@ -3389,7 +3389,7 @@ fn own_menu_keys_history_and_dragging() {
     let beside = |r: &Rig, n: &str| r.find(Role::ListBoxOption, n, 0).unwrap().1.right_center() - vec2(40.0, 0.0);
     let (from, to) = (beside(&r, "b.txt"), beside(&r, "c.txt"));
     drag(&mut r, from, to);
-    assert!(matches!(r.app.x.drag, Some(wired::Drag::Band(0, ..))));
+    assert!(matches!(r.app.x.drag, Some(dnd::Drag::Band(0, ..))));
     assert_eq!(r.marked(0), ["b.txt", "c.txt"]);
     release(&mut r, to);
     assert!(r.app.x.drag.is_none() && r.calm());

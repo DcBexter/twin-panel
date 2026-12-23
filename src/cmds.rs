@@ -270,7 +270,7 @@ pub struct AppX {
     pub f8: Option<Rect>,
     /// per side: the first row shown, and the rows as `views::rows_take` gives them
     pub rows: [(usize, Vec<(Rect, f32)>); 2],
-    pub drag: Option<wired::Drag>,
+    pub drag: Option<super::dnd::Drag>,
     pub comp: ops::Comp,
     pub sizes: [Option<ops::Sizes>; 2],
     /// where the search program's tool was found, once it was looked for
@@ -2348,7 +2348,7 @@ impl App {
     }
 
     /// The panel of tab `k` on side `i`.
-    fn tab_panel(&self, i: usize, k: usize) -> &Panel {
+    pub fn tab_panel(&self, i: usize, k: usize) -> &Panel {
         if self.tabs[i].is_empty() || k == self.tab[i] {
             &self.panels[i]
         } else {
