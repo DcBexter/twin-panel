@@ -4,6 +4,7 @@ use super::{
     Align2, Arc, Cmd, Color32, Duration, Entry, FontId, HashMap, Opts, Panel, Path, PathBuf, Rect, Sense, Stroke,
     StrokeKind, Tree, RED,
 };
+use crate::raw::{At, Raw};
 use egui::Role;
 use std::fmt::Debug;
 use std::hash::Hash;
@@ -133,7 +134,13 @@ pub fn row_icon(p: &egui::Painter, b: Rect, e: &Entry, opts: &Opts, back: Color3
     if !opts.icons {
         return;
     }
-    icon_at(p, b, more::row_pic(e, &opts.m, place), b.width() / 16.0);
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let themed = !more::has_lib() && super::theme::draw(p, b, e, &opts.m, place);
+    #[cfg(any(windows, target_os = "macos"))]
+    let themed = false;
+    if !themed {
+        icon_at(p, b, more::row_pic(e, &opts.m, place), b.width() / 16.0);
+    }
     more::overlay(p, b, e, &opts.m);
     if (e.hidden || e.sys) && e.name != ".." {
         if opts.dim_hidden {
@@ -511,7 +518,7 @@ fn thumb_cell(cx: &AltCx, pan: &Panel, pics: &mut Pics, r: &Row) {
     let pl = &cx.pl;
     let frame = Rect::from_min_size(pos2(r.c.left() + 8.0, r.c.top() + 2.0), vec2(tw, th));
     let kept = if cx.plain && !r.e.is_dir && thumbs::wanted(&opts.th, &r.e.name) {
-        pics.get(cx.ui.ctx(), &pan.dir.join(&r.e.name), thumbs::size(opts), r.e.mtime, Some(&opts.th))
+        pics.get(cx.ui.ctx(), &pan.dir.at(&r.e.name), thumbs::size(opts), r.e.mtime, Some(&opts.th))
     } else {
         None
     };
@@ -733,8 +740,8 @@ pub fn tree_ui(
         let y = area.top() + (n - tree.top) as f32 * rh;
         let row = Rect::from_min_max(pos2(area.left(), y), pos2(right, y + rh));
         let name = match path.file_name() {
-            Some(f) => f.to_string_lossy().into_owned(),
-            None => path.display().to_string(),
+            Some(f) => f.text(),
+            None => path.text(),
         };
         let resp = ctl(ui, row, (key, "row", n), Sense::click(), Role::TreeItem, &name);
         dnd::zone(row, dnd::Zone::Dir(path.clone()));

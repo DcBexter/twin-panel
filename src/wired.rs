@@ -1,17 +1,16 @@
 //! Settings wired last: the user's own menu, redefined keys and aliases, sounds after file operations,
 //! the history list with the often used folders, and dragging files with the mouse.
 use super::{
-    arch, cmds, conf, conf_data, conf_path, confx, egui, fsops, icon_at, marks, mech, more, picks, places, runas,
+    arch, cmds, conf, conf_data, conf_path, confx, egui, fsops, icon_at, marks, mech, more, picks, places, runas, sys,
     thumbs, tr, vec2, viewer, wire, App, Arc, Cmd, Dlg, Key, Path, PathBuf, MENUS,
 };
+use crate::raw::{self, Raw};
 use conf::Win;
 use conf_data::Ctl;
 
 /// Why a setting cannot work in this program or on this system; its control is greyed and says so.
-pub fn limit(key: &str, val: &str, de: bool) -> Option<&'static str> {
-    let explorer = tr(de, "Den Explorer gibt es nur unter Windows.", "Explorer exists on Windows only.");
+pub fn limit(key: &str, de: bool) -> Option<&'static str> {
     match key {
-        "kopieren.kopiermethode_nur_fuer" if val == "2" && cfg!(not(windows)) => Some(explorer),
         "kopieren.usb_speichersticks" if cfg!(target_os = "macos") => Some(tr(
             de,
             "Wechsellaufwerke erkennt Twin Panel nur unter Windows und Linux; ein * im Feld gilt für alle Laufwerke.",
@@ -20,6 +19,12 @@ pub fn limit(key: &str, val: &str, de: bool) -> Option<&'static str> {
         "operation.nach_updates_suchen" => {
             Some(tr(de, "Twin Panel hat keinen Update-Dienst im Netz.", "Twin Panel has no update service on the net."))
         }
+        #[cfg(all(unix, not(target_os = "macos")))]
+        "operation.bewege_symbol_in" if std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty()) => Some(tr(
+            de,
+            "Unter Wayland kann kein Programm sein verkleinertes Fenster zurückholen; es bleibt in der Taskleiste.",
+            "On Wayland no program can bring its minimised window back; it stays in the task bar.",
+        )),
         _ => None,
     }
 }
@@ -27,7 +32,8 @@ pub fn limit(key: &str, val: &str, de: bool) -> Option<&'static str> {
 /// A setting that means something on other systems only; the settings window leaves it out.
 pub fn elsewhere(key: &str) -> bool {
     match key {
-        "kopieren.benutze_explorer_loeschmetho" | "operation.bewege_symbol_in" => cfg!(not(windows)),
+        "kopieren.benutze_explorer_loeschmetho" => cfg!(not(windows)),
+        "operation.bewege_symbol_in" => cfg!(target_os = "macos"),
         "viewer.terminal" => cfg!(any(windows, target_os = "macos")),
         // plocate knows no sizes
         "operation.everything" => cfg!(all(unix, not(target_os = "macos"))),
@@ -221,6 +227,33 @@ const FORM: [&str; 8] = [
 ];
 const NO_CMD: (&str, &str) = ("Wie bisher (kein eigener Befehl)", "As before (no command of your own)");
 
+/// Keys that type a sign, by the place it has on a US keyboard: on a German one [ is Ü, ; is Ö and ' is Ä. They can be
+/// redefined only with Ctrl or Alt, alone they arrive as text.
+const SIGNS: [(Key, &str); 10] = [
+    (Key::Comma, ","),
+    (Key::Period, "."),
+    (Key::Semicolon, ";"),
+    (Key::Quote, "'"),
+    (Key::OpenBracket, "["),
+    (Key::CloseBracket, "]"),
+    (Key::Backslash, "\\"),
+    (Key::Slash, "/"),
+    (Key::Equals, "="),
+    (Key::Backtick, "`"),
+];
+
+/// The key the system calls number `vk`, as the key table writes it: what it types, or else its place.
+pub fn sign_of(vk: u32) -> Option<&'static str> {
+    let (typed, place) = sys::key_place(vk);
+    // the places of [ ] ; ' ` \ = on the board; the others type what they are called everywhere
+    let at = [(0x1A, "["), (0x1B, "]"), (0x27, ";"), (0x28, "'"), (0x29, "`"), (0x2B, "\\"), (0x0D, "=")];
+    let named = |c: char| {
+        let s = c.to_string();
+        SIGNS.iter().map(|k| k.1).chain(["+", "-"]).find(|n| *n == s)
+    };
+    typed.and_then(named).or_else(|| at.iter().find(|p| p.0 == place).map(|p| p.1))
+}
+
 /// The names of the keys that can be redefined, as the settings file and the key table write them.
 pub fn key_names() -> Vec<&'static str> {
     let c = conf_data::PAGES.iter().flat_map(|p| p.ctls).find(|c| c.key == "diverses.taste");
@@ -248,13 +281,63 @@ fn key_name(k: Key, m: egui::Modifiers) -> Option<&'static str> {
         Key::ArrowRight => "RIGHT",
         Key::ArrowUp => "UP",
         Key::ArrowDown => "DOWN",
-        // with Ctrl or Alt; alone they arrive as text. The * has no key of its own in egui
+        // with Ctrl or Alt; alone they arrive as text. The * has no key of its own in egui, see `star_key`
         Key::Plus if m.ctrl || m.alt => "+",
         Key::Minus if m.ctrl || m.alt => "-",
         Key::Plus | Key::Minus => return None,
-        k => k.name(),
+        k => match SIGNS.iter().find(|s| s.0 == k) {
+            Some(s) if m.ctrl || m.alt => s.1,
+            Some(_) => return None,
+            None => k.name(),
+        },
     };
     key_names().into_iter().find(|x| *x == n)
+}
+
+/// The keys of the main keyboard that type a * with Shift (US and many others: 8, German: the one right of Ü):
+/// egui tells only the key, not the sign, and with Ctrl it gives no text.
+fn star_key(k: Key, m: egui::Modifiers) -> bool {
+    m.ctrl && m.shift && matches!(k, Key::Num8 | Key::CloseBracket)
+}
+
+/// Windows: the * of the number pad went down; egui passes nothing on for it.
+#[cfg(windows)]
+static NUM_STAR: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Was the * of the number pad pressed since the last call?
+// ponytail: Windows only; elsewhere Ctrl with that key never reaches the program, the * of the main keyboard does
+pub fn num_star() -> bool {
+    #[cfg(windows)]
+    {
+        NUM_STAR.swap(false, std::sync::atomic::Ordering::Relaxed)
+    }
+    #[cfg(not(windows))]
+    false
+}
+
+/// Looks at every message before the window gets it, for `num_star`.
+#[cfg(windows)]
+pub fn watch_num_star(options: &mut eframe::NativeOptions) {
+    use winit::platform::windows::EventLoopBuilderExtWindows;
+    /// The start of a MSG.
+    #[repr(C)]
+    struct Msg {
+        window: isize,
+        message: u32,
+        key: usize,
+    }
+    const KEY_DOWN: [u32; 2] = [0x100, 0x104];
+    const MULTIPLY: usize = 0x6A;
+    options.event_loop_builder = Some(Box::new(|builder| {
+        builder.with_msg_hook(|msg| {
+            // SAFETY: winit hands over the MSG it has just taken from the queue
+            let m = unsafe { &*msg.cast::<Msg>() };
+            if KEY_DOWN.contains(&m.message) && m.key == MULTIPLY {
+                NUM_STAR.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+            false // the window gets it as always
+        });
+    }));
 }
 
 /// Linux: the Super key is no modifier for egui, only a key that is held; from here on it counts as the command key.
@@ -386,7 +469,7 @@ impl Win {
             | "diverses.alias" => self.form_load(),
             "verlauf.schrift" if v == "2" => self.font_front(3),
             "verlauf.oft_ort" if v.starts_with("Benutzerdefiniert") => {
-                let here = local_data().unwrap_or_default();
+                let here = own_folder().unwrap_or_default();
                 self.front = Some(confx::Front::file("verlauf.oft_ort", "", &here));
             }
             // the list on the page is the content of this file
@@ -539,30 +622,23 @@ pub fn play(path: PathBuf) {
 
 // ---- the history list and the often used folders ----
 
-fn local_data() -> Option<PathBuf> {
-    // the tests never touch the person's own list
+/// The folder of the settings; the tests never touch the person's own.
+fn own_folder() -> Option<PathBuf> {
     if cfg!(test) {
         return Some(std::env::temp_dir().join(format!("twin-panel-test-data-{}", std::process::id())));
     }
-    match std::env::var_os("LOCALAPPDATA") {
-        Some(a) => Some(PathBuf::from(a).join("TwinPanel")),
-        None => fsops::home().map(|h| h.join(".local").join("share").join("twin-panel")),
-    }
+    conf_path()?.parent().map(Path::to_path_buf)
 }
 
 /// Where the often used folders are kept; none when the settings turn that off.
 pub fn often_file(set: &conf::Settings) -> Option<PathBuf> {
     let v = set.get("verlauf.oft_ort").trim();
+    // the words of the list, also those of earlier versions; anything else is a folder
+    let beside = ["Neben ", "Gleicher Ordner", "Standard", "Vorgabe", "Benutzerdefiniert"];
     let dir = if v == "Aus" || v.starts_with("Deaktiviert") {
         return None;
-    } else if v.starts_with("Neben ") || v.starts_with("Gleicher Ordner") {
-        conf_path()?.parent()?.to_path_buf()
-    } else if v.is_empty()
-        || v.starts_with("Standard")
-        || v.starts_with("Vorgabe")
-        || v.starts_with("Benutzerdefiniert")
-    {
-        local_data()?
+    } else if v.is_empty() || beside.iter().any(|b| v.starts_with(b)) {
+        own_folder()?
     } else {
         PathBuf::from(wire::expand(v))
     };
@@ -571,13 +647,13 @@ pub fn often_file(set: &conf::Settings) -> Option<PathBuf> {
 
 pub fn often_read(file: &Path) -> Vec<(PathBuf, u32)> {
     let text = read_small(&file.to_string_lossy()).unwrap_or_default();
-    let row = |l: &str| l.split_once('\t').and_then(|(n, p)| Some((PathBuf::from(p), n.parse().ok()?)));
+    let row = |l: &str| l.split_once('\t').and_then(|(n, p)| Some((raw::path(p), n.parse().ok()?)));
     text.lines().filter_map(row).filter(|r: &(PathBuf, u32)| r.0.is_absolute()).take(10000).collect()
 }
 
 pub fn often_write(file: &Path, often: &[(PathBuf, u32)]) -> std::io::Result<()> {
     std::fs::create_dir_all(file.parent().unwrap_or(Path::new(".")))?;
-    let lines: Vec<String> = often.iter().map(|o| format!("{}\t{}", o.1, o.0.display())).collect();
+    let lines: Vec<String> = often.iter().map(|o| format!("{}\t{}", o.1, o.0.text())).collect();
     std::fs::write(file, lines.join("\n"))
 }
 
@@ -655,11 +731,8 @@ pub fn hist_rows(hist: &[PathBuf], pos: usize, often: &[(PathBuf, u32)], set: &c
     }
     let split = list.len();
     let width = set.num("verlauf.breite", 8, 2000);
-    let rows: Vec<(String, PathBuf)> = list
-        .into_iter()
-        .chain(top.into_iter().map(|o| &o.0))
-        .map(|h| (shorten(&h.display().to_string(), width), h.clone()))
-        .collect();
+    let rows: Vec<(String, PathBuf)> =
+        list.into_iter().chain(top.into_iter().map(|o| &o.0)).map(|h| (shorten(&h.text(), width), h.clone())).collect();
     let at = |d: Option<&PathBuf>, from: usize, to: usize| {
         d.and_then(|d| rows[from..to].iter().position(|r| r.1 == *d)).map(|n| n + from)
     };
@@ -783,11 +856,15 @@ impl App {
         if self.x.keys.is_empty() {
             return false;
         }
-        let Some(name) = name.or_else(|| key_name(key, m)) else {
-            return false;
+        let win = win_key(m);
+        let find = |name: &str, shift: bool| {
+            let combo = combo(m.ctrl, m.alt, shift, win, name);
+            self.x.keys.iter().find(|k| k.0 == combo).map(|k| k.1.clone())
         };
-        let combo = combo(m.ctrl, m.alt, m.shift, win_key(m), name);
-        let Some(line) = self.x.keys.iter().find(|k| k.0 == combo).map(|k| k.1.clone()) else {
+        // a command for the key itself counts before one for the * it types with Shift
+        let star = name.is_none() && star_key(key, m);
+        let line = name.or_else(|| key_name(key, m)).and_then(|n| find(n, m.shift));
+        let Some(line) = line.or_else(|| find("*", false).filter(|_| star)) else {
             return false;
         };
         self.run_typed(&line);
@@ -886,7 +963,7 @@ impl App {
             // a start: the built-in menu as a file next to the settings
             match self.menu_start_file(de) {
                 Ok(p) => {
-                    file = p.display().to_string();
+                    file = p.text();
                     win.set.set("sprache.menuedatei", file.clone());
                 }
                 Err(e) => {

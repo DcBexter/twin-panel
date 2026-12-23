@@ -1,5 +1,6 @@
 //! The questions of a running job: a target that exists (with both files side by side), a failure, and the rest.
 use super::{attrdlg, dialogs, egui, fsops, mech, more, thumbs, tr, App, Dlg, Path, PathBuf};
+use crate::raw::Raw;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{mpsc, Arc};
 use std::time::SystemTime;
@@ -45,7 +46,7 @@ impl Pair {
         let [ro, _, hid, sys] = fsops::get_attrs(&dst);
         Pair {
             grows: src.is_some() && md.is_ok_and(|m| m.is_file()) && !(ro || hid || sys),
-            name: free.file_name().unwrap_or_default().to_string_lossy().into_owned(),
+            name: free.file_name().unwrap_or_default().text(),
             src,
             dst,
             info: [old, new],
@@ -87,10 +88,8 @@ impl Pair {
             ui.vertical(|ui| {
                 ui.strong(if n == 0 { tr(de, "Vorhanden:", "Existing:") } else { tr(de, "Neu:", "New:") });
                 let path = if n == 0 { Some(self.dst.as_path()) } else { self.src.as_deref() };
-                let text = path.map_or_else(
-                    || tr(de, "(aus dem Archiv)", "(from the archive)").to_string(),
-                    |p| p.display().to_string(),
-                );
+                let text =
+                    path.map_or_else(|| tr(de, "(aus dem Archiv)", "(from the archive)").to_string(), |p| p.text());
                 // whole: the name is at the end, and it is what the question is about
                 ui.add(egui::Label::new(text).wrap());
                 ui.label(facts(de, self.info[n], other, fmt));
@@ -185,7 +184,7 @@ pub fn show(ui: &mut egui::Ui, de: bool, job: &mut fsops::Job, th: &thumbs::Conf
                 ui.add_space(6.0);
             }
             None => {
-                ui.add(egui::Label::new(path.display().to_string()).wrap());
+                ui.add(egui::Label::new(path.text()).wrap());
             }
         }
         let items = vec![
@@ -210,7 +209,7 @@ pub fn show(ui: &mut egui::Ui, de: bool, job: &mut fsops::Job, th: &thumbs::Conf
 
 fn failed(ui: &mut egui::Ui, de: bool, job: &fsops::Job, path: &Path, got: &mut Option<Click>) {
     ui.label(tr(de, "Das ging nicht:", "This did not work:"));
-    ui.add(egui::Label::new(path.display().to_string()).wrap());
+    ui.add(egui::Label::new(path.text()).wrap());
     ui.add(egui::Label::new(fsops::say(de, &job.err_text)).wrap());
     let items = vec![
         (tr(de, "Wiederholen", "Retry"), Click::Plain(true, false)),
@@ -268,7 +267,7 @@ fn add_on(ui: &mut egui::Ui, de: bool, p: &mut Pair, got: &mut Option<Click>) {
 
 /// Whether a job is under way, in front or in the background.
 pub fn working(app: &App) -> bool {
-    app.job.is_some() || !app.bg.is_empty()
+    app.job.is_some() || !app.bg.is_empty() || app.x.checks_bg.iter().any(|b| b.chain.is_some())
 }
 
 /// The program is to end while jobs are under way: that needs a yes, for it ends them as well.
@@ -303,6 +302,7 @@ pub fn leave(app: &mut App, ctx: &egui::Context) {
     if end {
         app.job = None;
         app.bg.clear();
+        app.x.checks_bg.drain(..).for_each(|b| b.stop.store(true, std::sync::atomic::Ordering::Relaxed));
         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
     }
 }

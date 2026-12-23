@@ -1,9 +1,10 @@
 //! Thumbnails: who makes the small picture of a file, the store that keeps the pictures, the
 //! lines below them, and the buttons of their settings pages.
 use super::{
-    cmds, conf, confx, egui, fsops, hash, mech, modes, sys, tr, viewer, views, wire, Duration, Instant, Opts, Path,
-    PathBuf,
+    cmds, cmpdlg, conf, conf_path, confx, egui, fsops, hash, mech, modes, sys, tr, viewer, views, wire, Duration,
+    Instant, Opts, Path, PathBuf,
 };
+use crate::raw::{self, Raw};
 use image::DynamicImage;
 use std::fs;
 use std::io;
@@ -71,7 +72,8 @@ pub fn conf(s: &conf::Settings) -> Conf {
     }
 }
 
-/// The folder of the store; "%$LOCAL_APPDATA%" is where the system keeps what programs can make anew.
+/// The folder of the store: beside the settings when its name is no whole path; "%$LOCAL_APPDATA%" is where the system
+/// keeps what programs can make anew.
 fn db_of(s: &conf::Settings) -> Option<PathBuf> {
     let text = s.get("miniatur.datenbank").trim();
     let local = || {
@@ -86,10 +88,24 @@ fn db_of(s: &conf::Settings) -> Option<PathBuf> {
         }
     };
     let dir = match text.strip_prefix("%$LOCAL_APPDATA%") {
+        // the usual folder of the versions before 0.4.0
+        Some("\\TwinPanel") if cfg!(windows) => conf_path()?.with_file_name("Thumbnails"),
+        Some("\\TwinPanel") => local().join("twin-panel"),
         Some(rest) => local().join(rest.trim_start_matches(['\\', '/'])),
-        None => PathBuf::from(wire::expand(text)),
+        None => conf_path()?.with_file_name(wire::expand(text)),
     };
     (!text.is_empty() && dir.is_absolute()).then_some(dir)
+}
+
+/// Takes the store out of a folder it is no longer kept in: only what the store made, and the folder once it is empty.
+pub fn clear_store(dir: &Path) {
+    for e in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = e.file_name();
+        if own_name(&name.to_string_lossy()) || name == INDEX {
+            let _ = fs::remove_file(e.path());
+        }
+    }
+    let _ = fs::remove_dir(dir);
 }
 
 /// "pdf ps" or "*.pdf": the endings of a table row against a file name.
@@ -169,9 +185,9 @@ fn secs(t: SystemTime) -> u64 {
 
 /// The store's file for the picture of `src` at this size.
 fn slot(db: &Path, src: &Path, size: u32) -> PathBuf {
-    let p = src.to_string_lossy();
+    let p = src.text();
     let mut h = hash::Hasher::new(hash::Algo::Md5);
-    h.update(if cfg!(windows) { p.to_lowercase() } else { p.into_owned() }.as_bytes());
+    h.update(if cfg!(windows) { p.to_lowercase() } else { p }.as_bytes());
     db.join(format!("{}_{size}.png", h.finish()))
 }
 
@@ -188,7 +204,7 @@ fn index(pic: &Path, src: &Path) {
         return;
     };
     if let Ok(mut f) = fs::File::options().create(true).append(true).open(dir.join(INDEX)) {
-        let _ = writeln!(f, "{}\t{}", name.to_string_lossy(), src.display());
+        let _ = writeln!(f, "{}\t{}", name.to_string_lossy(), src.text());
     }
 }
 
@@ -239,7 +255,7 @@ pub fn clean(db: &Path, deleted: bool, discs: bool, away: bool) -> io::Result<(u
         let Some((file, src)) = line.split_once('\t') else {
             continue;
         };
-        let (pic, src) = (db.join(file), Path::new(src));
+        let (pic, src) = (db.join(file), &raw::path(src));
         // a line whose picture went another way is just dropped
         if !own_name(file) || !pic.is_file() || keep.contains(&line) {
             continue;
@@ -265,7 +281,7 @@ pub fn clean(db: &Path, deleted: bool, discs: bool, away: bool) -> io::Result<(u
 /// Runs a program unseen, to its end or for `WAIT`. True = it ended well.
 fn run(prog: &str, args: &[String]) -> bool {
     let mut c = Command::new(prog);
-    c.args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    c.args(args.iter().map(|a| raw::path(a))).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     let Ok(mut child) = sys::quiet(&mut c).spawn() else {
         return false;
     };
@@ -292,15 +308,13 @@ fn by_program(prog: &str, params: &str, path: &Path, size: u32) -> Option<Dynami
 
 /// The same with the parameters one by one; `marks` stand for the PNG file, the size and the file.
 fn by_words(prog: &str, words: Vec<String>, marks: [&str; 3], path: &Path, size: u32) -> Option<DynamicImage> {
-    let id: String = format!("{:?}", std::thread::current().id()).chars().filter(char::is_ascii_digit).collect();
-    let out = std::env::temp_dir().join(format!("twin-panel-thumb-{}-{id}.png", std::process::id()));
-    let (file, to, s) = (path.display().to_string(), out.display().to_string(), size.to_string());
+    let dir = crate::ftptemp::private_dir("twin-panel-thumb-", None).ok()?;
+    let out = dir.path().join("out.png");
+    let (file, to, s) = (path.text(), out.text(), size.to_string());
     // the file comes last: its name may hold a mark itself
     let args: Vec<String> =
         words.into_iter().map(|a| a.replace(marks[0], &to).replace(marks[1], &s).replace(marks[2], &file)).collect();
-    let im = run(prog, &args).then(|| image::open(&out).ok()).flatten();
-    let _ = fs::remove_file(&out);
-    im
+    run(prog, &args).then(|| image::open(&out).ok()).flatten()
 }
 
 /// The preview a camera puts into its picture files: the biggest JPEG picture found inside the file.
@@ -354,7 +368,7 @@ pub fn system(path: &Path, size: u32) -> Option<DynamicImage> {
     {
         // the name is the MD5 sum of the file's address, written the way the desktops do
         let mut uri = String::from("file://");
-        for b in path.to_string_lossy().bytes() {
+        for &b in path.as_os_str().as_encoded_bytes() {
             match b {
                 b'A'..=b'Z'
                 | b'a'..=b'z'
@@ -393,23 +407,25 @@ pub fn system(path: &Path, size: u32) -> Option<DynamicImage> {
             .map(|k| cache.join("thumbnails").join(k).join(&name))
             .find(|p| age(p).is_some_and(|t| Some(t) >= age(path)));
         // no other program has looked at the file yet: the desktop's own maker for its type does it
-        pic.and_then(|p| image::open(p).ok()).or_else(|| {
-            let mut words = crate::apps::Env::system().thumbnailer(&crate::apps::mime_of(path))?;
-            words.iter_mut().filter(|w| *w == "%u").for_each(|w| w.clone_from(&uri));
-            let prog = words.remove(0);
-            by_words(&prog, words, ["%o", "%s", "%i"], path, size)
-        })
+        pic.and_then(|p| image::open(p).ok())
+            .or_else(|| by_maker(&crate::apps::Env::system(), &crate::apps::mime_of(path), path, size))
     }
+}
+
+/// A small picture by the desktop's own maker for the type.
+#[cfg(all(unix, not(target_os = "macos")))]
+pub fn by_maker(env: &crate::apps::Env, mime: &str, path: &Path, size: u32) -> Option<DynamicImage> {
+    let mut words = env.thumbnailer(mime)?;
+    words.iter_mut().filter(|w| *w == "%u").for_each(|w| *w = crate::clip::uri(path));
+    let prog = words.remove(0);
+    by_words(&prog, words, ["%o", "%s", "%i"], path, size)
 }
 
 fn head_text(path: &Path) -> Option<String> {
     let b = fsops::read_head(path, None, 1024).ok()?;
-    // ponytail: text in two-byte letters has zero bytes and gets no preview
-    if b.is_empty() || b.contains(&0) {
-        return None;
-    }
+    let text = cmpdlg::head_text(&b)?;
     let line = |l: &str| l.chars().take(40).collect::<String>().replace('\t', "    ");
-    Some(String::from_utf8_lossy(&b).lines().take(14).map(line).collect::<Vec<_>>().join("\n"))
+    Some(text.lines().take(14).map(line).collect::<Vec<_>>().join("\n"))
 }
 
 fn color(im: image::RgbaImage) -> egui::ColorImage {
@@ -627,7 +643,7 @@ mod tests {
         );
         let s = conf::Settings::default();
         assert!(
-            db_of(&s).is_some_and(|d| d.ends_with("TwinPanel"))
+            db_of(&s).is_some_and(|d| d.ends_with(if cfg!(windows) { "TwinPanel/Thumbnails" } else { "twin-panel" }))
                 && viewer_line(&s, "a.pdf", Path::new("a.pdf")).is_none()
         );
     }
@@ -663,6 +679,14 @@ mod tests {
         assert!(matches!(make(&raw, 96, Some(&c)), Got::Pic(im, None) if im.size == [96, 48]));
         assert!(matches!(make(&pic, 96, Some(&c)), Got::Pic(_, Some((40, 20)))));
         assert!(matches!(make(&txt, 96, Some(&c)), Got::Text(t) if t == "hello\nworld"));
+        // letters of two bytes, with the mark in front and without; zeros all over are no text
+        for (mark, text) in [("\u{feff}", "grün\nВаня"), ("", "plain\ntext")] {
+            let wide: Vec<u8> = format!("{mark}{text}\n").encode_utf16().flat_map(u16::to_le_bytes).collect();
+            fs::write(base.join("wide.txt"), wide).unwrap();
+            assert!(matches!(make(&base.join("wide.txt"), 96, Some(&c)), Got::Text(t) if t == text));
+        }
+        fs::write(base.join("wide.txt"), b"a\0\0\0b\0\0\0").unwrap();
+        assert!(matches!(make(&base.join("wide.txt"), 96, Some(&c)), Got::None));
         // the quick view knows the picture formats only
         assert!(matches!(make(&raw, 96, None), Got::None) && matches!(make(&txt, 96, None), Got::None));
         s.set("miniatur.interne_vorschaubilder_aus", "0");

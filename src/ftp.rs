@@ -4,6 +4,9 @@
 mod transport;
 pub use transport::{crypto, BadCert, Trust, Why};
 use transport::{Channel, Security};
+#[path = "ftp_fxp.rs"]
+mod fxp;
+pub use fxp::direct;
 
 use crate::sys;
 use std::collections::BTreeMap;
@@ -231,6 +234,8 @@ pub struct Ftp {
     no_time: (bool, bool),
     /// all lines of the last answer
     said: String,
+    /// this program ended the connection itself (see `fxp`)
+    gone: bool,
 }
 
 /// The data connection: made already, or one the server still has to come to.
@@ -277,6 +282,17 @@ fn parse_pasv(l: &str) -> Option<u16> {
     match n[..] {
         [_, _, _, _, a, b] if a < 256 && b < 256 => Some((a * 256 + b) as u16),
         _ => None,
+    }
+}
+
+/// The command that sends a server to this address for the data.
+fn port_line(ip: IpAddr, port: u16) -> String {
+    match ip {
+        IpAddr::V4(v) => {
+            let o = v.octets();
+            format!("PORT {},{},{},{},{},{}", o[0], o[1], o[2], o[3], port >> 8, port & 255)
+        }
+        IpAddr::V6(v) => format!("EPRT |2|{v}|{port}|"),
     }
 }
 
@@ -444,6 +460,8 @@ impl Ftp {
         let implicit = conf.implicit.unwrap_or(port == 990);
         let (s, peer) = match &conf.proxy {
             Some(p) if p.kind.by_login() => {
+                // such a server reads along to pass on the data connections: once TLS hides PASV and PORT from it, no
+                // listing and no file gets through. Without TLS nobody asked to go on.
                 if conf.tls {
                     return Err(invalid("FTPS does not work through a firewall server of this type"));
                 }
@@ -475,6 +493,7 @@ impl Ftp {
             no_mlsd: false,
             no_time: (false, false),
             said: String::new(),
+            gone: false,
         };
         if implicit {
             if let Some(tls) = &f.security {
@@ -602,8 +621,16 @@ impl Ftp {
         Ok((code, l))
     }
 
-    /// The one place that sends a command (and reads its reply).
+    /// Sends a command and reads its reply.
     fn cmd(&mut self, line: &str) -> io::Result<(u16, String)> {
+        self.say(line)?;
+        let r = self.reply();
+        self.last = Instant::now();
+        r
+    }
+
+    /// Sends a command; its reply is to be read.
+    fn say(&mut self, line: &str) -> io::Result<()> {
         if line.contains(['\r', '\n']) {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "line break in FTP command"));
         }
@@ -618,10 +645,7 @@ impl Ftp {
             cp => sys::encode(cp, &text).unwrap_or_else(|| text.into_bytes()),
         };
         self.ctl.get_mut().write_all(&bytes)?;
-        self.ctl.get_mut().flush()?;
-        let r = self.reply();
-        self.last = Instant::now();
-        r
+        self.ctl.get_mut().flush()
     }
 
     /// Sends the keep-alive command of the settings when the connection has been idle for its time.
@@ -690,13 +714,7 @@ impl Ftp {
             _ => TcpListener::bind((me, 0))?,
         };
         let port = l.local_addr()?.port();
-        let line = match self.outer()?.unwrap_or(me) {
-            IpAddr::V4(v) => {
-                let o = v.octets();
-                format!("PORT {},{},{},{},{},{}", o[0], o[1], o[2], o[3], port >> 8, port & 255)
-            }
-            IpAddr::V6(v) => format!("EPRT |2|{v}|{port}|"),
-        };
+        let line = port_line(self.outer()?.unwrap_or(me), port);
         self.ok(&line, 2)?;
         Ok(l)
     }
@@ -1628,6 +1646,7 @@ impl FakeSession {
             "DELE" => self.dele(p),
             "RNFR" => self.rename_from(p),
             "RNTO" => self.rename_to(p),
+            "SITE" if self.fs.lock().unwrap().contains_key("/.nochmod") => "504 no".into(),
             // SITE CHMOD 644 /path: the path must exist
             "SITE" => match arg.split_once(' ').and_then(|(_, rest)| rest.split_once(' ')) {
                 Some((_, path)) if self.fs.lock().unwrap().contains_key(&fake_path(&self.cwd, path)) => {
@@ -1640,6 +1659,9 @@ impl FakeSession {
     }
 
     fn size(&self, p: &str) -> String {
+        if self.fs.lock().unwrap().contains_key("/.nosize") {
+            return "502 not implemented".into();
+        }
         match self.fs.lock().unwrap().get(p) {
             Some(Some(b)) => format!("213 {}", b.len()),
             _ => "550 no such file".into(),
@@ -1665,6 +1687,10 @@ impl FakeSession {
     }
 
     fn port(&mut self, arg: &str) -> String {
+        // "/.noport": this server goes nowhere it is sent
+        if self.fs.lock().unwrap().contains_key("/.noport") {
+            return "500 illegal PORT".into();
+        }
         let n: Vec<u16> = arg.split(',').filter_map(|x| x.parse().ok()).collect();
         match n[..] {
             [a, b, c, d, hi, lo] => {
@@ -1740,6 +1766,10 @@ impl FakeSession {
         } else {
             from.read_to_end(&mut buf)?;
         }
+        // "/.lose": the last byte is lost, and nobody says so
+        if fake_once(&self.fs, "/.lose") {
+            buf.pop();
+        }
         let mut g = self.fs.lock().unwrap();
         match g.get_mut(p) {
             Some(Some(old)) if c == "APPE" => old.extend(buf),
@@ -1796,7 +1826,11 @@ impl FakeSession {
             return "503 RNFR first".into();
         };
         let mut g = self.fs.lock().unwrap();
-        if g.contains_key(p) || g.get(&fake_parent(p)) != Some(&None) {
+        // "/.norename": no file gets this name; "/.replace": what is there gives way, as most servers do it
+        if g.get("/.norename").is_some_and(|v| v.as_deref() == Some(p.as_bytes()))
+            || (g.contains_key(p) && !g.contains_key("/.replace"))
+            || g.get(&fake_parent(p)) != Some(&None)
+        {
             return "550 cannot rename".into();
         }
         let pre = format!("{from}/");

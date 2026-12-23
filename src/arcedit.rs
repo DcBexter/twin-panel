@@ -66,17 +66,27 @@ struct Plan<'a> {
     dirs: Vec<String>,
 }
 
+/// No two files get one name, and none the name of a file that stays.
+fn names_free(rename: &[(String, String)], old: &HashMap<String, bool>) -> io::Result<()> {
+    let mut taken = HashSet::new();
+    for (_, to) in rename {
+        if !taken.insert(fold(to)) {
+            return Err(oe(format!("{to}: two files would have this name")));
+        }
+        if old.contains_key(&fold(to)) && !rename.iter().any(|r| fold(&r.0) == fold(to)) {
+            return Err(io::Error::new(io::ErrorKind::AlreadyExists, to.clone()));
+        }
+    }
+    Ok(())
+}
+
 impl Plan<'_> {
     /// `have`: the names in the archive so far, and whether each is a folder.
     fn new<'a>(c: &'a Change, arc: &Path, have: &HashMap<String, bool>) -> io::Result<Plan<'a>> {
         let gone = |n: &str| c.remove.iter().any(|d| below(n, d).is_some());
         let old: HashMap<String, bool> =
             have.iter().filter(|(n, _)| !gone(n)).map(|(n, dir)| (fold(n), *dir)).collect();
-        for (_, to) in &c.rename {
-            if old.contains_key(&fold(to)) && !c.rename.iter().any(|r| fold(&r.0) == fold(to)) {
-                return Err(io::Error::new(io::ErrorKind::AlreadyExists, to.clone()));
-            }
-        }
+        names_free(&c.rename, &old)?;
         let me = fs::canonicalize(arc).ok();
         let mut add = Vec::new();
         let mut twice = Vec::new();
@@ -149,6 +159,34 @@ fn writable(path: &Path, old: bool, conf: &Conf) -> io::Result<Option<fs::Metada
     Ok(md)
 }
 
+/// The archives something is written to at this moment.
+static HELD: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+/// An archive nobody else in this program writes to until this goes.
+pub struct Hold(PathBuf);
+
+impl Drop for Hold {
+    fn drop(&mut self) {
+        HELD.lock().unwrap_or_else(|e| e.into_inner()).retain(|p| *p != self.0);
+    }
+}
+
+/// Waits until `arc` is free: of two changes at once the first one's work would be lost.
+pub fn hold(arc: &Path, stop: &AtomicBool) -> io::Result<Hold> {
+    let (dir, name) = (arc.parent().unwrap_or(Path::new("")), arc.file_name().unwrap_or_default());
+    let at = PathBuf::from(fold(&fs::canonicalize(dir).unwrap_or(dir.into()).join(name).to_string_lossy()));
+    loop {
+        let mut held = HELD.lock().unwrap_or_else(|e| e.into_inner());
+        if !held.contains(&at) {
+            held.push(at.clone());
+            return Ok(Hold(at));
+        }
+        drop(held);
+        pack::stopped(stop)?;
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
 /// Changes the archive `arc`, or makes it. `kind` is the format of a new one.
 pub fn change(
     (arc, kind): (&Path, Kind),
@@ -159,6 +197,7 @@ pub fn change(
     note: &Mutex<String>,
 ) -> io::Result<()> {
     let path = real(arc);
+    let _hold = hold(&path, stop)?;
     let old = fs::symlink_metadata(&path).is_ok();
     let kind = if old { conf.kind_at(&path).unwrap_or(kind) } else { kind };
     let md = writable(&path, old, conf)?;
@@ -188,7 +227,9 @@ pub fn change(
         _ => Err(cannot("this format can only be read")),
     };
     pack::or_stopped(stop, done)?;
-    w.dress(kind, &stage, md);
+    w.dress(kind, &stage, md)?;
+    // on the disk for certain before the old one goes: after a crash there is the old archive or the new one
+    fs::File::options().write(true).open(&stage)?.sync_all()?;
     pack::stopped(stop)?;
     if pack::key(&path) != before {
         return Err(oe("the archive was changed by another program meanwhile; nothing was written"));
@@ -270,15 +311,31 @@ impl Work<'_> {
     }
 
     /// Gives the new file the rights of the old one and, where asked, the time of its newest file.
-    fn dress(&self, kind: Kind, stage: &Path, md: Option<fs::Metadata>) {
+    fn dress(&self, kind: Kind, stage: &Path, md: Option<fs::Metadata>) -> io::Result<()> {
         if let Some(md) = &md {
             let _ = fs::set_permissions(stage, md.permissions());
+            #[cfg(windows)]
+            {
+                let _ = crate::sys::copy_acl(self.path, stage);
+                // an encrypted archive (EFS) never becomes an open one
+                if std::os::windows::fs::MetadataExt::file_attributes(md) & 0x4000 != 0 {
+                    crate::sys::ntfs_flag(stage, 1, true)?;
+                }
+            }
         }
         if self.how.newest {
             if let Some(t) = self.newest(kind, stage) {
                 let _ = fsops::set_mtime(stage, t);
             }
         }
+        Ok(())
+    }
+
+    /// The old archive for reading: it shows how far the run is, and "cancel" takes hold within big entries too.
+    fn watch<R: Read>(&self, r: R) -> Watch<'_, R> {
+        let name = self.arc.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let len = fs::metadata(self.path).map_or(0, |m| m.len()).max(1);
+        Watch { r: Halt(r, self.stop), note: self.note, name, len, seen: 0, shown: None }
     }
 
     /// The time for the archive when it goes by its newest file.
@@ -314,7 +371,8 @@ impl Work<'_> {
 
     /// The entries of the old ZIP file that stay, packed as they are.
     fn zip_old(&self, w: &mut zip::ZipWriter<BufWriter<fs::File>>, how: &mut ZipOpt) -> io::Result<()> {
-        let mut ar = zip::ZipArchive::new(BufReader::new(fs::File::open(self.path)?)).map_err(oe)?;
+        let file = self.watch(fs::File::open(self.path)?);
+        let mut ar = zip::ZipArchive::new(BufReader::new(file)).map_err(oe)?;
         w.set_raw_comment(ar.comment().into()).map_err(oe)?;
         let cp = fsops::zip_cp(self.arc);
         let mut locked = false;
@@ -367,7 +425,7 @@ impl Work<'_> {
     fn tar(&self, kind: Kind, file: fs::File) -> io::Result<()> {
         arcfmt::write_stream(kind, BufWriter::new(file), self.level(), &mut |w| {
             if self.old {
-                let file = Halt(BufReader::new(fs::File::open(self.path)?), self.stop);
+                let file = BufReader::new(self.watch(fs::File::open(self.path)?));
                 self.tar_old(&mut arcfmt::decoder(kind, file)?, w)?;
             }
             for d in &self.plan.dirs {
@@ -497,8 +555,8 @@ impl Work<'_> {
         let mut w;
         if self.old {
             let pw = pack::pass(self.arc).unwrap_or_default();
-            let mut r = arcfmt::seven_open(self.path)?;
-            let open = |r: &mut arcfmt::Behind, pw: &str| {
+            let mut r = self.watch(arcfmt::seven_open(self.path)?);
+            let open = |r: &mut Watch<arcfmt::Behind>, pw: &str| {
                 sevenz_rust2::Archive::read(r, &sevenz_rust2::Password::new(pw)).map_err(arcfmt::seven_err)
             };
             // an archive that does not open without its password hides its names
@@ -539,7 +597,7 @@ impl Work<'_> {
     fn seven_old<W: Write + Seek>(
         &self,
         ar: &sevenz_rust2::Archive,
-        r: &mut arcfmt::Behind,
+        r: &mut Watch<arcfmt::Behind>,
         w: &mut sevenz_rust2::ArchiveWriter<W>,
     ) -> io::Result<()> {
         let fate = |name: &str| self.plan.fate(&clean_name(name).unwrap_or_default());
@@ -580,6 +638,36 @@ impl Work<'_> {
             all.push((new, From7::Part(copy.clone(), at, len)));
         }
         arcfmt::seven_push(w, all, self.stop, self.note)
+    }
+}
+
+/// Reads the old archive and says how much of it is through.
+struct Watch<'a, R> {
+    r: Halt<'a, R>,
+    note: &'a Mutex<String>,
+    name: String,
+    len: u64,
+    seen: u64,
+    shown: Option<u64>,
+}
+
+impl<R: Read> Read for Watch<'_, R> {
+    fn read(&mut self, b: &mut [u8]) -> io::Result<usize> {
+        let n = self.r.read(b)?;
+        self.seen += n as u64;
+        // what is read twice (the list of names) is little: at the end it is cut off
+        let now = (self.seen * 100 / self.len).min(100);
+        if self.shown != Some(now) {
+            self.shown = Some(now);
+            pack::say(self.note, format!("{} %   {}", now, self.name));
+        }
+        Ok(n)
+    }
+}
+
+impl<R: Seek> Seek for Watch<'_, R> {
+    fn seek(&mut self, to: io::SeekFrom) -> io::Result<u64> {
+        self.r.0.seek(to)
     }
 }
 
@@ -645,6 +733,13 @@ mod tests {
             change((arc, kind), &self.conf, c, how, &AtomicBool::new(false), &Mutex::new(String::new()))
         }
 
+        fn list_names(&self, arc: &Path) -> Vec<String> {
+            let mut v: Vec<String> =
+                names(arc, &self.conf, &AtomicBool::new(false), &Mutex::default()).unwrap().into_keys().collect();
+            v.sort();
+            v
+        }
+
         /// Names and texts in the archive, folders with "/".
         fn list(&self, arc: &Path) -> Vec<String> {
             let zip = pack::prepare(arc, &self.conf, &AtomicBool::new(false), &Mutex::new(String::new())).unwrap();
@@ -670,6 +765,24 @@ mod tests {
 
     fn s(v: &[&str]) -> Vec<String> {
         v.iter().map(|x| x.to_string()).collect()
+    }
+
+    /// Work behind the panels and in front of them can meet at one archive: nobody's files get lost.
+    #[test]
+    fn changes_at_once_come_one_after_the_other() {
+        let t = Try::new();
+        let arc = t.p("x.zip");
+        let all = ["one.txt", "two.txt", "more.txt", "sub/in.txt"];
+        std::thread::scope(|s| {
+            for name in all {
+                let (t, arc) = (&t, &arc);
+                s.spawn(move || {
+                    let add = vec![(t.p(name), name.to_string(), false)];
+                    t.go(arc, Kind::Zip, &Change { add, ..Default::default() }, &ZipOpt::default()).unwrap();
+                });
+            }
+        });
+        assert_eq!(t.list_names(&arc), ["more.txt", "one.txt", "sub", "sub/in.txt", "two.txt"]);
     }
 
     #[test]
@@ -727,6 +840,82 @@ mod tests {
         fs::write(t.p("not.zip"), "no archive").unwrap();
         t.go(&t.p("not.zip"), Kind::Zip, &Change::default(), &ZipOpt::default()).unwrap_err();
         assert_eq!(fs::read(t.p("not.zip")).unwrap(), b"no archive");
+    }
+
+    /// A big archive: it shows how far it is, a cancel in the midst of its one big entry ends it, and so does a
+    /// disk that becomes full. The old archive stays each time, with nothing beside it.
+    #[test]
+    fn a_long_change_shows_its_way_and_ends_without_harm() {
+        let t = Try::new();
+        // no two places alike, so that no format makes it small
+        let mut x = 1u32;
+        let noise = |_| {
+            x = x.wrapping_mul(1664525).wrapping_add(1013904223);
+            (x >> 24) as u8
+        };
+        let big: Vec<u8> = (0..6 << 20).map(noise).collect();
+        fs::write(t.p("big.bin"), &big).unwrap();
+        for (kind, name) in [(Kind::Zip, "b.zip"), (Kind::Tgz, "b.tgz"), (Kind::Seven, "b.7z")] {
+            let arc = t.p(name);
+            let how = ZipOpt { level: Some(1), ..Default::default() };
+            t.go(&arc, kind, &Change { add: t.add(&["big.bin"]), ..Default::default() }, &how).unwrap();
+            let before = fs::read(&arc).unwrap();
+            let c = Change { add: t.add(&["one.txt"]), ..Default::default() };
+            // the list of names is made first, and once
+            names(&arc, &t.conf, &AtomicBool::new(false), &Mutex::default()).unwrap();
+            // on a busy computer the change can be over before the other thread looks: then once more
+            let run = || {
+                let (stop, note, seen) = (AtomicBool::new(false), Mutex::new(String::new()), Mutex::new(false));
+                let got = std::thread::scope(|s| {
+                    s.spawn(|| {
+                        let on_its_way = |n: &String| {
+                            n.split_once(" %").is_some_and(|(p, _)| p.parse::<u64>().is_ok_and(|p| p < 100))
+                        };
+                        while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                            let Some(n) = Some(note.lock().unwrap().clone()).filter(on_its_way) else { continue };
+                            *seen.lock().unwrap() = n.contains(name);
+                            stop.store(true, std::sync::atomic::Ordering::Relaxed);
+                        }
+                    });
+                    let got = change((&arc, kind), &t.conf, &c, &how, &stop, &note);
+                    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+                    got
+                });
+                if got.is_ok() {
+                    fs::write(&arc, &before).unwrap();
+                }
+                got.is_err() && seen.into_inner().unwrap()
+            };
+            assert!((0..20).any(|_| run()), "{name}");
+            assert!(fs::read(&arc).unwrap() == before, "{name}");
+            t.go(&arc, kind, &c, &how).unwrap();
+            assert_eq!(t.list_names(&arc), ["big.bin", "one.txt"], "{name}");
+        }
+        let rest = fs::read_dir(t.d.path()).unwrap().flatten();
+        assert_eq!(rest.filter(|e| e.file_name().to_string_lossy().starts_with(".twin")).count(), 0);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_full_disk_leaves_the_old_archive() {
+        let _one = crate::e2e::SHM.lock().unwrap_or_else(|e| e.into_inner());
+        let shm = Path::new("/dev/shm");
+        let room = fsops::vol_info(shm).1;
+        if room == 0 || room > 256 << 20 {
+            return;
+        }
+        let (t, at) = (Try::new(), tempfile::tempdir_in(shm).unwrap());
+        fs::write(t.p("big.bin"), vec![7; room as usize + (1 << 20)]).unwrap();
+        for (kind, name) in [(Kind::Zip, "f.zip"), (Kind::Tar, "f.tar"), (Kind::Seven, "f.7z")] {
+            let arc = at.path().join(name);
+            let how = ZipOpt { level: Some(0), ..Default::default() };
+            t.go(&arc, kind, &Change { add: t.add(&["one.txt"]), ..Default::default() }, &how).unwrap();
+            let before = fs::read(&arc).unwrap();
+            t.go(&arc, kind, &Change { add: t.add(&["big.bin"]), ..Default::default() }, &how).unwrap_err();
+            assert!(fs::read(&arc).unwrap() == before, "{name}");
+            assert_eq!(fs::read_dir(at.path()).unwrap().count(), 1, "{name}");
+            fs::remove_file(&arc).unwrap();
+        }
     }
 
     #[test]

@@ -1,10 +1,11 @@
 //! What stands behind the menu entries that main.rs does not handle itself:
 //! the folder tree, tabs, saved settings, FTP, and the tools of the Files, Mark, Commands and Net menus.
 use super::{
-    assoc, attrdlg, bars, cmds, cmpdlg, egui, favs, fsops, ftpdlg, mech, modes, more, mpsc, picks, pos2, renamer,
-    startargs, syncdlg, tools, tr, App, Arc, Ask, Busy, Cmd, Dlg, Duration, Job, Key, Mutex, Out, Panel, Path, PathBuf,
-    Tree, TOOLS,
+    assoc, attrdlg, bars, cmds, cmpdlg, egui, favs, fsops, ftpdlg, mech, modes, more, mpsc, picks, places, pos2,
+    renamer, startargs, syncdlg, sys, tools, tr, App, Arc, Ask, Busy, Cmd, Dlg, Duration, Job, Key, Mutex, Out, Panel,
+    Path, PathBuf, Tree, TOOLS,
 };
+use crate::raw::{self, At, Raw};
 use std::collections::HashSet;
 use std::io::{self, Write};
 
@@ -27,15 +28,7 @@ fn print_chosen(app: &mut App, n: usize, file: Option<PathBuf>, list: &str) {
         };
         Ok(f)
     } else {
-        // ponytail: the list stays in the temp folder; the printing program still needs it after we return
-        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos());
-        let p = std::env::temp_dir().join(format!("twin-panel-list-{}-{nanos}.txt", std::process::id()));
-        std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&p)
-            .and_then(|mut f| f.write_all(list.as_bytes()))
-            .map(|_| p)
+        crate::ftptemp::hand_out("list.txt", list.as_bytes())
     };
     if let Err(e) = made.and_then(|f| fsops::print(&f)) {
         app.error(e);
@@ -127,7 +120,7 @@ impl Tree {
             if self.cur > n {
                 self.cur += kids.len();
             }
-            self.rows.splice(n + 1..n + 1, kids.into_iter().map(|k| (path.join(k), depth + 1, false)));
+            self.rows.splice(n + 1..n + 1, kids.into_iter().map(|k| (path.at(k), depth + 1, false)));
         }
         self.rows[n].2 = !open;
     }
@@ -175,7 +168,7 @@ pub fn parse_pos(v: &str) -> Option<[f32; 4]> {
     if !(640.0..=20000.0).contains(&w) || !(360.0..=20000.0).contains(&h) {
         return None;
     }
-    // ponytail: a place saved on a screen that is gone stays off-screen; check against the screens if that bites
+    // whether a screen is there is asked where a window opens, see `sys::on_screen`
     if !(x.abs() <= 100000.0 && y.abs() <= 100000.0) {
         (x, y) = (f32::NAN, f32::NAN);
     }
@@ -202,7 +195,23 @@ pub fn rjoin(dir: &str, name: &str) -> String {
 
 /// The file name of a list entry (the branch view lists files with their sub-folder).
 pub fn leaf(n: &str) -> &str {
-    n.rsplit(std::path::MAIN_SEPARATOR).next().unwrap_or(n)
+    n.rsplit(std::path::is_separator).next().unwrap_or(n)
+}
+
+/// What follows a step of work behind the panels: the same as `PanelX` holds for the one in front.
+#[derive(Default)]
+pub struct Chain {
+    then: Option<super::cmds::JobEnd>,
+    packq: Vec<super::pack::Req>,
+    gone: super::arch::Gone,
+    names: Option<u8>,
+    /// it does not wait for the queue, and the queue not for it
+    beside: bool,
+}
+
+/// Whether this is a step of work that has its place in the queue.
+pub fn queued(b: &Busy) -> bool {
+    b.chain.as_ref().is_some_and(|c| !c.beside)
 }
 
 /// Time and size of a file: what tells that it changed.
@@ -293,6 +302,7 @@ impl App {
         }
         self.reload();
         self.save_conf();
+        self.open_far(i);
     }
 
     // ----- saved settings -----
@@ -347,7 +357,7 @@ impl App {
         if self.opts.hist_save {
             for (i, p) in self.panels.iter().enumerate() {
                 for h in p.hist.iter().filter(|h| **h != p.dir) {
-                    put_line(out, &format!("hist{i}"), h.display().to_string());
+                    put_line(out, &format!("hist{i}"), h.text());
                 }
             }
         }
@@ -358,7 +368,14 @@ impl App {
         if self.vertical {
             put_line(out, "vertical", "1".into());
         }
-        for (k, v) in self.set.lines() {
+        // a switch set for this run alone is written as it was before
+        let mut set = self.set.clone();
+        for (k, (temp, kept)) in self.x.unsaved.iter().filter(|u| *u.0 != "hidden") {
+            if set.on(k) == *temp {
+                set.set(k, if *kept { "1" } else { "0" });
+            }
+        }
+        for (k, v) in set.lines() {
             put_line(out, &format!("set.{k}"), v);
         }
         for (k, v) in self.set.free_lines() {
@@ -423,7 +440,10 @@ impl App {
         // lock and own title follow the tab they belong to
         for (k, t) in tabs.iter().enumerate() {
             let t = if k == self.tab[i] { &self.panels[i] } else { t };
-            put_line(out, &format!("tab{i}"), t.dir.display().to_string());
+            put_line(out, &format!("tab{i}"), t.dir.text());
+            if let Some(far) = t.far() {
+                put_line(out, &format!("tabr{i}"), far);
+            }
             if let Some(x) = tab_extra(t) {
                 put_line(out, &format!("tabx{i}"), x);
             }
@@ -452,7 +472,7 @@ impl App {
             "maxed" => self.x.maxed = v == "1",
             "bar" | "barset" | "btn" => self.conf_bar_line(k, v),
             "hot" | "start" | "ftp" => self.conf_list_line(k, v),
-            "tab0" | "tab1" | "tabpos0" | "tabpos1" | "tabx0" | "tabx1" | "tabv0" | "tabv1" => {
+            "tab0" | "tab1" | "tabpos0" | "tabpos1" | "tabr0" | "tabr1" | "tabx0" | "tabx1" | "tabv0" | "tabv1" => {
                 self.conf_tab_line(k, side, v)
             }
             _ => {}
@@ -489,8 +509,8 @@ impl App {
             // earlier folders stand before the one the panel shows
             "hist0" | "hist1" => {
                 let p = &mut self.panels[side];
-                if Path::new(v).is_absolute() && p.hist.len() < 10000 {
-                    p.hist.insert(p.hist.len() - 1, v.into());
+                if (Path::new(v).is_absolute() || places::is_address(v)) && p.hist.len() < 10000 {
+                    p.hist.insert(p.hist.len() - 1, raw::path(v));
                     p.hist_pos = p.hist.len() - 1;
                 }
             }
@@ -578,6 +598,12 @@ impl App {
                     self.tabs[side].push(Panel { dir: v.into(), hist: vec![v.into()], ..Default::default() });
                 }
             }
+            // the open tab stays on this computer: a start of the program connects to nothing
+            "tabr0" | "tabr1" if places::is_address(v) => {
+                if let Some(p) = self.tabs[side].last_mut() {
+                    p.x.far = Some(v.into());
+                }
+            }
             "tabpos0" | "tabpos1" => self.tab[side] = v.parse().unwrap_or(0),
             "tabx0" | "tabx1" => {
                 if let Some((lock, title)) = v.split_once('\t') {
@@ -651,8 +677,62 @@ impl App {
         std::thread::spawn(move || {
             let _ = tx.send(f(&s, &n));
         });
-        self.busy = Some(Busy { can_background: false, title: title.into(), note, stop, rx });
+        self.busy = Some(Busy { can_background: self.x.free, chain: None, title: title.into(), note, stop, rx });
         self.x.ftp_since = None;
+    }
+
+    /// Puts work of several steps into the queue; `f` begins it once its turn comes.
+    pub fn line_up(&mut self, title: &str, what: String, f: impl FnOnce(&mut App) + 'static) {
+        // an empty job waits like the others, and ends as soon as it may begin
+        let chain = Chain { then: Some(Box::new(|app: &mut App, _| f(app))), ..Default::default() };
+        let mut job = Job::default();
+        (job.title, job.current, job.chain) = (title.into(), what, Some(chain.into()));
+        self.bg.push(job);
+        self.bg_open = true;
+    }
+
+    /// The work in front goes on behind the panels, with all that follows it: beside the queue, or in it at the place `at`.
+    pub fn go_behind(&mut self, beside: bool, at: usize) {
+        let chain = std::mem::take(&mut self.x.free).then(|| {
+            let x = &mut self.x;
+            let (then, packq, gone) = (x.then.take(), std::mem::take(&mut x.packq), x.arc_gone.take());
+            Box::new(Chain { then, packq, gone, names: x.pack_names.take(), beside })
+        });
+        self.x.behind = None;
+        if let Some(b) = self.busy.take() {
+            self.x.checks_bg.push(Busy { chain, ..b });
+        } else if let Some(mut j) = self.job.take() {
+            (j.beside, j.paused, j.chain) = (beside, false, chain);
+            self.bg.insert(at.min(self.bg.len()), j);
+        }
+        self.bg_open = true;
+    }
+
+    /// A step behind the panels is done: `f` ends it in front, where a question can come up, and the next step goes
+    /// back behind them.
+    // ponytail: it waits for that until nothing else is in front; a state of its own for each work would lift it
+    fn step_behind(&mut self, chain: Chain, f: impl FnOnce(&mut App)) {
+        let marks = self.marks();
+        let x = &mut self.x;
+        (x.then, x.packq, x.arc_gone, x.pack_names) = (chain.then, chain.packq, chain.gone, chain.names);
+        (x.free, x.behind) = (true, Some(chain.beside));
+        f(self);
+        self.mark_again(&marks);
+        self.back_behind();
+    }
+
+    /// Once a frame: what was answered for work behind the panels goes on there; nothing in front ends it.
+    fn back_behind(&mut self) {
+        let works = self.busy.is_some() || self.job.is_some();
+        match self.x.behind {
+            Some(beside) if works => self.go_behind(beside, 0),
+            _ if !works && matches!(self.dlg, Dlg::None) && self.x.back.is_empty() => {
+                (self.x.free, self.x.behind) = (false, None);
+                // a question was closed instead of answered: the runs that waited for it are given up
+                (self.x.packq, self.x.arc_gone) = (Vec::new(), None);
+            }
+            _ => {}
+        }
     }
 
     pub fn spawn_checksum(
@@ -672,6 +752,10 @@ impl App {
         }
         ctx.request_repaint_after(Duration::from_millis(100));
         for i in 0..self.x.checks_bg.len() {
+            // the step that runs cannot be paused; the one after it waits
+            if self.bg_pause && queued(&self.x.checks_bg[i]) {
+                continue;
+            }
             let result = match self.x.checks_bg[i].rx.try_recv() {
                 Err(mpsc::TryRecvError::Empty) => continue,
                 Err(mpsc::TryRecvError::Disconnected) => Out::Err(
@@ -679,7 +763,10 @@ impl App {
                 ),
                 Ok(out) => out,
             };
-            self.x.checks_bg.remove(i);
+            if let Some(chain) = self.x.checks_bg.remove(i).chain {
+                self.step_behind(*chain, |app| app.busy_done(result));
+                break;
+            }
             match result {
                 Out::Msg(title, text, true) => {
                     self.reload_keep();
@@ -715,6 +802,7 @@ impl App {
                 }
             }
         }
+        self.back_behind();
         self.finish_background_check(ctx);
         self.work_bg(ctx);
     }
@@ -729,7 +817,9 @@ impl App {
     /// Lets the background jobs work a little; the place of the first one that is finished.
     fn step_jobs(&mut self, ctx: &egui::Context) -> Option<usize> {
         let free = matches!(self.dlg, Dlg::None);
-        let mut turn = true;
+        let idle = self.idle(ctx) && self.x.back.is_empty();
+        // a step of the queue's work that is no job, or its question, holds the others too
+        let mut turn = self.x.behind != Some(false) && !self.x.checks_bg.iter().any(queued);
         for (n, j) in self.bg.iter_mut().enumerate() {
             j.paused = self.bg_pause || !(j.beside || std::mem::take(&mut turn));
             if j.ask.is_some() {
@@ -737,12 +827,15 @@ impl App {
                 continue;
             }
             // a finished copy with errors waits until its message can be shown
-            if j.step(Duration::from_millis(8)) && (j.errors.is_empty() || free) {
-                return Some(n);
-            }
-            if !j.paused {
+            if j.step(Duration::from_millis(8)) {
+                let ready = [j.errors.is_empty() || free, idle][usize::from(j.chain.is_some())];
+                if ready {
+                    return Some(n);
+                }
+                ctx.request_repaint_after(Duration::from_millis(100));
+            } else if !j.paused {
                 // at once while there is work, a little later while it waits
-                ctx.request_repaint_after(Duration::from_millis(40 * u64::from(j.busy())));
+                ctx.request_repaint_after(Duration::from_millis(40 * u64::from(j.slow())));
             }
         }
         None
@@ -751,8 +844,14 @@ impl App {
     /// Takes the finished job `n` out of the list and tells what went wrong.
     fn job_done(&mut self, ctx: &egui::Context, n: usize) {
         ctx.request_repaint();
-        let job = self.bg.remove(n);
+        let mut job = self.bg.remove(n);
         self.job_sound(&job);
+        if let Some(chain) = job.chain.take() {
+            return self.step_behind(*chain, |app| {
+                app.reload();
+                app.job_end(job);
+            });
+        }
         self.reload_keep();
         if !job.errors.is_empty() {
             let text = self.job_report(&job.errors);
@@ -772,6 +871,10 @@ impl App {
             }
             Out::Err(e) => {
                 self.reload();
+                // the window the work was started from comes back once the message is closed
+                if matches!(self.dlg, Dlg::Tool(_)) {
+                    self.x.back.push(std::mem::replace(&mut self.dlg, Dlg::None));
+                }
                 self.error(e);
             }
             Out::Then(f) => f(self),
@@ -780,12 +883,21 @@ impl App {
 
     /// Reads both panels again and keeps what was marked.
     pub fn reload_keep(&mut self) {
-        let marks: [HashSet<String>; 2] = [0, 1].map(|i| {
+        let marks = self.marks();
+        self.reload();
+        self.mark_again(&marks);
+    }
+
+    /// The names marked in both panels.
+    fn marks(&self) -> [HashSet<String>; 2] {
+        [0, 1].map(|i| {
             let marked = self.panels[i].entries.iter().filter(|e| e.selected);
             marked.map(|e| e.name.clone()).collect()
-        });
-        self.reload();
-        for (p, m) in self.panels.iter_mut().zip(&marks) {
+        })
+    }
+
+    fn mark_again(&mut self, marks: &[HashSet<String>; 2]) {
+        for (p, m) in self.panels.iter_mut().zip(marks) {
             for e in &mut p.entries {
                 e.selected = m.contains(&e.name);
             }
@@ -795,7 +907,7 @@ impl App {
     /// The plain file under the cursor; none = a message says so.
     pub fn cur_file(&mut self) -> Option<PathBuf> {
         let p = &self.panels[self.active];
-        let f = p.cur().filter(|e| !e.is_dir && p.zip.is_none() && p.remote.is_none()).map(|e| p.dir.join(&e.name));
+        let f = p.cur().filter(|e| !e.is_dir && p.zip.is_none() && p.remote.is_none()).map(|e| p.dir.at(&e.name));
         if f.is_none() {
             let (title, text) = (
                 tr(self.de, "Datei", "File"),
@@ -850,7 +962,7 @@ impl App {
         let made = std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
-            .open(dir.join(text))
+            .open(dir.at(text))
             .and_then(|mut f| f.write_all((marked.join("\n") + "\n").as_bytes()));
         match made {
             Ok(()) => self.reload_keep(),
@@ -860,7 +972,7 @@ impl App {
 
     /// Marks the files of panel `a` whose names the file `text` in the folder `dir` lists.
     fn selection_file_read(&mut self, a: usize, dir: &Path, text: &str, de: bool) {
-        let listed = match fsops::read_head(&dir.join(text), None, 4 << 20) {
+        let listed = match fsops::read_head(&dir.at(text), None, 4 << 20) {
             Ok(b) => cmds::list_text(&b),
             Err(e) => return self.error(format!("{text}\n{e}")),
         };
@@ -995,16 +1107,14 @@ impl App {
         if s.names.is_empty() || self.in_zip() {
             return;
         }
-        attrdlg::open_attr(self, s.names.iter().map(|n| s.dir.join(n)).collect(), &arg);
+        attrdlg::open_attr(self, s.names.iter().map(|n| s.dir.at(n)).collect(), &arg);
     }
 
     fn test_zip(&mut self, s: Scope) {
         let conf = self.pack_conf();
         let mut zips: Vec<PathBuf> = match &self.panels[s.a].zip {
             Some((z, _)) => vec![z.clone()],
-            None => {
-                s.names.iter().map(|n| s.dir.join(n)).filter(|p| p.is_file() && conf.kind_at(p).is_some()).collect()
-            }
+            None => s.names.iter().map(|n| s.dir.at(n)).filter(|p| p.is_file() && conf.kind_at(p).is_some()).collect(),
         };
         if zips.is_empty() {
             return self.info(
@@ -1019,7 +1129,7 @@ impl App {
     fn open_with_cmd(&mut self) {
         let Some(f) = self.cur_file() else { return };
         let dir = f.parent().map(|p| p.to_path_buf()).unwrap_or_default();
-        let name = f.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let name = f.file_name().unwrap_or_default().text();
         if !assoc::open_with(self, &dir, &name) {
             assoc::system_open_with(self, &f);
         }
@@ -1039,7 +1149,7 @@ impl App {
         if self.in_zip() {
             return;
         }
-        let file = s.cur.as_ref().map(|n| s.dir.join(n)).filter(|f| f.is_file());
+        let file = s.cur.as_ref().map(|n| s.dir.at(n)).filter(|f| f.is_file());
         let mut list = self.panels[s.a].shown() + "\n\n";
         for e in self.panels[s.a].entries.iter().filter(|e| e.name != "..") {
             let size = if e.is_dir { "<DIR>".to_string() } else { mech::thousands(e.size, &self.opts.fmt) };
@@ -1082,7 +1192,7 @@ impl App {
         if self.in_zip() {
             return;
         }
-        let name = s.cur.filter(|n| s.dir.join(n).is_file()).unwrap_or(tr(s.de, "auswahl.txt", "selection.txt").into());
+        let name = s.cur.filter(|n| s.dir.at(n).is_file()).unwrap_or(tr(s.de, "auswahl.txt", "selection.txt").into());
         let label = tr(s.de, "Datei mit einem Namen pro Zeile:", "File with one name per line:");
         self.input(
             Ask::SelFromFile,
@@ -1143,7 +1253,7 @@ impl App {
 
     fn toggle_branch(&mut self, a: usize) {
         let on = !self.panels[a].branch;
-        if on && (self.panels[a].tree.is_some() || self.in_zip()) {
+        if on && (self.panels[a].tree.is_some() || self.panels[a].zip.is_none() && self.in_zip()) {
             return;
         }
         self.panels[a].branch = on;
@@ -1186,7 +1296,7 @@ impl App {
             return;
         }
         let de = s.de;
-        let path = s.cur.map(|n| s.dir.join(n)).filter(|f| f.is_dir()).unwrap_or(s.dir);
+        let path = s.cur.map(|n| s.dir.at(n)).filter(|f| f.is_dir()).unwrap_or(s.dir);
         let own_page = cfg!(any(windows, target_os = "macos"));
         let question = match (own_page, on) {
             (true, _) => tr(
@@ -1225,10 +1335,7 @@ impl App {
             if self.in_zip() {
                 return;
             }
-            let hidden = self.hidden;
-            let p = &mut self.panels[a];
-            p.branch = false;
-            p.tree = Some(Tree::new(&p.dir, hidden));
+            self.tree_set(a);
         } else {
             self.panels[a].tree = None;
         }
@@ -1285,6 +1392,21 @@ impl App {
         }
     }
 
+    /// The first frame: a window restored onto a screen that is gone moves to the middle of the screen.
+    pub fn place_window(&mut self, ctx: &egui::Context) {
+        self.x.scale = ctx.pixels_per_point();
+        if self.x.placed {
+            return;
+        }
+        let Some(outer) = ctx.input(|i| i.viewport().outer_rect) else { return };
+        self.x.placed = true;
+        if !sys::on_screen(outer.min.x, outer.min.y, ctx.pixels_per_point()) {
+            if let Some(cmd) = egui::ViewportCommand::center_on_screen(ctx) {
+                ctx.send_viewport_cmd(cmd);
+            }
+        }
+    }
+
     fn save_position(&mut self, ctx: &egui::Context, de: bool) {
         let (outer, inner) = ctx.input(|i| (i.viewport().outer_rect, i.viewport().inner_rect));
         let size = inner.map_or(ctx.content_rect().size(), |r| r.size());
@@ -1305,6 +1427,30 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A window restored to a place without a screen moves to the middle, once; one on a screen stays.
+    #[test]
+    fn window_of_a_missing_screen_comes_back() {
+        let moves = |x: f32| {
+            let mut app = App::new(Some(std::env::temp_dir().join("unused.png")));
+            let ctx = egui::Context::default();
+            let mut input = egui::RawInput::default();
+            let me = input.viewports.entry(egui::ViewportId::ROOT).or_default();
+            me.outer_rect = Some(egui::Rect::from_min_size(pos2(x, 10.0), egui::vec2(800.0, 600.0)));
+            me.monitor_size = Some(egui::vec2(1920.0, 1080.0));
+            let mut sent = 0;
+            for _ in 0..2 {
+                let mut out = ctx.run_ui(input.clone(), |ui| app.place_window(ui.ctx()));
+                out.textures_delta.clear();
+                let all = &out.viewport_output[&egui::ViewportId::ROOT].commands;
+                sent += all.iter().filter(|c| matches!(c, egui::ViewportCommand::OuterPosition(_))).count();
+            }
+            sent
+        };
+        assert_eq!(moves(10.0), 0);
+        // elsewhere the system itself places windows
+        assert_eq!(moves(-90000.0), usize::from(cfg!(windows)));
+    }
 
     #[test]
     fn saved_window_positions() {

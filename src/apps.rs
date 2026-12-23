@@ -4,6 +4,7 @@
 #![cfg(all(unix, not(target_os = "macos")))]
 
 use super::{clip, egui, form, lnx, mech, more, tr, App, Cmd};
+use crate::raw::{At, Raw};
 use std::collections::{BTreeMap, HashSet};
 use std::ffi::OsString;
 use std::io::{self, Read, Write};
@@ -30,8 +31,8 @@ pub struct Program {
 /// The folders all this is read from; the user's own come first.
 #[derive(Clone)]
 pub struct Env {
-    config: Vec<PathBuf>,
-    data: Vec<PathBuf>,
+    pub config: Vec<PathBuf>,
+    pub data: Vec<PathBuf>,
 }
 
 /// The paths of a variable such as XDG_DATA_DIRS, or the usual ones.
@@ -135,14 +136,23 @@ impl Env {
         })
     }
 
-    /// The texts of all mimeapps.list files, the strongest first.
-    fn lists(&self) -> Vec<String> {
+    /// What the desktop calls itself, in small letters, the most exact name first.
+    pub fn desktops(&self) -> Vec<String> {
         #[cfg(test)]
         let desks = DESKTOP.with(|d| d.borrow().clone());
         #[cfg(not(test))]
         let desks = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
-        let desks = desks.to_lowercase();
-        let own = desks.split(':').filter(|d| !d.is_empty() && !d.contains('/')).map(|d| format!("{d}-mimeapps.list"));
+        desks.to_lowercase().split(':').filter(|d| !d.is_empty() && !d.contains('/')).map(str::to_string).collect()
+    }
+
+    /// The type a name tells, if it tells one.
+    pub fn mime_of_name(&self, name: &str) -> Option<String> {
+        by_name(&self.db().globs, name).map(str::to_string)
+    }
+
+    /// The texts of all mimeapps.list files, the strongest first.
+    fn lists(&self) -> Vec<String> {
+        let own = self.desktops().into_iter().map(|d| format!("{d}-mimeapps.list"));
         let names: Vec<String> = own.chain(["mimeapps.list".to_string()]).collect();
         let dirs = self.config.iter().cloned().chain(self.data.iter().map(|d| d.join("applications")));
         let files = dirs.flat_map(|d| names.iter().map(move |n| d.join(n)).collect::<Vec<_>>());
@@ -150,7 +160,7 @@ impl Env {
     }
 
     /// The type itself, then the more general ones it belongs to.
-    fn family(&self, mime: &str) -> Vec<String> {
+    pub fn family(&self, mime: &str) -> Vec<String> {
         let db = self.db();
         let mut out = vec![mime.to_string()];
         let mut at = 0;
@@ -807,7 +817,7 @@ pub fn marked_with(app: &App, path: &Path) -> Vec<PathBuf> {
     let mut all = vec![path.to_path_buf()];
     if p.cur().is_some_and(|e| e.selected) && p.remote.is_none() && p.zip.is_none() {
         let mime = mime_of(path);
-        let marked = p.entries.iter().filter(|e| e.selected && !e.is_dir).map(|e| p.dir.join(&e.name));
+        let marked = p.entries.iter().filter(|e| e.selected && !e.is_dir).map(|e| p.dir.at(&e.name));
         all.extend(marked.filter(|f| f != path && mime_of(f) == mime));
     }
     all
@@ -954,7 +964,7 @@ impl With {
         if let Some(got) = self.pick.as_ref().and_then(|p| p.try_recv().ok()) {
             self.pick = None;
             match got {
-                Ok(Some(p)) => self.line = p.display().to_string(),
+                Ok(Some(p)) => self.line = p.text(),
                 Ok(None) => {}
                 Err(e) => app.error(e),
             }

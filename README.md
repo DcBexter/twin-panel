@@ -14,7 +14,8 @@ Kopieren, vergleichen, synchronisieren, packen, umbenennen und FTP, alles auch �
 
 - **Windows 10/11:** [Twin-Panel-Setup.exe](../../releases/latest/download/Twin-Panel-Setup.exe) herunterladen und starten. Danach liegt das Programm auf dem Desktop und im Startmenü. Warnt Windows vorher: „Weitere Informationen“ → „Trotzdem ausführen“.
 - **Windows ohne Installation:** [Twin-Panel.exe](../../releases/latest/download/Twin-Panel.exe) herunterladen und starten.
-- **Ubuntu ab 24.04, Debian ab 13:** [Twin-Panel-Linux-amd64.deb](../../releases/latest/download/Twin-Panel-Linux-amd64.deb) herunterladen und mit `sudo apt install ./Twin-Panel-Linux-amd64.deb` installieren.
+- **Ubuntu ab 22.04, Debian ab 12:** [Twin-Panel-Linux-amd64.deb](../../releases/latest/download/Twin-Panel-Linux-amd64.deb) herunterladen und mit `sudo apt install ./Twin-Panel-Linux-amd64.deb` installieren.
+- **Fedora, openSUSE:** [Twin-Panel-Linux-x86_64.rpm](../../releases/latest/download/Twin-Panel-Linux-x86_64.rpm) herunterladen und mit `sudo dnf install ./Twin-Panel-Linux-x86_64.rpm` installieren, in openSUSE mit `sudo zypper install --allow-unsigned-rpm ./Twin-Panel-Linux-x86_64.rpm`.
 - **Anderes Linux:** [Twin-Panel-Linux-x86_64.tar.gz](../../releases/latest/download/Twin-Panel-Linux-x86_64.tar.gz) entpacken und `bin/twin-panel` starten. Für RAR-, CAB- und ISO-Dateien wird zusätzlich `bsdtar` gebraucht (Debian/Ubuntu: `libarchive-tools`).
 
 ## So geht’s
@@ -34,12 +35,7 @@ Kopieren, vergleichen, synchronisieren, packen, umbenennen und FTP, alles auch �
 
 - **Updates:** Gibt es eine neue Version, erscheint oben rechts ein blauer Knopf. Macht sie Probleme, führt **Hilfe → Andere Version installieren** zu jeder früheren zurück.
 - **Datenschutz:** Alle Einstellungen und Listen bleiben auf dem eigenen Computer. Ins Internet geht das Programm nur für FTP-Verbindungen und um bei GitHub nach Updates zu suchen. Die Suche lässt sich unter **Hilfe → Über Twin Panel** abschalten.
-- **Entfernen:** in Windows unter **Einstellungen → Apps**, in Ubuntu und Debian mit `sudo apt remove twin-panel`, sonst die Programmdatei löschen. Die eigenen Daten bleiben erhalten:
-  - **Einstellungen, Verlauf und FTP-Verbindungen:** `%APPDATA%\twin-panel.conf`, unter Linux `~/.config/twin-panel.conf`. Passwörter stehen dort nur auf Wunsch und verschlüsselt, unter Linux im Schlüsselbund des Systems.
-  - **Rückgängig-Liste von „Mehrere umbenennen“:** `renames-undo.txt` im selben Ordner.
-  - **Oft besuchte Ordner:** `%LOCALAPPDATA%\TwinPanel`, unter Linux `~/.local/share/twin-panel`.
-  - **Vorschaubilder:** `%LOCALAPPDATA%\TwinPanel`, unter Linux `~/.cache/TwinPanel`.
-  - **Kopien von Dateien, die man direkt aus Archiven oder von FTP-Servern öffnet:** `%TEMP%`, unter Linux `/tmp`.
+- **Entfernen:** in Windows unter **Einstellungen → Apps**, in Ubuntu und Debian mit `sudo apt remove twin-panel`, in Fedora mit `sudo dnf remove twin-panel`, sonst die Programmdatei löschen. Einstellungen und Listen bleiben erhalten, sie liegen in `%APPDATA%\TwinPanel`, unter Linux in `~/.config/twin-panel`.
 
 ---
 

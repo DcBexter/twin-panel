@@ -1,6 +1,7 @@
 //! What a person may type as a place: folders with variables, "~" or a file pattern, archives and folders in them,
 //! network and server addresses.
 use super::{fsops, ftpdlg, wire, App, Panel, Path, PathBuf};
+use crate::raw::{self, At, Raw};
 
 /// A typed folder: variables and a leading ~ (the home folder) are expanded; a relative one is taken from `dir`.
 pub fn typed_path(dir: &Path, text: &str) -> PathBuf {
@@ -14,7 +15,7 @@ pub fn typed_path(dir: &Path, text: &str) -> PathBuf {
         Some(rest) if rest.is_empty() || rest.starts_with(['/', '\\']) => {
             fsops::home().unwrap_or_default().join(rest.trim_start_matches(['/', '\\']))
         }
-        _ => PathBuf::from(t),
+        _ => raw::path(&t),
     };
     dir.join(p)
 }
@@ -26,23 +27,42 @@ pub fn is_address(t: &str) -> bool {
 }
 
 impl Panel {
-    /// The place as the history keeps it: the folder, or the archive with the folder in it. None on a server.
-    pub fn spot(&self) -> Option<PathBuf> {
-        match (&self.remote, &self.zip) {
-            (Some(_), _) => None,
-            (None, Some((zip, inner))) => Some(zip.join(inner)),
-            (None, None) => Some(self.dir.clone()),
+    /// The place as the history keeps it: the folder, the archive with the folder in it, or the server's address.
+    pub fn spot(&self) -> PathBuf {
+        match (self.far(), &self.zip) {
+            (Some(far), _) => far.into(),
+            (None, Some((zip, inner))) => zip.at(inner),
+            (None, None) => self.dir.clone(),
         }
+    }
+
+    /// The address of the server folder it shows, or stands for since the last start; never with a password.
+    pub fn far(&self) -> Option<String> {
+        let Some((end, path)) = &self.remote else { return self.x.far.clone() };
+        let (scheme, host) = end.split_once("://").unwrap_or(("ftp", end));
+        let user = self.link.as_ref().map_or(String::new(), |l| l.user());
+        // a "%" in a name is not the start of an escape
+        Some(format!("{scheme}://{user}{host}{}", path.replace('%', "%25")))
     }
 }
 
 impl App {
     /// Side `i` goes to a place of the history.
     pub fn go_spot(&mut self, i: usize, spot: &Path) {
-        if spot.is_dir() {
+        let text = spot.text();
+        if is_address(&text) {
+            ftpdlg::open_address(self, &text, Some(i));
+        } else if spot.is_dir() {
             self.goto(i, spot.to_path_buf(), None, None);
         } else {
-            self.open_place(i, &spot.display().to_string());
+            self.open_place(i, &text);
+        }
+    }
+
+    /// A tab that stands for a server's folder since the last start connects to it now.
+    pub fn open_far(&mut self, i: usize) {
+        if let Some(far) = self.panels[i].x.far.clone().filter(|_| self.busy.is_none()) {
+            ftpdlg::open_address(self, &far, Some(i));
         }
     }
 
@@ -50,18 +70,18 @@ impl App {
     /// it, only the files of a pattern (`d:\x\*.jpg`), or a server.
     pub fn open_place(&mut self, i: usize, text: &str) {
         if is_address(text) {
-            return self.on_side(i, |app| ftpdlg::open_address(app, text.trim().trim_matches('"')));
+            return self.on_side(i, |app| ftpdlg::open_address(app, text.trim().trim_matches('"'), None));
         }
         // in an archive a relative path goes on from its folder
         let base = match &self.panels[i].zip {
-            Some((z, inner)) => z.join(inner),
+            Some((z, inner)) => z.at(inner),
             None => self.panels[i].dir.clone(),
         };
         let p = plain(&typed_path(&base, text));
         if p.is_dir() {
             return self.goto(i, p, None, None);
         }
-        let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let name = p.file_name().map(|n| n.text()).unwrap_or_default();
         if name.contains(['*', '?']) {
             if let Some(up) = p.parent().filter(|u| u.is_dir()) {
                 return self.open_pattern(i, up.to_path_buf(), name);
@@ -73,10 +93,10 @@ impl App {
         };
         let dir = file.parent().map(Path::to_path_buf).unwrap_or_default();
         if self.pack_conf().kind(&file.to_string_lossy()).is_none() {
-            let name = file.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            let name = file.file_name().unwrap_or_default().text();
             return self.goto(i, dir, None, Some(&name));
         }
-        let rest = p.strip_prefix(&file).unwrap_or(Path::new("")).to_string_lossy().replace('\\', "/");
+        let rest = p.strip_prefix(&file).unwrap_or(Path::new("")).text().replace('\\', "/");
         let inner = if rest.is_empty() { rest } else { format!("{}/", rest.trim_end_matches('/')) };
         self.arc_then(file.clone(), move |app: &mut App| app.goto(i, dir, Some((file, inner)), None));
     }

@@ -30,6 +30,7 @@ mod extra;
 mod favs;
 mod filter;
 mod find;
+mod folder;
 mod form;
 mod fsops;
 mod ftp;
@@ -37,6 +38,7 @@ mod ftpcopy;
 mod ftpdlg;
 mod ftpget;
 mod ftplink;
+mod ftptemp;
 mod ftpx;
 mod hash;
 mod icons;
@@ -56,6 +58,7 @@ mod more;
 mod net;
 mod newnames;
 mod ops;
+mod osdrag;
 mod overask;
 mod pack;
 mod panes;
@@ -66,24 +69,33 @@ mod places;
 mod picks_data;
 mod place;
 mod props;
+mod raw;
 mod renamer;
 #[cfg(all(unix, not(target_os = "macos")))]
 mod rights;
 mod runas;
+mod sound;
 mod startargs;
 mod syncdlg;
 mod sys;
+mod theme;
 mod thumbs;
 mod tools;
 #[cfg(all(unix, not(target_os = "macos")))]
 mod trashwin;
+mod tray;
 mod update;
 mod viewer;
 mod views;
 mod watch;
 mod wire;
 mod wired;
+#[cfg(all(unix, not(target_os = "macos")))]
+mod wldrag;
+#[cfg(all(unix, not(target_os = "macos")))]
+mod xdnd;
 
+use crate::raw::{At, Raw};
 use eframe::egui::{
     self, pos2, vec2, Align2, Color32, FontId, Key, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, UiBuilder,
 };
@@ -615,6 +627,8 @@ struct ListOpts {
     /// the saved searches, and the patterns of the colours by type: a filter, a colour or a rule can name a search
     saved: Vec<(String, find::Query)>,
     types: Vec<String>,
+    /// what those searches found in the text of files
+    looks: filter::Looks,
 }
 
 #[derive(Clone, Default)]
@@ -662,6 +676,7 @@ impl Panel {
     }
 
     fn load(&mut self, hidden: bool, focus: Option<&str>) -> std::io::Result<()> {
+        self.x.read_at = Some(std::time::SystemTime::now());
         if self.tree.is_some() {
             // ponytail: the tree is rebuilt down to the folder; other opened branches close on a reread
             self.tree = Some(Tree::new(&self.dir, hidden));
@@ -670,15 +685,15 @@ impl Panel {
             self.vol = fsops::vol_info(&self.dir);
             return Ok(());
         }
-        let mut v = match self.x.full.take().filter(|_| self.branch) {
+        let plain = self.remote.is_none() && self.zip.is_none();
+        let mut v = match self.x.full.take().filter(|_| self.branch && plain) {
             Some(v) => v,
             None => {
                 let v = self.read_source(hidden)?;
-                self.x.cut = self.branch && self.x.feed.is_empty() && v.len() >= fsops::BRANCH_FIRST;
+                self.x.cut = plain && self.branch && self.x.feed.is_empty() && v.len() >= fsops::BRANCH_FIRST;
                 v
             }
         };
-        let plain = self.remote.is_none() && self.zip.is_none();
         let (list, dir) = (self.list.clone(), self.dir.clone());
         self.filter_visible(&mut v, &list, &dir, plain);
         let local = plain.then_some(dir.as_path());
@@ -712,7 +727,7 @@ impl Panel {
         match (&self.remote, &self.zip) {
             (Some(_), _) if self.link.is_none() => Err(std::io::Error::other("FTP: not connected")),
             (Some(_), _) => Ok(ftplink::entries(&self.listed)),
-            (None, Some((z, pre))) => fsops::list_zip(z, pre),
+            (None, Some((z, pre))) => fsops::list_packed(z, pre, self.branch),
             (None, None) if self.branch && !self.x.feed.is_empty() => Ok(fsops::list_paths(&self.dir, &self.x.feed)),
             (None, None) if self.branch => fsops::list_branch(&self.dir, hidden, fsops::BRANCH_FIRST, |_| true),
             (None, None) => fsops::list_dir(&self.dir, hidden),
@@ -733,8 +748,8 @@ impl Panel {
     /// The names as the list shows them: the short 8.3 names, or old names in small letters. Names with a path in front stay.
     fn short_names(v: &mut [Entry], dir: &Path, list: &ListOpts) {
         for e in v.iter_mut().filter(|e| !e.name.contains(['/', '\\'])) {
-            let mut s = match sys::short_path(&dir.join(&e.name)).file_name() {
-                Some(n) if list.short => n.to_string_lossy().into_owned(),
+            let mut s = match sys::short_path(&dir.at(&e.name)).file_name() {
+                Some(n) if list.short => n.text(),
                 _ => e.name.clone(),
             };
             if list.low83 && mech::old83(&s) {
@@ -816,7 +831,7 @@ impl Panel {
             }
             return format!("ftp://{host}{path}");
         }
-        let mut s = self.dir.display().to_string();
+        let mut s = self.dir.text();
         if cfg!(windows) && s.as_bytes().get(1) == Some(&b':') {
             s = s[..1].to_lowercase() + &s[1..];
         }
@@ -866,7 +881,7 @@ fn drive_caption(path: &str) -> String {
 }
 
 fn drive_name(p: &Path) -> String {
-    let s = p.display().to_string();
+    let s = p.text();
     if cfg!(windows) {
         s.chars().take(1).collect::<String>().to_lowercase()
     } else {
@@ -895,6 +910,8 @@ enum Ask {
 /// A long-running tool in its own thread; the window shows `note` and offers to stop it.
 struct Busy {
     can_background: bool,
+    /// what follows it, once it runs behind the panels
+    chain: Option<Box<extra::Chain>>,
     title: String,
     note: Arc<Mutex<String>>,
     stop: tools::Stop,
@@ -953,6 +970,8 @@ enum Dlg {
         arc: PathBuf,
         text: String,
         bad: String,
+        /// the program for it will show the password to others
+        open: bool,
         then: Option<OnDone>,
     },
     Pack(Box<arch::Draft>),
@@ -1022,19 +1041,7 @@ struct App {
 }
 
 fn conf_path() -> Option<PathBuf> {
-    if let Some(p) = startargs::SETTINGS.get() {
-        return Some(p.clone());
-    }
-    match std::env::var_os("APPDATA") {
-        Some(a) => Some(PathBuf::from(a).join("twin-panel.conf")),
-        None => {
-            let own = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).filter(|p| p.is_absolute());
-            let old = fsops::home().map(|h| h.join(".config"));
-            // settings of a version that did not look there yet stay in use
-            let used = old.clone().filter(|p| own.is_none() || p.join("twin-panel.conf").exists());
-            used.or(own).or(old).map(|p| p.join("twin-panel.conf"))
-        }
-    }
+    startargs::SETTINGS.get().cloned().or_else(folder::usual)
 }
 
 /// Keys besides letters and digits that type a character.
@@ -1074,7 +1081,7 @@ fn view_sources(p: &Panel, names: Vec<String>) -> Vec<viewer::Src> {
         .into_iter()
         .map(|n| match &p.zip {
             Some((z, pre)) => viewer::Src::Zip(z.clone(), format!("{pre}{n}")),
-            None => viewer::Src::File(p.dir.join(n)),
+            None => viewer::Src::File(p.dir.at(n)),
         })
         .collect()
 }
@@ -1087,6 +1094,9 @@ fn path_text(pan: &Panel) -> String {
         shown.push(sep);
     }
     shown += if pan.x.filter.is_empty() { "*.*" } else { &pan.x.filter };
+    if pan.x.looking {
+        shown += " …";
+    }
     shown
 }
 
@@ -1121,7 +1131,8 @@ impl App {
         let root = if cfg!(windows) {
             PathBuf::from(format!("{}\\", std::env::var("SystemDrive").unwrap_or("C:".into())))
         } else {
-            PathBuf::from("/")
+            // a first start shows the person's own files, not those of the system
+            fsops::home().filter(|h| !rig && h.is_dir()).unwrap_or_else(|| "/".into())
         };
         let (mut de, mut hidden, mut dirs) = (true, false, [root.clone(), root]);
         let mut more: Vec<(String, String)> = Vec::new();
@@ -1131,8 +1142,8 @@ impl App {
                 match line.split_once('=') {
                     Some(("lang", v)) => de = v != "en",
                     Some(("hidden", v)) => hidden = v == "1",
-                    Some(("left", v)) if Path::new(v).is_dir() => dirs[0] = v.into(),
-                    Some(("right", v)) if Path::new(v).is_dir() => dirs[1] = v.into(),
+                    Some(("left", v)) if raw::path(v).is_dir() => dirs[0] = raw::path(v),
+                    Some(("right", v)) if raw::path(v).is_dir() => dirs[1] = raw::path(v),
                     Some((k, v)) => more.push((k.into(), v.into())),
                     None => {}
                 }
@@ -1238,11 +1249,11 @@ impl App {
             let s = format!(
                 "lang={}\nhidden={}\nleft={}\nright={}\n",
                 if self.de { "de" } else { "en" },
-                self.hidden as u8,
+                self.x.unsaved.get("hidden").map_or(self.hidden, |u| u.1) as u8,
                 self.kept_dir(0).display(),
                 self.kept_dir(1).display()
             ) + &self.conf_extra();
-            std::fs::write(p, s)?;
+            folder::save(&p, &s)?;
             if let Some(p) = startargs::SERVERS.get() {
                 std::fs::write(p, self.servers_text())?;
             }
@@ -1329,8 +1340,10 @@ impl App {
             Ok(()) => {
                 p.top = 0;
                 p.reveal();
+                p.x.far = None;
                 let local = p.zip.is_none() && p.remote.is_none();
-                if let Some(spot) = p.spot().filter(|s| p.hist.get(p.hist_pos) != Some(s)) {
+                let spot = p.spot();
+                if p.hist.get(p.hist_pos) != Some(&spot) {
                     p.hist.truncate(p.hist_pos + 1);
                     p.hist.push(spot);
                     if p.hist.len() > self.opts.hist_max {
@@ -1369,9 +1382,9 @@ impl App {
         match (zip, e.is_dir) {
             (Some((z, pre)), true) => self.goto(a, dir, Some((z, format!("{pre}{}/", e.name))), None),
             (Some((z, pre)), false) => self.arc_open(z, &pre, &e.name),
-            (None, true) => self.goto(a, dir.join(&e.name), None, None),
-            (None, false) if self.opts.zip_dirs && pack::openable(&self.pack_conf(), &dir.join(&e.name)) => {
-                let z = dir.join(&e.name);
+            (None, true) => self.goto(a, dir.at(&e.name), None, None),
+            (None, false) if self.opts.zip_dirs && pack::openable(&self.pack_conf(), &dir.at(&e.name)) => {
+                let z = dir.at(&e.name);
                 self.arc_then(z.clone(), move |app: &mut App| app.goto(a, dir, Some((z, String::new())), None))
             }
             (None, false) => {
@@ -1380,9 +1393,9 @@ impl App {
                     return;
                 }
                 #[cfg(all(unix, not(target_os = "macos")))]
-                return self.start_file(&dir, &dir.join(&e.name));
+                return self.start_file(&dir, &dir.at(&e.name));
                 #[cfg(any(windows, target_os = "macos"))]
-                if let Err(err) = open::that_detached(dir.join(&e.name)) {
+                if let Err(err) = open::that_detached(dir.at(&e.name)) {
                     self.error(err);
                 }
             }
@@ -1415,7 +1428,7 @@ impl App {
                     let cut = inner.rfind('/').map_or(0, |i| i + 1);
                     return self.goto(a, dir, Some((outer, inner[..cut].into())), Some(&inner[cut..]));
                 }
-                let name = z.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                let name = z.file_name().unwrap_or_default().text();
                 self.goto(a, dir, None, Some(&name));
             }
             Some((z, pre)) => {
@@ -1428,7 +1441,7 @@ impl App {
             }
             None => {
                 if let Some(up) = dir.parent() {
-                    let name = dir.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                    let name = dir.file_name().unwrap_or_default().text();
                     self.goto(a, up.to_path_buf(), None, Some(&name));
                 }
             }
@@ -1442,7 +1455,7 @@ impl App {
         let Some((names, at)) = view_names(p, cur_only) else {
             return;
         };
-        let (ext, path) = (mech::split_name(&names[at]).1.to_lowercase(), p.dir.join(&names[at]));
+        let (ext, path) = (mech::split_name(&names[at]).1.to_lowercase(), p.dir.at(&names[at]));
         let on = |k: &str| viewer::val(&self.set, k) == "1";
         let other = viewer::val(&self.set, "view.ext");
         let own = if p.remote.is_none() { thumbs::viewer_line(&self.set, &names[at], &path) } else { None };
@@ -1543,8 +1556,10 @@ impl App {
         if line.is_empty() {
             return;
         }
-        self.cmd_hist.retain(|h| *h != line);
-        self.cmd_hist.insert(0, line.clone());
+        // the password of a server's address is not kept
+        let kept = if line.to_ascii_lowercase().contains("ftp") { ftpget::clean(&line) } else { line.clone() };
+        self.cmd_hist.retain(|h| *h != kept);
+        self.cmd_hist.insert(0, kept);
         self.cmd_hist.truncate(mech::CMD_HISTORY);
         self.save_conf();
         let line = self.alias(&line).unwrap_or(line);
@@ -1556,7 +1571,7 @@ impl App {
         if p.zip.is_some() || p.remote.is_some() {
             return;
         }
-        let paths: Vec<PathBuf> = p.targets().iter().map(|n| p.dir.join(n)).collect();
+        let paths: Vec<PathBuf> = p.targets().iter().map(|n| p.dir.at(n)).collect();
         if !paths.is_empty() {
             let files = clip::Files { paths, cut };
             if !clip::write(&files) {
@@ -1567,7 +1582,7 @@ impl App {
     }
 
     fn clip_paths(paths: &[PathBuf]) -> String {
-        paths.iter().map(|q| q.display().to_string()).collect::<Vec<_>>().join("\n")
+        paths.iter().map(|q| q.text()).collect::<Vec<_>>().join("\n")
     }
 
     fn paste(&mut self, clipboard: &str) {
@@ -1595,7 +1610,28 @@ impl App {
         }
     }
 
+    fn text_event(&mut self, ctx: &egui::Context, s: &str) {
+        let m = ctx.input(|i| i.modifiers);
+        // Alt with a key arrives as text too on Windows; the key itself is handled as a key, but the * has none
+        if m.alt && !m.ctrl {
+            if s == "*" {
+                self.own_key(Some("*"), Key::Plus, egui::Modifiers::ALT);
+            }
+            return;
+        }
+        // without Ctrl and Alt these three arrive as text; a layout may need Shift for them, so a command
+        // for the key with Shift counts first, then the one without
+        let sign = matches!(s, "+" | "-" | "*") && self.cmdline.is_empty();
+        let own = sign
+            && (m.shift && self.own_key(Some(s), Key::Plus, egui::Modifiers::SHIFT)
+                || self.own_key(Some(s), Key::Plus, Default::default()));
+        if !own {
+            self.text_key(ctx, s);
+        }
+    }
+
     fn keys(&mut self, ctx: &egui::Context) {
+        let star = wired::num_star();
         if !self.idle(ctx) || self.rename.is_some() || ctx.egui_wants_keyboard_input() {
             return;
         }
@@ -1617,19 +1653,13 @@ impl App {
             self.x.qfocus = self.quick_keys(ctx, &events);
             return;
         }
+        let m = ctx.input(|i| if i.focused { i.modifiers } else { Default::default() });
+        if star && m.ctrl {
+            self.own_key(Some("*"), Key::Plus, m);
+        }
         for e in events {
             match e {
-                // Alt with a key arrives as text too on Windows; the key itself is handled below
-                egui::Event::Text(_) if ctx.input(|i| i.modifiers.alt && !i.modifiers.ctrl) => {}
-                // without Ctrl and Alt these three arrive as text; a layout may need Shift for them, so a command
-                // for the key with Shift counts first, then the one without
-                egui::Event::Text(s)
-                    if matches!(s.as_str(), "+" | "-" | "*")
-                        && self.cmdline.is_empty()
-                        && (ctx.input(|i| i.modifiers.shift)
-                            && self.own_key(Some(s.as_str()), Key::Plus, egui::Modifiers::SHIFT)
-                            || self.own_key(Some(s.as_str()), Key::Plus, Default::default())) => {}
-                egui::Event::Text(s) => self.text_key(ctx, &s),
+                egui::Event::Text(s) => self.text_event(ctx, &s),
                 egui::Event::Copy => self.clip_set(ctx, false),
                 egui::Event::Cut => self.clip_set(ctx, true),
                 egui::Event::Paste(s) => {
@@ -1749,7 +1779,7 @@ impl App {
                 // name (with Shift: full path) into the command line
                 let p = &self.panels[self.active];
                 if let Some(e) = p.cur() {
-                    let s = if m.shift { p.dir.join(&e.name).display().to_string() } else { e.name.clone() };
+                    let s = if m.shift { p.dir.at(&e.name).text() } else { e.name.clone() };
                     self.cmdline += &if s.contains(' ') { format!("\"{s}\" ") } else { format!("{s} ") };
                 }
                 None
@@ -1893,8 +1923,8 @@ impl App {
                 "FTP",
                 tr(
                     de,
-                    "Das andere Fenster zeigt einen FTP-Server. Dorthin geht nur Kopieren (F5).",
-                    "The other panel shows an FTP server. Only copying (F5) goes there.",
+                    "Das andere Fenster zeigt einen FTP-Server. Dorthin geht nur Kopieren und Verschieben (F5, F6).",
+                    "The other panel shows an FTP server. Only copying and moving (F5, F6) go there.",
                 ),
             );
         }
@@ -1940,15 +1970,9 @@ impl App {
                 let zip = self.panels[a].zip.clone();
                 self.goto(o, dir, zip, None);
             }
-            Cmd::Hidden => {
-                self.hidden ^= true;
-                self.reload();
-                self.save_conf();
-            }
+            Cmd::Hidden => self.toggle_hidden(),
             Cmd::CopyNames => ctx.copy_text(names.join("\n")),
-            Cmd::CopyPaths => {
-                ctx.copy_text(names.iter().map(|n| dir.join(n).display().to_string()).collect::<Vec<_>>().join("\n"))
-            }
+            Cmd::CopyPaths => ctx.copy_text(names.iter().map(|n| dir.at(n).text()).collect::<Vec<_>>().join("\n")),
             Cmd::CalcSpace => self.calc_space(&names, &dir),
             Cmd::NewFile => self.new_file(),
             Cmd::Rename => self.rename_one(&names),
@@ -1959,7 +1983,7 @@ impl App {
                 Ask::Cd,
                 tr(de, "Verzeichnis wechseln", "Change directory"),
                 tr(de, "Pfad:", "Path:").into(),
-                dir.display().to_string(),
+                dir.text(),
             ),
             Cmd::Exit if overask::working(self) => self.x.quit = true,
             Cmd::Exit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
@@ -1982,6 +2006,11 @@ impl App {
     /// Back or forward in the folder history of a panel; a folder that does not open leaves the history where it was.
     fn history_step(&mut self, a: usize, back: bool) {
         let p = &mut self.panels[a];
+        // a server or an archive that did not open after all left the position at its entry
+        let here = p.spot();
+        if p.hist.get(p.hist_pos) != Some(&here) {
+            p.hist_pos = p.hist.iter().rposition(|h| *h == here).unwrap_or(p.hist_pos);
+        }
         let pos = if back { p.hist_pos.checked_sub(1) } else { Some(p.hist_pos + 1).filter(|n| *n < p.hist.len()) };
         if let Some(pos) = pos {
             let previous = p.hist_pos;
@@ -1989,7 +2018,7 @@ impl App {
             let d = p.hist[pos].clone();
             self.go_spot(a, &d);
             // an archive may still be read, or ask for its password
-            if self.busy.is_none() && self.panels[a].spot() != Some(d) {
+            if self.busy.is_none() && self.panels[a].spot() != d {
                 self.panels[a].hist_pos = previous;
             }
         }
@@ -1997,7 +2026,7 @@ impl App {
 
     /// F4-style viewing with the external viewer; without one, or inside an archive, the internal viewer shows it.
     fn view_ext(&mut self, a: usize, dir: &Path) {
-        let cur = self.panels[a].cur().filter(|e| !e.is_dir).map(|e| dir.join(&e.name));
+        let cur = self.panels[a].cur().filter(|e| !e.is_dir).map(|e| dir.at(&e.name));
         match cur {
             // the program of the file's type stands in for a viewer nobody set
             #[cfg(all(unix, not(target_os = "macos")))]
@@ -2015,16 +2044,13 @@ impl App {
 
     /// Opens the file under the cursor in the editor; inside an archive a copy of it, which goes back once it is changed.
     fn edit_cur(&mut self, a: usize, dir: &Path) {
-        let cur = self.panels[a].cur().filter(|e| !e.is_dir).map(|e| dir.join(&e.name));
-        if let (Some(p), Some((arc, pre))) = (&cur, self.panels[a].zip.clone()) {
-            let name = p.file_name().unwrap_or_default().to_string_lossy();
+        let Some(name) = self.panels[a].cur().filter(|e| !e.is_dir).map(|e| e.name.clone()) else { return };
+        if let Some((arc, pre)) = self.panels[a].zip.clone() {
             return self.arc_edit(arc, format!("{pre}{name}"));
         }
-        if let Some(p) = cur {
-            if !self.in_zip() {
-                if let Err(e) = fsops::edit(&p, &self.opts.editor) {
-                    self.error(e);
-                }
+        if !self.in_zip() {
+            if let Err(e) = fsops::edit(&dir.at(name), &self.opts.editor) {
+                self.error(e);
             }
         }
     }
@@ -2052,7 +2078,7 @@ impl App {
         if self.panels[self.active].zip.is_some() {
             self.arc_ask_new(false);
         } else if !self.in_zip() {
-            attrdlg::open_file(self);
+            attrdlg::open_file(self, true);
         }
     }
 
@@ -2068,7 +2094,7 @@ impl App {
             return;
         }
         let trash = to_bin && self.opts.trash;
-        copydlg::open_delete(self, names.iter().map(|n| dir.join(n)).collect(), trash);
+        copydlg::open_delete(self, names.iter().map(|n| dir.at(n)).collect(), trash);
     }
 
     /// Unpack the marked archives (or the one under the cursor) into the other panel's folder; inside an archive it is copying out.
@@ -2079,7 +2105,7 @@ impl App {
         }
         let conf = self.pack_conf();
         let arcs: Vec<PathBuf> =
-            names.iter().map(|n| dir.join(n)).filter(|p| p.is_file() && conf.kind_at(p).is_some()).collect();
+            names.iter().map(|n| dir.at(n)).filter(|p| p.is_file() && conf.kind_at(p).is_some()).collect();
         if arcs.is_empty() {
             return self.info(
                 "ZIP",
@@ -2090,10 +2116,22 @@ impl App {
     }
 
     fn search(&mut self) {
-        if self.panels[self.active].remote.is_none() || !self.in_zip() {
-            let f = find::Find::new(self);
-            self.tool(f);
-        }
+        let f = find::Find::new(self);
+        self.tool(f);
+    }
+
+    /// The search window with `dir` as the place to look in.
+    fn search_in(&mut self, dir: String) {
+        let mut f = find::Find::new(self);
+        f.q.dirs = dir;
+        self.tool(f);
+    }
+
+    fn toggle_hidden(&mut self) {
+        self.x.unsaved.remove("hidden");
+        self.hidden ^= true;
+        self.reload();
+        self.save_conf();
     }
 
     fn select_group(&mut self, on: bool) {
@@ -2129,7 +2167,7 @@ impl App {
         }
         let (de, fmt) = (self.de, self.opts.fmt);
         let title = tr(de, "Speicherbedarf", "Occupied space");
-        let paths: Vec<PathBuf> = names.iter().map(|n| dir.join(n)).collect();
+        let paths: Vec<PathBuf> = names.iter().map(|n| dir.at(n)).collect();
         self.spawn(title, move |stop, note| {
             let mut all = (0, 0, 0);
             for p in &paths {
@@ -2156,7 +2194,8 @@ impl App {
     fn rename_one(&mut self, names: &[String]) {
         if let [one] = names {
             if self.panels[self.active].zip.is_some() || !self.in_zip() {
-                self.rename = Some((one.clone(), true));
+                // in a branch view the file stays in its folder: only the name itself is written anew
+                self.rename = Some((extra::leaf(one).to_string(), true));
             }
         }
     }
@@ -2170,7 +2209,7 @@ impl App {
             } else {
                 format!("{} Bytes", mech::thousands(e.size, &self.opts.fmt))
             };
-            let path = dir.join(&e.name);
+            let path = dir.at(&e.name);
             #[cfg_attr(any(windows, target_os = "macos"), allow(unused_mut))]
             let mut text = format!("{}\n{}\n{size}\n{}\n{}", e.name, path.display(), e.date, e.attr);
             #[cfg(all(unix, not(target_os = "macos")))]
@@ -2317,17 +2356,18 @@ impl App {
         let dir = self.panels[a].dir.clone();
         let names = self.panels[a].targets();
         let text = text.trim();
-        let full = |t: &str| dir.join(t); // an absolute path replaces dir
+        let full = |t: &str| dir.at(t); // an absolute path replaces dir
         match ask {
             Ask::Copy => {
                 let title = tr(de, "Kopieren", "Copy");
                 let t = text.strip_suffix("*.*").unwrap_or(text);
-                if self.ftp_copy(t, 0, "") {
+                if self.ftp_copy(t, 0, "", false) {
                     return;
                 }
                 let dst = full(t);
                 if let Some((zip, pre)) = self.panels[a].zip.clone() {
-                    match Job::unpack(title, &zip, &pre, Some(names.as_slice()), &dst) {
+                    let plan = fsops::Plan { paths: !self.panels[a].branch, ..Default::default() };
+                    match Job::unpack_plan(title, &zip, &pre, Some(names.as_slice()), &dst, plan) {
                         Ok(j) => self.start(j),
                         Err(e) => self.error(e),
                     }
@@ -2338,8 +2378,8 @@ impl App {
                     let items = names
                         .iter()
                         .map(|n| {
-                            let to = if into { dst.join(extra::leaf(n)) } else { dst.clone() };
-                            (dir.join(n), to)
+                            let to = if into { dst.at(extra::leaf(n)) } else { dst.clone() };
+                            (dir.at(n), to)
                         })
                         .collect();
                     self.land = None;
@@ -2358,7 +2398,7 @@ impl App {
             return;
         };
         let new = new.trim();
-        if new.is_empty() || new == old {
+        if new.is_empty() || new == extra::leaf(&old) {
             return;
         }
         if p.remote.is_some() {
@@ -2368,8 +2408,8 @@ impl App {
             return self.arc_rename(arc, &pre, &old, new);
         }
         // in the branch view the name carries its sub-folder: the file stays in it
-        let land = Path::new(&old).with_file_name(new).to_string_lossy().into_owned();
-        let (from, to) = (p.dir.join(&old), p.dir.join(&land));
+        let land = raw::path(&old).with_file_name(raw::path(new)).text();
+        let (from, to) = (p.dir.at(&old), p.dir.at(&land));
         // a different existing file must not be replaced silently (same file = only upper/lower case changed)
         let taken = std::fs::symlink_metadata(&to).is_ok() && !same_file::is_same_file(&from, &to).unwrap_or(false);
         let res = if taken {
@@ -2446,7 +2486,7 @@ impl App {
     fn step_job(&mut self, ctx: &egui::Context) {
         let ends = self.job.as_mut().is_some_and(|j| j.step(Duration::from_millis(12)));
         // a big file: the window looks again now and then; many small ones: at once
-        let slow = self.job.as_ref().is_some_and(|j| j.busy() || j.paused || j.ask.is_some());
+        let slow = self.job.as_ref().is_some_and(|j| j.slow() || j.paused || j.ask.is_some());
         if ends {
             let job = self.job.take().unwrap();
             self.job_sound(&job);
@@ -2454,13 +2494,18 @@ impl App {
             if let Some(name) = self.land.take() {
                 self.panels[self.active].resort(Some(&name));
             }
-            if !job.errors.is_empty() {
-                self.show_job_errors(&job.errors, job.denied);
-            }
-            let ok = job.errors.is_empty();
-            self.job_after(ok, ok && job.left_out == 0);
+            self.job_end(job);
         }
         ctx.request_repaint_after(Duration::from_millis(if slow { 40 } else { 0 }));
+    }
+
+    /// What went wrong in a job that is done is told, and what follows it runs.
+    fn job_end(&mut self, job: Job) {
+        let ok = job.errors.is_empty();
+        if !ok {
+            self.show_job_errors(&job.errors, job.denied);
+        }
+        self.job_after(ok, ok && job.left_out == 0);
     }
 
     /// The errors of a run (at most twelve, the rest is counted).
@@ -3578,7 +3623,7 @@ impl App {
         let Some(job) = &mut self.job else {
             return;
         };
-        let free = !bound && job.sync.is_none();
+        let free = (!bound || self.x.free) && job.sync.is_none();
         more::modal(ctx, "job").show(ctx, |ui| {
             ui.set_width(640.0);
             more::head(ui, job.title.as_str());
@@ -3599,12 +3644,8 @@ impl App {
         match act {
             Some(JobAct::Cancel) => self.job_cancel(),
             Some(act) => {
-                if let Some(mut job) = self.job.take() {
-                    (job.beside, job.paused) = (act == JobAct::Beside, false);
-                    self.land = None;
-                    self.bg.push(job);
-                    self.bg_open = true;
-                }
+                self.land = None;
+                self.go_behind(act == JobAct::Beside, self.bg.len());
             }
             None => {}
         }
@@ -4005,8 +4046,7 @@ fn paint_menu_cell(
 fn refused_by_ftp(c: Cmd) -> bool {
     matches!(
         c,
-        Cmd::Move
-            | Cmd::Pack
+        Cmd::Pack
             | Cmd::Unpack
             | Cmd::Split
             | Cmd::Combine
@@ -4113,8 +4153,19 @@ impl eframe::App for App {
     /// The folders, the order and the cursor as they are now; of several copies only the first one, so that a window
     /// left open for long does not undo what was changed in another.
     fn on_exit(&mut self) {
+        #[cfg(all(unix, not(target_os = "macos")))]
+        clip::real::hand_over();
         if self.x.first {
             self.save_conf();
+        }
+        // its thread reads from the connection of the window, which goes next
+        self.x.osdrag = None;
+    }
+
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        let files = self.x.osdrag.as_ref().map(|s| s.input(ctx, raw)).unwrap_or_default();
+        if !files.is_empty() {
+            self.dropped(files);
         }
     }
 
@@ -4134,13 +4185,16 @@ impl eframe::App for App {
         let ctx = ui.ctx().clone();
         let had = !matches!(self.dlg, Dlg::None);
         self.look(&ctx);
+        self.place_window(&ctx);
         self.screenshot(&ctx);
         self.clip_frame(&ctx);
         #[cfg(all(unix, not(target_os = "macos")))]
         self.bus_frame(&ctx);
+        self.drag_escape(&ctx);
         self.keys(&ctx);
         self.work(&ctx);
         self.watch_frame(&ctx, ctx.input(|i| i.focused));
+        self.looks_frame(&ctx);
         self.update_frame(&ctx);
         self.import_frame();
         self.ftp_frame(&ctx);
@@ -4227,22 +4281,18 @@ fn main() -> eframe::Result {
     if let Some(code) = admin::helper() {
         std::process::exit(code);
     }
-    let args: Vec<String> = std::env::args().collect();
+    let args: Vec<String> = std::env::args_os().map(|a| a.text()).collect();
     // a window of its own that starts with the search in this folder
     let search = args
         .iter()
         .position(|a| a == "--search")
         .and_then(|i| args.get(i + 1))
-        .map(PathBuf::from)
+        .map(|d| raw::path(d))
         .filter(|d| d.is_dir());
     let cwd = std::env::current_dir().unwrap_or_default();
     let start = startargs::parse(&args, &cwd);
-    if let Some(p) = start.settings.clone() {
-        let _ = startargs::SETTINGS.set(p);
-    }
-    if let Some(p) = start.servers.clone() {
-        let _ = startargs::SERVERS.set(p);
-    }
+    let _ = start.settings.clone().map(|p| startargs::SETTINGS.set(p));
+    let _ = start.servers.clone().map(|p| startargs::SERVERS.set(p));
     std::thread::sleep(Duration::from_secs(start.wait));
     let shot = args.iter().position(|a| a == "--screenshot").and_then(|i| args.get(i + 1)).map(PathBuf::from);
     // for pictures of the settings window: opens it on this page
@@ -4254,6 +4304,9 @@ fn main() -> eframe::Result {
         .with_icon(app_icon())
         // Wayland: the taskbar matches the window with twin-panel.desktop by this id
         .with_app_id("twin-panel");
+    if shot.is_none() {
+        folder::arrive();
+    }
     // "save position": the window comes back where and as big as it was
     let conf = conf_path().filter(|_| shot.is_none()).and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
     // only one copy at a time, when the settings say so: the running one comes to the front
@@ -4273,22 +4326,29 @@ fn main() -> eframe::Result {
     if start.old_copy == Some(false) && first {
         return Ok(()); // "only a copy that runs already", and there is none
     }
+    if shot.is_none() {
+        ftptemp::sweep(&std::env::temp_dir(), ftptemp::DAY);
+    }
     viewport = saved_position(viewport, &conf);
     let mut options = eframe::NativeOptions::default();
+    #[cfg(windows)]
+    wired::watch_num_star(&mut options);
     if let Some(path) = &shot {
         make_shot_dir(path);
         (viewport, options) = picture_mode(viewport, options);
     }
     options.viewport = viewport;
-    let done = eframe::run_native(
-        "Twin Panel",
+    let done = run_window(
         options,
         Box::new(move |cc| {
             setup(&cc.egui_ctx);
             let mut app = App::new(shot);
-            #[cfg(all(unix, not(target_os = "macos")))]
             if app.shot.is_none() {
+                #[cfg(all(unix, not(target_os = "macos")))]
                 bus::serve(&mut app, &cc.egui_ctx);
+                #[cfg(all(unix, not(target_os = "macos")))]
+                tray::window(cc);
+                app.x.osdrag = osdrag::Sys::new(cc);
             }
             apply_args(&mut app, &args, page, search);
             startargs::apply(&mut app, &start);
@@ -4304,15 +4364,23 @@ fn main() -> eframe::Result {
     done
 }
 
+fn run_window(options: eframe::NativeOptions, app: eframe::AppCreator<'_>) -> eframe::Result {
+    #[cfg(all(unix, not(target_os = "macos")))]
+    if wldrag::must_be_first() {
+        return wldrag::run_first("Twin Panel", options, app);
+    }
+    eframe::run_native("Twin Panel", options, app)
+}
+
 /// The window comes back at the size and place it had when the settings were saved (a place is not known everywhere).
 fn saved_position(viewport: egui::ViewportBuilder, conf: &str) -> egui::ViewportBuilder {
     let viewport = viewport.with_maximized(conf.lines().any(|l| l == "maxed=1"));
     let Some([x, y, w, h]) = conf.lines().find_map(|l| extra::parse_pos(l.strip_prefix("pos=")?)) else {
         return viewport;
     };
+    // the screen it was on can be gone: `place_window` looks in the first frame, when the scale is known
     let viewport = viewport.with_inner_size([w, h]);
-    // the screen it was on can be gone by now
-    if x.is_finite() && y.is_finite() && sys::on_screen(x, y, 1.0) {
+    if x.is_finite() && y.is_finite() {
         viewport.with_position([x, y])
     } else {
         viewport
@@ -4358,7 +4426,12 @@ fn apply_args(app: &mut App, args: &[String], page: Option<String>, search: Opti
     }
     app.opts_changed();
     if let Some(n) = page {
-        app.conf_open(&n);
+        // "packer?rar": the page, and what is searched for
+        let (page, find) = n.split_once('?').unwrap_or((&n, ""));
+        app.conf_open(page);
+        if let Dlg::Options(w) = &mut app.dlg {
+            w.find_set(find.into());
+        }
     }
     // for pictures of the other windows: "--run cm_PackFiles" starts a command by its name, one after the other
     for w in args.windows(2).filter(|w| w[0] == "--run") {

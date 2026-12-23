@@ -1,6 +1,7 @@
 //! The system's own menu for files, the kinds of new files, the quick view in a window of its own,
 //! and the code page of an archive's names.
 use super::{cmds, copydlg, egui, fsops, sys, tr, App, PathBuf};
+use crate::raw::{At, Raw};
 use std::{fs, io};
 
 /// How long the right button is held on a row before the menu opens, when that button marks (seconds).
@@ -39,11 +40,8 @@ impl App {
             Some(e) if !e.selected => Some(e.name.clone()).filter(|n| n != "..").into_iter().collect(),
             _ => p.targets(),
         };
-        let paths: Vec<PathBuf> = if k == 2 || names.is_empty() {
-            vec![p.dir.clone()]
-        } else {
-            names.iter().map(|n| p.dir.join(n)).collect()
-        };
+        let paths: Vec<PathBuf> =
+            if k == 2 || names.is_empty() { vec![p.dir.clone()] } else { names.iter().map(|n| p.dir.at(n)).collect() };
         if k > 0 && local && self.system_menu(&paths) {
             return;
         }
@@ -94,7 +92,7 @@ impl App {
         if let Err(e) = made {
             return self.error(e);
         }
-        let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let name = path.file_name().unwrap_or_default().text();
         self.reload();
         self.panels[a].resort(Some(name.as_str()));
         self.rename = Some((name, true));

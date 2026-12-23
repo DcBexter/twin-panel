@@ -108,6 +108,30 @@ fn sync_with_an_archive() {
     let mut text = |n: &str| std::io::read_to_string(zip.by_name(n).unwrap()).unwrap();
     assert_eq!((text("both.txt"), text("new.txt")), ("newer".into(), "new".into()));
     drop(zip);
+    // the same behind the panels: only the question comes first
+    std::fs::write(r.p("dir/both.txt"), "third").unwrap();
+    fsops::set_mtime(&r.p("dir/both.txt"), later + Duration::from_secs(100)).unwrap();
+    r.click(Role::Button, "Vergleichen", 0);
+    r.wait();
+    assert_eq!(todo(&mut r), [row("both.txt", 1)]);
+    r.click(Role::Button, "Synchronisieren...", 0);
+    r.click(Role::Button, "Hintergrund", 0);
+    r.key(Key::Enter, NONE);
+    assert!(r.app.busy.is_none() && r.app.x.checks_bg.len() == 1 && r.app.bg_open);
+    let read = |r: &Rig| {
+        let mut zip = zip::ZipArchive::new(std::fs::File::open(r.p("a.zip")).unwrap()).unwrap();
+        let text = std::io::read_to_string(zip.by_name("both.txt").unwrap()).unwrap();
+        text
+    };
+    let t = Instant::now();
+    while read(&r) != "third" {
+        assert!(t.elapsed() < Duration::from_secs(20), "the run behind never came");
+        std::thread::sleep(Duration::from_millis(10));
+        r.run(vec![], NONE);
+    }
+    r.click(Role::Button, "Vergleichen", 0);
+    r.wait();
+    assert_eq!(todo(&mut r), []);
     // F6 gives a file another name in the folder and in the archive
     let first = syncdlg::list_of(&mut r.app.dlg).expect("the list is there")[0].0.clone();
     r.key(Key::ArrowDown, NONE);
@@ -153,6 +177,36 @@ fn sync_with_a_server() {
     r.click(Role::Button, "Vergleichen", 0);
     r.wait();
     assert_eq!(todo(&mut r), []);
+
+    // in the background over a connection of its own; what is replaced is asked about first
+    std::fs::write(r.p("dir/up.txt"), "up again").unwrap();
+    std::fs::write(r.p("dir/late.txt"), "late").unwrap();
+    r.click(Role::Button, "Vergleichen", 0);
+    r.wait();
+    assert_eq!(todo(&mut r), [row("late.txt", 2), row("up.txt", 2)]);
+    let logins = || String::from_utf8(on_server("/.seen").unwrap()).unwrap().matches("PASS").count();
+    let before = logins();
+    r.click(Role::Button, "Synchronisieren...", 0);
+    r.click(Role::Button, "Hintergrund", 0);
+    assert!(matches!(&r.app.dlg, Dlg::Confirm { text, .. } if text.contains("up.txt") && !text.contains("late.txt")));
+    assert_eq!(on_server("/pub/late.txt"), None);
+    r.key(Key::Enter, NONE);
+    assert!(r.sees(Role::Label, "Der Abgleich läuft im Hintergrund.") && r.app.busy.is_none());
+    r.key(Key::Escape, NONE);
+    let t = Instant::now();
+    while !r.app.x.ftp_bg.is_empty() {
+        assert!(t.elapsed() < Duration::from_secs(20), "the work behind never ended");
+        std::thread::sleep(Duration::from_millis(10));
+        r.run(vec![], NONE);
+    }
+    r.wait();
+    assert!(r.calm());
+    assert_eq!(
+        (on_server("/pub/up.txt"), on_server("/pub/late.txt")),
+        (Some(b"up again".into()), Some(b"late".into()))
+    );
+    assert_eq!(logins(), before + 1);
+    assert!(r.names(0).contains(&"late.txt") && r.app.link().is_some_and(|l| !l.is_closed()));
 }
 
 #[test]
@@ -273,7 +327,7 @@ fn compare_files_too_large_for_the_text_view() {
     // the text goes as far as it is read
     r.click(Role::CheckBox, "Binär", 0);
     cmpdlg::settle(&mut r);
-    assert!(cmp(&mut r).status.contains("in den ersten 32 MB"), "{}", cmp(&mut r).status);
+    assert!(cmp(&mut r).status.contains("in den ersten 1 MB"), "{}", cmp(&mut r).status);
     r.click(Role::CheckBox, "Binär", 0);
     cmpdlg::settle(&mut r);
     // the search runs over the file, not over what is shown

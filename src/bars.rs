@@ -1,9 +1,10 @@
 //! The two button bars: buttons of the user's own, bar files, and the window that changes them.
 use super::{
-    cmds, conf, conf_path, ctl, dnd, egui, favs, icons, more, picks, pos2, rgb, runas, text, tr, vec2, wire, wired,
+    cmds, conf, ctl, dnd, egui, favs, folder, icons, more, picks, pos2, rgb, runas, text, tr, vec2, wire, wired,
     Align2, App, Ask, Cmd, Color32, Dlg, FontId, HashMap, Path, PathBuf, Pos2, Rect, Sense, Stroke, StrokeKind, Tool,
     GAP, SIDE, TOOLS,
 };
+use crate::raw::Raw;
 use std::{fs, io};
 
 pub const MAX: usize = 100;
@@ -72,8 +73,8 @@ impl Btn {
 
     /// A button for a file or folder that was dropped on the bar.
     pub fn for_path(p: &Path) -> Btn {
-        let tip = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let path = p.display().to_string();
+        let tip = p.file_name().map(|n| n.text()).unwrap_or_default();
+        let path = p.text();
         let cmd = if p.is_dir() { format!("cd {path}") } else { path };
         Btn { cmd, tip, ..Default::default() }
     }
@@ -311,8 +312,8 @@ impl App {
     /// A bar file by its name: as it stands, or beside the settings file.
     fn bar_path(&self, file: &str) -> PathBuf {
         let p = PathBuf::from(wire::expand(file.trim().trim_matches('"')));
-        match conf_path() {
-            Some(c) if p.is_relative() => c.with_file_name(p),
+        match folder::beside(&p) {
+            Some(b) if p.is_relative() => b,
             _ => p,
         }
     }

@@ -6,6 +6,7 @@ use super::{
     Sense, Tree, ROW,
 };
 use crate::picks_data::{Row, GROUPS};
+use crate::raw::{At, Raw};
 use std::process::Command;
 use std::sync::atomic::{
     AtomicBool,
@@ -301,13 +302,11 @@ impl TreeWin {
             .rows
             .iter()
             .map(|(p, depth, _)| {
-                let name = p.file_name().map_or_else(|| p.display().to_string(), |n| n.to_string_lossy().into_owned());
+                let name = p.file_name().map_or_else(|| p.text(), |n| n.text());
                 format!("{}{}\r\n", "    ".repeat(*depth), name)
             })
             .collect();
-        let file = std::env::temp_dir().join("twin-panel-verzeichnisbaum.txt");
-        fs::write(&file, text)?;
-        fsops::print(&file)
+        fsops::print(&crate::ftptemp::hand_out("verzeichnisbaum.txt", text.as_bytes())?)
     }
 }
 
@@ -403,7 +402,7 @@ fn drive_labels(drives: &[PathBuf]) -> Vec<String> {
     drives
         .iter()
         .map(|d| {
-            let s = d.display().to_string().trim_end_matches(['\\', '/']).to_string();
+            let s = d.text().trim_end_matches(['\\', '/']).to_string();
             if s.is_empty() {
                 "/".to_string()
             } else {
@@ -518,7 +517,7 @@ fn walk(root: &Path, hidden: bool, found: &Mutex<Vec<PathBuf>>, pause: &AtomicBo
         }
         for e in fsops::list_dir(&dir, hidden).unwrap_or_default() {
             if e.is_dir {
-                let p = dir.join(&e.name);
+                let p = dir.at(&e.name);
                 if let Ok(mut f) = found.lock() {
                     f.push(p.clone());
                 }
@@ -866,10 +865,10 @@ impl VersionWin {
         let meta = fs::metadata(path).ok();
         VersionWin {
             path: path.to_path_buf(),
-            name: path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned()),
+            name: path.file_name().map_or_else(|| path.text(), |n| n.text()),
             tab: 0,
             typ: sys::type_name(path),
-            location: path.parent().map_or(String::new(), |p| p.display().to_string()),
+            location: path.parent().map_or(String::new(), |p| p.text()),
             size: meta.as_ref().filter(|m| m.is_file()).map_or(0, |m| m.len()),
             on_disk: sys::size_on_disk(path),
             created: meta.as_ref().and_then(|m| m.created().ok()),

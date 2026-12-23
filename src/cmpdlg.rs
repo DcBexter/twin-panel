@@ -3,6 +3,7 @@
 use super::{find, form, ftpdlg, pack, sys, tr, App, Dlg, Path, PathBuf};
 use crate::more;
 use crate::place::{at, Place};
+use crate::raw::{self, Raw};
 use crate::tools::{self, CmpOpts, DiffRow};
 use eframe::egui::{self, text::LayoutJob, Color32, FontId, Sense, Stroke, StrokeKind};
 use std::fs;
@@ -10,8 +11,9 @@ use std::io::{self, Read, Seek, Write};
 use std::sync::{atomic::Ordering, mpsc, Arc};
 use std::time::Duration;
 
-// ponytail: the text mode reads the first 32 MB of a file, a longer one cannot be edited; the binary mode compares all of it, page by page
-const CAP: u64 = if cfg!(test) { 1 << 20 } else { 32 << 20 };
+// ponytail: the text mode reads the first 64 MB of a file, a longer one cannot be edited; the binary mode compares all
+// of it, page by page. Two such files with short lines take four seconds and 1 GB: more needs rows without texts of their own
+const CAP: u64 = if cfg!(test) { 1 << 20 } else { 64 << 20 };
 /// Bytes per row of the binary view.
 const HEX: usize = 16;
 /// Characters of a line that are laid out from the left edge on: more than any window shows.
@@ -145,6 +147,13 @@ fn sniff(raw: &[u8], chosen: u32) -> (u32, Vec<u8>) {
         Err(_) => 0,
     };
     (enc, vec![])
+}
+
+/// The beginning of a file as text, in whatever encoding its bytes tell; None = it is no text.
+pub fn head_text(b: &[u8]) -> Option<String> {
+    let (enc, bom) = sniff(b, AUTO);
+    let text = decode(enc, &b[bom.len()..]);
+    (!text.is_empty() && !text.contains('\0')).then_some(text)
 }
 
 /// Reads the first `CAP` bytes of a file.
@@ -540,7 +549,7 @@ impl Chooser {
             .flatten()
             .flatten()
             .filter(|e| e.path().is_file())
-            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .map(|e| e.file_name().text())
             .collect();
         files.sort_by_key(|f| f.to_lowercase());
         Chooser { side, dir, files, sel: None }
@@ -817,11 +826,9 @@ impl Cmp {
         }
         let mut t = format!("{} {}", self.blocks.len(), tr(de, "Abweichung(en)", "difference(s)"));
         if !self.binary && self.sides.iter().any(|s| s.size > CAP) {
-            t += tr(
-                de,
-                " in den ersten 32 MB, „Binär“ vergleicht alles",
-                " in the first 32 MB, \"Binary\" compares all",
-            );
+            let (first, all) = (tr(de, "in den ersten", "in the first"), tr(de, "„Binär“", "\"Binary\""));
+            let rest = tr(de, "vergleicht alles", "compares all");
+            t += &format!(" {first} {} MB, {all} {rest}", CAP >> 20);
         } else if self.blocks.is_empty() {
             t += tr(
                 de,
@@ -944,7 +951,7 @@ impl Cmp {
         app.with_places(&places.clone().map(|p| p.0), move |app: &mut App| {
             let side = [0, 1].map(|i| !places[i].0.is_dir());
             let get = move |desk: &mut crate::place::Desk| {
-                let dir = tempfile::Builder::new().prefix("twin-panel-").tempdir()?;
+                let dir = crate::ftptemp::private_dir("twin-panel-", None)?;
                 let mut src: [PathBuf; 2] = Default::default();
                 for (i, (p, rel)) in places.iter().enumerate() {
                     src[i] = match p {
@@ -1169,7 +1176,7 @@ impl Cmp {
 
     /// Opens the file list for side `s`, in the folder its field names (else the active panel's folder).
     fn chooser_at(&mut self, app: &App, s: usize) {
-        let typed = Path::new(self.paths[s].trim());
+        let typed = &raw::path(self.paths[s].trim());
         let dir = if typed.is_file() {
             typed.parent().map(Path::to_path_buf).unwrap_or_default()
         } else if typed.is_dir() {
@@ -1240,7 +1247,7 @@ pub fn start(app: &mut App) {
 /// Opens the window with these two files.
 pub fn start_with(app: &mut App, l: PathBuf, r: PathBuf) {
     let mut w = Cmp::new(app);
-    w.paths = [l.display().to_string(), r.display().to_string()];
+    w.paths = [l.text(), r.text()];
     w.begin = true;
     app.tool(w);
 }
@@ -1687,7 +1694,7 @@ impl Cmp {
         let (mut done, mut close, mut to_pick) = (None, false, false);
         let esc = form::window(ctx, "cmp-file", tr(de, "Datei wählen", "Choose a file"), 520.0, |ui| {
             ui.horizontal(|ui| {
-                ui.label(c.dir.display().to_string());
+                ui.label(c.dir.text());
                 if ui.button(tr(de, "Ordner...", "Folder...")).clicked() {
                     to_pick = true;
                 }
@@ -1696,7 +1703,7 @@ impl Cmp {
             chooser_buttons(ui, de, &mut c, &mut done, &mut close);
         });
         if let Some(p) = done {
-            self.paths[c.side] = p.display().to_string();
+            self.paths[c.side] = p.text();
         } else if to_pick {
             self.pick.open(app, &c.dir);
             self.chooser = Some(c);

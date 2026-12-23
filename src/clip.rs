@@ -21,6 +21,14 @@ pub struct State {
     drop: Option<(Vec<PathBuf>, Instant)>,
 }
 
+#[cfg(test)]
+impl State {
+    /// Takes the files of another program that wait for the mouse; left there they would ask a moment later.
+    pub fn take_waiting(&mut self) -> Option<Vec<PathBuf>> {
+        self.drop.take().map(|d| d.0)
+    }
+}
+
 /// A path as a file:// address.
 #[cfg(any(test, all(unix, not(target_os = "macos"))))]
 pub fn uri(p: &Path) -> String {
@@ -35,11 +43,29 @@ pub fn uri(p: &Path) -> String {
     })
 }
 
-/// The path a file:// address names; None for other addresses.
+/// The name of this computer.
+fn host() -> String {
+    #[cfg(windows)]
+    return std::env::var("COMPUTERNAME").unwrap_or_default();
+    #[cfg(not(windows))]
+    {
+        let name = std::fs::read_to_string("/proc/sys/kernel/hostname").ok();
+        name.or_else(|| super::sys::output(&mut std::process::Command::new("hostname")).ok())
+            .unwrap_or_default()
+            .trim()
+            .to_string()
+    }
+}
+
+/// The path a file:// address names; None for other addresses and for files of another computer.
 pub fn from_uri(s: &str) -> Option<PathBuf> {
     let rest = s.trim().strip_prefix("file://")?;
     // the name of this computer may stand in front
-    let b = &rest.as_bytes()[rest.find('/')?..];
+    let (at, b) = rest.split_at(rest.find('/')?);
+    if !at.is_empty() && !at.eq_ignore_ascii_case("localhost") && !at.eq_ignore_ascii_case(&host()) {
+        return None;
+    }
+    let b = b.as_bytes();
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;
     while i < b.len() {
@@ -55,6 +81,10 @@ pub fn from_uri(s: &str) -> Option<PathBuf> {
             }
         }
     }
+    // no file has such a name
+    if out.contains(&0) {
+        return None;
+    }
     #[cfg(unix)]
     return Some(std::os::unix::ffi::OsStringExt::from_vec(out)).map(|s: std::ffi::OsString| s.into());
     // "/C:/folder" on Windows
@@ -64,8 +94,14 @@ pub fn from_uri(s: &str) -> Option<PathBuf> {
 
 /// The paths of a list of addresses, as "text/uri-list" and the file managers write it.
 #[cfg(any(test, all(unix, not(target_os = "macos"))))]
-fn from_list(text: &str) -> Vec<PathBuf> {
+pub fn from_list(text: &str) -> Vec<PathBuf> {
     text.lines().filter_map(from_uri).collect()
+}
+
+/// The paths as such a list.
+#[cfg(any(test, all(unix, not(target_os = "macos"))))]
+pub fn to_list(paths: &[PathBuf]) -> Vec<u8> {
+    paths.iter().flat_map(|p| format!("{}\r\n", uri(p)).into_bytes()).collect()
 }
 
 #[cfg(test)]
@@ -93,6 +129,24 @@ pub fn read() -> Option<Files> {
     got.filter(|f| !f.paths.is_empty())
 }
 
+/// The text on the clipboard when one of the masks asks for it with [X] or [X+], else empty: another program
+/// may have to be waited for.
+pub fn text_for(masks: &[&str]) -> String {
+    if !masks.iter().any(|m| m.contains("[X]") || m.contains("[X+]")) {
+        return String::new();
+    }
+    // the tests have the paths of their own files there, as the systems do
+    #[cfg(test)]
+    let got = FAKE.with(|c| {
+        let c = c.borrow();
+        let paths = c.as_ref()?.paths.iter().map(|p| p.display().to_string());
+        Some(paths.collect::<Vec<_>>().join("\r\n"))
+    });
+    #[cfg(not(test))]
+    let got = real::text();
+    got.unwrap_or_default()
+}
+
 /// Files that were cut and moved are gone from where the clipboard says.
 fn clear() {
     #[cfg(test)]
@@ -103,7 +157,7 @@ fn clear() {
 
 #[cfg(all(target_os = "macos", not(test)))]
 mod real {
-    // ponytail: the paths travel as text on macOS; files need the pasteboard of the system
+    // ponytail: the paths travel as text on macOS; files and the text of [X] need the pasteboard of the system
     pub fn write(_: &super::Files) -> bool {
         false
     }
@@ -111,6 +165,9 @@ mod real {
         None
     }
     pub fn clear() {}
+    pub fn text() -> Option<String> {
+        None
+    }
 }
 
 #[cfg(all(windows, not(test)))]
@@ -246,6 +303,27 @@ mod real {
             unsafe { EmptyClipboard() };
         }
     }
+
+    /// The text of the clipboard, up to its end mark.
+    pub fn text() -> Option<String> {
+        let _open = Open::new()?;
+        // SAFETY: the clipboard is open; the text is read up to its zero unit and the lock is given back
+        unsafe {
+            let mem = GetClipboardData(CF_UNICODETEXT);
+            if mem.is_null() {
+                return None;
+            }
+            let at = GlobalLock(mem).cast::<u16>();
+            if at.is_null() {
+                return None;
+            }
+            let units = std::slice::from_raw_parts(at, GlobalSize(mem) / 2);
+            let end = units.iter().position(|&u| u == 0).unwrap_or(units.len());
+            let text = String::from_utf16_lossy(&units[..end]);
+            GlobalUnlock(mem);
+            Some(text)
+        }
+    }
 }
 
 /// Wayland compositors that let programs manage the clipboard, and X11 for all others: a desktop without that
@@ -253,13 +331,13 @@ mod real {
 #[cfg(all(unix, not(target_os = "macos")))]
 #[cfg_attr(test, allow(dead_code))]
 pub mod real {
-    use super::{from_list, uri, Files};
+    use super::{from_list, to_list, uri, Files};
     use std::io::Read;
     use std::time::{Duration, Instant};
     use wl_clipboard_rs::{copy, paste};
 
     const GNOME: &str = "x-special/gnome-copied-files";
-    const LIST: &str = "text/uri-list";
+    pub const LIST: &str = "text/uri-list";
     const KDE: &str = "application/x-kde-cutselection";
     const TEXT: [&str; 3] = ["text/plain;charset=utf-8", "text/plain", "UTF8_STRING"];
     /// How long another program may take to answer.
@@ -270,11 +348,7 @@ pub mod real {
         let uris: Vec<String> = f.paths.iter().map(|p| uri(p)).collect();
         let text = f.paths.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join("\n");
         let gnome = format!("{}\n{}", if f.cut { "cut" } else { "copy" }, uris.join("\n"));
-        let mut v = vec![
-            (GNOME, gnome.into_bytes()),
-            (LIST, uris.iter().flat_map(|u| format!("{u}\r\n").into_bytes()).collect()),
-            (KDE, vec![b'0' + f.cut as u8]),
-        ];
+        let mut v = vec![(GNOME, gnome.into_bytes()), (LIST, to_list(&f.paths)), (KDE, vec![b'0' + f.cut as u8])];
         v.extend(TEXT.map(|t| (t, text.clone().into_bytes())));
         v
     }
@@ -327,10 +401,22 @@ pub mod real {
         parse(x.get(GNOME), || x.get(LIST), || x.get(KDE).is_some_and(|b| b.starts_with(b"1")))
     }
 
+    /// The program ends: what it put on the clipboard stays there if the desktop has a manager for it.
+    pub fn hand_over() {
+        let _ = x11::hand_over();
+    }
+
     pub fn clear() {
         if !(on_wayland() && copy::clear(copy::ClipboardType::Regular, copy::Seat::All).is_ok()) {
             let _ = x11::own(Vec::new());
         }
+    }
+
+    /// The text of the clipboard: over Wayland when the compositor lets programs look, else over X11.
+    pub fn text() -> Option<String> {
+        let wayland = if on_wayland() { wl_get(TEXT[0]).ok().flatten() } else { None };
+        let raw = wayland.or_else(|| x11::Asker::new().ok()?.get(TEXT[2]));
+        raw.map(|b| String::from_utf8_lossy(&b).into_owned()).filter(|t| !t.is_empty())
     }
 
     /// The clipboard in one form; Err = this compositor shows it to nobody.
@@ -354,8 +440,10 @@ pub mod real {
         rx.recv_timeout(WAIT).unwrap_or(Ok(None))
     }
 
-    mod x11 {
+    pub mod x11 {
         use super::{Duration, Instant, WAIT};
+        use std::sync::mpsc::{channel, Receiver};
+        use std::sync::{Arc, Mutex};
         use x11rb::connection::{Connection, RequestConnection};
         use x11rb::protocol::xproto::*;
         use x11rb::protocol::Event;
@@ -363,10 +451,10 @@ pub mod real {
         use x11rb::wrapper::ConnectionExt as _;
         use x11rb::{COPY_DEPTH_FROM_PARENT, CURRENT_TIME, NONE};
 
-        type Res<T> = Result<T, Box<dyn std::error::Error>>;
+        pub type Res<T> = Result<T, Box<dyn std::error::Error>>;
 
         /// A connection of its own with a window nobody sees.
-        fn open() -> Res<(RustConnection, Window)> {
+        pub fn open() -> Res<(RustConnection, Window)> {
             let (c, screen) = x11rb::connect(None)?;
             let (win, root) = (c.generate_id()?, c.setup().roots[screen].root);
             let events = CreateWindowAux::new().event_mask(EventMask::PROPERTY_CHANGE);
@@ -374,46 +462,114 @@ pub mod real {
             Ok((c, win))
         }
 
-        fn atom(c: &RustConnection, name: &str) -> Res<Atom> {
+        pub fn atom(c: &RustConnection, name: &str) -> Res<Atom> {
             Ok(c.intern_atom(false, name.as_bytes())?.reply()?.atom)
+        }
+
+        /// What this program put on the clipboard last, and how to hear that the clipboard manager has it.
+        struct Held {
+            c: Arc<RustConnection>,
+            win: Window,
+            forms: Vec<Atom>,
+            /// closed as soon as another program has the clipboard
+            saved: Receiver<()>,
+        }
+
+        static HELD: Mutex<Option<Held>> = Mutex::new(None);
+
+        /// Leaves the clipboard to the desktop's manager, if there is one, before the program ends.
+        pub fn hand_over() -> Res<()> {
+            let Some(h) = HELD.lock().map_err(|e| e.to_string())?.take() else { return Ok(()) };
+            let c = &h.c;
+            let owner = |name: &str| Res::Ok(c.get_selection_owner(atom(c, name)?)?.reply()?.owner);
+            if owner("CLIPBOARD")? != h.win || owner("CLIPBOARD_MANAGER")? == NONE {
+                return Ok(());
+            }
+            let (manager, save, slot) =
+                (atom(c, "CLIPBOARD_MANAGER")?, atom(c, "SAVE_TARGETS")?, atom(c, "TWIN_PANEL")?);
+            c.change_property32(PropMode::REPLACE, h.win, slot, AtomEnum::ATOM, &h.forms)?;
+            c.convert_selection(h.win, manager, save, slot, CURRENT_TIME)?;
+            c.flush()?;
+            // meanwhile the thread below answers the manager; one that hangs does not hold up the end for long
+            let _ = h.saved.recv_timeout(WAIT);
+            Ok(())
         }
 
         /// Takes the clipboard and answers for it until another program takes it. Without forms it is just emptied.
         pub fn own(forms: Vec<(&'static str, Vec<u8>)>) -> Res<()> {
             let (c, win) = open()?;
             let clip = atom(&c, "CLIPBOARD")?;
-            let targets = atom(&c, "TARGETS")?;
+            let names = Names { targets: atom(&c, "TARGETS")?, multiple: atom(&c, "MULTIPLE")? };
             let forms = forms.into_iter().map(|(n, d)| Ok((atom(&c, n)?, d))).collect::<Res<Vec<_>>>()?;
             c.set_selection_owner(win, clip, CURRENT_TIME)?;
             if c.get_selection_owner(clip)?.reply()?.owner != win {
                 return Err("the clipboard stays with another program".into());
             }
-            // ponytail: the clipboard is empty once the program has ended, unless the desktop has a manager for it
+            let mut held = HELD.lock().map_err(|e| e.to_string())?;
+            *held = None;
+            // ponytail: without a manager (and under Wayland, which knows no handing over) the clipboard is empty once
+            // the program has ended
             if !forms.is_empty() {
-                std::thread::spawn(move || while matches!(serve(&c, targets, &forms), Ok(true)) {});
+                let (tx, saved) = channel();
+                let c = Arc::new(c);
+                *held = Some(Held { c: c.clone(), win, forms: forms.iter().map(|f| f.0).collect(), saved });
+                std::thread::spawn(move || loop {
+                    match c.wait_for_event() {
+                        // a program that is gone again is no reason to stop
+                        Ok(Event::SelectionRequest(r)) => drop(serve(&c, &names, &forms, &r)),
+                        // the manager's answer to hand_over
+                        Ok(Event::SelectionNotify(_)) => drop(tx.send(())),
+                        Ok(Event::SelectionClear(_)) | Err(_) => return,
+                        Ok(_) => {}
+                    }
+                });
             }
             Ok(())
         }
 
-        /// Answers one event; false = the clipboard belongs to another program now.
-        fn serve(c: &RustConnection, targets: Atom, forms: &[(Atom, Vec<u8>)]) -> Res<bool> {
-            let r = match c.wait_for_event()? {
-                Event::SelectionClear(_) => return Ok(false),
-                Event::SelectionRequest(r) => r,
-                _ => return Ok(true),
-            };
+        pub struct Names {
+            pub targets: Atom,
+            pub multiple: Atom,
+        }
+
+        /// Lays one form into a property of the program that asks; false = there is no such form.
+        fn put(c: &RustConnection, n: &Names, forms: &[(Atom, Vec<u8>)], at: (Window, Atom), form: Atom) -> Res<bool> {
+            // ponytail: one piece per answer; a list beyond the server's limit (16 MB as a rule) is refused
+            let fits = |f: &&(Atom, Vec<u8>)| f.0 == form && f.1.len() + 64 < c.maximum_request_bytes();
+            if form == n.targets {
+                let all: Vec<Atom> = forms.iter().map(|f| f.0).chain([n.targets, n.multiple]).collect();
+                c.change_property32(PropMode::REPLACE, at.0, at.1, AtomEnum::ATOM, &all)?;
+            } else if let Some((_, data)) = forms.iter().find(fits) {
+                c.change_property8(PropMode::REPLACE, at.0, at.1, form, data)?;
+            } else {
+                return Ok(false);
+            }
+            Ok(true)
+        }
+
+        /// Several forms at once: the property holds pairs of a form and the property it is to go to. Managers ask so.
+        fn put_all(c: &RustConnection, n: &Names, forms: &[(Atom, Vec<u8>)], win: Window, prop: Atom) -> Res<bool> {
+            let asked = c.get_property(false, win, prop, AtomEnum::ANY, 0, 512)?.reply()?;
+            let mut pairs: Vec<Atom> = asked.value32().map(Iterator::collect).unwrap_or_default();
+            for p in pairs.as_chunks_mut::<2>().0 {
+                if p[1] != NONE && !put(c, n, forms, (win, p[1]), p[0])? {
+                    p[1] = NONE;
+                }
+            }
+            c.change_property32(PropMode::REPLACE, win, prop, asked.type_, &pairs)?;
+            Ok(!pairs.is_empty())
+        }
+
+        /// Answers a program that asks for what this one offers.
+        pub fn serve(c: &RustConnection, n: &Names, forms: &[(Atom, Vec<u8>)], r: &SelectionRequestEvent) -> Res<()> {
             // old programs name no property and expect the name of the target
             let mut prop = if r.property == NONE { r.target } else { r.property };
-            // ponytail: one piece per answer; a list beyond the server's limit (16 MB as a rule) is refused
-            if r.target == targets {
-                let mut all: Vec<Atom> = forms.iter().map(|f| f.0).collect();
-                all.push(targets);
-                c.change_property32(PropMode::REPLACE, r.requestor, prop, AtomEnum::ATOM, &all)?;
-            } else if let Some((_, data)) =
-                forms.iter().find(|f| f.0 == r.target && f.1.len() + 64 < c.maximum_request_bytes())
-            {
-                c.change_property8(PropMode::REPLACE, r.requestor, prop, r.target, data)?;
+            let done = if r.target == n.multiple {
+                r.property != NONE && put_all(c, n, forms, r.requestor, prop)?
             } else {
+                put(c, n, forms, (r.requestor, prop), r.target)?
+            };
+            if !done {
                 prop = NONE;
             }
             let note = SelectionNotifyEvent {
@@ -427,7 +583,7 @@ pub mod real {
             };
             c.send_event(false, r.requestor, EventMask::NO_EVENT, note)?;
             c.flush()?;
-            Ok(true)
+            Ok(())
         }
 
         /// Asks the program that owns the clipboard.
@@ -512,6 +668,29 @@ pub mod real {
         assert_eq!(read(), None);
     }
 
+    /// Copies as a program that then ends; run it with a clipboard manager, see `files_stay_after_the_end`.
+    #[cfg(test)]
+    #[test]
+    #[ignore]
+    fn copies_and_ends() {
+        assert!(write(&Files { paths: vec!["/tmp/a b ü.txt".into(), "/tmp/c".into()], cut: true }));
+        hand_over();
+    }
+
+    /// Needs a display and a clipboard manager (cinnamon-settings-daemon has one), so it is run by hand:
+    /// `xvfb-run sh -c 'csd-clipboard & sleep 2; cargo test files_stay_after_the_end -- --ignored'`.
+    #[cfg(test)]
+    #[test]
+    #[ignore]
+    fn files_stay_after_the_end() {
+        let me = std::env::current_exe().unwrap();
+        let ran = std::process::Command::new(me).args(["copies_and_ends", "--ignored"]).status().unwrap();
+        assert!(ran.success());
+        let end = Instant::now() + 5 * WAIT;
+        while read().is_none() && Instant::now() < end {}
+        assert_eq!(read(), Some(Files { paths: vec!["/tmp/a b ü.txt".into(), "/tmp/c".into()], cut: true }));
+    }
+
     #[cfg(test)]
     #[test]
     fn forms_of_other_file_managers() {
@@ -520,7 +699,14 @@ pub mod real {
         assert_eq!(v[0].1, b"cut\nfile:///a%20b\nfile:///c%25");
         assert_eq!(parse(Some(v[0].1.clone()), || None, || false), Some(f.clone()));
         assert_eq!(
-            parse(None, || Some(b"# note\r\nfile:///a%20b\r\nhttp://x/\r\nfile://host/c%25\r\n".to_vec()), || true),
+            parse(
+                None,
+                || Some(
+                    b"# note\r\nfile:///a%20b\r\nhttp://x/\r\nfile://localhost/c%25\r\nfile://no.such.host/x\r\n"
+                        .to_vec()
+                ),
+                || true
+            ),
             Some(f)
         );
         assert_eq!(parse(None, || None, || true), None);
@@ -547,7 +733,7 @@ impl App {
             self.paste_files();
         }
         if !dropped.is_empty() {
-            self.x.clip.drop = Some((dropped, Instant::now()));
+            self.dropped(dropped);
         }
         let Some((_, at)) = &self.x.clip.drop else { return };
         // while files hang on the mouse the window is not told where it is: wait for its first move afterwards
@@ -561,6 +747,14 @@ impl App {
             let over = |r: Option<egui::Rect>| pos.zip(r).is_some_and(|(q, r)| r.contains(q));
             let side = if over(self.x.rects[1 - self.active]) { 1 - self.active } else { self.active };
             copydlg::open_dropped(self, files, side);
+        }
+    }
+
+    /// Files were dropped on the window: by another program, or those that left it just now came back.
+    pub fn dropped(&mut self, files: Vec<PathBuf>) {
+        match self.x.out.as_mut().filter(|o| o.is(&files)) {
+            Some(o) => o.back = true,
+            None => self.x.clip.drop = Some((files, Instant::now())),
         }
     }
 
@@ -619,7 +813,11 @@ mod tests {
             assert_eq!(from_uri("file://localhost/x%zz%2"), Some("/x%zz%2".into()));
         }
         assert_eq!((from_uri("http://x/y"), from_uri("file://")), (None, None));
+        // files of another computer, and names that end early for the system
+        assert_eq!((from_uri("file://no.such.host/x"), from_uri("file:///a%00b")), (None, None));
+        assert!(from_uri(&format!("file://{}/x", host())).is_some());
         assert_eq!(from_list("# x\r\nfile:///c:/a\r\n\r\n").len(), 1);
+        assert_eq!(to_list(&["/a b".into(), "/c".into()]), b"file:///a%20b\r\nfile:///c\r\n");
     }
 
     #[test]

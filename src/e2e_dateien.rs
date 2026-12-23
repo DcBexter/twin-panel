@@ -164,3 +164,25 @@ fn folders_and_space_with_placeholders() {
     let e = r.app.panels[0].entries.iter().find(|e| e.name == "test08").unwrap();
     assert!(e.sized && e.size == 5 && e.selected);
 }
+
+#[cfg(not(windows))]
+#[test]
+fn a_bar_in_a_folder_name_on_linux() {
+    let mut r = two("f7bar", &[("l/a|b/", ""), ("r/", "")]);
+    // the name under the cursor is offered as one name, and the window says how it is written
+    r.on("a|b");
+    r.key(Key::F7, NONE);
+    assert!(r.labels(Role::Label).iter().any(|l| l.contains("\\|")), "{:?}", r.labels(Role::Label));
+    r.key(Key::Enter, NONE);
+    assert!(r.calm() && !r.has("l/a") && !r.has("l/b"));
+    r.key(Key::F7, NONE);
+    r.text("c\\|d|e\\\\|f");
+    r.key(Key::Enter, NONE);
+    assert!(r.calm() && r.p("l/c|d").is_dir() && r.p("l/e\\").is_dir() && r.p("l/f").is_dir());
+    // a placeholder brings the name under the cursor as one, too
+    r.on("a|b");
+    r.key(Key::F7, NONE);
+    r.text("<1-2>[N]_[C]");
+    r.key(Key::Enter, NONE);
+    assert!(r.calm() && r.p("l/a|b_1").is_dir() && r.p("l/a|b_2").is_dir() && !r.has("l/a"));
+}

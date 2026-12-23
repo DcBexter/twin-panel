@@ -3,6 +3,7 @@
 #![cfg(all(unix, not(target_os = "macos")))]
 
 use super::{apps, clip, egui, App, Path};
+use crate::raw::Raw;
 use std::path::PathBuf;
 use std::sync::{mpsc, Mutex};
 
@@ -75,7 +76,7 @@ impl App {
             return self.goto(side, path.to_path_buf(), None, None);
         }
         if let (Some(dir), Some(name)) = (path.parent(), path.file_name()) {
-            self.goto(side, dir.to_path_buf(), None, Some(&name.to_string_lossy()));
+            self.goto(side, dir.to_path_buf(), None, Some(&name.text()));
         }
     }
 
@@ -87,8 +88,13 @@ impl App {
         }
     }
 
-    /// Once a frame: what other programs asked for.
+    /// Once a frame: what other programs asked for, and what became of those started here.
     pub fn bus_frame(&mut self, ctx: &egui::Context) {
+        if matches!(self.dlg, super::Dlg::None) {
+            if let Some(text) = super::lnx::told() {
+                self.error(text);
+            }
+        }
         let Some((uris, props)) = self.x.bus.as_ref().and_then(|rx| rx.try_recv().ok()) else { return };
         ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
         // where a program may not raise itself (Wayland) the taskbar shows that something waits

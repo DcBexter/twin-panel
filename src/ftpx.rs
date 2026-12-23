@@ -1,9 +1,10 @@
 //! What the panels do with a server: showing its folders, copying from and to it, changing things on it, and the
 //! FTP commands of the menus. All talk with the server happens in threads.
 use super::{
-    cmds, copydlg, egui, extra, fsops, ftp, ftpcopy, ftplink, mech, tools, tr, watch, wire, App, Arc, Ask, Cmd, Dlg,
-    Duration, Entry, Instant, Mutex, Out, PathBuf, VIEW_MAX,
+    cmds, copydlg, egui, extra, fsops, ftp, ftpcopy, ftplink, ftptemp, mech, tools, tr, watch, wire, App, Arc, Ask,
+    Cmd, Dlg, Duration, Entry, Instant, Mutex, Out, PathBuf, VIEW_MAX,
 };
+use crate::raw::At;
 use extra::{ok_name, rjoin, say};
 use ftp::{split_path, Item};
 use ftpcopy::{cancelled, Flow, Kit};
@@ -58,6 +59,14 @@ fn landing(link: &Link, stop: &tools::Stop, path: &str, one: bool) -> io::Result
     Ok((path.to_string(), into))
 }
 
+fn verb(de: bool, mv: bool) -> &'static str {
+    if mv {
+        tr(de, "Bewegen", "Move")
+    } else {
+        tr(de, "Kopieren", "Copy")
+    }
+}
+
 impl App {
     /// The FTP commands: 0 hidden files on/off, 1 stop what runs, 2 take a download up again, 3 transfer mode,
     /// 4 add to the download list, 5 the download list, 6 rights, 7 a command to the server, 8 download by address
@@ -110,10 +119,15 @@ impl App {
                 }
             }
             Cmd::Copy => copydlg::open_copy(self, copydlg::Kind::Copy),
+            // to this computer it is the move window; without one beside it, a move on the server
+            Cmd::Move if any && self.panels[1 - a].remote.is_none() && self.panels[1 - a].zip.is_none() => {
+                copydlg::open_copy(self, copydlg::Kind::Move)
+            }
             Cmd::Move if any => self.ftp_move_ask(a, &link, &path),
             Cmd::Edit => {
-                if let Some(e) = file {
-                    self.ftp_edit(link, &path, &e.name);
+                let it = file.and_then(|e| self.panels[a].listed.iter().find(|i| i.name == e.name).cloned());
+                if let Some(it) = it {
+                    self.ftp_edit(link, &path, it);
                 }
             }
             Cmd::MkDir => self.input(
@@ -233,16 +247,20 @@ impl App {
         });
     }
 
-    /// F5 from or to a server, with the choices of the copy window. False = no server takes part, the normal
-    /// copy goes on.
-    pub fn ftp_copy(&mut self, t: &str, over: usize, only: &str) -> bool {
+    /// F5 or F6 (`mv`) from or to a server, with the choices of the copy window. False = no server takes part, the
+    /// normal copy goes on.
+    pub fn ftp_copy(&mut self, t: &str, over: usize, only: &str, mv: bool) -> bool {
         let (a, de) = (self.active, self.de);
         let from = self.panels[a].server();
         let to = server_address(t);
         if from.is_none() && to.is_none() {
             return false;
         }
-        let kit = self.ftp_kit(over, only);
+        if mv && self.moved_there(t, from.as_ref().map(|f| f.0.end.as_str()), to.as_ref().map(|t| t.0.as_str())) {
+            return true;
+        }
+        let mut kit = self.ftp_kit(over, only);
+        kit.mv = mv;
         let Some((end, path)) = to else {
             let Some((link, dir)) = from else { return false };
             self.ftp_download(link, &dir, t, kit);
@@ -268,21 +286,43 @@ impl App {
         true
     }
 
+    /// The moves that no copy can do: on one server it is a new name, and what stays a copy only is refused.
+    /// True = nothing is left to do.
+    fn moved_there(&mut self, t: &str, from: Option<&str>, to: Option<&str>) -> bool {
+        let a = self.active;
+        let same = from.zip(to).is_some_and(|(f, t)| f.eq_ignore_ascii_case(t));
+        // a name alone is one for the server's folder: there is no folder here it could be meant for
+        if from.is_some() && (same || (to.is_none() && ok_name(t))) {
+            self.ftp_move(a, t);
+            return true;
+        }
+        let only_copy = (from.is_some() && to.is_some()) || self.panels[a].zip.is_some();
+        if only_copy {
+            let text = tr(
+                self.de,
+                "Zwischen zwei Servern und aus einem Archiv auf einen Server geht nur Kopieren (F5).",
+                "Between two servers and from an archive to a server, only copying (F5) works.",
+            );
+            self.info("FTP", text);
+        }
+        only_copy
+    }
+
     /// Copies what is marked on the server to `t` on this computer.
     fn ftp_download(&mut self, link: Arc<Link>, from: &str, t: &str, kit: Kit) {
         let p = &self.panels[self.active];
-        let (picked, dst) = (p.picked(), p.dir.join(t)); // an absolute path replaces the folder
+        let (picked, dst) = (p.picked(), p.dir.at(t)); // an absolute path replaces the folder
         let into = picked.len() > 1 || t.is_empty() || t.ends_with(['/', '\\']) || dst.is_dir();
         let place = |it: &Item| if into { dst.join(&it.name) } else { dst.clone() };
         let items = picked.into_iter().map(|it| (rjoin(from, &it.name), it.clone(), place(&it))).collect();
-        self.ftp_transfer(tr(self.de, "Kopieren", "Copy"), kit, vec![link], move |f, l| f.down(&l[0], items));
+        self.ftp_transfer(verb(self.de, kit.mv), kit, vec![link], move |f, l| f.down(&l[0], items));
     }
 
     /// Copies `names` in the folder `dir` of this computer to `path` on the server.
     fn ftp_upload(&mut self, link: Arc<Link>, path: String, dir: PathBuf, names: Vec<String>, kit: Kit) {
         // the branch view lists files with their folder: they arrive side by side
-        let items: Vec<(PathBuf, String)> = names.iter().map(|n| (dir.join(n), extra::leaf(n).to_string())).collect();
-        self.ftp_transfer(tr(self.de, "Kopieren", "Copy"), kit, vec![link], move |f, l| {
+        let items: Vec<(PathBuf, String)> = names.iter().map(|n| (dir.at(n), extra::leaf(n).to_string())).collect();
+        self.ftp_transfer(verb(self.de, kit.mv), kit, vec![link], move |f, l| {
             let (path, into) = landing(&l[0], f.stop, &path, items.len() == 1)?;
             let to = |n: String| if into { rjoin(&path, &n) } else { path.clone() };
             f.up(&l[0], items.into_iter().map(|(from, n)| (from, to(n))).collect())
@@ -596,23 +636,26 @@ impl App {
     // ----- files open in an editor -----
 
     /// F4 on a file of the server: a copy in the temp folder goes to the editor; `ftp_frame` sees when it
-    /// changes. The copies stay where they are: an editor may still hold one open.
-    fn ftp_edit(&mut self, link: Arc<Link>, path: &str, name: &str) {
-        self.x.ftp_n += 1;
-        let dir =
-            std::env::temp_dir().join(format!("twin-panel-ftp-{}", std::process::id())).join(self.x.ftp_n.to_string());
-        let (from, local) = (rjoin(path, name), dir.join(name));
-        let Some(it) = self.panels[self.active].listed.iter().find(|i| i.name == name).cloned() else { return };
+    /// changes, and `ftptemp` clears up behind it.
+    pub fn ftp_edit(&mut self, link: Arc<Link>, path: &str, it: Item) {
+        let from = rjoin(path, &it.name);
+        let mut kept = match ftptemp::Kept::new(&it.name) {
+            Ok(k) => k,
+            Err(e) => return self.error(e),
+        };
         let kit = self.ftp_kit(0, "");
         self.ftp_spawn(&format!("FTP: {from}"), move |stop, note| {
             let mut flow = kit.flow(stop, note);
             flow.begin(it.size);
-            match flow.down_file(&link, &from, it, local.clone()) {
+            let got = flow.down_file(&link, &from, it, kept.local.clone());
+            let seen = extra::stamp(&kept.local);
+            // no editor gets a copy of which nobody would know later whether it was changed
+            match got.and_then(|_| kept.safe(seen)) {
                 Err(_) if stop.load(Relaxed) => extra::fail(cancelled()),
                 Err(e) => Out::Err(e.to_string()),
-                Ok(()) => Out::Then(Box::new(move |app| {
-                    let stamp = extra::stamp(&local);
-                    app.x.ftp_edits.push((local.clone(), link, from, stamp));
+                Ok(_) => Out::Then(Box::new(move |app| {
+                    let local = kept.local.clone();
+                    app.x.ftp_edits.push(cmds::FtpEdit { kept, link, remote: from, seen });
                     // the test rig starts no programs
                     let started = if app.shot.is_none() { fsops::edit(&local, &app.opts.editor) } else { Ok(()) };
                     if let Err(e) = started {
@@ -660,13 +703,15 @@ impl App {
             return;
         }
         self.x.ftp_look = Some(now + watch::POLL);
-        let Some(n) = self.x.ftp_edits.iter().position(|e| extra::stamp(&e.0) != e.3) else {
+        let Some(n) = self.x.ftp_edits.iter().position(|e| extra::stamp(&e.kept.local) != e.seen) else {
             return;
         };
-        let (local, link, remote, _) = self.x.ftp_edits[n].clone();
+        let e = &mut self.x.ftp_edits[n];
+        let (local, link, remote) = (e.kept.local.clone(), e.link.clone(), e.remote.clone());
         // ponytail: a copy caught half written goes up again once the editor is done with it (the next look sees that change)
-        self.x.ftp_edits[n].3 = extra::stamp(&local);
-        if self.x.ftp_edits[n].3.is_none() {
+        let seen = extra::stamp(&local);
+        e.seen = seen;
+        if seen.is_none() {
             self.x.ftp_edits.remove(n); // the copy is gone: nothing to send
             return;
         }
@@ -689,12 +734,18 @@ impl App {
         let go = move |app: &mut App| {
             // that the file there is replaced was just said
             let kit = app.ftp_kit(1, "");
+            let copy = local.clone();
             let work = move |stop: &tools::Stop, note: &Mutex<String>| {
                 let mut flow = kit.flow(stop, note);
                 flow.up(&link, vec![(local, remote)])?;
                 flow.end()
             };
-            app.ftp_work("FTP", work, |_| {})
+            app.ftp_work("FTP", work, move |app| {
+                // what was changed since then is seen as a new change
+                if let Some(e) = app.x.ftp_edits.iter_mut().find(|e| e.kept.local == copy) {
+                    let _ = e.kept.safe(seen); // else it only stays longer than needed
+                }
+            })
         };
         if self.set.on("viewer.plugins_ftp_geaenderte") {
             go(self)
@@ -725,6 +776,7 @@ fn same_on_a_server(c: Cmd) -> bool {
     matches!(
         c,
         Cmd::Reread
+            | Cmd::Search
             | Cmd::Back
             | Cmd::Forward
             | Cmd::SelGroup

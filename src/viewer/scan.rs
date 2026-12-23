@@ -10,8 +10,6 @@ pub const PART: u64 = 1 << 20;
 /// How far a hit may reach beyond its part.
 // ponytail: a longer hit that crosses a border is cut or missed; only a regular expression can have one
 const BEYOND: u64 = 64 << 10;
-/// Read before each part, so that "start of a word" and "start of a line" see what stands there.
-const BEFORE: u64 = 4;
 
 pub struct Scan<'a> {
     pub pat: &'a Pat,
@@ -37,7 +35,8 @@ impl Scan<'_> {
             if self.stop.load(Ordering::Relaxed) {
                 break;
             }
-            let from = lo.saturating_sub(BEFORE) & !1;
+            // some of the part before, so that "start of a word" and "start of a line" see what stands there
+            let from = lo.saturating_sub(self.enc.reach() as u64) & !1;
             let buf = read(from, hi + BEYOND - from)?;
             let skip = match self.pat {
                 Pat::Bytes(_) => 0,

@@ -10,7 +10,7 @@ cd Ordner  wechselt das Verzeichnis, auch mit ~, %Variable%, Archiven, ftp://...
 *programm  startet als Administrator
 
 ZAHLEN UND NAMEN DAHINTER
-Schalter wie cm_SwitchHidSys, cm_SrcQuickview, cm_DirBranch: 1 an, 2 aus, ohne Zahl umschalten
+Schalter wie cm_SwitchHidSys, cm_SrcQuickview, cm_DirBranch: 1 an, 2 aus, ohne Zahl umschalten; 4 dazu (cm_SwitchHidSys, cm_Vis...): nur bis zum Ende des Programms
 cm_SrcByName, cm_SrcSortByCol3: 1 aufsteigend, 2 absteigend; 4 dazu (bei Spalten 8): als weitere Reihenfolge; 8 merken, 9 zurückholen
 cm_SrcActivateTab1 5  fünfter Tab, -1 der letzte      cm_SwitchToNextTab 1  zuletzt gezeigter Tab
 cm_OpenDriveByIndex 2  zweites Laufwerk, -1 das letzte      cm_SrcOpenDrives d  Laufwerk; \ Hauptverzeichnis, . ein Verzeichnis höher
@@ -18,17 +18,21 @@ cm_100Percent 60  Breite des aktiven Fensters      cm_50Percent 10  um so viel b
 cm_SrcViewModeList Name, cm_SrcCustomViewMenu Name  Ansicht oder Spalten nach Name oder Nummer
 cm_SelectAll 2  jede zweite Zeile ab dem Cursor      cm_Select 3  drei Zeilen; -1 ohne den Cursor zu bewegen
 cm_GoToFirstFile 1  die Datei hinter der ersten
-cm_CompareDirs 1  nur was drüben fehlt, 2 auch andere Größe
+cm_CompareDirs 1  nur was drüben fehlt, 2 auch andere Größe; ebenso cm_CompareDirsWithSubdirs
 cm_SrcUserSpec 8  Filter merken, 9 zurückholen
-cm_Exit 1  neu starten, 16 als Administrator
+cm_Exit 1  neu starten, 16 als Administrator, 4 dazu: Ordner und Tabs auf jeden Fall merken
+cm_SrcTabsList 1  Ordner statt Titel      cm_CloseAllTabs 2  auch gesperrte, 3 nach Rückfrage      cm_DirectoryHotlist 2  für rechts, 3 links, 5 das andere Fenster
+cm_CopyFileDetailsToClip 3  Summe der Spalten: 1 Name, 2 Größe, 4 Datum, 8 Attribute; 1 allein alle mit Kopfzeile
+cm_SearchForInCurDir d  Suche auf dem Laufwerk      cm_EditNewFile 1  nur anlegen      cm_RereadSource 2  passende Ansicht neu wählen
 
 SCHALTER FÜR DATEIBEFEHLE
 cm_Copy /O1T="d:\ziel\"W="*.txt"G  O Antwort bei vorhandenen Dateien (0 fragen, 1 ersetzen, 2 auslassen ...), T Ziel, W Dateitypen, V prüfen, R Pfade behalten, S Unlesbares auslassen, A in alle markierten Ordner, B2 in die Warteliste, G sofort
 cm_RenMov, cm_CreateShortcut  ebenso      cm_UnpackFiles  dazu D mit Pfaden, S je Archiv ein Ordner
-cm_PackFiles /E="7z"T="d:\a.7z"G  E Packer, D Pfade, R Unterordner, M verschieben, A je Datei ein Archiv, P="..." Passwort, Z5 Stärke
+cm_PackFiles /E="7z"T="d:\a.7z"G  E Packer, D Pfade, R Unterordner, M verschieben, A je Datei ein Archiv, P="..." Passwort, C0 alte ZIP-Verschlüsselung, C3 AES, O Antwort bei vorhandenen Dateien, F="..." Schalter für 7-Zip, Z5 Stärke
 cm_MkDir /N="a|b"GL2  Namen, G ohne Fenster, L1 Cursor darauf, L2 öffnen, S="Grundordner"
-cm_Edit /N="a.txt"C  C anlegen, wenn es fehlt; L0 nicht öffnen, L2 mit dem Programm des Dateityps
-cm_List /T7 Datei  Anzeigeart und Datei
+cm_Edit /N="a.txt"C  C anlegen, wenn es fehlt, T="Ordner" aus der Vorlage mit gleicher Endung; L0 nicht öffnen, L2 mit dem Programm des Dateityps, V="print" auf dessen Art
+N=<<1-3>Name[C].txt>  Platzhalter wie im Fenster, auch bei cm_MkDir
+cm_List /T7 Datei  Anzeigeart und Datei; A ANSI, S DOS, V variable Breite, C1251 Codepage, N ohne Bilder
 
 BEFEHLE MIT TEXT
 SELECTFILES *.txt *.doc  markieren; Buchstaben direkt dahinter: D nur Ordner, B beides, U aufheben, L R T linkes, rechtes, anderes Fenster, S Ordner nur mit Umschalt

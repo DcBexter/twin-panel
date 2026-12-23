@@ -622,7 +622,7 @@ pub const GROUPS: &[(&str, &str, &[Row])] = &[
         ("cm_MultiRenameFiles", "Mehrere umbenennen (Strg+M)", "rename several files (Ctrl+M)"),
         ("cm_OpenTransferManager", "Hintergrund-Transfers anzeigen", "show background transfers"),
         ("cm_SearchFor", "Suchen (Alt+F7)", "search (Alt+F7)"),
-        ("cm_SearchForInCurDir", "Suchen im aktuellen Ordner", "search in the current folder"),
+        ("cm_SearchForInCurDir", "Suchen im Ordner unter dem Cursor", "search in the folder under the cursor"),
         ("cm_SearchStandalone", "Suche in eigenem Fenster", "search in its own window"),
         ("cm_SeparateQuickInternalOnly", "Schnellansicht ohne Plugins in eigenem Fenster", "quick view without plugins in its own window"),
         ("cm_SeparateQuickView", "Schnellansicht in eigenem Fenster", "quick view in its own window"),

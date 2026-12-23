@@ -6,6 +6,7 @@ use super::{
     PathBuf,
 };
 use crate::place::{at, Desk, Haul, Piece, Place};
+use crate::raw::{self, Raw};
 use egui::{pos2, vec2, Align2, Color32, Sense};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::time::{Duration, UNIX_EPOCH};
@@ -121,7 +122,7 @@ fn key(it: &Item) -> (bool, String) {
 
 /// Takes one entry of a listed folder, a subfolder with what is in it.
 fn visit(e: &fs::DirEntry, rel: &str, o: &Opts, top: bool, stop: &tools::Stop, out: &mut Vec<Item>) -> io::Result<()> {
-    let name = e.file_name().to_string_lossy().into_owned();
+    let name = e.file_name().text();
     if top && o.only.as_ref().is_some_and(|s| !s.contains(&name.to_lowercase())) {
         return Ok(());
     }
@@ -221,14 +222,15 @@ fn walk_folder(
     Ok(())
 }
 
-/// Runs the hauls behind the wait window, then the sides are compared again.
-fn run_hauls(app: &mut App, title: &'static str, hauls: Vec<Haul>) {
+/// Runs the hauls behind the wait window, then the sides are compared again; or behind the panels.
+// ponytail: there it begins at once, beside the queue; `App::line_up` is the way into it
+fn run_hauls(app: &mut App, title: &'static str, hauls: Vec<Haul>, behind: bool) {
     app.at_desk(
         title,
         move |desk| hauls.iter().flat_map(|h| h.run(desk)).collect::<Vec<String>>(),
-        |app, errors| {
+        move |app, errors| {
             app.reload();
-            if let Some(w) = app.window::<SyncWin>() {
+            if let Some(w) = app.window::<SyncWin>().filter(|_| !behind) {
                 w.again = true;
             }
             if !errors.is_empty() {
@@ -236,6 +238,39 @@ fn run_hauls(app: &mut App, title: &'static str, hauls: Vec<Haul>) {
             }
         },
     );
+    if behind {
+        app.x.free = true;
+        app.go_behind(true, 0);
+        let de = app.de;
+        if let Some(w) = app.window::<SyncWin>() {
+            w.behind(de);
+        }
+    }
+}
+
+/// The same beside the window's own work, over connections of its own. Its end is told, and the panels read again, as
+/// soon as no window is in front.
+fn run_behind(app: &mut App, title: &'static str, mut hauls: Vec<Haul>) {
+    let (kit, conf, how) = (app.ftp_kit(1, ""), app.pack_conf(), app.arc_how());
+    let own = place::apart(&mut hauls);
+    app.ftp_beside(title, move |stop, note| {
+        let mut desk = Desk { kit, conf, how, seen: HashMap::new(), sent: false, stop, note };
+        let mut errors: Vec<String> = hauls.iter().flat_map(|h| h.run(&mut desk)).collect();
+        own.into_iter().for_each(super::ftplink::Link::close);
+        if stop.load(Ordering::Relaxed) {
+            errors.clear(); // stopped on request: nothing to report
+        }
+        let tell = move |app: &mut App| {
+            if !errors.is_empty() {
+                app.show_job_errors(&errors, vec![]);
+            }
+        };
+        super::Out::Then(Box::new(move |app| app.ftp_work(title, |_, _| Ok(()), tell)))
+    });
+    let de = app.de;
+    if let Some(w) = app.window::<SyncWin>() {
+        w.behind(de);
+    }
 }
 
 /// The action of a file that is on both sides.
@@ -265,7 +300,7 @@ fn same_content(x: &Item, y: &Item, stop: &tools::Stop) -> io::Result<bool> {
 
 /// Pairs the files and empty folders of two places and sets the action of each row.
 pub fn plan(l: &Place, r: &Place, o: &Opts, desk: &mut Desk) -> io::Result<Vec<Row>> {
-    let tmp = tempfile::Builder::new().prefix("twin-panel-").tempdir()?;
+    let tmp = crate::ftptemp::private_dir("twin-panel-", None)?;
     let (lt, rt) = (tmp.path().join("l"), tmp.path().join("r"));
     let lv = read(l, o, &lt, desk)?;
     let rv = read(r, o, &rt, desk)?;
@@ -447,7 +482,7 @@ fn target(text: &str, de: bool) -> Result<PathBuf, String> {
     if t.is_empty() {
         return Err(tr(de, "Bitte einen Zielordner angeben.", "Please give a target folder.").into());
     }
-    let p = PathBuf::from(t);
+    let p = raw::path(t);
     if p.exists() && !p.is_dir() {
         return Err(format!("{} {}", t, tr(de, "ist kein Ordner.", "is not a folder.")));
     }
@@ -509,12 +544,18 @@ impl Run {
         let to_r = self.goal(app, self.cp_r, &self.to_r, &self.r)?;
         let to_l = self.goal(app, self.cp_l, &self.to_l, &self.l)?;
         let (Place::Dir(l), Place::Dir(r), Place::Dir(tl), Place::Dir(tr_)) = (&self.l, &self.r, &to_l, &to_r) else {
-            if behind {
-                let text = tr(de, "Im Hintergrund geht das nur zwischen Ordnern.", "In the background only folders.");
+            // the two ways into the background differ: one has connections of its own, the other the queue's archives
+            let has = |f: fn(&Place) -> bool| [&self.l, &self.r, &to_l, &to_r].into_iter().any(f);
+            if behind && has(|p| matches!(p, Place::Arc(..))) && has(|p| matches!(p, Place::Ftp(..))) {
+                let text = tr(
+                    de,
+                    "Zwischen Server und Archiv geht das nicht im Hintergrund.",
+                    "Not in the background between a server and an archive.",
+                );
                 return Err(text.into());
             }
-            self.haul(app, to_l, to_r);
-            return Ok(Next::Close);
+            let asked = self.haul(app, to_l, to_r, behind);
+            return Ok(if behind && !asked { Next::Behind } else { Next::Close });
         };
         let Some(job) = self.build(app, [l, r], [tl, tr_]) else { return Ok(Next::Close) };
         app.queue = behind;
@@ -611,8 +652,9 @@ impl Run {
     }
 
     /// The work where a side is an archive or on the server: after one question for everything that
-    /// is replaced it runs behind the wait window, then the sides are compared again.
-    fn haul(&self, app: &mut App, to_l: Place, to_r: Place) {
+    /// is replaced it runs behind the wait window, then the sides are compared again; or beside everything
+    /// else (`behind`). Returns whether it was asked.
+    fn haul(&self, app: &mut App, to_l: Place, to_r: Place, behind: bool) -> bool {
         let de = app.de;
         let conf = fsops::JobConf {
             verify: self.verify,
@@ -629,8 +671,15 @@ impl Run {
         self.haul_way(false, to_l, conf, app.opts.trash, &mut hauls, &mut old);
         hauls.retain(|h| !h.files.is_empty() || !h.del.is_empty());
         let title = tr(de, "Ordner abgleichen", "Match folders");
-        let go = move |app: &mut App| run_hauls(app, title, hauls);
-        app.ask_replace(if self.ask { old } else { Vec::new() }, Box::new(go));
+        let ftp = [&self.l, &self.r].into_iter().any(|p| matches!(p, Place::Ftp(..)))
+            || hauls.iter().any(|h| matches!(h.to, Place::Ftp(..)));
+        let go = move |app: &mut App| match behind && ftp {
+            true => run_behind(app, title, hauls),
+            false => run_hauls(app, title, hauls, behind),
+        };
+        let asked = self.ask && !old.is_empty();
+        app.ask_replace(if asked { old } else { Vec::new() }, Box::new(go));
+        asked
     }
 
     /// The copies of the rows with `act`: from the folder `from` into `to`.
@@ -652,7 +701,7 @@ impl Run {
         let Some(d) = self.pick.show(app, ctx, enter) else {
             return;
         };
-        let s = d.display().to_string();
+        let s = d.text();
         if self.pick_at == 0 {
             self.to_r = s;
         } else {
@@ -1490,7 +1539,7 @@ impl SyncWin {
     /// Takes in the folder picked in the folder tree; a new folder forgets the comparison.
     fn take_folder_pick(&mut self, app: &App, ctx: &egui::Context, enter: bool) {
         if let Some(d) = self.pick.show(app, ctx, enter) {
-            let s = d.display().to_string();
+            let s = d.text();
             if self.pick_at == 0 {
                 self.l = s;
             } else {
@@ -1630,6 +1679,12 @@ impl SyncWin {
         }
     }
 
+    /// The run goes on in the background: what was compared no longer counts.
+    fn behind(&mut self, de: bool) {
+        self.forget();
+        self.err = tr(de, "Der Abgleich läuft im Hintergrund.", "The run goes on in the background.").into();
+    }
+
     /// Shows the window "Synchronisieren" while it is open, and takes its result.
     fn show_run(&mut self, app: &mut App, ctx: &egui::Context, enter: bool) {
         if let Some(run) = self.run.as_mut() {
@@ -1638,9 +1693,7 @@ impl SyncWin {
                 Next::Close => self.run = None,
                 Next::Behind => {
                     self.run = None;
-                    self.forget();
-                    self.err =
-                        tr(app.de, "Der Abgleich läuft im Hintergrund.", "The run goes on in the background.").into();
+                    self.behind(app.de);
                 }
                 Next::Started => {
                     self.run = None;

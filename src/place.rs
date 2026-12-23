@@ -2,6 +2,7 @@
 //! lists a place, takes files out of it into a folder of its own, and carries files between two places.
 use super::ftplink::{self, Link};
 use super::{arcedit, arcwin, extra, form, fsops, ftp, ftpcopy, pack, tools, tr, viewer, App, Arc, Dlg, Path, PathBuf};
+use crate::raw::{self, At, Raw};
 use extra::rjoin;
 use fsops::{Entry, Job};
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -76,8 +77,13 @@ impl Desk<'_> {
             if done {
                 break;
             }
-            if job.ask.is_some() {
-                job.answer(true, false);
+            if let Some(p) = job.ask.clone() {
+                // only one thing is not for this run to decide: an encrypted file that would lie open
+                let open = job.why == 8;
+                job.answer(!open, false);
+                if open {
+                    job.errors.push(format!("{}: {}", p.display(), fsops::BARE));
+                }
             }
         }
         match job.errors.is_empty() {
@@ -89,19 +95,18 @@ impl Desk<'_> {
 
 /// `rel` ('/' between the parts) below the folder `base`.
 pub fn at(base: &Path, rel: &str) -> PathBuf {
-    rel.split('/').fold(base.to_path_buf(), |p, c| p.join(c))
+    rel.split('/').fold(base.to_path_buf(), |p, c| p.at(c))
 }
 
 /// The archive a path leads into, and what it names in there ("a/b.txt", "" = the archive itself).
 pub fn in_archive(p: &Path, kind: impl Fn(&str) -> bool) -> Option<(PathBuf, String)> {
     // with a separator at its end a file is none
-    let text = p.to_string_lossy();
-    let p = Path::new(text.trim_end_matches(std::path::is_separator));
+    let p: PathBuf = p.components().collect();
     let arc = p.ancestors().find(|a| a.is_file())?;
     if !kind(&arc.file_name()?.to_string_lossy()) {
         return None;
     }
-    let inner = p.strip_prefix(arc).ok()?.components().map(|c| c.as_os_str().to_string_lossy().into_owned());
+    let inner = p.strip_prefix(arc).ok()?.components().map(|c| c.as_os_str().text());
     Some((arc.into(), inner.collect::<Vec<_>>().join("/")))
 }
 
@@ -135,7 +140,8 @@ impl Place {
     /// server that is connected ("ftp://host/folder"). None = there is no such place.
     pub fn parse(app: &App, text: &str) -> Option<Place> {
         let text = text.trim();
-        for link in app.links() {
+        // with two logins to one server the active panel's comes first
+        for link in app.panels[app.active].link.clone().into_iter().chain(app.links()) {
             // "ftp://host2" is another server than "ftp://host"
             let Some(path) = text.strip_prefix(&address(&link.end)).filter(|p| p.is_empty() || p.starts_with('/'))
             else {
@@ -144,7 +150,7 @@ impl Place {
             let path = path.trim_end_matches('/');
             return Some(Place::Ftp(link, if path.is_empty() { "/".into() } else { path.into() }));
         }
-        let p = Path::new(text);
+        let p = &raw::path(text);
         if text.is_empty() || p.is_dir() {
             return (!text.is_empty()).then(|| Place::Dir(p.into()));
         }
@@ -155,7 +161,7 @@ impl Place {
     /// The path as the fields of the tools show it.
     pub fn shown(app: &App, i: usize) -> String {
         match Place::of(app, i) {
-            Place::Dir(d) => d.display().to_string(),
+            Place::Dir(d) => d.text(),
             _ => app.panels[i].shown(),
         }
     }
@@ -163,8 +169,8 @@ impl Place {
     /// The whole path of the file `rel` of this place, as `parse` reads it again.
     pub fn text(&self, rel: &str) -> String {
         match self {
-            Place::Dir(d) => at(d, rel).display().to_string(),
-            Place::Arc(zip, pre) => at(zip, &format!("{pre}{rel}")).display().to_string(),
+            Place::Dir(d) => at(d, rel).text(),
+            Place::Arc(zip, pre) => at(zip, &format!("{pre}{rel}")).text(),
             Place::Ftp(link, dir) => address(&link.end) + &rjoin(dir, rel),
         }
     }
@@ -296,6 +302,24 @@ pub struct Haul {
     pub conf: fsops::JobConf,
 }
 
+/// Gives the hauls connections of their own, one for each they had, for work beside the window's. They are to be closed
+/// after it.
+pub fn apart(hauls: &mut [Haul]) -> Vec<Arc<Link>> {
+    let mut own: Vec<(Arc<Link>, Arc<Link>)> = Vec::new();
+    for p in hauls.iter_mut().flat_map(|h| [&mut h.from, &mut h.to]) {
+        let Place::Ftp(link, _) = p else { continue };
+        let new = match own.iter().find(|o| Arc::ptr_eq(&o.0, link)) {
+            Some(o) => o.1.clone(),
+            None => {
+                own.push((link.clone(), link.second()));
+                own[own.len() - 1].1.clone()
+            }
+        };
+        *link = new;
+    }
+    own.into_iter().map(|o| o.1).collect()
+}
+
 impl Haul {
     /// Does the work; the errors, one for each file that did not get through.
     pub fn run(&self, desk: &mut Desk) -> Vec<String> {
@@ -319,9 +343,7 @@ impl Haul {
     }
 
     fn carry(&self, files: &[Piece], desk: &mut Desk, errors: &mut Vec<String>) -> io::Result<()> {
-        let mut b = tempfile::Builder::new();
-        b.prefix("twin-panel-");
-        let tmp = desk.conf.temp.as_ref().map_or_else(|| b.tempdir(), |t| b.tempdir_in(t))?;
+        let tmp = crate::ftptemp::private_dir("twin-panel-", desk.conf.temp.as_deref())?;
         let names: Vec<&str> = files.iter().filter(|p| !p.dir).map(|p| p.rel.as_str()).collect();
         let root = self.from.local(&names, tmp.path(), desk)?;
         if !self.from.is_dir() {

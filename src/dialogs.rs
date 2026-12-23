@@ -1,6 +1,7 @@
 //! The windows of the menu entries that extra.rs handles, the wait window and the background transfers.
 use super::more;
 use super::{conf, egui, tr, vec2, views, App, Dlg, Key, Ordering, PathBuf, Sense, Tree, ROW};
+use crate::raw::Raw;
 
 /// What a waiting job asks about its file or folder, and the button that says yes.
 pub fn job_question(de: bool, why: u8) -> (&'static str, &'static str) {
@@ -46,6 +47,14 @@ pub fn job_question(de: bool, why: u8) -> (&'static str, &'static str) {
                 "The target drive has not enough free space. Copy anyway?",
             ),
             tr(de, "Kopieren", "Copy"),
+        ),
+        8 => (
+            tr(
+                de,
+                "Die Datei ist verschlüsselt, das Ziel kann sie aber nur unverschlüsselt speichern. Trotzdem kopieren?",
+                "The file is encrypted, but the target can only store it unencrypted. Copy anyway?",
+            ),
+            tr(de, "Unverschlüsselt kopieren", "Copy unencrypted"),
         ),
         _ => (tr(de, "Die Datei existiert bereits. Überschreiben?", "The file already exists. Overwrite?"), over),
     }
@@ -180,7 +189,7 @@ impl App {
                     tree.key(k, hidden);
                 }
             }
-            let here = tree.rows.get(tree.cur).map(|r| r.0.display().to_string());
+            let here = tree.rows.get(tree.cur).map(|r| r.0.text());
             ui.add(egui::Label::new(here.unwrap_or_default()).truncate());
             more::buttons(ui, |ui| {
                 go |= more::push(ui, "OK");
@@ -223,8 +232,7 @@ impl App {
             });
         });
         if background {
-            self.x.checks_bg.push(self.busy.take().unwrap());
-            self.bg_open = true;
+            self.go_behind(true, 0);
         }
         true
     }

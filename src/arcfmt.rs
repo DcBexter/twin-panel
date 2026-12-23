@@ -1,6 +1,7 @@
 //! The compressed formats the crates read and write: XZ, BZIP2 and ZSTD, alone or around a TAR file,
 //! and 7z with its passwords. Packing and reading stay streams, so memory does not grow with the archive.
 use crate::pack::{self, tar_read, Kind, Out};
+use crate::raw::Raw;
 use sevenz_rust2::{ArchiveEntry, ArchiveWriter, EncoderConfiguration, SourceReader};
 use std::fs;
 use std::io::{self, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
@@ -239,6 +240,8 @@ pub enum From7 {
 /// Reads its source from the first byte asked for on: thousands of files are not all open at once.
 struct Feed<'a> {
     from: From7,
+    /// its name in the archive
+    name: String,
     r: Option<Box<dyn Read>>,
     stop: &'a AtomicBool,
     note: &'a Mutex<String>,
@@ -254,6 +257,7 @@ impl Feed<'_> {
                 Box::new(BufReader::new(fs::File::open(p)?))
             }
             From7::Part(p, at, len) => {
+                pack::say(self.note, &self.name);
                 let mut f = fs::File::open(p)?;
                 f.seek(SeekFrom::Start(*at))?;
                 Box::new(BufReader::new(f.take(*len)))
@@ -295,8 +299,8 @@ pub fn seven_push<W: Write + Seek>(
             continue;
         }
         sum += e.size;
+        rs.push(SourceReader::new(Feed { from, name: e.name.clone(), r: None, stop, note }));
         es.push(e);
-        rs.push(SourceReader::new(Feed { from, r: None, stop, note }));
         if sum >= SOLID {
             sum = 0;
             w.push_archive_entries(std::mem::take(&mut es), std::mem::take(&mut rs)).map_err(seven_err)?;
@@ -312,7 +316,7 @@ pub fn seven_push<W: Write + Seek>(
 pub fn seven_item(path: &Path, name: &str) -> io::Result<(ArchiveEntry, From7)> {
     let md = fs::symlink_metadata(path)?;
     if md.is_symlink() {
-        let target = fs::read_link(path)?.to_string_lossy().into_owned();
+        let target = fs::read_link(path)?.text();
         let e = ArchiveEntry {
             size: target.len() as u64,
             has_windows_attributes: true,
@@ -680,11 +684,15 @@ mod tests {
         assert_eq!((sniff(&p("a.txt")), conf.kind_at(&p("a.txt"))), (None, None));
         // a dictionary beyond all reason is refused before it takes the memory
         let mut raw = Vec::new();
-        let mut o = lzma_rust2::XzOptions::with_preset(0);
-        o.lzma_options.dict_size = 1 << 30;
-        let mut w = lzma_rust2::XzWriter::new(&mut raw, o).unwrap();
+        let mut w = lzma_rust2::XzWriter::new(&mut raw, lzma_rust2::XzOptions::with_preset(0)).unwrap();
         w.write_all(b"x").unwrap();
         w.finish().unwrap();
+        assert!(single_read(Kind::Xz, &raw[..], &mut io::sink()).is_ok());
+        // its size is a byte of the block header, 36 = 1 GB; the check sum of the header follows
+        let head = 12..12 + (raw[12] as usize + 1) * 4 - 4;
+        raw[16] = 36;
+        let sum = crc32fast::hash(&raw[head.clone()]).to_le_bytes();
+        raw[head.end..head.end + 4].copy_from_slice(&sum);
         assert!(single_read(Kind::Xz, &raw[..], &mut io::sink()).is_err());
     }
 }

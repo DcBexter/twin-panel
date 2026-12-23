@@ -110,6 +110,10 @@ fn job(task: Task, yes: bool) -> Result<(), String> {
     let mut j = Job::one(task);
     while !j.step(Duration::from_secs(1)) {
         if let Some(p) = j.ask.clone() {
+            // nobody was asked yet whether an encrypted file may lose that
+            if j.why == 8 {
+                return Err(format!("{}: {}", p.display(), fsops::BARE));
+            }
             if !yes {
                 return Err(format!("{}: {}", p.display(), io::Error::from(io::ErrorKind::AlreadyExists)));
             }

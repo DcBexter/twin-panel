@@ -8,6 +8,7 @@ use super::apps;
 use super::fsops;
 use super::{conf, egui, extra, form, mech, more, sys, tr, App};
 use crate::form::Tool;
+use crate::raw::At;
 #[cfg(windows)]
 use std::collections::BTreeSet;
 use std::io;
@@ -225,7 +226,7 @@ thread_local! {
 /// Opens `dir/name` with the program's own association when an entry takes the name (Enter, double click).
 /// False when none does: the caller opens the file the usual way.
 pub fn open_internal(app: &mut App, dir: &Path, name: &str) -> bool {
-    let path = dir.join(name);
+    let path = dir.at(name);
     // a name with % or ! would change the command line that cmd runs
     if !extra::shell_safe(&path.to_string_lossy()) {
         return false;
@@ -244,7 +245,7 @@ pub fn open_internal(app: &mut App, dir: &Path, name: &str) -> bool {
 /// entry, or of all of them when the box is on), the system's window last. False when no entry takes
 /// the file or the name is unsafe for a command line: the caller shows the system's window.
 pub fn open_with(app: &mut App, dir: &Path, name: &str) -> bool {
-    let path = dir.join(name);
+    let path = dir.at(name);
     if !extra::shell_safe(&path.to_string_lossy()) {
         return false;
     }

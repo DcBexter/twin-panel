@@ -1,6 +1,7 @@
 //! Settings that reach outside the lists: the operation log, the ignore list, the system's
 //! number and date format, environment variables in paths, and "only one running copy".
 use super::{mech, Mutex, Path, PathBuf};
+use crate::raw::{At, Raw};
 use std::fs;
 use std::io::Write;
 
@@ -47,7 +48,7 @@ fn rotated(file: &Path) -> Vec<PathBuf> {
         .map(|rd| rd.flatten().map(|e| e.path()).collect())
         .unwrap_or_default();
     v.retain(|p| {
-        let n = p.file_name().unwrap_or_default().to_string_lossy().to_string();
+        let n = p.file_name().unwrap_or_default().text();
         n.strip_prefix(&stem).and_then(|n| n.strip_suffix(&ext)).is_some_and(|mid| {
             // only names this program made itself are ever removed
             mid.len() == 15 && mid.bytes().enumerate().all(|(i, b)| if i == 8 { b == b'-' } else { b.is_ascii_digit() })
@@ -93,7 +94,7 @@ pub fn ignored(list: &[String], dir: &Path, name: &str) -> bool {
     let norm = |s: &str| s.replace('\\', "/");
     list.iter().map(|l| l.trim()).filter(|l| !l.is_empty()).any(|l| {
         if l.contains(['\\', '/']) {
-            mech::wild_one(&norm(l), &norm(&dir.join(name).to_string_lossy()))
+            mech::wild_one(&norm(l), &norm(&dir.at(name).to_string_lossy()))
         } else {
             mech::wild_one(l, name)
         }

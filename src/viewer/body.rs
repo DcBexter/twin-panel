@@ -141,7 +141,7 @@ impl Viewer {
         self.bring(area, ch);
         self.wheel(ui, area, on, ch.y);
         self.fill_screen();
-        self.rows_ui(ui, area, ch.y, &paint, on);
+        self.rows_ui(ui, area, ch.y, &paint, on, de);
         self.bars(ui, rect, area, sideways);
     }
 
@@ -189,14 +189,14 @@ impl Viewer {
         }
     }
 
-    fn rows_ui(&mut self, ui: &mut egui::Ui, area: Rect, row_h: f32, paint: &Paint, on: bool) {
+    fn rows_ui(&mut self, ui: &mut egui::Ui, area: Rect, row_h: f32, paint: &Paint, on: bool, de: bool) {
         let n = self.nrows();
         let to = (self.first + self.page + 1).min(n + self.shows_cut() as usize);
         let hits = self.hits(self.first, to.min(n));
         let p = ui.painter().with_clip_rect(area);
         let left = area.left() + GAP - self.xoff;
         for i in self.first..to {
-            let text = if i < n { self.row_text(i) } else { "[...]".to_string() };
+            let text = if i < n { self.row_text(i) } else { format!("[... {}]", self.cut_text(de)) };
             let deco = if i < n { self.deco(i, &hits) } else { Deco::default() };
             let at = pos2(left, area.top() + (i - self.first) as f32 * row_h);
             let g = p.layout_job(job(&text, paint, &deco, false));
@@ -478,7 +478,8 @@ impl Viewer {
         } else {
             format!("Byte 0x{top:X} / 0x{:X}", self.len())
         };
-        format!("{pct:.0} %   {place}")
+        let cut = if self.shows_cut() { format!("   ({})", self.cut_text(de)) } else { String::new() };
+        format!("{pct:.0} %   {place}{cut}")
     }
 }
 

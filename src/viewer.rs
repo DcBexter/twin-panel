@@ -3,6 +3,7 @@ use super::{
     conf, egui, fsops, more, sys, tools, tr, vec2, views, App, Color32, Dlg, FontId, Key, Path, PathBuf, Rect, Sense,
     Stroke, VIEW_MAX,
 };
+use crate::raw::{At, Raw};
 use page::Enc;
 use std::borrow::Cow;
 use std::cell::Cell;
@@ -65,6 +66,10 @@ pub fn val(s: &conf::Settings, k: &str) -> String {
     let v = if v.is_empty() { KEYS.iter().find(|d| d.0 == k).map_or("", |d| d.1) } else { v };
     v.to_string()
 }
+
+/// A and S the letters of Windows or DOS, V their own widths, T1 to T7 the view, C1251 a code page, N no pictures.
+/// ponytail: F (the whole screen) and P (a plugin) are read and do nothing; the window opens as it was left
+pub const PRESET: &str = "ASVFTCNP";
 
 /// Files the system's player gets instead, and pictures only another program can show.
 pub const MEDIA: [&str; 14] =
@@ -268,6 +273,8 @@ pub struct Viewer {
     looks: Vec<(usize, rtf::Look)>,
     /// a long text is read in parts: its rows are made for the part around the view only
     paged: bool,
+    /// how much of a text is read that is not read in parts
+    whole: u64,
     enc: Enc,
     /// nothing comes before the rows made, nothing behind them
     ends_at: (bool, bool),
@@ -347,7 +354,7 @@ impl Drop for Scanning {
 }
 
 fn file_name(p: &Path) -> String {
-    p.file_name().map_or_else(|| p.display().to_string(), |n| n.to_string_lossy().into_owned())
+    p.file_name().map_or_else(|| p.text(), |n| n.text())
 }
 
 fn ext_of(name: &str) -> String {
@@ -413,7 +420,8 @@ fn html_piece(out: &mut String, s: &str) {
     while let Some(a) = rest.find('&') {
         push(out, &rest[..a]);
         rest = &rest[a + 1..];
-        let name = rest.find(';').filter(|e| *e <= 8).map(|e| &rest[..e]);
+        // no name is longer: a file full of & without one must not be read to its end for each
+        let name = rest.bytes().take(9).position(|b| b == b';').map(|e| &rest[..e]);
         let known = name.and_then(|n| {
             let code = n.strip_prefix('#').and_then(|d| match d.strip_prefix(['x', 'X']) {
                 Some(h) => u32::from_str_radix(h, 16).ok(),
@@ -529,6 +537,8 @@ fn urls(t: &str) -> Vec<String> {
 
 /// A text in a file longer than this is not held in memory: its rows are made where they are shown.
 const TEXT_MAX: u64 = 4 << 20;
+/// HTML and RTF on a disk are read whole up to here: half a second for the window, twice that is a second to wait.
+const MARKUP_MAX: u64 = 32 << 20;
 /// The bytes before and after a place that rows are made for at a time.
 const BACK: usize = 256 << 10;
 const AHEAD: usize = 1 << 20;
@@ -665,6 +675,28 @@ impl Viewer {
         }
     }
 
+    /// The letters a command or the start line may put behind a file's viewer; see `PRESET`.
+    pub fn preset(&mut self, how: &[(char, String)]) {
+        for (k, v) in how {
+            match k {
+                'A' => (self.font, self.cp) = (0, None),
+                'S' => (self.font, self.cp) = (1, None),
+                'V' => self.font = 2,
+                'C' => self.cp = v.parse().ok(),
+                _ => {}
+            }
+        }
+        let last = |k| how.iter().rev().find(|h| h.0 == k);
+        let m = match last('N') {
+            Some(_) => self.auto(false),
+            None => self.mode,
+        };
+        let asked = last('T').and_then(|t| t.1.parse().ok());
+        if !asked.is_some_and(|m| self.set_mode(m)) {
+            self.set_mode(m);
+        }
+    }
+
     fn page_now(&self) -> u32 {
         self.cp.unwrap_or((self.font == 1) as u32)
     }
@@ -672,6 +704,9 @@ impl Viewer {
     fn plain(&self, b: &[u8]) -> String {
         if b.is_ascii() {
             return String::from_utf8_lossy(b).into_owned();
+        }
+        if matches!(self.enc, Enc::Multi(_)) {
+            return self.enc.text(b).into_owned();
         }
         let cp = self.page_now();
         sys::decode(cp, b).unwrap_or_else(|| tools::plain_dec(b, cp == 1))
@@ -742,6 +777,10 @@ impl Viewer {
         self.enc = match (self.mode, single) {
             (6, _) => Enc::Utf16(self.bytes.get(0, 2) == [0xFE, 0xFF]),
             (1, Some(t)) => Enc::One(Arc::new(t)),
+            (1, None) => {
+                let cp = sys::page(self.page_now());
+                page::Pairs::new(cp, |b| sys::decode_loose(cp, b)).map_or(Enc::Utf8, |p| Enc::Multi(Arc::new(p)))
+            }
             _ => Enc::Utf8,
         };
     }
@@ -754,7 +793,8 @@ impl Viewer {
             && ext_of(&self.title) == "rtf"
             && self.bytes.get(0, 5).eq_ignore_ascii_case(b"{\\rtf");
         self.paged = self.read_in_parts(rtf);
-        let raw = if self.texty() && !self.paged { self.bytes.get(0, VIEW_MAX as usize) } else { vec![] };
+        self.whole = if (rtf || self.mode == 5) && !self.quick { MARKUP_MAX } else { VIEW_MAX };
+        let raw = if self.texty() && !self.paged { self.bytes.get(0, self.whole as usize) } else { vec![] };
         let b = &raw[self.enc.mark(&raw)..];
         (self.links, self.looks) = (vec![], vec![]);
         self.text = self.decode(b, rtf);
@@ -770,9 +810,9 @@ impl Viewer {
 
     /// A long file is read in parts, not whole.
     fn read_in_parts(&self, rtf: bool) -> bool {
-        // ponytail: text in a code page with letters of two bytes, RTF and HTML are read up to the limit, not in parts
-        let parts =
-            self.mode >= 6 || (self.mode == 1 && !rtf && (matches!(self.enc, Enc::One(_)) || self.cp == Some(65001)));
+        // ponytail: RTF and HTML are read up to the limit, not in parts; so are GB18030 and UTF-7 with their longer letters
+        let known = matches!(self.enc, Enc::One(_) | Enc::Multi(_)) || self.cp == Some(65001);
+        let parts = self.mode >= 6 || (self.mode == 1 && !rtf && known);
         parts && self.bytes.path().is_some() && self.bytes.len() > TEXT_MAX
     }
 
@@ -869,7 +909,8 @@ impl Viewer {
         let top = self.rows.get(self.first).map(|r| r.0);
         let begin = self.enc.mark(&self.bytes.get(0, 3)).min(len);
         let from = place.saturating_sub(BACK).max(begin);
-        let from = self.enc.sync(from, &self.bytes.get(from as u64, 3));
+        let from =
+            if from > begin { self.enc.sync(from, &self.bytes.get(from as u64, self.enc.reach())) } else { from };
         let b = self.bytes.get(from as u64, place.saturating_sub(from) + AHEAD);
         let here = place.saturating_sub(from).min(b.len());
         let start = if from == begin { 0 } else { self.enc.next_line(&b[..here]) };
@@ -877,7 +918,7 @@ impl Viewer {
             self.enc.rows(&b[start..], from + start, self.cols)
         } else {
             // ponytail: a line longer than the part before `place` breaks at `place`, not where it would from its start
-            let mid = self.enc.sync(here, &b[here..]).min(b.len());
+            let mid = self.enc.walk(&b, here);
             let mut rows = self.enc.rows(&b[..mid], from, self.cols);
             rows.extend(self.enc.rows(&b[mid..], from + mid, self.cols));
             rows
@@ -955,7 +996,14 @@ impl Viewer {
 
     /// A last row "[...]" says that the file goes on behind what was read.
     fn shows_cut(&self) -> bool {
-        self.cut || (self.texty() && !self.paged && self.bytes.len() > VIEW_MAX)
+        self.cut || (self.texty() && !self.paged && self.bytes.len() > self.whole)
+    }
+
+    /// How much of a file that is not shown whole there is to see.
+    fn cut_text(&self, de: bool) -> String {
+        let read = self.bytes.len().min(if self.texty() && !self.paged { self.whole } else { u64::MAX });
+        let size = if read >= 1 << 20 { format!("{} MB", read >> 20) } else { format!("{} KB", read >> 10) };
+        format!("{} {size}", tr(de, "gekürzt, gelesen sind nur die ersten", "cut, only the beginning is read:"))
     }
 
     fn len(&self) -> usize {
@@ -1292,7 +1340,7 @@ impl Viewer {
             (self.len() as f64 * pct / 100.0) as usize
         };
         let at = if self.paged {
-            self.enc.sync(at, &self.bytes.get(at as u64, 3))
+            self.enc.sync(at, &self.bytes.get(at as u64, self.enc.reach()))
         } else if self.texty() {
             self.text.ceil_char_boundary(at)
         } else {
@@ -1897,8 +1945,8 @@ impl App {
         let de = self.de;
         let base = self.panels[self.active].dir.clone();
         let here = |v: &Viewer| match v.list.get(v.at) {
-            Some(Src::File(p)) => p.display().to_string(),
-            _ => base.join(&v.title).display().to_string(),
+            Some(Src::File(p)) => p.text(),
+            _ => base.join(&v.title).text(),
         };
         match a {
             Act::Close => return false,
@@ -2045,7 +2093,7 @@ fn ask_download(v: &mut Viewer, base: &Path) {
             last.chars().map(|c| if c.is_alphanumeric() || "._-".contains(c) { c } else { '_' }).collect();
         let name = name.trim_start_matches('.');
         v.url = u;
-        v.ask(4, base.join(if name.is_empty() { "download" } else { name }).display().to_string());
+        v.ask(4, base.join(if name.is_empty() { "download" } else { name }).text());
     }
 }
 
@@ -2055,7 +2103,7 @@ fn prompt_ok(v: &mut Viewer, base: &Path, de: bool) {
         return;
     };
     let text = text.trim().to_string();
-    let path = base.join(&text);
+    let path = base.at(&text);
     let exists = tr(
         de,
         "Die Datei gibt es schon. Noch einmal OK überschreibt sie.",
@@ -2276,6 +2324,31 @@ mod tests {
         assert_eq!(v.sel, (wide.len() - 6, wide.len()));
     }
 
+    /// Japanese in Shift-JIS, where the second byte of 表 is a backslash: read in parts like any other long text.
+    #[test]
+    fn a_long_text_with_letters_of_two_bytes() {
+        let line = [&b"\x95\x5C\x8E\xA6 \xB1\x8D\x73"[..], b"0000000\r\n"].concat(); // 表示 ｱ行
+        let mut data: Vec<u8> = line.repeat(300_000);
+        for (n, l) in data.chunks_exact_mut(line.len()).enumerate() {
+            l[8..15].copy_from_slice(format!("{n:07}").as_bytes());
+        }
+        // one line without any blank, longer than what is read before a place
+        data.extend(b"\x95\x5C".repeat(1 << 20));
+        let (_d, _p, mut v) = disk("jp.txt", &data);
+        v.cp = Some(932);
+        v.set_mode(1);
+        assert!(v.paged && matches!(v.enc, Enc::Multi(_)));
+        assert_eq!(v.row_text(0), "表示 ｱ行0000000");
+        (v.page, v.find.text) = (30, "行0250000".into());
+        v.search(false, true);
+        wait(&mut v);
+        v.go(v.sel.0, 0);
+        assert_eq!((v.row_text(v.first).as_str(), v.selected(false).as_str()), ("表示 ｱ行0250000", "行0250000"));
+        assert_eq!(v.line_at(v.sel.0).0, Some(250_001));
+        v.go(data.len() - 10_001, 0);
+        assert!((v.first..v.first + 5).all(|i| v.row_text(i).chars().all(|c| c == '表')));
+    }
+
     #[test]
     fn rtf_keeps_its_looks_and_a_damaged_picture_shows_as_bytes() {
         let (_d, _p, mut v) = disk("a.rtf", b"{\\rtf1 eins {\\b zwei} drei\\par vier}");
@@ -2322,6 +2395,13 @@ mod tests {
             hits.push(v.selected(false));
         }
         assert_eq!(hits, ["12", "345", "9"]);
+        assert!(!v.status(true).contains("gekürzt"));
+        // what is not read whole says so
+        let cut = Src::Mem("r.htm".into(), vec![b'a'; 3000], true);
+        assert!(Viewer::open(&s, vec![cut], 0)
+            .unwrap()
+            .status(true)
+            .ends_with("(gekürzt, gelesen sind nur die ersten 2 KB)"));
         assert_eq!(v.hits(0, 2).len(), 3);
         v.search(true, true);
         assert_eq!(v.selected(false), "345");

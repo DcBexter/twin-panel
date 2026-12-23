@@ -2,6 +2,7 @@
 //! copies go on where they stopped, files keep their time, and the speed limit of the transfers holds.
 use super::{copydlg, extra, ftp, ftplink::Link, mech, more, tools, tr, wire, App, Arc, Dlg, Duration, Instant, Mutex};
 use super::{egui, Path, PathBuf};
+use crate::raw::Raw;
 use ftp::{split_path, Item};
 use std::cell::Cell;
 use std::collections::{HashMap, VecDeque};
@@ -11,7 +12,7 @@ use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
 
 /// Folders nested deeper than this on a server are not followed (a server may answer anything).
-const DEPTH: usize = 64;
+pub const DEPTH: usize = 64;
 /// Before a copy goes on, this many bytes at the joint are compared.
 const TAIL: u64 = 4096;
 /// More messages than this do not fit a window.
@@ -78,6 +79,12 @@ pub struct Kit {
     rule: Option<Rule>,
     /// only files of this kind (the pattern of the copy window)
     only: String,
+    /// F6: what arrived whole goes at its source
+    pub mv: bool,
+    /// uploads get their name only when they are whole
+    stage: bool,
+    /// from server to server without a detour through this computer
+    fxp: bool,
 }
 
 /// What to do with a file that exists.
@@ -362,10 +369,15 @@ impl Flow<'_> {
 
     /// Copies files and whole folders of a server to the paths beside them.
     pub fn down(&mut self, link: &Link, items: Vec<(String, Item, PathBuf)>) -> io::Result<()> {
-        let mut work = Vec::new();
+        let (mut work, mut left) = (Vec::new(), Vec::new());
         for (from, it, to) in items {
             if !it.is_dir {
                 work.push((from, it, to));
+                continue;
+            }
+            if self.kit.mv && it.link.is_some() {
+                // what it leads to lives elsewhere and must not be emptied
+                self.errs.push(format!("{from}: {}", link_left(self.kit.de)));
                 continue;
             }
             for (rel, i) in self.below(link, &from)? {
@@ -384,10 +396,42 @@ impl Flow<'_> {
         self.begin(work.iter().map(|w| w.1.size).sum());
         for (from, it, to) in work {
             let res = match it.is_dir {
-                true => fs::create_dir_all(&to),
-                false => self.down_file(link, &from, it, to),
+                true => fs::create_dir_all(&to).map(|_| left.push(from.clone())),
+                false => {
+                    self.down_file(link, &from, it.clone(), to).and_then(|got| self.taken_down(link, &from, &it, got))
+                }
             };
             self.each(&from, Some(link), res)?;
+        }
+        if self.kit.mv {
+            self.empty_folders(link, left)?;
+        }
+        Ok(())
+    }
+
+    /// A move: the server's file goes once the copy here has the size the server names now. `got` = the bytes that
+    /// arrived, None = the file was left out.
+    fn taken_down(&mut self, link: &Link, from: &str, it: &Item, got: Option<u64>) -> io::Result<()> {
+        let Some(got) = got.filter(|_| self.kit.mv) else { return Ok(()) };
+        // a server without SIZE has only its listing to go by
+        let sure = link.run(self.stop, |c| Ok(!c.as_text(from) && c.size(from).unwrap_or(it.size) == got))?;
+        let_go(self.kit.de, sure, || link.run(self.stop, |c| c.delete(from)))
+    }
+
+    /// The folders of a move that came to be empty on the server, the deepest first. One that still holds something
+    /// stays: some servers would delete it with all that is in it.
+    fn empty_folders(&mut self, link: &Link, mut dirs: Vec<String>) -> io::Result<()> {
+        dirs.sort_by_key(|d| std::cmp::Reverse(d.len()));
+        for dir in dirs {
+            let res = link.run(self.stop, |c| {
+                c.forget();
+                if !c.list(&dir)?.is_empty() {
+                    return Ok(());
+                }
+                let _ = c.cwd("/"); // no server removes the folder it stands in
+                c.rmdir(&dir)
+            });
+            self.each(&dir, Some(link), res)?;
         }
         Ok(())
     }
@@ -401,7 +445,7 @@ impl Flow<'_> {
     fn below(&mut self, link: &Link, from: &str) -> io::Result<Vec<(String, Item)>> {
         let (mut items, errs) = tree(link, from, self.stop, self.note)?;
         self.errs.extend(errs);
-        let left = tr(self.kit.de, "Verweis auf einen Ordner ausgelassen", "link to a folder left out");
+        let left = link_left(self.kit.de);
         items.retain(|(rel, i)| {
             let ok = !i.is_dir || i.link.is_none();
             if !ok {
@@ -412,8 +456,8 @@ impl Flow<'_> {
         Ok(items)
     }
 
-    /// One file from a server to `to`.
-    pub fn down_file(&mut self, link: &Link, from: &str, mut it: Item, to: PathBuf) -> io::Result<()> {
+    /// One file from a server to `to`. Returns its size here, None = it was left out.
+    pub fn down_file(&mut self, link: &Link, from: &str, mut it: Item, to: PathBuf) -> io::Result<Option<u64>> {
         let time = link.run(self.stop, |c| {
             // the listing has the size of the link itself
             if it.link.is_some() {
@@ -424,9 +468,15 @@ impl Flow<'_> {
         let text = link.run(self.stop, |c| Ok(c.as_text(from)))?;
         let new = Side { size: it.size, time };
         let mut joins = |f: &Self, file: &mut File, have: u64| f.joins(link, from, file, have);
-        let Some((to, file, have)) = self.place(from, new, to, !text, &mut joins)? else { return Ok(()) };
+        // the end of a piece says little about the rest: a source that is to go is fetched anew
+        let resume = !text && !self.kit.mv;
+        let Some((to, file, have)) = self.place(from, new, to, resume, &mut joins)? else { return Ok(None) };
+        let mut got = 0;
         let res = self.fetch(link, from, &file, have).and_then(|_| {
-            let got = len(&file);
+            if self.kit.mv {
+                File::options().write(true).open(&file)?.sync_all()?;
+            }
+            got = len(&file);
             match text || got >= it.size {
                 true => Ok(()),
                 false => Err(io::Error::new(io::ErrorKind::UnexpectedEof, format!("{got} < {}", it.size))),
@@ -434,7 +484,7 @@ impl Flow<'_> {
         });
         let res = finish(res, &file, &to, time);
         wire::log(4, res.is_err() as usize, &format!("FTP download: {from} -> {}", to.display()));
-        res
+        res.map(|_| Some(got))
     }
 
     /// Settles where a download goes: its name, the file written first, and how much of it is there already.
@@ -525,18 +575,35 @@ impl Flow<'_> {
             }
             extra::say(self.note, from.display());
             let res = self.up_look(&from, &to, &mut todo, &mut work);
-            self.each(&from.display().to_string(), None, res)?;
+            self.each(&from.text(), None, res)?;
         }
         self.begin(work.iter().filter_map(|w| w.2.map(|s| s.size)).sum());
+        let mut left = Vec::new();
         for (from, to, side) in work {
-            let name = from.display().to_string();
+            let name = from.text();
             let res = match side {
-                None => self.make_dir(link, &to),
-                Some(new) => self.send(link, (&name, new), to, &mut |_| File::open(&from)),
+                None => self.make_dir(link, &to).map(|_| left.push(from)),
+                Some(new) => self.up_file(link, &from, new, to),
             };
             self.each(&name, Some(link), res)?;
         }
+        // a filter makes no empty folders on the server, so none go here
+        if self.kit.mv && self.kit.only.is_empty() {
+            for dir in left.iter().rev() {
+                let _ = fs::remove_dir(dir); // one that still holds something stays
+            }
+        }
         Ok(())
+    }
+
+    /// One file of this computer to the server path `to`; a move deletes it once the server has all of it.
+    fn up_file(&mut self, link: &Link, from: &Path, new: Side, to: String) -> io::Result<()> {
+        let before = extra::stamp(from);
+        let sent = self.send(link, (&from.display().to_string(), new), to, None, &mut |_| File::open(from))?;
+        let Some(sure) = sent.filter(|_| self.kit.mv) else { return Ok(()) };
+        // written to while it was on its way: the server has something else
+        let same = before.is_some() && extra::stamp(from) == before;
+        let_go(self.kit.de, sure && same, || fs::remove_file(from))
     }
 
     /// One thing to upload: a file goes to `work`, the content of a folder to `todo`.
@@ -631,41 +698,41 @@ impl Flow<'_> {
         Ok(())
     }
 
-    /// One file to the server path `to`; `open` gives its content once that is needed.
-    // ponytail: the server's old file is replaced in place; writing beside it and renaming would lose its rights and
-    // fails where RNTO does not replace. A broken upload is told and can be resumed.
+    /// One file to the server path `to`; `open` gives its content once that is needed, unless the server `other` that
+    /// has the file can send it itself. Returns whether the server named the size that was sent, None = the file was
+    /// left out.
+    // By default the server's old file is replaced in place: that keeps its owner and rights, and a broken upload can
+    // be resumed. Writing beside it first (`stage`) is a choice of the page "FTP".
     fn send(
         &mut self,
         link: &Link,
         (from, new): (&str, Side),
         to: String,
+        other: Option<&Link>,
         open: &mut dyn FnMut(&mut Self) -> io::Result<File>,
-    ) -> io::Result<()> {
+    ) -> io::Result<Option<bool>> {
         self.make_parents(link, &to)?;
         let mut file = None;
-        let Some((to, have)) = self.settle(link, (from, new), to, &mut file, open)? else { return Ok(()) };
-        let mut f = match file {
-            Some(f) => f,
-            None => open(self)?,
+        let Some((to, have)) = self.settle(link, (from, new), to, &mut file, open)? else { return Ok(None) };
+        let (at, old) = self.stage(link, &to, have)?;
+        let past = match other {
+            Some(a) if have == 0 => self.straight(a, link, (from, new.size), &at)?,
+            _ => false,
         };
-        self.done.set(self.done.get() + have);
-        let res = link.run(self.stop, |c| {
-            let sent = c.put_at(&to, &mut self.meter(&mut f, from), have)?;
-            // a server that tells no sizes is believed
-            match c.size(&to) {
-                Ok(n) if n != sent && !c.as_text(&to) => {
-                    return Err(io::Error::new(io::ErrorKind::UnexpectedEof, format!("{n} != {sent}")))
-                }
-                _ => {}
-            }
-            if new.time != 0 {
-                c.set_time(&to, new.time);
-            }
-            Ok(())
-        });
+        let res = match past {
+            true => Ok(Some(true)),
+            false => self.pour(link, from, (&at, have), file, open),
+        };
+        if new.time != 0 && res.is_ok() {
+            link.run(self.stop, |c| {
+                c.set_time(&at, new.time);
+                Ok(())
+            })?;
+        }
+        let res = if at == to { res } else { self.publish(link, &at, &to, old, res) };
         let (dir, name) = split_path(&to);
         match (&res, self.here.get_mut(dir)) {
-            (Ok(()), Some(v)) => {
+            (Ok(_), Some(v)) => {
                 v.retain(|i| i.name != name);
                 v.push(Item { name: name.into(), size: new.size, mtime: new.time, ..Default::default() });
             }
@@ -673,6 +740,121 @@ impl Flow<'_> {
             _ => drop(self.here.remove(dir)),
         }
         wire::log(4, res.is_err() as usize, &format!("FTP upload: {from} -> {to}"));
+        res
+    }
+
+    /// The bytes of `file` (else of what `open` gives) behind the first `have` go to `at`. Returns whether the server
+    /// has as many as were sent.
+    fn pour(
+        &mut self,
+        link: &Link,
+        from: &str,
+        (at, have): (&str, u64),
+        file: Option<File>,
+        open: &mut dyn FnMut(&mut Self) -> io::Result<File>,
+    ) -> io::Result<Option<bool>> {
+        let mut f = match file {
+            Some(f) => f,
+            None => open(self)?,
+        };
+        self.done.set(self.done.get() + have);
+        link.run(self.stop, |c| {
+            let sent = c.put_at(at, &mut self.meter(&mut f, from), have)?;
+            // a server that tells no sizes is believed; a move keeps its source then
+            let sure = match c.size(at) {
+                Ok(n) if n != sent && !c.as_text(at) => {
+                    return Err(io::Error::new(io::ErrorKind::UnexpectedEof, format!("{n} != {sent}")))
+                }
+                n => n.is_ok_and(|n| n == sent),
+            };
+            Ok(Some(sure))
+        })
+    }
+
+    /// Lets the server `a` send its file straight to `at` on the server `b`. False = it has to go through this
+    /// computer: that is so unless the page "FTP" says otherwise, and from the first time on that the two servers do
+    /// not do it or nobody can tell whether all of it arrived.
+    fn straight(&mut self, a: &Link, b: &Link, (from, size): (&str, u64), at: &str) -> io::Result<bool> {
+        // the speed limit only counts for what comes through here; one connection cannot play both servers
+        if !self.kit.fxp || self.kit.rate.load(Relaxed) > 0 || std::ptr::eq(a, b) {
+            return Ok(false);
+        }
+        // the ends of its lines are changed on the way; the next file may go straight again
+        if a.run(self.stop, |c| Ok(c.as_text(from)))? || b.run(self.stop, |c| Ok(c.as_text(at)))? {
+            return Ok(false);
+        }
+        extra::say(
+            self.note,
+            format!("{from}  ({})", tr(self.kit.de, "von Server zu Server", "from server to server")),
+        );
+        let res = a.run(self.stop, |x| {
+            b.run(self.stop, |y| {
+                ftp::direct(x, y, (from, at), self.stop)?;
+                let (there, here) = (y.size(at)?, x.size(from).unwrap_or(size));
+                match there == here {
+                    true => Ok(()),
+                    false => Err(io::Error::other(format!("{there} != {here}"))),
+                }
+            })
+        });
+        if self.stop.load(Relaxed) {
+            return Err(cancelled());
+        }
+        if let Err(e) = res {
+            if a.is_closed() || b.is_closed() {
+                return Err(e);
+            }
+            self.kit.fxp = false;
+            wire::log(4, 1, &format!("FTP {} -> {}: {e}", a.end, b.end));
+            return Ok(false);
+        }
+        self.done.set(self.done.get() + size * 2);
+        Ok(true)
+    }
+
+    /// The name an upload is written under, and the file it replaces: `to` itself, or a name beside it. It stays `to`
+    /// where a new file in its place would lose something: the start of a resumed one, what a link leads to, rights
+    /// the server will not set (a hidden file does not even show them).
+    fn stage(&mut self, link: &Link, to: &str, have: u64) -> io::Result<(String, Option<Item>)> {
+        let own = (to.to_string(), None);
+        if !self.kit.stage || have > 0 {
+            return Ok(own);
+        }
+        let old = self.there(link, to)?;
+        let (dir, name) = split_path(to);
+        if let Some(o) = &old {
+            let listed = self.here.get(dir).is_some_and(|v| v.iter().any(|i| i.name == name));
+            // the rights it has already: this changes nothing and tells whether the server can do it
+            let keeps = |m: u32| link.run(self.stop, |c| Ok(c.chmod(to, m).is_ok()));
+            if !listed || o.link.is_some() || !o.mode.map_or(Ok(true), keeps)? {
+                return Ok(own);
+            }
+        }
+        // the ending decides whether it travels as text, so it stays
+        let ext = name.rsplit_once('.').map_or(String::new(), |x| format!(".{}", x.1));
+        let any = std::hash::BuildHasher::hash_one(&std::collections::hash_map::RandomState::new(), to) as u32;
+        Ok((extra::rjoin(dir, &format!("twin-{any:08x}{ext}")), old))
+    }
+
+    /// Gives the upload `at` its name, or takes it away when it failed.
+    fn publish(
+        &mut self,
+        link: &Link,
+        at: &str,
+        to: &str,
+        old: Option<Item>,
+        res: io::Result<Option<bool>>,
+    ) -> io::Result<Option<bool>> {
+        let de = self.kit.de;
+        let res = res.and_then(|sure| {
+            let left = link.run(self.stop, |c| replace(c, at, to, old.as_ref(), de))?;
+            self.errs.extend(left);
+            Ok(sure)
+        });
+        if res.is_err() && !link.is_closed() {
+            // also after a stop
+            let _ = link.run(&tools::Stop::default(), |c| c.delete(at));
+        }
         res
     }
 
@@ -687,7 +869,8 @@ impl Flow<'_> {
     ) -> io::Result<Option<(String, u64)>> {
         let de = self.kit.de;
         let mut why = "";
-        let mut resume = !link.run(self.stop, |c| Ok(c.as_text(&to)))?;
+        // as in `down_file`: no source goes for a piece of which only the end was compared
+        let mut resume = !self.kit.mv && !link.run(self.stop, |c| Ok(c.as_text(&to)))?;
         loop {
             let Some(mut old) = self.there(link, &to)? else { return Ok(Some((to, 0))) };
             let clash = self.upload_clash(link, (from, new), &to, &mut old, (resume, why))?;
@@ -766,8 +949,7 @@ impl Flow<'_> {
         })
     }
 
-    /// Copies from one server to another (or the same) by way of a file on this computer.
-    // ponytail: every byte goes through this computer; servers that talk to each other (FXP) are switched off nearly everywhere
+    /// Copies from one server to another (or the same) by way of a file on this computer, or directly (`straight`).
     pub fn across(&mut self, a: &Link, b: &Link, items: Vec<(String, Item, String)>) -> io::Result<()> {
         let mut work = Vec::new();
         for (from, it, to) in items {
@@ -787,14 +969,14 @@ impl Flow<'_> {
         for (from, it, to) in work {
             let res = match it.is_dir {
                 true => self.make_dir(b, &to),
-                false => self.across_file(a, b, &from, it, to),
+                false => self.across_file(a, b, &from, it, to).map(|_| ()),
             };
             self.each(&from, Some(if a.is_closed() { a } else { b }), res)?;
         }
         Ok(())
     }
 
-    fn across_file(&mut self, a: &Link, b: &Link, from: &str, mut it: Item, to: String) -> io::Result<()> {
+    fn across_file(&mut self, a: &Link, b: &Link, from: &str, mut it: Item, to: String) -> io::Result<Option<bool>> {
         let time = a.run(self.stop, |c| {
             if it.link.is_some() {
                 it.size = c.size(from).unwrap_or(0);
@@ -802,7 +984,7 @@ impl Flow<'_> {
             Ok(c.time(from, &it))
         })?;
         let text = a.run(self.stop, |c| Ok(c.as_text(from)))?;
-        self.send(b, (from, Side { size: it.size, time }), to, &mut |f| {
+        self.send(b, (from, Side { size: it.size, time }), to, Some(a), &mut |f| {
             let between = tempfile::NamedTempFile::new()?;
             f.fetch(a, from, between.path(), 0)?;
             let got = len(between.path());
@@ -863,6 +1045,45 @@ pub fn finish(res: io::Result<()>, file: &Path, to: &Path, time: i64) -> io::Res
     }
 }
 
+/// Renames the whole upload `at` to `to`. The file `old` there gives way only for the moment of the renaming, and
+/// comes back when that fails. Returns what is to be told although it went well.
+fn replace(c: &mut ftp::Ftp, at: &str, to: &str, old: Option<&Item>, de: bool) -> io::Result<Option<String>> {
+    if let Some(m) = old.and_then(|o| o.mode) {
+        c.chmod(at, m)?;
+    }
+    match c.rename(at, to) {
+        // most servers replace what is there
+        Err(_) if old.is_some() => {}
+        res => return res.map(|_| None),
+    }
+    let aside = format!("{at}.old");
+    let named = || format!("{} {aside}", tr(de, "Die alte Datei heißt jetzt", "The old file is now called"));
+    c.rename(to, &aside)?;
+    if let Err(e) = c.rename(at, to) {
+        return Err(match c.rename(&aside, to) {
+            Ok(()) => e,
+            Err(_) => io::Error::other(format!("{e}. {}", named())),
+        });
+    }
+    Ok(c.delete(&aside).err().map(|e| format!("{to}: {e}. {}", named())))
+}
+
+/// The end of a move of one file: the source goes when the target is known to be whole, else it stays and that is said.
+fn let_go(de: bool, sure: bool, go: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
+    if sure {
+        return go();
+    }
+    Err(io::Error::other(tr(
+        de,
+        "Kopiert, aber die Größe am Ziel ließ sich nicht bestätigen. Die Quelle bleibt.",
+        "Copied, but the size at the target could not be confirmed. The source stays.",
+    )))
+}
+
+fn link_left(de: bool) -> &'static str {
+    tr(de, "Verweis auf einen Ordner ausgelassen", "link to a folder left out")
+}
+
 fn is_folder(de: bool) -> &'static str {
     tr(de, "Dort liegt ein Ordner mit diesem Namen", "A folder of this name lies there")
 }
@@ -896,6 +1117,9 @@ impl App {
                 _ => None,
             },
             only: only.to_string(),
+            mv: false,
+            stage: self.set.on("ftp.zwischenname"),
+            fxp: self.set.on("ftp.direkt"),
         }
     }
 
@@ -1013,7 +1237,7 @@ mod tests {
     #[test]
     fn the_speed_limit_holds_and_a_stop_ends_the_copy() {
         let rate = Arc::new(AtomicU32::new(100));
-        let kit = Kit { de: false, asks: Asks::default(), rate: rate.clone(), rule: None, only: String::new() };
+        let kit = Kit { rate: rate.clone(), ..Default::default() };
         let (stop, note) = (tools::Stop::default(), Mutex::new(String::new()));
         let mut flow = kit.flow(&stop, &note);
         flow.begin(30 * 1024);

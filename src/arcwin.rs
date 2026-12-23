@@ -1,8 +1,9 @@
 //! Working inside archives: opening and editing files in them, archives in archives, renaming, new
 //! folders, moving, and copying from one archive to another or to a server.
-use super::{egui, extra, fsops, pack, tools, tr, watch, App, Dlg, Job, Out, Path, PathBuf};
+use super::{egui, extra, fsops, ftptemp, pack, tools, tr, watch, App, Dlg, Job, Out, Path, PathBuf};
 use crate::arcedit::{self, Change, Clash};
 use crate::fsops::ZipOpt;
+use crate::raw::{At, Raw};
 use std::cell::{Cell, RefCell};
 use std::io;
 use std::sync::Mutex;
@@ -54,7 +55,7 @@ pub fn shown(arc: &Path) -> String {
             let sep = std::path::MAIN_SEPARATOR.to_string();
             format!("{}{sep}{}", shown(&o), name.replace('/', &sep))
         }
-        None => arc.file_name().unwrap_or_default().to_string_lossy().into_owned(),
+        None => arc.file_name().unwrap_or_default().text(),
     }
 }
 
@@ -111,7 +112,7 @@ pub fn cleanup() {
 fn edit_dir(conf: &pack::Conf) -> io::Result<PathBuf> {
     let at = conf.temp.clone().unwrap_or_else(std::env::temp_dir);
     std::fs::create_dir_all(&at)?;
-    tempfile::Builder::new().prefix("twin-panel-edit-").tempdir_in(at).map(|d| d.keep())
+    ftptemp::private_dir("twin-panel-edit-", Some(&at)).map(|d| d.keep())
 }
 
 /// What a change that failed says.
@@ -344,8 +345,10 @@ impl App {
         let Some(name) = pack::clean_name(new).filter(|n| !n.contains('/')) else {
             return self.error(tr(self.de, "Ungültiger Name", "Invalid name"));
         };
-        let c = Change { rename: vec![(format!("{pre}{old}"), format!("{pre}{name}"))], ..Default::default() };
-        self.arc_change(arc, c, Some(name), |_| {});
+        // the branch view shows the folder in front of the name: the file stays in it
+        let land = format!("{}{name}", &old[..old.len() - extra::leaf(old).len()]);
+        let c = Change { rename: vec![(format!("{pre}{old}"), format!("{pre}{land}"))], ..Default::default() };
+        self.arc_change(arc, c, Some(land), |_| {});
     }
 
     /// F7 or Shift+F4 inside an archive: asks for the name.
@@ -357,7 +360,8 @@ impl App {
         }
         let de = self.de;
         let title = if dir { tr(de, "Neuer Ordner", "New folder") } else { tr(de, "Neue Datei", "New file") };
-        let text = self.panels[a].cur().filter(|e| e.name != ".." && !dir).map(|e| e.name.clone()).unwrap_or_default();
+        let text = self.panels[a].cur().filter(|e| e.name != ".." && !dir);
+        let text = text.map(|e| extra::leaf(&e.name).to_string()).unwrap_or_default();
         let label = tr(de, "Name im Archiv:", "Name in the archive:");
         self.input(super::Ask::ArcNew(dir), title, label.into(), text);
     }
@@ -407,6 +411,19 @@ impl App {
         self.arc_change(arc, Change { remove, ..Default::default() }, None, |_| {});
     }
 
+    /// The end of a move out of an archive. Changed since the names were read, it keeps them: they may be newer now.
+    pub fn arc_leave(&mut self, (arc, pre, names, was): (PathBuf, String, Vec<String>, extra::Stamp)) {
+        if extra::stamp(&arc) == was {
+            return self.arc_remove(arc, &pre, &names);
+        }
+        let text = tr(
+            self.de,
+            "Das Archiv wurde inzwischen geändert. Darin bleibt alles, wie es ist.",
+            "The archive was changed meanwhile. All of it stays as it is.",
+        );
+        self.front(Dlg::Info { title: tr(self.de, "Archiv", "Archive").into(), text: text.into() });
+    }
+
     /// Copies the marked names of the archive in front into the temp folder; then `then` runs with that folder.
     pub fn arc_carry(&mut self, names: &[String], then: impl FnOnce(&mut App, PathBuf) + 'static) {
         let Some((arc, pre)) = self.panels[self.active].zip.clone() else { return };
@@ -450,6 +467,7 @@ impl App {
             volume: 0,
             sfx: false,
             mv,
+            more: vec![],
         }];
         self.x.pack_names = None;
         self.pack_next();
@@ -474,8 +492,11 @@ impl App {
         if arc != to {
             return false;
         }
-        let pairs: Vec<(String, String)> =
-            names.iter().map(|n| (format!("{pre}{n}"), format!("{into}{n}"))).filter(|p| p.0 != p.1).collect();
+        let pairs: Vec<(String, String)> = names
+            .iter()
+            .map(|n| (format!("{pre}{n}"), format!("{into}{}", extra::leaf(n))))
+            .filter(|p| p.0 != p.1)
+            .collect();
         if pairs.iter().any(|p| into.starts_with(&format!("{}/", p.0))) {
             self.error(tr(self.de, "Ein Ordner kann nicht in sich selbst.", "A folder cannot go into itself."));
         } else if !pairs.is_empty() {
@@ -496,7 +517,7 @@ impl App {
         if let Some((arc, pre)) = p.zip.clone() {
             return self.arc_inner(arc, format!("{pre}{}", e.name));
         }
-        let arc = dir.join(&e.name);
+        let arc = dir.at(&e.name);
         if self.pack_conf().kind_at(&arc).is_some() {
             self.arc_then(arc.clone(), move |app: &mut App| app.goto(a, dir, Some((arc, String::new())), None))
         } else {

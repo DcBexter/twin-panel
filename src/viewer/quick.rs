@@ -2,6 +2,7 @@
 use super::super::{cmds::X, ctl, extra, ftplink::Link, mech, pos2, text, Align2, Cmd};
 use super::win::view_colors;
 use super::{egui, more, tr, vec2, Act, App, Key, Rect, Sense, Src, Stroke, Viewer, QUICK_MAX};
+use crate::raw::{At, Raw};
 use std::io;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
@@ -80,11 +81,11 @@ impl App {
         };
         let bytes = format!("{} Bytes", mech::thousands(e.size, &self.opts.fmt));
         let info = if e.is_dir { e.date.to_string() } else { format!("{bytes}   {}", e.date) };
-        let path = p.dir.join(&e.name);
+        let path = p.dir.at(&e.name);
         // the viewer follows a file on disk by itself when that changes
         let local = !e.is_dir && p.remote.is_none() && p.zip.is_none();
         let key = match local {
-            true => path.display().to_string(),
+            true => path.text(),
             false => format!("{}|{}|{}|{}", p.shown(), e.name, e.size, e.mtime),
         };
         if let Some(q) = self.qcache.as_mut().filter(|q| q.key == key) {

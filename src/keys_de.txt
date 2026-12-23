@@ -49,7 +49,7 @@ Umschalt+Pfeile, Umschalt+Bild auf/ab, Umschalt+Pos1/Ende  bis dorthin markieren
 Umschalt+Klick  bis zur angeklickten Zeile markieren      Rechte Taste ziehen  Zeilen markieren (wenn sie markiert)
 
 MAUS
-Dateien ziehen  auf Ordner, Tabs, Laufwerke, Teile der Pfadzeile oder Schaltflächen: kopieren
+Dateien ziehen  auf Ordner, Tabs, Laufwerke, Teile der Pfadzeile, Schaltflächen oder andere Programme: kopieren
 Mit Umschalt: verschieben      mit Strg+Umschalt: Verknüpfung      mit der rechten Taste: fragt, was geschehen soll
 Tab oder Schaltfläche ziehen  an einen anderen Platz, Tabs auch ins andere Fenster
 Rechtsklick auf eine Schaltfläche  ändern, kopieren, löschen      auf ein Laufwerk: Auswahl zum Öffnen

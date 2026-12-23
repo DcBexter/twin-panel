@@ -50,6 +50,39 @@ extern "system" {
 #[repr(C)]
 struct Point(i32, i32);
 
+#[cfg(windows)]
+#[link(name = "user32")]
+extern "system" {
+    fn MapVirtualKeyW(code: u32, kind: u32) -> u32;
+}
+
+/// What the key with the virtual number `vk` types on the keyboard in use, and its place (scan code).
+#[cfg(windows)]
+pub fn key_place(vk: u32) -> (Option<char>, u32) {
+    // SAFETY: plain numbers in and out; 2 = to the character (the highest bit marks an accent), 0 = to the scan code
+    let (c, place) = unsafe { (MapVirtualKeyW(vk, 2), MapVirtualKeyW(vk, 0)) };
+    (char::from_u32(c).filter(|c| *c != '\0'), place)
+}
+
+/// Elsewhere there is no such number: the key is taken for the one of a US keyboard.
+#[cfg(not(windows))]
+pub fn key_place(vk: u32) -> (Option<char>, u32) {
+    let us = [
+        (0xBA, ';'),
+        (0xBB, '='),
+        (0xBC, ','),
+        (0xBD, '-'),
+        (0xBE, '.'),
+        (0xBF, '/'),
+        (0xC0, '`'),
+        (0xDB, '['),
+        (0xDC, '\\'),
+        (0xDD, ']'),
+        (0xDE, '\''),
+    ];
+    (us.iter().find(|k| k.0 == vk).map(|k| k.1), 0)
+}
+
 /// Whether the title bar of a window at `x`, `y` (in points, `k` pixels each) can be reached on a screen that is there.
 /// Elsewhere than on Windows the desktop itself brings a lost window back.
 pub fn on_screen(x: f32, y: f32, k: f32) -> bool {
@@ -142,6 +175,8 @@ extern "system" {
         used: *mut i32,
     ) -> i32;
     fn GetACP() -> u32;
+    #[cfg_attr(test, allow(dead_code))]
+    fn GetOEMCP() -> u32;
     fn LocalFree(mem: *mut std::ffi::c_void) -> *mut std::ffi::c_void;
     fn GetDriveTypeW(root: *const u16) -> u32;
     fn GetShortPathNameW(long: *const u16, short: *mut u16, cap: u32) -> u32;
@@ -157,24 +192,17 @@ fn no() -> io::Error {
     io::Error::new(io::ErrorKind::Unsupported, "not available on this system")
 }
 
-/// The system's file manager moves (1), copies (2) or deletes for good (3): without questions and
-/// without windows of its own. Windows only.
-pub fn shell_op(func: u32, from: &Path, to: Option<&Path>) -> io::Result<()> {
+/// The system's file manager deletes for good: without questions and without windows of its own. Windows only.
+pub fn shell_delete(path: &Path) -> io::Result<()> {
     #[cfg(windows)]
     {
-        // a list of names ends with a second zero
-        let list = |p: &Path| {
-            // the shell reads only backslashes as separators
-            let mut w: Vec<u16> = wide(p).into_iter().map(|c| if c == 47 { 92 } else { c }).collect();
-            w.push(0);
-            w
-        };
-        let (f, t) = (list(from), to.map(list));
+        // the shell reads only backslashes as separators, and a list of names ends with a second zero
+        let list: Vec<u16> = wide(path).into_iter().map(|c| if c == 47 { 92 } else { c }).chain([0]).collect();
         let mut op = ShFileOp {
             hwnd: 0,
-            func,
-            from: f.as_ptr(),
-            to: t.as_ref().map_or(std::ptr::null(), |t| t.as_ptr()),
+            func: 3,
+            from: list.as_ptr(),
+            to: std::ptr::null(),
             // silent, yes to all, folders made without asking, no error windows
             flags: 0x4 | 0x10 | 0x200 | 0x400,
             aborted: 0,
@@ -190,7 +218,7 @@ pub fn shell_op(func: u32, from: &Path, to: Option<&Path>) -> io::Result<()> {
     }
     #[cfg(not(windows))]
     {
-        let _ = (func, from, to);
+        let _ = path;
         Err(no())
     }
 }
@@ -382,6 +410,18 @@ fn shell(verb: &str, file: impl AsRef<std::ffi::OsStr>) -> io::Result<()> {
     }
 }
 
+/// The way `verb` a file type offers ("print", "edit"); a verb the system does not have for it is an error.
+/// ponytail: only Windows names such ways, elsewhere the file just opens
+pub fn open_verb(p: &Path, verb: &str) -> io::Result<()> {
+    #[cfg(windows)]
+    return shell(verb, p);
+    #[cfg(not(windows))]
+    {
+        let _ = verb;
+        open::that_detached(p)
+    }
+}
+
 /// A program that runs unseen.
 pub fn quiet(c: &mut Command) -> &mut Command {
     #[cfg(windows)]
@@ -395,7 +435,11 @@ pub fn quiet(c: &mut Command) -> &mut Command {
 /// A program that runs unseen and hands back what it printed.
 pub fn output(c: &mut Command) -> io::Result<String> {
     let o = quiet(c).output()?;
-    let text = String::from_utf8_lossy(&o.stdout).trim().to_string();
+    #[cfg(unix)]
+    let text = crate::raw::Raw::text(<std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(&o.stdout));
+    #[cfg(windows)]
+    let text = String::from_utf8_lossy(&o.stdout);
+    let text = text.trim().to_string();
     if o.status.success() || !text.is_empty() {
         Ok(text)
     } else {
@@ -518,7 +562,8 @@ pub fn shortcut(target: &Path, link: &Path) -> io::Result<()> {
     }
 }
 
-/// Starts a file as another user; the system asks for the name and password.
+/// Starts a file as another user; the system asks for the name and password. (Linux: `runas::linux`)
+#[cfg(any(windows, target_os = "macos"))]
 pub fn open_as(path: &Path) -> io::Result<()> {
     #[cfg(windows)]
     return shell("runasuser", path);
@@ -575,7 +620,7 @@ pub fn net_name(path: &Path) -> String {
         s
     }
     #[cfg(not(windows))]
-    path.display().to_string()
+    crate::raw::Raw::text(path)
 }
 
 /// The text fields of a program file's version block as (name, text): versions, product, copyright,
@@ -717,6 +762,27 @@ pub fn run_keep(dir: &Path, line: &str) -> io::Result<()> {
     c.current_dir(dir).spawn().map(|_| ())
 }
 
+/// The number of the code page behind 0 and 1, the system's Windows and DOS sets.
+pub fn page(cp: u32) -> u32 {
+    #[cfg(all(windows, not(test)))]
+    // SAFETY: the calls take nothing
+    return match cp {
+        0 => unsafe { GetACP() },
+        1 => unsafe { GetOEMCP() },
+        n => n,
+    };
+    #[cfg(any(not(windows), test))]
+    cp
+}
+
+/// Like `decode`, for bytes some of which may be no letters: those are left out or come as a sign for "unknown".
+pub fn decode_loose(cp: u32, b: &[u8]) -> Option<String> {
+    #[cfg(windows)]
+    return decode(cp, b);
+    #[cfg(not(windows))]
+    iconv(&format!("CP{cp}"), "UTF-8", b, true).map(|o| String::from_utf8_lossy(&o).into_owned())
+}
+
 /// Bytes of code page `cp` as text; 0, 1 and 2 are the system's Windows, DOS and Mac sets.
 /// None = the system cannot tell; for 0 and 1 the callers then use the Western tables of their own.
 pub fn decode(cp: u32, b: &[u8]) -> Option<String> {
@@ -743,10 +809,11 @@ pub fn decode(cp: u32, b: &[u8]) -> Option<String> {
         let name = match cp {
             0 | 1 => return None,
             2 => "MACINTOSH".to_string(),
+            437 | 850 => return Some(crate::tools::dos_dec(b, cp)),
             20866 => "KOI8-R".to_string(),
             n => format!("CP{n}"),
         };
-        iconv(&name, "UTF-8", b).map(|o| String::from_utf8_lossy(&o).into_owned())
+        iconv(&name, "UTF-8", b, false).map(|o| String::from_utf8_lossy(&o).into_owned())
     }
 }
 
@@ -782,15 +849,17 @@ pub fn encode(cp: u32, s: &str) -> Option<Vec<u8>> {
             20866 => "KOI8-R".to_string(),
             n => format!("CP{n}"),
         };
-        iconv("UTF-8", &name, s.as_bytes())
+        iconv("UTF-8", &name, s.as_bytes(), false)
     }
 }
 
 /// Runs the system's iconv from one set to another; None when it is missing or fails.
+/// `loose`: it leaves out what is no letter, and says at the end that it did.
 #[cfg(not(windows))]
-fn iconv(from: &str, to: &str, data: &[u8]) -> Option<Vec<u8>> {
+fn iconv(from: &str, to: &str, data: &[u8], loose: bool) -> Option<Vec<u8>> {
     use std::process::Stdio;
     let mut child = Command::new("iconv")
+        .args(loose.then_some("-c"))
         .args(["-f", from, "-t", to])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -806,7 +875,7 @@ fn iconv(from: &str, to: &str, data: &[u8]) -> Option<Vec<u8>> {
     });
     let o = child.wait_with_output().ok()?;
     let _ = t.join();
-    o.status.success().then_some(o.stdout)
+    (o.status.success() || loose && !o.stdout.is_empty()).then_some(o.stdout)
 }
 
 #[cfg(windows)]
@@ -1128,7 +1197,6 @@ pub fn ntfs_flag(path: &Path, kind: u8, on: bool) -> io::Result<()> {
     #[cfg(windows)]
     {
         use std::os::windows::fs::OpenOptionsExt;
-        use std::os::windows::io::AsRawHandle;
         if kind == 1 {
             let w = wide(path);
             // SAFETY: the name ends with a zero
@@ -1143,33 +1211,63 @@ pub fn ntfs_flag(path: &Path, kind: u8, on: bool) -> io::Result<()> {
         }
         // read and write access, folders too
         let f = std::fs::File::options().read(true).write(true).custom_flags(0x0200_0000).open(path)?;
-        // FSCTL_SET_COMPRESSION takes the format (0 none, 1 default), FSCTL_SET_SPARSE a yes or no
-        let (code, input): (u32, Vec<u8>) =
-            if kind == 0 { (0x9C040, vec![on as u8, 0]) } else { (0x900C4, vec![on as u8]) };
-        let mut got = 0u32;
-        // SAFETY: the handle is open for the call, the input buffer has the length named
-        let ok = unsafe {
-            DeviceIoControl(
-                f.as_raw_handle() as isize,
-                code,
-                input.as_ptr(),
-                input.len() as u32,
-                std::ptr::null_mut(),
-                0,
-                &mut got,
-                std::ptr::null_mut(),
-            )
-        };
-        if ok != 0 {
-            Ok(())
-        } else {
-            Err(io::Error::last_os_error())
-        }
+        ntfs_file_flag(&f, kind, on)
     }
     #[cfg(not(windows))]
     {
         let _ = (path, kind, on);
         Err(no())
+    }
+}
+
+/// As `ntfs_flag`, for a file that is open with read and write access: 0 compressed, 2 sparse.
+#[cfg(windows)]
+pub fn ntfs_file_flag(f: &std::fs::File, kind: u8, on: bool) -> io::Result<()> {
+    // FSCTL_SET_COMPRESSION takes the format (0 none, 1 default), FSCTL_SET_SPARSE a yes or no
+    match kind {
+        0 => fsctl(f, 0x9C040, &[on as u8, 0], &mut []),
+        _ => fsctl(f, 0x900C4, &[on as u8], &mut []),
+    }
+    .map(drop)
+}
+
+/// The next piece of an open file from `at` on that takes room on the drive, before `len`: (start, length).
+#[cfg(windows)]
+pub fn allocated(f: &std::fs::File, at: u64, len: u64) -> io::Result<Option<(u64, u64)>> {
+    let ask: Vec<u8> = [at, len - at].iter().flat_map(|n| n.to_le_bytes()).collect();
+    let mut out = [0u8; 16];
+    // FSCTL_QUERY_ALLOCATED_RANGES; 234 = there are more than this one
+    match fsctl(f, 0x940CF, &ask, &mut out) {
+        Err(e) if e.raw_os_error() != Some(234) => return Err(e),
+        Ok(n) if n < 16 => return Ok(None),
+        _ => {}
+    }
+    let [a, n] = [0, 8].map(|i| u64::from_le_bytes(std::array::from_fn(|k| out[i + k])));
+    Ok(Some((a, n)))
+}
+
+/// Sends a control code to the driver of an open file; the number of bytes that came back.
+#[cfg(windows)]
+fn fsctl(f: &std::fs::File, code: u32, input: &[u8], out: &mut [u8]) -> io::Result<u32> {
+    use std::os::windows::io::AsRawHandle;
+    let mut got = 0u32;
+    // SAFETY: the handle is open for the call, both buffers have the lengths named
+    let ok = unsafe {
+        DeviceIoControl(
+            f.as_raw_handle() as isize,
+            code,
+            input.as_ptr(),
+            input.len() as u32,
+            out.as_mut_ptr().cast(),
+            out.len() as u32,
+            &mut got,
+            std::ptr::null_mut(),
+        )
+    };
+    if ok != 0 {
+        Ok(got)
+    } else {
+        Err(io::Error::last_os_error())
     }
 }
 
@@ -1766,6 +1864,144 @@ unsafe fn popup_verb(cm: *mut std::ffi::c_void, menu: isize, hwnd: isize) -> *co
     }
 }
 
+// ----- files dragged to other programs -----
+
+#[cfg(windows)]
+#[link(name = "shell32")]
+extern "system" {
+    fn SHCreateDataObject(
+        folder: *const std::ffi::c_void,
+        count: u32,
+        items: *const *mut std::ffi::c_void,
+        inner: *mut std::ffi::c_void,
+        iid: *const Guid,
+        out: *mut *mut std::ffi::c_void,
+    ) -> i32;
+    fn SHDoDragDrop(
+        hwnd: isize,
+        data: *mut std::ffi::c_void,
+        source: *mut std::ffi::c_void,
+        allowed: u32,
+        done: *mut u32,
+    ) -> i32;
+}
+
+#[cfg(windows)]
+#[link(name = "user32")]
+extern "system" {
+    fn RegisterClipboardFormatW(name: *const u16) -> u32;
+    fn ScreenToClient(hwnd: isize, at: *mut [i32; 2]) -> i32;
+    fn PostMessageW(hwnd: isize, msg: u32, wp: usize, lp: isize) -> i32;
+}
+
+#[cfg(windows)]
+#[link(name = "kernel32")]
+extern "system" {
+    fn GlobalAlloc(flags: u32, len: usize) -> *mut std::ffi::c_void;
+    fn GlobalFree(mem: *mut std::ffi::c_void) -> *mut std::ffi::c_void;
+}
+
+/// FORMATETC
+#[cfg(windows)]
+#[repr(C)]
+struct Format {
+    kind: u16,
+    device: *const std::ffi::c_void,
+    aspect: u32,
+    index: i32,
+    medium: u32,
+}
+
+/// STGMEDIUM
+#[cfg(windows)]
+#[repr(C)]
+struct Medium {
+    medium: u32,
+    mem: *mut std::ffi::c_void,
+    owner: *mut std::ffi::c_void,
+}
+
+/// IDataObject::SetData (slot 7).
+#[cfg(windows)]
+type SetData = unsafe extern "system" fn(*mut std::ffi::c_void, *const Format, *const Medium, i32) -> i32;
+
+/// The files as the shell itself offers them to other programs. Without a key held they are to be copied, as
+/// inside the window; the shell alone would move them within a drive.
+///
+/// # Safety
+/// The caller releases the object.
+#[cfg(windows)]
+unsafe fn data_object(paths: &[PathBuf]) -> io::Result<*mut std::ffi::c_void> {
+    use std::ptr::{null, null_mut};
+    const DATA_ID: Guid = Guid(0x0000_010E, 0, 0, [0xC0, 0, 0, 0, 0, 0, 0, 0x46]);
+    let ids = item_ids(paths)?;
+    let mut data = null_mut();
+    // the desktop, from which the ids count: an empty list
+    let desktop = 0u16;
+    let hr = SHCreateDataObject(
+        (&raw const desktop).cast(),
+        ids.len() as u32,
+        ids.as_ptr(),
+        null_mut(),
+        &DATA_ID,
+        &mut data,
+    );
+    free_ids(&ids);
+    if hr < 0 || data.is_null() {
+        return Err(io::Error::from_raw_os_error(hr));
+    }
+    let kind = RegisterClipboardFormatW(wide(Path::new("Preferred DropEffect")).as_ptr()) as u16;
+    // GPTR: memory that needs no lock
+    let mem = GlobalAlloc(0x40, 4);
+    if !mem.is_null() {
+        mem.cast::<u32>().write(COPY);
+        let (format, medium) = (
+            Format { kind, device: null(), aspect: 1, index: -1, medium: 1 },
+            Medium { medium: 1, mem, owner: null_mut() },
+        );
+        // the object owns the memory once it took it
+        if slot::<SetData>(data, 7)(data, &format, &medium, 1) < 0 {
+            GlobalFree(mem);
+        }
+    }
+    Ok(data)
+}
+
+/// DROPEFFECT_COPY; 2 is a move and 4 a link
+#[cfg(windows)]
+const COPY: u32 = 1;
+
+/// Drags the files with the left mouse button, which is held, until they are dropped anywhere or Escape is pressed.
+/// Shift moves, Ctrl copies, both link, as everywhere; the program that takes the files does the work.
+/// What it says it did is not listened to: programs answer "moved" that have not touched the files.
+#[cfg(windows)]
+pub fn drag_files(paths: &[PathBuf]) -> io::Result<()> {
+    // SAFETY: the object lives until its release; a null source stands for the one of the shell; OLE was started for
+    // this thread by the window library, and without it the call just fails; the messages go to the own window
+    unsafe {
+        let hwnd = GetActiveWindow();
+        if hwnd == 0 {
+            return Err(no());
+        }
+        let data = data_object(paths)?;
+        let mut done = 0;
+        let hr = SHDoDragDrop(hwnd, data, std::ptr::null_mut(), COPY | 2 | 4, &mut done);
+        slot::<Release>(data, 2)(data);
+        // the drag kept the mouse to itself: the window hears where it is now and that the button is up
+        let mut at = [0i32; 2];
+        GetCursorPos(&mut at);
+        ScreenToClient(hwnd, &mut at);
+        let at = (at[1] as u16 as u32) << 16 | at[0] as u16 as u32;
+        // WM_MOUSEMOVE, WM_LBUTTONUP
+        PostMessageW(hwnd, 0x200, 0, at as isize);
+        PostMessageW(hwnd, 0x202, 0, at as isize);
+        if hr < 0 {
+            return Err(io::Error::from_raw_os_error(hr));
+        }
+    }
+    Ok(())
+}
+
 /// Registry value of a file type as its bytes, whatever its kind (same rules as `reg_value`).
 #[cfg(windows)]
 fn reg_raw(user: bool, path: &str, name: &str) -> Option<Vec<u8>> {
@@ -1886,6 +2122,84 @@ mod tests {
             "{:?}",
             kinds.iter().map(|k| (&k.0, &k.1)).collect::<Vec<_>>()
         );
+    }
+
+    /// The files the shell's object carries are asked for as any program does, and a folder of the Explorer says what
+    /// it would do with them, all without a mouse.
+    #[cfg(windows)]
+    #[test]
+    fn dragged_files_are_offered_and_copied_by_default() {
+        use std::ffi::c_void;
+        use std::ptr::{null, null_mut};
+        type Get = unsafe extern "system" fn(*mut c_void, *const Format, *mut Medium) -> i32;
+        type Enter = unsafe extern "system" fn(*mut c_void, *mut c_void, u32, i64, *mut u32) -> i32;
+        type View = unsafe extern "system" fn(*mut c_void, isize, *const Guid, *mut *mut c_void) -> i32;
+        type Bind =
+            unsafe extern "system" fn(*mut c_void, *const c_void, *mut c_void, *const Guid, *mut *mut c_void) -> i32;
+        #[link(name = "shell32")]
+        extern "system" {
+            fn DragQueryFileW(drop: *mut c_void, n: u32, name: *mut u16, len: u32) -> u32;
+        }
+        #[link(name = "ole32")]
+        extern "system" {
+            fn OleInitialize(reserved: *mut c_void) -> i32;
+            fn ReleaseStgMedium(m: *mut Medium);
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        // the shell knows no \\?\ in front
+        let root = PathBuf::from(root.to_str().unwrap().trim_start_matches(r"\\?\"));
+        let paths = [root.join("a b.txt"), root.join("sub").join("ü.txt")];
+        let target = root.join("target");
+        std::fs::create_dir_all(root.join("sub")).unwrap();
+        std::fs::create_dir_all(&target).unwrap();
+        paths.iter().for_each(|p| std::fs::write(p, "x").unwrap());
+        let folder_id = Guid(0x0002_14E6, 0, 0, [0xC0, 0, 0, 0, 0, 0, 0, 0x46]);
+        let target_id = Guid(0x0000_0122, 0, 0, [0xC0, 0, 0, 0, 0, 0, 0, 0x46]);
+        // SAFETY: every object is released once; the tables are those of IDataObject (3 GetData), IShellFolder
+        // (5 BindToObject, 8 CreateViewObject) and IDropTarget (3 DragEnter, 5 DragLeave)
+        unsafe {
+            assert!(OleInitialize(null_mut()) >= 0);
+            let data = data_object(&paths).unwrap();
+            let format = Format { kind: 15, device: null(), aspect: 1, index: -1, medium: 1 };
+            let mut m = Medium { medium: 0, mem: null_mut(), owner: null_mut() };
+            assert!(slot::<Get>(data, 3)(data, &format, &mut m) >= 0);
+            let name = |n| {
+                let mut b = [0u16; 512];
+                let len = DragQueryFileW(m.mem, n, b.as_mut_ptr(), 512) as usize;
+                PathBuf::from(String::from_utf16(&b[..len]).unwrap())
+            };
+            assert_eq!(DragQueryFileW(m.mem, u32::MAX, null_mut(), 0), 2);
+            assert_eq!([name(0), name(1)], paths);
+            ReleaseStgMedium(&mut m);
+
+            let ids = item_ids(std::slice::from_ref(&target)).unwrap();
+            let (mut parent, mut last, mut folder, mut drop) = (null_mut(), null(), null_mut(), null_mut());
+            assert!(SHBindToParent(ids[0], &folder_id, &mut parent, &mut last) >= 0);
+            assert!(slot::<Bind>(parent, 5)(parent, last, null_mut(), &folder_id, &mut folder) >= 0);
+            assert!(slot::<View>(folder, 8)(folder, 0, &target_id, &mut drop) >= 0);
+            // the left button alone, and with Shift, Ctrl, and both
+            for (keys, want) in [(1, COPY), (1 | 4, 2), (1 | 8, COPY), (1 | 4 | 8, 4)] {
+                let mut effect = COPY | 2 | 4;
+                assert!(slot::<Enter>(drop, 3)(drop, data, keys, 0, &mut effect) >= 0);
+                assert_eq!(effect, want, "keys {keys}");
+                slot::<unsafe extern "system" fn(*mut c_void) -> i32>(drop, 5)(drop);
+            }
+            [drop, folder, parent, data].into_iter().for_each(|o| {
+                slot::<Release>(o, 2)(o);
+            });
+            free_ids(&ids);
+        }
+        // without a window in front nothing is dragged
+        assert!(drag_files(&paths).is_err());
+        assert!(data_missing());
+    }
+
+    /// A file that is gone makes no object.
+    #[cfg(windows)]
+    fn data_missing() -> bool {
+        // SAFETY: there is no object to release
+        unsafe { data_object(&[std::env::temp_dir().join("twin-panel-no-such-file")]).is_err() }
     }
 
     #[test]

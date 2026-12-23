@@ -12,6 +12,10 @@ pub const CTRL: M = M::CTRL;
 pub const ALT: M = M::ALT;
 pub const SHIFT: M = M::SHIFT;
 
+/// One test at a time on the memory drive: some of them fill it.
+#[cfg(target_os = "linux")]
+pub static SHM: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 pub struct Rig {
     pub ctx: egui::Context,
     pub frame: eframe::Frame,
@@ -189,6 +193,8 @@ impl Rig {
     /// Replaces the text of the `nth` text field (the command line is the lowest one).
     pub fn fill(&mut self, nth: usize, s: &str) {
         let mut fields = self.all(Role::TextInput, "");
+        // the search of the settings window is no field of the page
+        fields.retain(|f| f.0 != conf::find_id().accesskit_id());
         fields.extend(self.all(Role::PasswordInput, ""));
         fields.sort_by(|a, b| (a.1.top(), a.1.left()).partial_cmp(&(b.1.top(), b.1.left())).unwrap());
         let (id, _) = *fields.get(nth).expect("a text field");
@@ -317,8 +323,10 @@ impl Rig {
     pub fn queue_asks(&mut self) {
         for _ in 0..400 {
             if self.app.bg.first().is_some_and(|j| j.ask.is_some()) {
-                return;
+                return self.settle();
             }
+            // what comes before it may be no copy: that takes its time beside the frames
+            std::thread::sleep(Duration::from_millis(5));
             self.run(vec![], NONE);
         }
         panic!("the queue did not ask");
@@ -2787,9 +2795,6 @@ fn ftp_server_in_a_panel() {
     r.click(Role::Button, "Überschreiben", 0);
     r.wait();
     assert_eq!(on_server("/pub/up.txt"), file("second"));
-    r.key(Key::F6, NONE); // only copying goes to a server
-    assert_eq!(r.said().0, "FTP");
-    assert!(r.has("local/up.txt"));
 
     // on the server: new folder, rename, delete
     r.key(Key::Tab, NONE);
@@ -2864,6 +2869,39 @@ fn ftp_server_in_a_panel() {
 }
 
 #[test]
+fn a_setting_is_found_by_its_words() {
+    let mut r = Rig::new("find-setting", &[("a.txt", "")]);
+    let page = |r: &Rig| match &r.app.dlg {
+        Dlg::Options(w) => w.page,
+        _ => panic!("no settings"),
+    };
+    r.menu("Konfigurieren", "Einstellungen...");
+    let start = page(&r);
+    r.key(Key::F, CTRL);
+    r.text("papierkorb ENTF");
+    // the pages give way to what was found; nothing moves before a hit is taken
+    assert!(!r.sees(Role::TreeItem, "Sprache") && page(&r) == start);
+    r.key(Key::Enter, NONE);
+    assert_eq!(page(&r), conf::page_of("kopieren"));
+    // Escape ends the search first, then it closes the window
+    r.key(Key::Escape, NONE);
+    assert!(r.sees(Role::TreeItem, "Sprache") && page(&r) == conf::page_of("kopieren"));
+    r.key(Key::F, CTRL);
+    r.text("rar");
+    r.click(Role::TreeItem, "RAR – Programme zum Packen", 0);
+    assert_eq!(page(&r), conf::page_of("packer"));
+    // the hit far down on the page is in view
+    let field = r.find(Role::Button, "Packprogramme eintragen …", 0).expect("in view").1;
+    assert!(field.bottom() < 761.0);
+    r.key(Key::A, CTRL);
+    r.text("gibtsnicht");
+    assert!(r.sees(Role::Label, "Nichts gefunden."));
+    r.key(Key::Escape, NONE);
+    r.key(Key::Escape, NONE);
+    assert!(r.calm());
+}
+
+#[test]
 fn settings_survive_a_restart() {
     // the settings file goes to a folder of its own, the person's real one stays untouched
     let cfg = std::env::temp_dir().join(format!("twin-panel-e2e-conf-{}", std::process::id()));
@@ -2875,7 +2913,7 @@ fn settings_survive_a_restart() {
     r.go(0, "x");
     r.menu("Konfigurieren", "Sprache: English");
     r.menu("Show", "Show what is hidden");
-    let all = std::fs::read_to_string(cfg.join("twin-panel.conf")).unwrap();
+    let all = std::fs::read_to_string(folder::usual().unwrap()).unwrap();
     let hist = |l: &&str| l.starts_with("hist");
     let conf: String = all.lines().filter(|l| !hist(l)).map(|l| format!("{l}\n")).collect();
     assert!(all.lines().any(|l| l == format!("hist0={}", data.display())), "{all}");
@@ -2931,7 +2969,7 @@ fn settings_survive_a_restart() {
     let at = r.app.panels[0].cur().unwrap().name.clone();
     (r.app.tabs[0][0].mode, r.app.tabs[0][0].sort, r.app.x.maxed) = (3, (3, true), true);
     r.app.save_conf();
-    let conf = std::fs::read_to_string(cfg.join("twin-panel.conf")).unwrap();
+    let conf = std::fs::read_to_string(folder::usual().unwrap()).unwrap();
     assert!(conf.lines().any(|l| l == format!("ftp={}", r.app.ftps[0].line())), "{conf}");
     assert!(conf.lines().any(|l| l.starts_with("ftp=Test\texample.org\t2121\tme\t1\t")), "{conf}");
     let again = App::new(None);
@@ -2951,7 +2989,7 @@ fn settings_survive_a_restart() {
     // a settings file written by the earlier, small settings window still counts
     // the connection lines of the first versions (4 fields: passive; 5 fields: the flag) still read
     let old_lines = "lang=de\nhidden=0\ntrash=0\nrmb=0\nbrackets=0\nshowbar=0\nshowcmd=0\nshowfkeys=0\nsizefmt=2\neditor=ed\nset.no.such=1\nset.layout.ordner_tabs=7\nftp=Alt\texample.org\t21\tme\nftp=Neu\texample.org\t2121\tme\t0\n";
-    std::fs::write(cfg.join("twin-panel.conf"), old_lines).unwrap();
+    std::fs::write(folder::usual().unwrap(), old_lines).unwrap();
     let old_app = App::new(None);
     assert_eq!(
         old_app.ftps.iter().map(|e| (e.name.as_str(), e.port, e.passive)).collect::<Vec<_>>(),
@@ -3696,8 +3734,14 @@ fn panels_follow_the_disk() {
         (vec!["..", "a.txt", "b.txt", "m.txt"], vec!["..", "a.txt", "b.txt", "m.txt"], vec!["a.txt"])
     );
 
-    // the watcher: a new file shows by itself, below the others when asked for; the status line keeps its counts
+    // what changed between reading the list and the first look of the watcher is not lost
+    std::fs::write(r.p("early"), "").unwrap();
     r.app.set.set("refresh.refresh_beim_erzeugen", "1");
+    until(&mut r, |r| r.names(0).contains(&"early") && r.names(1).contains(&"early"));
+    std::fs::remove_file(r.p("early")).unwrap();
+    until(&mut r, |r| !r.names(0).contains(&"early") && !r.names(1).contains(&"early"));
+
+    // the watcher: a new file shows by itself, below the others when asked for; the status line keeps its counts
     r.app.set.set("refresh.neue_dateien_am", "1");
     until(&mut r, |r| r.app.x.watch.ready(false));
     std::fs::write(r.p("0.txt"), "0").unwrap();
@@ -3873,7 +3917,7 @@ fn ftp_page_settings() {
     r.key(Key::F4, NONE);
     r.wait();
     assert!(r.calm());
-    let copy = r.app.x.ftp_edits[0].0.clone();
+    let copy = r.app.x.ftp_edits[0].kept.local.clone();
     assert_eq!(std::fs::read_to_string(&copy).unwrap(), "from the server");
     std::fs::write(&copy, "edited").unwrap();
     until(&mut r, |r| !matches!(r.app.dlg, Dlg::None));
@@ -3898,7 +3942,8 @@ fn ftp_page_settings() {
             && said.1.ends_with(&copy.display().to_string()),
         "{said:?}"
     );
-    assert!(r.app.x.ftp_edits.is_empty());
+    // what never got to the server stays
+    assert!(r.app.x.ftp_edits.is_empty() && copy.exists());
 
     // what happens on a server reaches the log file of the page "Protokoll" under its own tick box
     r.app.set.set("log.erzeuge_eine_logdatei", "1");

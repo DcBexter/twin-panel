@@ -1,8 +1,9 @@
 //! What may stand behind a `cm_` command: a number, a name or switches such as `/T="d:\x\"G`, and several commands
 //! in a row, which run one after the other without holding up the window.
-use super::cmds::{Row, X};
-use super::{arch, attrdlg, copydlg, extra, fsops, fsops::home, viewer};
+use super::cmds::{self, Row, X};
+use super::{arcedit::Clash, arch, attrdlg, copydlg, extra, fsops, fsops::home, modes, sys, viewer};
 use super::{egui, tr, App, Cmd, Dlg, HashMap, Path, PathBuf};
+use crate::raw::{self, At, Raw};
 use std::iter::Peekable;
 use std::str::Chars;
 use std::time::{Duration, Instant};
@@ -21,7 +22,7 @@ pub fn chain(line: &str, known: impl Fn(&str) -> bool) -> Option<Vec<String>> {
 
 /// Switches as in `/V0H1T="c:\test\"G`: each a letter with what follows it. A quote inside a value is doubled, a
 /// value may stand in `<...>`. None = a letter that is not in `allowed`, so the text is a name.
-fn switches(s: &str, allowed: &str) -> Option<Vec<(char, String)>> {
+pub fn switches(s: &str, allowed: &str) -> Option<Vec<(char, String)>> {
     let mut it = s.strip_prefix('/')?.chars().peekable();
     let mut out = Vec::new();
     while let Some(c) = it.next() {
@@ -45,6 +46,16 @@ fn given_value(it: &mut Peekable<Chars>) -> String {
         Some(_) => '"',
         None => ' ',
     };
+    // the numbers of `<<1-3>name[C]>` have brackets of their own
+    if end == '>' && it.next_if_eq(&'<').is_some() {
+        v.push('<');
+        while let Some(d) = it.next_if(|c| c.is_ascii_digit() || *c == '-') {
+            v.push(d);
+        }
+        if v.contains('-') {
+            v.extend(it.next_if_eq(&'>'));
+        }
+    }
     while let Some(c) = it.next() {
         if c == end && !(end == '"' && it.next_if_eq(&'"').is_some()) {
             break;
@@ -68,6 +79,24 @@ pub fn sw(s: &[(char, String)], k: char) -> Option<&str> {
     s.iter().rev().find(|x| x.0 == k).map(|x| x.1.as_str())
 }
 
+/// The archive a command names with /T; `old` is the usual one, `ext` the ending of a format that was asked for.
+fn pack_target(named: Option<&str>, dir: &Path, old: PathBuf, ext: Option<&str>) -> PathBuf {
+    let mut to = old.clone();
+    if let Some(t) = named {
+        // no name of its own: the usual one, in this folder or in the one before the dot
+        let folder = t.strip_suffix('.').filter(|t| t.is_empty() || t.ends_with(['/', '\\']));
+        to = match (folder, t.is_empty()) {
+            (None, false) => dir.at(t),
+            (f, _) => dir.at(f.unwrap_or("")).join(old.file_name().unwrap_or_default()),
+        };
+    }
+    let usual = to == old || named.is_none_or(|t| t.is_empty() || t.ends_with('.'));
+    if let Some(ext) = ext.filter(|_| usual) {
+        to.set_extension(ext);
+    }
+    to
+}
+
 /// Puts a yes/no switch (`V`, `V1` on, `V0` off) into `to`.
 pub fn sw_on(s: &[(char, String)], k: char, to: &mut bool) {
     if let Some(v) = sw(s, k) {
@@ -75,12 +104,15 @@ pub fn sw_on(s: &[(char, String)], k: char, to: &mut bool) {
     }
 }
 
-/// Several names in one value: `a|b`, or each between quotes of its own.
+/// Several names in one value: `a|b`, or each between quotes of its own. A text with placeholders is one.
 fn names(v: &str) -> Vec<String> {
+    if v.starts_with('<') {
+        return vec![v.to_string()];
+    }
     if !v.contains('|') && v.contains('"') {
         return super::cmds::split_args(v);
     }
-    v.split('|').map(|n| n.trim().trim_matches('"').to_string()).filter(|n| !n.is_empty()).collect()
+    attrdlg::split_bar(v).iter().map(|n| n.trim().trim_matches('"').to_string()).filter(|n| !n.is_empty()).collect()
 }
 
 /// Place `n` of `len`, counted from 1, or with a minus from the end. The hundreds stand for the same places.
@@ -138,14 +170,39 @@ impl App {
     pub fn cm_param(&mut self, r: &Row, arg: &str) -> bool {
         let i = self.side_of(r.side);
         match arg.parse::<i64>() {
+            Ok(n @ 4..=6) if self.switch_unsaved(r.cmd, i, n) => true,
             Ok(n) if switchable(r.cmd) && n < 8 => self.switch_to(r, i, n),
             Ok(n) => self.num_param(r, i, n) || self.sort_param(r, i, n) || self.name_param(r, i, arg),
             Err(_) => self.name_param(r, i, arg) || self.file_param(r, i, arg),
         }
     }
 
+    /// 4 on top of 0, 1 and 2: the switch counts until the program ends, the settings file keeps the state
+    /// before. False = nothing the settings file has on its own.
+    fn switch_unsaved(&mut self, cmd: Cmd, i: usize, n: i64) -> bool {
+        let key = match cmd {
+            Cmd::Hidden => "hidden",
+            Cmd::X(X::Vis(k)) => k,
+            Cmd::X(X::VMode(101)) => modes::AUTO,
+            _ => return false,
+        };
+        let on = self.checked(cmd);
+        if on == (n & 3 == 1) && n & 3 != 0 {
+            return true;
+        }
+        // what a switch like this one left alone before is still what counts
+        let keep = self.x.unsaved.get(key).filter(|u| u.0 != u.1 && u.0 == on).map_or(on, |u| u.1);
+        match cmd {
+            Cmd::Hidden => self.toggle_hidden(),
+            Cmd::X(X::Vis(k)) => self.toggle_vis(k),
+            _ => self.vmode_auto_toggle(i),
+        }
+        self.x.unsaved.insert(key, (!on, keep));
+        self.save_conf();
+        true
+    }
+
     /// 0 switches, 1 switches on, 2 or -1 off.
-    /// ponytail: 4 on top (do not save) is not told apart; the state is saved like any other
     fn switch_to(&mut self, r: &Row, i: usize, n: i64) -> bool {
         let on = self.on_side(i, |app| app.checked(r.cmd));
         let to = match n {
@@ -186,10 +243,58 @@ impl App {
                 }
             }
             Cmd::X(X::Filter(5)) if n == 1 => self.fire(r.side, Cmd::X(X::Filter(6))),
-            Cmd::Exit if n & 19 != 0 => self.restart(n & 16 != 0),
-            _ => return self.tab_param(r.cmd, i, n) || self.cursor_param(r.cmd, i, n),
+            _ => return self.tab_param(r.cmd, i, n) || self.cursor_param(r.cmd, i, n) || self.list_param(r.cmd, i, n),
         }
         true
+    }
+
+    /// The commands that open a list or a window or read one, with a number behind them.
+    fn list_param(&mut self, cmd: Cmd, i: usize, n: i64) -> bool {
+        match cmd {
+            Cmd::Exit if n & 23 != 0 => self.exit_with(n),
+            Cmd::NewFile if n == 1 => attrdlg::open_file(self, false),
+            Cmd::Hotlist if (0..16).contains(&n) => {
+                // ponytail: the list opens in the middle, whatever place is asked for, and without numbers (8)
+                self.active = match n & 7 {
+                    2 => 1,
+                    3 => 0,
+                    5 => 1 - self.active,
+                    _ => self.active,
+                };
+                self.todo.push(Cmd::Hotlist);
+            }
+            Cmd::Reread if n & 3 != 0 => {
+                // the list is always read anew; 2 on its own only looks for the view mode
+                if n & 1 != 0 {
+                    self.todo.push(Cmd::Reread);
+                }
+                if n & 2 != 0 {
+                    self.mode_auto(i);
+                }
+            }
+            Cmd::X(X::TabList) if n & 1 != 0 => self.list_tab_dirs(i),
+            // 1 alone is the whole list with its header, any other number the sum of its columns
+            Cmd::CopyDetails | Cmd::X(X::Names(_, cmds::DETAILS, _)) if n > 0 => {
+                let (path, head) = if let Cmd::X(X::Names(p, _, h)) = cmd { (p, h) } else { (0, false) };
+                let (cols, head) = if n == 1 { (cmds::DETAILS, true) } else { ((n & 15) as u8, head) };
+                self.todo.push(Cmd::X(X::Names(path, cols, head)));
+            }
+            Cmd::X(X::CmpSub) if n == 1 || n == 2 => self.cmp_sub(n as u8),
+            _ => return false,
+        }
+        true
+    }
+
+    /// cm_Exit: 1 and 2 start the program again, 16 as administrator; 4 keeps folders and lists whatever the settings say.
+    fn exit_with(&mut self, n: i64) {
+        if n & 4 != 0 {
+            (self.opts.save_dirs, self.opts.save_mode) = (true, true);
+        }
+        if n & 19 != 0 {
+            return self.restart(n & 16 != 0);
+        }
+        self.save_conf();
+        self.todo.push(Cmd::Exit);
     }
 
     /// The width of the left panel: `n` percent of it for the active side when `whole`, else `n` more than it has.
@@ -214,22 +319,36 @@ impl App {
                 let k = self.x.last_tab[i];
                 self.tab_switch(i, k);
             }
-            Cmd::CloseTab if n & 2 != 0 => {
+            // 1 a locked one too, without a question; 2 the tab on its left comes to the front
+            Cmd::CloseTab if n & 1 != 0 || (n & 2 != 0 && self.panels[i].x.lock == 0) => {
                 let t = self.tab[i];
                 self.on_side(i, |app| app.close_tab(i));
-                self.tab_switch(i, t.saturating_sub(1));
-            }
-            Cmd::CloseTabs if n == 1 || n == 2 => {
-                if n == 2 {
-                    self.tabs[i].iter_mut().for_each(|p| p.x.lock = 0);
-                }
-                if self.tabs[i].len() > 1 {
-                    extra::close_other_tabs(self, i);
+                if n & 2 != 0 {
+                    self.tab_switch(i, t.saturating_sub(1));
                 }
             }
+            Cmd::CloseTabs if (1..=3).contains(&n) && self.tabs[i].len() > 1 => self.close_tabs(i, n),
             _ => return false,
         }
         true
+    }
+
+    /// Closes the other tabs of side `i`: 1 those without a lock, 2 all of them, 3 all after a question.
+    fn close_tabs(&mut self, i: usize, n: i64) {
+        let close = move |app: &mut App| {
+            if n > 1 {
+                app.tabs[i].iter_mut().for_each(|p| p.x.lock = 0);
+            }
+            extra::close_other_tabs(app, i);
+        };
+        if n < 3 {
+            return close(self);
+        }
+        self.dlg = Dlg::Confirm {
+            title: tr(self.de, "Ordner-Tabs", "Folder tabs").into(),
+            text: tr(self.de, "Auch die gesperrten Tabs schließen?", "Close the locked tabs too?").into(),
+            yes: Some(Box::new(close)),
+        };
     }
 
     /// The commands that move the cursor or mark, with a count behind them.
@@ -364,6 +483,14 @@ impl App {
                 }
             }
             Cmd::FtpList => self.ftp_open_named(arg.trim_matches('"')),
+            // a drive by its letter or the number of the letter
+            Cmd::X(X::SearchHere) => {
+                let code = n.and_then(|n| u8::try_from(n).ok()).map(char::from);
+                let one = arg.trim_end_matches([':', '\\']);
+                let letter = code.or(one.chars().next().filter(|_| one.len() == 1));
+                let Some(c) = letter.filter(char::is_ascii_alphabetic) else { return false };
+                self.search_in(format!("{}:\\", c.to_ascii_uppercase()));
+            }
             _ => return false,
         }
         true
@@ -384,7 +511,7 @@ impl App {
             Cmd::Edit | Cmd::NewFile => self.edit_param(arg),
             Cmd::View | Cmd::ViewCur => self.view_param(arg),
             Cmd::ViewExt => {
-                let file = self.panels[i].dir.join(arg.trim_matches('"'));
+                let file = self.panels[i].dir.at(arg.trim_matches('"'));
                 if let Err(e) = fsops::edit(&file, &self.opts.viewer) {
                     self.error(e);
                 }
@@ -416,32 +543,46 @@ impl App {
         true
     }
 
+    /// The names a list stands for: one text with placeholders makes its own, any other name is one.
+    fn made_names(&mut self, list: Vec<String>) -> Option<Vec<String>> {
+        let [one] = &list[..] else { return Some(list) };
+        if !one.starts_with('<') {
+            return Some(list);
+        }
+        let made = attrdlg::new_names(self, one, &super::clip::text_for(&[one]), false);
+        if made.is_none() {
+            self.error(format!("{one}\n{}", tr(self.de, "Ungültiger Name", "Invalid name")));
+        }
+        made
+    }
+
     /// cm_MkDir: the names in N, below the folder in S; G makes them without a window, L1 puts the cursor on the last
     /// one, L2 opens it.
     fn folders_param(&mut self, arg: &str) {
         let s = switches(arg, "NGLSsW").unwrap_or_else(|| vec![('N', arg.into())]);
         let list = names(sw(&s, 'N').unwrap_or_default());
         if sw(&s, 'G').is_none() || list.is_empty() {
-            return attrdlg::open_folder_named(self, list.join("|"));
+            return attrdlg::open_folder_named(self, attrdlg::join_names(&list));
         }
+        let Some(list) = self.made_names(list) else { return };
         let a = self.active;
         let dir = self.panels[a].dir.clone();
-        let base = dir.join(sw(&s, 'S').or(sw(&s, 's')).unwrap_or_default());
+        let base = dir.at(sw(&s, 'S').or(sw(&s, 's')).unwrap_or_default());
         let mut errs = Vec::new();
         if sw(&s, 's').is_some() && !base.is_dir() {
             errs.push(base.display().to_string());
         } else {
             for n in &list {
-                if let Err(e) = std::fs::create_dir_all(base.join(n)) {
+                if let Err(e) = std::fs::create_dir_all(base.at(n)) {
                     errs.push(format!("{n}: {e}"));
                 }
             }
         }
         self.reload();
-        let last = base.join(&list[list.len() - 1]);
+        let last = base.at(&list[list.len() - 1]);
         match sw(&s, 'L') {
             Some("1") => {
-                let name = last.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                let name = last.file_name().unwrap_or_default().text();
                 self.panels[a].resort(Some(&name));
             }
             Some("2") if last.is_dir() => self.goto(a, last, None, None),
@@ -452,28 +593,27 @@ impl App {
         }
     }
 
-    /// cm_Edit: a file name, or the names in N; C makes those that are missing, L0 leaves the editor out, L2 and L3
-    /// open with the program of the file type.
+    /// cm_Edit: a file name, or the names in N; C makes those that are missing, T from a template of the same
+    /// ending, L0 leaves the editor out, L2 and L3 open with the program of the file type, V in its way.
     fn edit_param(&mut self, arg: &str) {
-        let s = switches(arg, "NCGLV").unwrap_or_else(|| vec![('N', arg.into())]);
+        let s = switches(arg, "NCGLVT").unwrap_or_else(|| vec![('N', arg.into())]);
         let mut list = names(sw(&s, 'N').unwrap_or_default());
         let dir = self.panels[self.active].dir.clone();
         if list.is_empty() {
             list = self.panels[self.active].cur().filter(|e| !e.is_dir).map(|e| e.name.clone()).into_iter().collect();
         }
-        let make = sw(&s, 'C').is_some();
+        let Some(list) = self.made_names(list) else { return };
+        let like = sw(&s, 'T').map(|t| super::wire::expand(t.trim()));
+        let make = like.is_some() || sw(&s, 'C').is_some();
+        let verb = sw(&s, 'V').unwrap_or_default();
         let how = sw(&s, 'L').unwrap_or(if make && list.len() > 1 { "0" } else { "1" });
         for n in &list {
-            let p = dir.join(n);
-            // a file that is there is never emptied
-            let made = if make && !p.exists() {
-                std::fs::OpenOptions::new().write(true).create_new(true).open(&p).map(|_| ())
-            } else {
-                Ok(())
-            };
+            let p = dir.at(n);
+            let made = if make { make_file(&p, like.as_deref()) } else { Ok(()) };
             let done = made.and_then(|_| match how {
                 "0" => Ok(()),
-                "2" | "3" => open::that_detached(&p),
+                "2" | "3" if verb.is_empty() => open::that_detached(&p),
+                "2" | "3" => sys::open_verb(&p, verb),
                 _ => fsops::edit(&p, &self.opts.editor),
             });
             if let Err(e) = done {
@@ -488,20 +628,17 @@ impl App {
     /// cm_List: an optional `/T7` with the kind of view, then the file; none = the one under the cursor.
     fn view_param(&mut self, arg: &str) {
         let (first, rest) = arg.split_once(' ').unwrap_or((arg, ""));
-        let s = switches(first, "ASVFTCNP");
+        let s = switches(first, viewer::PRESET);
         let name = if s.is_some() { rest } else { arg }.trim().trim_matches('"');
-        let mode = s.as_deref().and_then(|s| sw(s, 'T')).and_then(|t| t.parse().ok());
         let name = if name.is_empty() { self.cursor_name(self.active) } else { name.to_string() };
-        self.view_file(self.panels[self.active].dir.join(name), mode);
+        self.view_file(self.panels[self.active].dir.at(name), &s.unwrap_or_default());
     }
 
-    /// The internal viewer with the file `p`; `mode`: how it shows it.
-    pub fn view_file(&mut self, p: PathBuf, mode: Option<u8>) {
+    /// The internal viewer with the file `p`; `how`: the switches that say how it shows it.
+    pub fn view_file(&mut self, p: PathBuf, how: &[(char, String)]) {
         match viewer::Viewer::open(&self.set, vec![viewer::Src::File(p.clone())], 0) {
             Ok(mut v) => {
-                if let Some(m) = mode {
-                    v.set_mode(m);
-                }
+                v.preset(how);
                 self.dlg = Dlg::View(Box::new(v));
             }
             Err(e) => self.error(format!("{}: {e}", p.display())),
@@ -513,20 +650,9 @@ impl App {
         let Dlg::Pack(mut d) = std::mem::replace(&mut self.dlg, Dlg::None) else { return };
         let kind = sw(s, 'E').and_then(|e| arch::KINDS.iter().position(|k| k.1.eq_ignore_ascii_case(e)));
         d.kind = kind.unwrap_or(d.kind);
-        let old = PathBuf::from(d.target.split_once(':').map_or(d.target.as_str(), |t| t.1));
-        let mut to = old.clone();
-        if let Some(t) = sw(s, 'T') {
-            // no name of its own: the usual one, in this folder or in the one before the dot
-            let folder = t.strip_suffix('.').filter(|t| t.is_empty() || t.ends_with(['/', '\\']));
-            to = match (folder, t.is_empty()) {
-                (None, false) => dir.join(t),
-                (f, _) => dir.join(f.unwrap_or("")).join(old.file_name().unwrap_or_default()),
-            };
-        }
-        if kind.is_some() && (to == old || sw(s, 'T').is_none_or(|t| t.is_empty() || t.ends_with('.'))) {
-            to.set_extension(arch::KINDS[d.kind].2);
-        }
-        d.target = format!("{}:{}", arch::KINDS[d.kind].1, to.display());
+        let old = raw::path(d.target.split_once(':').map_or(d.target.as_str(), |t| t.1));
+        let to = pack_target(sw(s, 'T'), dir, old, kind.map(|k| arch::KINDS[k].2));
+        d.target = format!("{}:{}", arch::KINDS[d.kind].1, to.text());
         for (k, v) in [
             ('D', &mut d.paths),
             ('R', &mut d.recurse),
@@ -541,11 +667,27 @@ impl App {
         if let Some(p) = sw(s, 'P') {
             (d.lock, d.pass) = (true, [p.into(), p.into()]);
         }
+        // the way to lock: 0 the old one of ZIP, 1 to 3 AES, which is always written with its longest key
+        if let Some(c) = sw(s, 'C') {
+            d.lock = true;
+            d.old_crypt = match c {
+                "0" => true,
+                "1" | "2" | "3" => false,
+                _ => d.old_crypt,
+            };
+        }
+        d.clash = match sw(s, 'O') {
+            Some("1") => Clash::Replace,
+            // what is left out must not be deleted as if it were packed
+            Some("2") if !d.mv => Clash::Skip,
+            _ => Clash::Ask,
+        };
+        d.more = sw(s, 'F').map(cmds::split_args).unwrap_or_default();
         if let Some(z) = sw(s, 'Z').and_then(|z| z.parse::<u8>().ok()) {
             d.level = z.min(9);
         }
         if sw(s, 'G').is_some() {
-            match self.pack_go(&d) {
+            match self.pack_go(&d, false) {
                 Ok(()) => return,
                 Err(e) => d.note = e,
             }
@@ -626,6 +768,34 @@ impl App {
     }
 }
 
+/// Makes the file `p`, from a template of the folder `like` if there is one; a file that is there is never emptied.
+fn make_file(p: &Path, like: Option<&str>) -> std::io::Result<()> {
+    if p.exists() {
+        return Ok(());
+    }
+    let body = like.map(|t| template(Path::new(t), p)).unwrap_or_default();
+    let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(p)?;
+    std::io::Write::write_all(&mut f, &body)
+}
+
+/// The content for the new file `p`: the first file with its ending in `dir`, or in the system's folder for
+/// templates when none is named. Nothing when there is none.
+fn template(dir: &Path, p: &Path) -> Vec<u8> {
+    let ext = p.extension().unwrap_or_default().to_ascii_lowercase();
+    if dir.as_os_str().is_empty() {
+        let dotted = format!(".{}", ext.to_string_lossy());
+        return sys::new_kinds()
+            .into_iter()
+            .find(|k| k.1.eq_ignore_ascii_case(&dotted))
+            .map(|k| k.2)
+            .unwrap_or_default();
+    }
+    let mut all: Vec<PathBuf> = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).collect();
+    all.sort();
+    let like = |f: &PathBuf| f.is_file() && f.extension().unwrap_or_default().to_ascii_lowercase() == ext;
+    all.iter().find(|f| like(f)).and_then(|f| std::fs::read(f).ok()).unwrap_or_default()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -641,6 +811,10 @@ mod tests {
         let s = switches("/N=<\"a b\" \"c\">L2", "NL").unwrap();
         assert_eq!((names(sw(&s, 'N').unwrap()), sw(&s, 'L')), (vec!["a b".into(), "c".into()], Some("2")));
         assert_eq!(names("x| \"y z\""), ["x", "y z"]);
+        let s = switches("/N=<<1-3>a[\" (\"C\")\"]>L2", "NL").unwrap();
+        assert_eq!((names(sw(&s, 'N').unwrap()), sw(&s, 'L')), (vec!["<1-3>a[\" (\"C\")\"]".into()], Some("2")));
+        let s = switches("/N=<<b[C]>G", "NG").unwrap();
+        assert_eq!((sw(&s, 'N'), sw(&s, 'G')), (Some("<b[C]"), Some("")));
         assert_eq!(
             [nth(1, 3), nth(-1, 3), nth(102, 3), nth(-103, 3), nth(4, 3)],
             [Some(0), Some(2), Some(1), Some(0), None]

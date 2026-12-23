@@ -4,9 +4,10 @@
 //! `plan` only reads and sorts by area; `App::import_apply` saves a copy of the own settings first and then takes
 //! the areas ticked. What has no counterpart here is named in the report at the end.
 use super::{
-    bars, cmds, conf_path, egui, favs, find, form, ftpdlg, more, props, renamer, startargs, tools, tr, wire, App, Dlg,
-    HashMap, Out, Path, PathBuf,
+    bars, cmds, conf_path, drive_name, drivelist, egui, extra, favs, find, form, ftp, ftpdlg, more, props, renamer,
+    startargs, tools, tr, wire, wired, App, Dlg, HashMap, Out, Path, PathBuf,
 };
+use crate::raw::At;
 use std::fs;
 
 /// "1": the question at the start was answered.
@@ -272,6 +273,12 @@ enum Put {
     Colour(u8, String),
     /// a record of a list; one with the same first field is replaced
     Rec(&'static str, Vec<String>),
+    /// a view mode that shows the set of columns with this title
+    ModeColumns(String, Vec<String>),
+    /// an entry of the list a text field remembers
+    Remember(&'static str, String),
+    /// place and size of the window in pixels, and whether it fills the screen
+    Window([f32; 4], bool),
     /// folders and the title of the view mode they are shown in
     Auto(Vec<String>, String),
     /// a line of the settings file
@@ -283,6 +290,7 @@ enum Put {
     Dir(usize, PathBuf),
     /// the list style of a side, or a set of columns by its title
     View(usize, u8),
+    Tree(usize),
     Columns(usize, String),
 }
 
@@ -664,6 +672,10 @@ fn screen(ini: &Ini, plan: &mut Plan, fonts: &[(String, String)]) {
     if let Some(n) = get("Divider").and_then(|v| v.parse::<f32>().ok()).filter(|n| (10.0..=990.0).contains(n)) {
         plan.free(LOOK, "split", n / 10.0);
     }
+    let place = ["x", "y", "dx", "dy"].map(|k| get(k).and_then(|v| v.trim().parse::<f32>().ok()));
+    if let [Some(x), Some(y), Some(w), Some(h)] = place {
+        plan.put(LOOK, Put::Window([x, y, w, h], get("maximized") == Some("1")));
+    }
     for (tail, ours) in [("", "font.list"), ("Window", "font.main"), ("Dialog", "font.dialog")] {
         let (Some(name), Some(pt)) = (get(&format!("FontName{tail}")), get(&format!("FontSize{tail}"))) else {
             continue;
@@ -784,12 +796,39 @@ fn key(name: &str, win: bool) -> Option<String> {
         "NUM+" => "+",
         "NUM-" => "-",
         "NUM*" => "*",
-        k => k,
+        k => match k.strip_prefix("OEM_") {
+            // alone these keys type their sign
+            Some(_) if !marks.contains(['C', 'A']) => return None,
+            Some(oem) => wired::sign_of(oem_number(oem)?)?,
+            None => k,
+        },
     };
     let on = |c: char| marks.contains(c);
-    super::wired::key_names()
-        .contains(&key)
-        .then(|| super::wired::combo(on('C'), on('A'), on('S'), win || on('W'), key))
+    wired::key_names().contains(&key).then(|| wired::combo(on('C'), on('A'), on('S'), win || on('W'), key))
+}
+
+/// The system's number of the key `OEM_name`: by its sign on a US keyboard (`US[{`) or by the name Windows has for it.
+// ponytail: only US[{ is described; the other names are assumed to be built the same way
+fn oem_number(name: &str) -> Option<u32> {
+    const NAMES: &str = "PLUS=187 COMMA=188 MINUS=189 PERIOD=190 1=186 2=191 3=192 4=219 5=220 6=221 7=222 102=226";
+    let sign = |c: char| {
+        Some(match c {
+            ';' | ':' => 0xBA,
+            '=' | '+' => 0xBB,
+            ',' | '<' => 0xBC,
+            '-' | '_' => 0xBD,
+            '.' | '>' => 0xBE,
+            '/' | '?' => 0xBF,
+            '`' | '~' => 0xC0,
+            '[' | '{' => 0xDB,
+            '\\' | '|' => 0xDC,
+            ']' | '}' => 0xDD,
+            '\'' | '"' => 0xDE,
+            _ => return None,
+        })
+    };
+    let named = pairs(NAMES).find(|p| p.0 == name).and_then(|p| p.1.parse().ok());
+    named.or_else(|| sign(name.strip_prefix("US").unwrap_or(name).chars().next()?))
 }
 
 fn keys(ini: &Ini, plan: &mut Plan) {
@@ -904,7 +943,9 @@ fn columns(ini: &Ini, plan: &mut Plan) -> Vec<String> {
 }
 
 /// View modes: `list style|order|descending|further orders|tab colour|background|background 2|…`.
-fn view_modes(ini: &Ini, plan: &mut Plan) {
+/// The list style is 0 brief, 1 full, 2 tree. The higher ones are assumed to go on as the list styles of a panel do:
+/// comments, thumbnails, then the sets of columns; the report says so.
+fn view_modes(ini: &Ini, plan: &mut Plan, titles: &[String]) {
     for n in 0..200 {
         let g = |k: &str| ini.get("ViewModes", &format!("{n}_{k}")).unwrap_or_default();
         let title = g("name").to_string();
@@ -914,20 +955,24 @@ fn view_modes(ini: &Ini, plan: &mut Plan) {
         let o: Vec<&str> = g("options").split('|').collect();
         let at = |k: usize| o.get(k).copied().unwrap_or_default();
         let view = at(0).parse::<i64>().unwrap_or(-1);
-        // 0 brief, 1 full, 2 tree; what the higher numbers stand for is not known
-        if view > 1 {
-            let text = "Listenart des Ansichtsmodus";
-            plan.lose(VIEWS, format!("{} „{title}“", tr(plan.de, text, "The list style of the view mode")));
+        let columns = usize::try_from(view - 5).ok().map(|n| titles.get(n).cloned().unwrap_or_default());
+        if view > 2 {
+            let text = "Darstellung nur angenommen, bitte prüfen: Ansichtsmodus";
+            plan.lose(
+                VIEWS,
+                format!("{} „{title}“", tr(plan.de, text, "Display only assumed, please check: view mode")),
+            );
         }
         let paint = |v: &str| colour(v).filter(|c| c != "0").unwrap_or_default();
         let rec = vec![
             if standard(&title) { "-".into() } else { title },
             match view {
-                0 => "1",
-                1 => "2",
-                _ => "0",
+                0..=1 => view + 1,
+                2 => 5,
+                3 | 4 => view,
+                _ => 0,
             }
-            .into(),
+            .to_string(),
             at(1).parse::<i64>().map_or(0, |s| (s + 1).clamp(0, 5)).to_string(),
             u8::from(at(2) == "1").to_string(),
             further(at(3)),
@@ -938,7 +983,13 @@ fn view_modes(ini: &Ini, plan: &mut Plan) {
             "0".into(),
             "0".into(),
         ];
-        plan.put(VIEWS, Put::Rec("modes", rec));
+        plan.put(
+            VIEWS,
+            match columns {
+                Some(t) => Put::ModeColumns(t, rec),
+                None => Put::Rec("modes", rec),
+            },
+        );
     }
     auto_rules(ini, plan);
 }
@@ -1122,6 +1173,31 @@ fn folders(ini: &Ini, plan: &mut Plan, titles: &[String]) {
         let c = plan.at.put(c);
         plan.put(DIRS, Put::Line("cmd".into(), c));
     }
+    for (theirs, ours) in pairs(REMEMBERED) {
+        for v in ini.list(theirs).into_iter().rev() {
+            let v = plan.at.put(v);
+            plan.put(DIRS, Put::Remember(ours, v));
+        }
+    }
+    drive_texts(ini, plan);
+}
+
+/// The lists text fields remember. CopyFilter is not described anywhere: it is taken for the file types of the copy window.
+const REMEMBERED: &str = "MkDirHistory=mkdir NewFileHistory=neudatei SearchName=find.pat SearchIn=find.dirs \
+SearchText=find.text Selection=sel RenameTemplates=renames.name RenameSearchFind=renames.find \
+RenameSearchReplace=renames.replace TargetList=copy.to CopyFilter=copy.type";
+
+/// Own texts for the drive list, `E=text`.
+fn drive_texts(ini: &Ini, plan: &mut Plan) {
+    let hints = ini.sec("DriveHints").iter().filter(|h| h.0.len() == 1 && !h.1.is_empty());
+    let hints: Vec<_> = hints.map(|h| vec![drive_name(Path::new(&format!("{}:\\", h.0))), h.1.clone()]).collect();
+    // elsewhere the drives have no letters
+    if cfg!(windows) {
+        hints.into_iter().for_each(|h| plan.put(DIRS, Put::Rec(drivelist::TEXTS, h)));
+    } else if !hints.is_empty() {
+        let text = "Texte zu Laufwerken";
+        plan.lose(DIRS, format!("{} ({})", tr(plan.de, text, "Texts for drives"), hints.len()));
+    }
 }
 
 fn list_style(ini: &Ini, plan: &mut Plan, titles: &[String], i: usize, side: &str) {
@@ -1135,6 +1211,7 @@ fn list_style(ini: &Ini, plan: &mut Plan, titles: &[String], i: usize, side: &st
                 plan.put(DIRS, Put::Columns(i, t.clone()));
             }
         }
+        (2, _) => plan.put(DIRS, Put::Tree(i)),
         _ => {}
     }
 }
@@ -1205,7 +1282,7 @@ fn servers(ftp: &Ini, plan: &mut Plan) {
     if let Some(v) = ftp.get("default", "pasvmode") {
         plan.set(FTP, "ftp.standardmaessig_den_passivmo", v);
     }
-    let mut pass = false;
+    let mut pass = firewall(ftp, plan);
     for name in ftp.list("connections") {
         pass |= ftp.get(name, "password").is_some_and(|p| !p.is_empty());
         if let Some(e) = site(ftp, plan, name) {
@@ -1216,6 +1293,33 @@ fn servers(ftp: &Ini, plan: &mut Plan) {
         let text = "Passwörter der Server: bitte beim ersten Verbinden eingeben";
         plan.lose(FTP, tr(plan.de, text, "The servers' passwords: please enter them at the first connect").into());
     }
+}
+
+/// The name the one firewall server gets here.
+const FIREWALL: &str = "Total Commander";
+
+/// The kind of the firewall server, by its place in their list of ways.
+/// Whether they count from 0 or 1 is not described: 0 is assumed, and the report asks to check it.
+fn firewall_kind(ftp: &Ini) -> Option<ftp::ProxyKind> {
+    use ftp::ProxyKind::*;
+    // the ways without a counterpart: user@fwuser@host, transparent, FTP over HTTP, USER/PASS/ACCT
+    let ways = [Some(User), Some(Site), Some(Open), None, None, None, Some(Socks4), Some(Socks5), None, Some(Http)];
+    ftp.get("firewall", "host").filter(|h| !h.is_empty())?;
+    ways.get(usize::try_from(ftp.num("firewall", "Method").unwrap_or(0)).ok()?).copied().flatten()
+}
+
+/// Takes over the firewall server; true = it has a password.
+fn firewall(ftp: &Ini, plan: &mut Plan) -> bool {
+    let g = |k: &str| ftp.get("firewall", k).unwrap_or_default();
+    let Some(kind) = firewall_kind(ftp) else { return false };
+    let (host, port) = g("host").rsplit_once(':').unwrap_or((g("host"), ""));
+    let port = port.parse::<u16>().ok().filter(|p| *p > 0).unwrap_or(kind.usual_port());
+    let rec = [FIREWALL, kind.record(), host, &port.to_string(), g("username"), ""];
+    plan.put(FTP, Put::Rec(ftpdlg::PROXY, rec.map(String::from).to_vec()));
+    let text = "Art des Firewall-Servers nur angenommen, bitte prüfen (und ein Passwort dafür neu eingeben)";
+    let en = "Kind of the firewall server only assumed, please check (and enter a password for it anew)";
+    plan.lose(FTP, tr(plan.de, text, en).into());
+    !g("password").is_empty()
 }
 
 fn site(ftp: &Ini, plan: &mut Plan, name: &str) -> Option<ftpdlg::Entry> {
@@ -1232,7 +1336,9 @@ fn site(ftp: &Ini, plan: &mut Plan, name: &str) -> Option<ftpdlg::Entry> {
     if host.is_empty() {
         return None;
     }
-    if num("firewall") == 1 {
+    let walled = num("firewall") == 1;
+    let proxy = if walled && firewall_kind(ftp).is_some() { FIREWALL } else { "" };
+    if walled && proxy.is_empty() {
         let text = "Proxy-Server der Verbindung";
         plan.lose(FTP, format!("{} „{name}“", tr(plan.de, text, "The proxy of the connection")));
     }
@@ -1261,13 +1367,9 @@ fn site(ftp: &Ini, plan: &mut Plan, name: &str) -> Option<ftpdlg::Entry> {
             _ => None,
         },
         cache: num("CacheDirs") != 0,
-        time_shift: 0,
-        implicit: None,
-        cert: String::new(),
-        key: String::new(),
-        proxy: String::new(),
+        proxy: proxy.into(),
         folder: folder.replace('/', "\\"),
-        dir: false,
+        ..Default::default()
     })
 }
 
@@ -1301,7 +1403,7 @@ fn plan(ini_file: &Path, de: bool, fonts: &[(String, String)]) -> std::io::Resul
     menus(&ini, &mut plan);
     keys(&ini, &mut plan);
     let titles = columns(&ini, &mut plan);
-    view_modes(&ini, &mut plan);
+    view_modes(&ini, &mut plan, &titles);
     searches(&ini, &mut plan);
     renames(&ini, &mut plan);
     folders(&ini, &mut plan, &titles);
@@ -1333,6 +1435,26 @@ fn joined(theirs: Vec<favs::Fav>, own: Vec<favs::Fav>) -> Vec<favs::Fav> {
 }
 
 impl App {
+    fn import_rec(&mut self, list: &str, mut rec: Vec<String>) -> bool {
+        let mut all = self.set.recs(list);
+        // the password entered here stays with its firewall server
+        let same = |r: &&Vec<String>| list == ftpdlg::PROXY && r.len() > 5 && r[..5] == rec[..5];
+        if let Some(pass) = all.iter().find(same).map(|r| r[5].clone()) {
+            rec[5] = pass;
+        }
+        // the first view mode is the one without a name
+        if list == "modes" && all.is_empty() && rec[0] != "-" {
+            all.push([vec!["-".to_string()], vec![String::new(); 10]].concat());
+        }
+        match all.iter().position(|r| r[0].eq_ignore_ascii_case(&rec[0])) {
+            Some(n) => all[n] = rec,
+            None if all.len() >= 200 => return false,
+            None => all.push(rec),
+        }
+        self.set.set_recs(list, &all);
+        true
+    }
+
     fn import_put(&mut self, p: Put) -> bool {
         match p {
             Put::Set(k, v) => {
@@ -1349,19 +1471,21 @@ impl App {
                 all.push(format!("{n}={c}"));
                 self.set.load(key, &all.join(","));
             }
-            Put::Rec(list, rec) => {
-                let mut all = self.set.recs(list);
-                // the first view mode is the one without a name
-                if list == "modes" && all.is_empty() && rec[0] != "-" {
-                    all.push([vec!["-".to_string()], vec![String::new(); 10]].concat());
-                }
-                match all.iter().position(|r| r[0].eq_ignore_ascii_case(&rec[0])) {
-                    Some(n) => all[n] = rec,
-                    None if all.len() >= 200 => return false,
-                    None => all.push(rec),
-                }
-                self.set.set_recs(list, &all);
+            Put::Remember(field, v) => form::remember(&mut self.set, field, &v),
+            Put::Window(px, max) => {
+                // ponytail: the frame counts as part of the inside, a few points; "Save position" makes it exact
+                let k = if self.x.scale > 0.0 { self.x.scale } else { 1.0 };
+                let [x, y, w, h] = px.map(|n| (n / k).round());
+                let Some(pos) = extra::parse_pos(&format!("{x},{y},{w},{h}")) else { return false };
+                (self.pos, self.x.maxed) = (Some(pos), max);
             }
+            Put::ModeColumns(title, mut rec) => {
+                if let Some(n) = self.set.recs("cols").iter().position(|r| r[0].eq_ignore_ascii_case(&title)) {
+                    rec[1] = (n + 6).to_string();
+                }
+                return self.import_put(Put::Rec("modes", rec));
+            }
+            Put::Rec(list, rec) => return self.import_rec(list, rec),
             Put::Auto(dirs, title) => {
                 let modes = self.set.recs("modes");
                 let at = modes.iter().position(|m| m[0].eq_ignore_ascii_case(&title));
@@ -1392,6 +1516,7 @@ impl App {
                 self.panels[i].dir = d;
             }
             Put::View(i, mode) => self.panels[i].mode = mode,
+            Put::Tree(i) => self.tree_set(i),
             Put::Columns(i, title) => {
                 let Some(n) = self.set.recs("cols").iter().position(|r| r[0].eq_ignore_ascii_case(&title)) else {
                     return false;
@@ -1528,7 +1653,7 @@ impl App {
     /// The menu entry: with the file found, the one under the cursor, or an empty field.
     pub fn import_open(&mut self) {
         let p = &self.panels[self.active];
-        let here = p.cur().filter(|e| e.name.to_lowercase().ends_with(".ini")).map(|e| p.dir.join(&e.name));
+        let here = p.cur().filter(|e| e.name.to_lowercase().ends_with(".ini")).map(|e| p.dir.at(&e.name));
         match here.filter(|f| f.is_file()).or_else(find) {
             Some(f) => self.import_read(f, false),
             None => self.tool(Import::new(String::new(), None, false)),
@@ -1690,6 +1815,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn special_keys_are_found_by_their_place() {
+        assert_eq!(
+            ["US[{", "[", "4", "US;:", "COMMA", "X"].map(oem_number),
+            [Some(0xDB), Some(0xDB), Some(0xDB), Some(0xBA), Some(0xBC), None]
+        );
+        // every keyboard has a comma key of its own; alone it types
+        assert_eq!((key("CA+OEM_COMMA", false).as_deref(), key("OEM_COMMA", false)), (Some("CTRL+ALT+,"), None));
+        assert_eq!(key("CS+OEM_US-_", false).as_deref(), Some("CTRL+SHIFT+-"));
+        #[cfg(not(windows))]
+        assert_eq!(key("A+OEM_US[{", false).as_deref(), Some("ALT+["));
+    }
+
+    #[test]
+    fn a_firewall_server_comes_along() {
+        let ways = |m: &str| firewall_kind(&Ini::parse(&format!("[Firewall]\nhost=p.example:80\nMethod={m}\n")));
+        assert_eq!((ways("0"), ways("7")), (Some(ftp::ProxyKind::User), Some(ftp::ProxyKind::Socks5)));
+        assert_eq!((ways("4"), ways("10"), ways("-1"), firewall_kind(&Ini::default())), (None, None, None, None));
+    }
+
+    #[test]
     fn tables_name_real_settings() {
         let known = |k: &str| assert!(super::super::conf::slot(k).is_some(), "{k}");
         for ([_, page], list) in rows(SAME) {
@@ -1768,15 +1913,17 @@ mod tests {
              [CustomFields]\nTitles=Meine|\nHeaders1=Bytes\\nPlugin\\nDatum\nWidths1=200,30,-60,10,90\n\
              Contents1=[=tc.size.bytes]\\n[=audio.len]\\n[=tc.writedate.D.M.Y]\n\
              [ViewModes]\n0_name=<default>\n0_options=0|-1\n1_name=Rot\n1_options=1|2|1|1,-4|255|-1|-1|-1|-1|-1\n1_commands=cm_SrcThumbs\n\
+             2_name=Ast\n2_options=2|-1\n3_name=Breit\n3_options=5|-1\n4_name=Klein\n4_options=4|-1\n\
              [ViewModeSwitch]\nEnabled=1\n0_rules=+{three}||+*xyz\n0_mode=1\n1_rules=A\n1_mode=1\n\
              [Searches]\nBig one_SearchFor=*.iso\nBig one_SearchIn={one};{two}\nBig one_SearchText=\n\
              Big one_SearchFlags=1|002002000021|||3|1|1|700|2|22122|0000|2|\n\
              [rename]\nMine_name=[N]-[C]\nMine_ext=[E]\nMine_search=a\nMine_replace=b\nMine_params=2|5|10|3\n\
              [DirMenu]\nmenu1=&Eins\ncmd1=cd {one}\nmenu2=-Mehr\nmenu3=Tool\ncmd3=%COMMANDER_PATH%\\x.exe\nparam3=-a\nmenu4=--\n\
              [user]\nmenu1=Fehlt\ncmd1=cm_GibtEsNicht\n\
-             [Shortcuts]\nC+F5=cm_SelectAll\nC+F6=cm_LeftOpenDrives\nC+F6_params=c:\\\nOEM_5=cm_List\n[Alias]\nalle=cm_SelectAll x\n\
+             [Shortcuts]\nC+F5=cm_SelectAll\nC+F6=cm_LeftOpenDrives\nC+F6_params=c:\\\nOEM_5=cm_List\nC+OEM_COMMA=cm_List\n[Alias]\nalle=cm_SelectAll x\n\
              [Associations]\nFilter1=*.abc\nFilter1_open=\"\"C:\\e.exe\" \"%1\"\"\nFilter1_Ansehen=v.exe\n\
-             [PackerPlugins]\nx=1,x.wcx\n[1920x1080 (8x16)]\nDivider=300\nFontName=Gibt es nicht\nFontSize=10\n"
+             [PackerPlugins]\nx=1,x.wcx\n[MkDirHistory]\n0=neu\n1=alt\n[CopyFilter]\n0=*.txt\n[DriveHints]\nQ=Ablage\n\
+             [1920x1080 (8x16)]\nx=40\ny=20\ndx=2000\ndy=1400\nmaximized=0\nDivider=300\nFontName=Gibt es nicht\nFontSize=10\n"
         );
         let put = |n: &str, t: &str| fs::write(r.p("tc").join(n), t).unwrap();
         put("wincmd.ini", &ini);
@@ -1786,10 +1933,12 @@ mod tests {
         let hidden = "0".repeat(4);
         let servers = format!(
             "[General]\nTransferMode=A\nAutoResume=-1\n[connections]\n1=Web\n2=Work\\Two\n[Web]\nhost=ftp.example.com:2121\n\
-             username=me\npassword={hidden}\npasvmode=0\nkeepalive=60,PWD\n[Work\\Two]\nhost=ftps://b.example.com\nanonymous=1\n"
+             username=me\npassword={hidden}\npasvmode=0\nkeepalive=60,PWD\nfirewall=1\n\
+             [Firewall]\nhost=proxy.example.com:1080\nusername=me\npassword={hidden}\nMethod=7\n[Work\\Two]\nhost=ftps://b.example.com\nanonymous=1\n"
         );
         put("wcx_ftp.ini", &servers);
         r.app.hot = vec![favs::fav("Own", "cd own", "")];
+        r.app.x.scale = 2.0;
         let p = plan(&r.p("tc").join("wincmd.ini"), true, &[]).unwrap();
         let sites = |p: &Plan| p.parts[FTP].iter().filter(|p| matches!(p, Put::Site(_))).count();
         // on Windows the registry of this computer can name another FTP file
@@ -1806,6 +1955,14 @@ mod tests {
         assert_eq!(a.set.recs("cols"), [["Meine", "Bytes", "90", "1", "4", "Datum", "135", "0", "7"]]);
         assert_eq!(a.set.recs("modes")[1][..6], ["Rot", "2", "3", "1", "name,-date", "#ff0000"]);
         assert_eq!(a.set.recs("modes")[0][..2], ["-", "1"]);
+        let looks: Vec<_> = a.set.recs("modes")[2..].iter().map(|m| m[1].clone()).collect();
+        assert_eq!(looks, ["5", "6", "4"]);
+        assert_eq!(form::history(&a.set, "mkdir"), ["neu", "alt"]);
+        assert_eq!(form::history(&a.set, "copy.type"), ["*.txt"]);
+        assert_eq!((a.pos, a.x.maxed), (Some([20.0, 10.0, 1000.0, 700.0]), false));
+        if cfg!(windows) {
+            assert_eq!(a.set.recs(drivelist::TEXTS), [["q", "Ablage"]]);
+        }
         assert_eq!(a.panels[1].sort, (2, true));
         assert_eq!(a.set.recs("rules"), [[three.as_str(), "1", three.as_str(), "", "*xyz", ""]]);
         let (name, q) = find::saved(&a.set).remove(0);
@@ -1827,7 +1984,9 @@ mod tests {
         assert_eq!(a.cmd_hist, ["new", "old"]);
         assert_eq!(a.hot.iter().map(|f| f[0].as_str()).collect::<Vec<_>>(), ["&Eins", "-Mehr", "Tool", "--", "Own"]);
         assert_eq!(a.hot[2][1], "C:\\tc\\x.exe -a");
-        assert_eq!(a.set.recs("keys"), [["CTRL+F5", "cm_SelectAll", ""], ["CTRL+F6", "cm_LeftOpenDrives", "c:\\"]]);
+        let keys =
+            [["CTRL+F5", "cm_SelectAll", ""], ["CTRL+F6", "cm_LeftOpenDrives", "c:\\"], ["CTRL+,", "cm_List", ""]];
+        assert_eq!(a.set.recs("keys"), keys);
         assert_eq!(a.set.recs("alias"), [["alle", "cm_SelectAll", "x"]]);
         assert_eq!(a.set.recs("assoc"), [["*.abc", "open", "open", "\"C:\\e.exe\" \"%1\"", "Ansehen", "v.exe"]]);
         assert_eq!(a.bars[0].len(), 2);
@@ -1846,6 +2005,9 @@ mod tests {
                 (a.ftps[0].passive, a.ftps[0].keep_cmd, a.ftps[0].keep_secs, a.ftps[0].pass.as_str()),
                 (false, 1, 60, "")
             );
+            assert_eq!((a.ftps[0].proxy.as_str(), a.ftps[2].proxy.as_str()), (FIREWALL, ""));
+            let wall = [FIREWALL, "socks", "proxy.example.com", "1080", "me", ""];
+            assert_eq!(a.set.recs(ftpdlg::PROXY), [wall]);
             assert_eq!(
                 (a.ftps[2].ssl, a.ftps[2].folder.as_str(), a.ftps[2].user.as_str()),
                 (true, "Work", "anonymous")
@@ -1861,12 +2023,14 @@ mod tests {
             "Einstellungen: 1 ",
             "Tab: ",
             "Ansichtsmodus (1)",
+            "Ansichtsmodus „Breit“",
         ] {
             assert!(lost.contains(part), "{part} in {lost}");
         }
         // the files are only read, and a second time changes nothing
         assert_eq!(fs::read_to_string(r.p("tc").join("wincmd.ini")).unwrap(), ini);
         let before = r.app.conf_extra();
+        r.app.x.scale = 2.0;
         let p = plan(&r.p("tc").join("wincmd.ini"), true, &[]).unwrap();
         r.app.import_apply(p, [true; AREAS.len()]).unwrap();
         r.settle();

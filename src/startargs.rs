@@ -1,7 +1,8 @@
 //! Arguments the program takes when it starts: what the panels show, how, in which copy, and other settings files.
 //! The switches are those people know from Total Commander, with `/` or `--` in front, in any letter case.
 //! A copy that runs already gets them over a small file beside the settings.
-use super::{cmds, cmpdlg, conf_path, egui, syncdlg, wire, App, Cmd, Dlg, Path, PathBuf};
+use super::{cmds, cmpdlg, conf_path, egui, folder, syncdlg, viewer, wire, App, Cmd, Dlg, Path, PathBuf};
+use crate::raw::{self, At, Raw};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
@@ -70,25 +71,25 @@ pub fn parse(args: &[String], cwd: &Path) -> Start {
 fn whole(v: &str, cwd: &Path) -> String {
     let v = v.trim().trim_matches('"');
     if let Some(list) = v.get(..9).filter(|p| p.eq_ignore_ascii_case("LOADLIST:")) {
-        return format!("{list}{}", cwd.join(&v[9..]).display());
+        return format!("{list}{}", cwd.at(&v[9..]).text());
     }
     // what the desktop hands over
     if let Some(p) = super::clip::from_uri(v) {
-        return p.components().collect::<PathBuf>().display().to_string();
+        return p.components().collect::<PathBuf>().text();
     }
     let named = v.get(..8).is_some_and(|p| p.eq_ignore_ascii_case("FTPOPEN:"));
     if v.is_empty() || named || v.contains("://") {
         return v.to_string();
     }
-    cwd.join(v).display().to_string()
+    cwd.at(v).text()
 }
 
 /// A settings file: from the folder of the start, and a bare name that is not there beside the usual settings.
 fn conf_file(v: &str, cwd: &Path) -> PathBuf {
     let v = v.trim().trim_matches('"');
-    let p = cwd.join(v);
-    match conf_path() {
-        Some(usual) if !p.exists() && !v.contains(['/', '\\']) => usual.with_file_name(v),
+    let p = cwd.at(v);
+    match folder::beside(v) {
+        Some(b) if !p.exists() && !v.contains(['/', '\\']) => b,
         _ => p,
     }
 }
@@ -150,7 +151,7 @@ pub fn apply(app: &mut App, s: &Start) {
 
 /// One panel shows `to`.
 fn show(app: &mut App, s: &Start, i: usize, to: &str) {
-    let path = Path::new(to);
+    let path = &raw::path(to);
     let starts = |p: &str| to.get(..p.len()).is_some_and(|t| t.eq_ignore_ascii_case(p));
     if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("tab")) && path.is_file() {
         if let Err(e) = app.tabs_open(path, i, false) {
@@ -182,10 +183,10 @@ fn new_tab(app: &mut App, i: usize, path: &Path, front: bool) -> bool {
 
 /// Panel `i` goes to the path `to`, or to its folder with the cursor on it.
 fn show_path(app: &mut App, s: &Start, i: usize, to: &str) {
-    let path = Path::new(to);
+    let path = raw::path(to);
     let up = path.parent().filter(|_| s.parent || (s.closed && path.is_file()));
     match (up, path.file_name()) {
-        (Some(up), Some(name)) => app.goto(i, up.into(), None, Some(&name.to_string_lossy())),
+        (Some(up), Some(name)) => app.goto(i, up.into(), None, Some(&name.text())),
         _ => app.open_place(i, to),
     }
 }
@@ -197,9 +198,8 @@ fn alone(app: &mut App, s: &Start) {
     match kind {
         'L' => {
             let Some(p) = file(0) else { return };
-            // "T3" somewhere behind the L: the kind of view
-            let mode = how.split_once(['T', 't']).and_then(|(_, t)| t.get(..1)?.parse().ok());
-            app.view_file(p, mode);
+            let how = super::params::switches(&format!("/{}", how.to_uppercase()), viewer::PRESET);
+            app.view_file(p, &how.unwrap_or_default());
             app.x.alone = true;
         }
         'C' => {
@@ -234,7 +234,7 @@ pub fn send(args: &[String], cwd: &Path) {
     };
     // the one before is still to be read
     taken();
-    let text: Vec<String> = std::iter::once(cwd.display().to_string()).chain(args.iter().cloned()).collect();
+    let text: Vec<String> = std::iter::once(cwd.text()).chain(args.iter().cloned()).collect();
     // a copy with other settings, or an older version, does not look here: nothing is left for later then
     if cmds::replace_file(&file, text.join("\0").as_bytes()).is_err() || !taken() {
         let _ = std::fs::remove_file(&file);
@@ -271,7 +271,7 @@ fn read_letters(ctx: &egui::Context, file: &Path) -> ! {
         let Ok(text) = std::fs::read_to_string(file) else { continue };
         let _ = std::fs::remove_file(file);
         let parts: Vec<String> = text.split('\0').map(String::from).collect();
-        let s = parse(&parts[1..], Path::new(&parts[0]));
+        let s = parse(&parts[1..], &raw::path(&parts[0]));
         if let Ok(mut mail) = MAIL.lock() {
             mail.push(s);
         }
