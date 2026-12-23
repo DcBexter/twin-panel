@@ -1233,7 +1233,7 @@ mod tests {
             (read(d.join("sub/x")).unwrap().len(), read(d.join("sub/x:note")).unwrap()),
             (300 << 10, b"beside".to_vec())
         );
-        assert_eq!(get_attrs(&d.join("sub/x"))[0..3], [true, false, true][..]);
+        assert_eq!(get_attrs(&d.join("sub/x")), [true, true, true, false]);
         set_attrs(&d.join("sub/x"), [Some(false), None, None, None]).unwrap();
     }
 

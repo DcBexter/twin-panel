@@ -92,7 +92,8 @@ impl Pair {
                     || tr(de, "(aus dem Archiv)", "(from the archive)").to_string(),
                     |p| p.display().to_string(),
                 );
-                ui.add(egui::Label::new(text).truncate());
+                // whole: the name is at the end, and it is what the question is about
+                ui.add(egui::Label::new(text).wrap());
                 let mut line = format!("{} Bytes", mech::thousands(len, fmt));
                 if len > other.0 {
                     line += tr(de, " (größer)", " (bigger)");

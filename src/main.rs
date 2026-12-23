@@ -3241,7 +3241,7 @@ impl App {
         };
         let free = !bound && job.sync.is_none();
         more::modal(ctx, "job").show(ctx, |ui| {
-            ui.set_width(520.0);
+            ui.set_width(640.0);
             ui.strong(job.title.as_str());
             ui.add(egui::Label::new(job.current.as_str()).truncate());
             ui.add(egui::ProgressBar::new(job.progress()).show_percentage());

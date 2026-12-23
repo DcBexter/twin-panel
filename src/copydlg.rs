@@ -1124,7 +1124,7 @@ pub fn transfers(app: &mut App, ctx: &egui::Context) {
         .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-12.0, -12.0))
         .open(&mut open)
         .show(ctx, |ui| {
-            ui.set_width(if asks { 460.0 } else { 320.0 });
+            ui.set_width(if asks { 640.0 } else { 320.0 });
             let left = q.bg.len() + q.workers();
             transfer_header(ui, &q, left);
             transfer_list(ui, de, &q, &mut pick, left);
