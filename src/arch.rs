@@ -190,7 +190,7 @@ pub fn conf_of(s: &conf::Settings, rig: bool) -> pack::Conf {
 }
 
 /// True when files can be added to this archive and deleted in it: a ZIP file that is read as it is.
-fn adds(zip: &Path, conf: &pack::Conf) -> bool {
+pub fn adds(zip: &Path, conf: &pack::Conf) -> bool {
     conf.kind(&zip.file_name().unwrap_or_default().to_string_lossy()) == Some(Kind::Zip) && pack::cached(zip).is_none()
 }
 

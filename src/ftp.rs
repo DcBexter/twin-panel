@@ -867,6 +867,14 @@ impl Ftp {
         self.ok(&format!("RNTO {to}"), 2).map(|_| ())
     }
 
+    /// Gives a file on the server the time `mtime`, where the server knows how (MFMT); others keep theirs.
+    pub fn touch(&mut self, path: &str, mtime: i64) {
+        if let Some(t) = chrono::DateTime::from_timestamp(mtime, 0) {
+            self.cache.clear();
+            let _ = self.ok(&format!("MFMT {} {path}", t.format("%Y%m%d%H%M%S")), 2);
+        }
+    }
+
     /// Forgets the listings kept (the person asked for a reread).
     pub fn forget(&mut self) {
         self.cache.clear();

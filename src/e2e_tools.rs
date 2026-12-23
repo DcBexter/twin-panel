@@ -1,6 +1,7 @@
 //! Plays the tool windows through: multi-rename, synchronise, compare by content and find.
 use super::*;
 use crate::e2e::*;
+use egui::accesskit::{Action, ActionData};
 use egui::Role;
 
 #[test]
@@ -45,9 +46,154 @@ fn a_list_of_names_replaces_the_masks() {
         r.nodes.iter().any(|(i, n)| i == id && n.placeholder().is_some_and(|p| p.contains("Textdatei")))
     });
     let (id, _) = field.expect("the field for the file");
-    r.act(id, egui::accesskit::Action::SetValue, Some(egui::accesskit::ActionData::Value(path.into())));
+    r.act(id, Action::SetValue, Some(ActionData::Value(path.into())));
     r.click(Role::Button, "Laden", 0);
     r.click(Role::Button, "OK", 0);
     r.click(Role::Button, "Start!", 0);
     assert_eq!((r.read("eins.txt"), r.read("zwei.txt")), ("1".into(), "2".into()));
+}
+
+/// The list of the sync window without the equal rows.
+fn todo(r: &mut Rig) -> Vec<(String, u8)> {
+    syncdlg::list_of(&mut r.app.dlg).expect("the list is there").into_iter().filter(|x| x.1 != 0).collect()
+}
+
+fn waits(r: &mut Rig) {
+    // the run, then the comparison after it
+    for _ in 0..3 {
+        r.wait();
+        r.settle();
+    }
+}
+
+#[test]
+fn sync_with_an_archive() {
+    let mut r = Rig::plain(
+        "tools-synczip",
+        &[
+            ("src/both.txt", "old"),
+            ("src/sub/deep.txt", "deep"),
+            ("src/gone.txt", "gone"),
+            ("dir/new.txt", "new"),
+            ("dir/both.txt", "newer"),
+        ],
+    );
+    let mut job = Job::pack("", &["both.txt", "sub", "gone.txt"].map(|n| r.p("src").join(n)), &r.p("a.zip")).unwrap();
+    while !job.step(Duration::from_secs(1)) {}
+    // the file in the folder is newer than the one in the archive
+    let later = std::time::SystemTime::now() + Duration::from_secs(100);
+    fsops::set_mtime(&r.p("dir/both.txt"), later).unwrap();
+    r.go(0, "dir");
+    r.on("both.txt");
+    r.key(Key::Tab, NONE);
+    r.key(Key::F2, NONE);
+    r.on("a.zip");
+    r.key(Key::Enter, NONE);
+    r.wait();
+    r.key(Key::Tab, NONE);
+    r.menu("Befehle", "Ordner abgleichen...");
+    r.click(Role::CheckBox, "Unterverzeichnisse", 0);
+    r.click(Role::Button, "Vergleichen", 0);
+    r.wait();
+    let row = |n: &str, act: u8| (n.to_string(), act);
+    assert_eq!(todo(&mut r), [row("both.txt", 1), row("gone.txt", 2), row("new.txt", 1), row("sub/deep.txt", 2)]);
+    r.click(Role::Button, "Synchronisieren...", 0);
+    r.click(Role::Button, "OK", 0);
+    // one question names the file that is replaced in the archive
+    assert!(matches!(&r.app.dlg, Dlg::Confirm { text, .. } if text.contains("both.txt") && !text.contains("new.txt")));
+    r.key(Key::Enter, NONE);
+    waits(&mut r);
+    assert_eq!((r.read("dir/gone.txt"), r.read("dir/sub/deep.txt")), ("gone".into(), "deep".into()));
+    assert_eq!(todo(&mut r), [], "both sides are equal now");
+    let mut zip = zip::ZipArchive::new(std::fs::File::open(r.p("a.zip")).unwrap()).unwrap();
+    let mut text = |n: &str| std::io::read_to_string(zip.by_name(n).unwrap()).unwrap();
+    assert_eq!((text("both.txt"), text("new.txt")), ("newer".into(), "new".into()));
+}
+
+#[test]
+fn sync_with_a_server() {
+    let (port, fs) = ftp::fake_server(&[("/pub/here.txt", b"from the server"), ("/pub/old/x.txt", b"x")]);
+    let on_server = |path: &str| fs.lock().unwrap().get(path).cloned().flatten();
+    let mut r = Rig::plain("tools-syncftp", &[("dir/up.txt", "up"), ("dir/n/deep.txt", "deep")]);
+    r.go(1, "dir");
+    r.key(Key::N, CTRL);
+    r.fill(0, &format!("ftp://127.0.0.1:{port}"));
+    r.click(Role::Button, "OK", 0);
+    r.wait();
+    r.on("pub");
+    r.key(Key::Enter, NONE);
+    r.wait();
+    r.menu("Befehle", "Ordner abgleichen...");
+    r.click(Role::CheckBox, "Unterverzeichnisse", 0);
+    r.click(Role::Button, "Vergleichen", 0);
+    r.wait();
+    let row = |n: &str, act: u8| (n.to_string(), act);
+    assert_eq!(todo(&mut r), [row("here.txt", 1), row("up.txt", 2), row("n/deep.txt", 2), row("old/x.txt", 1)]);
+    r.click(Role::Button, "Synchronisieren...", 0);
+    r.click(Role::Button, "OK", 0);
+    waits(&mut r);
+    assert_eq!((r.read("dir/here.txt"), r.read("dir/old/x.txt")), ("from the server".into(), "x".into()));
+    assert_eq!((on_server("/pub/up.txt"), on_server("/pub/n/deep.txt")), (Some(b"up".into()), Some(b"deep".into())));
+    assert!(r.app.ftp.is_some(), "the connection is still there");
+    // this server keeps no times: by content both sides are equal
+    r.click(Role::CheckBox, "nach Inhalt", 0);
+    r.click(Role::Button, "Vergleichen", 0);
+    r.wait();
+    assert_eq!(todo(&mut r), []);
+}
+
+#[test]
+fn sync_rows_by_key_and_in_the_background() {
+    let mut r = Rig::plain("tools-synckeys", &[("l/a.txt", "left"), ("r/a.txt", "right"), ("l/b.txt", "b")]);
+    r.app.opts.trash = false;
+    r.go(0, "l");
+    r.go(1, "r");
+    r.menu("Befehle", "Ordner abgleichen...");
+    r.click(Role::Button, "Vergleichen", 0);
+    r.wait();
+    let acts = |r: &mut Rig| syncdlg::list_of(&mut r.app.dlg).expect("the list is there");
+    let name = |r: &mut Rig, s: &str| {
+        let old = r.nodes.iter().find(|(_, n)| n.value() == Some("a.txt") && n.role() == Role::TextInput);
+        let id = old.expect("the field with the old name").0;
+        r.act(id, Action::SetValue, Some(ActionData::Value(s.into())));
+    };
+    // F6 gives both files of the row another name; a taken one is refused
+    r.key(Key::ArrowDown, NONE);
+    r.key(Key::F6, NONE);
+    name(&mut r, "b.txt");
+    r.key(Key::Enter, NONE);
+    r.wait();
+    assert!(r.has("l/a.txt") && r.has("r/a.txt") && r.read("l/b.txt") == "b");
+    r.click(Role::Button, "Vergleichen", 0);
+    r.wait();
+    r.key(Key::ArrowDown, NONE);
+    r.key(Key::F6, NONE);
+    name(&mut r, "c.txt");
+    r.key(Key::Enter, NONE);
+    r.wait();
+    assert!(r.has("l/c.txt") && r.has("r/c.txt") && !r.has("l/a.txt"));
+    assert_eq!(acts(&mut r)[0].0, "c.txt");
+    // both files of the row in the viewer, then in the comparison; the window waits behind
+    r.key(Key::F3, SHIFT);
+    assert!(matches!(r.app.dlg, Dlg::View(_)));
+    r.key(Key::Escape, NONE);
+    r.key(Key::F4, NONE);
+    cmpdlg::settle(&mut r);
+    assert_eq!(form::state::<cmpdlg::Cmp>(&mut r.app.dlg).map(|c| c.status.clone()), Some("1 Abweichung(en)".into()));
+    r.key(Key::Escape, NONE);
+    // the arrows with Ctrl give the direction, Space leaves a row out, Del deletes
+    r.key(Key::ArrowLeft, CTRL);
+    assert_eq!(acts(&mut r)[0].1, 2);
+    r.key(Key::Space, NONE);
+    assert_eq!(acts(&mut r)[0].1, 3);
+    r.key(Key::Delete, NONE);
+    r.click(Role::Button, "Synchronisieren...", 0);
+    r.click(Role::Button, "Hintergrund", 0);
+    let t = Instant::now();
+    while r.has("r/c.txt") || !r.has("r/b.txt") {
+        assert!(t.elapsed() < Duration::from_secs(20), "the job behind never came");
+        std::thread::sleep(Duration::from_millis(10));
+        r.run(vec![], NONE);
+    }
+    assert!(r.has("l/c.txt"));
 }

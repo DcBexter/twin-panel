@@ -1,7 +1,8 @@
 //! The window that compares two files by content ("Inhalte vergleichen"): the lines side by side with
 //! the differences marked, a binary view, editing with a safe save, and a set of options.
-use super::{form, sys, tr, App, Path, PathBuf};
+use super::{form, sys, tr, App, Dlg, Path, PathBuf};
 use crate::more;
+use crate::place::Place;
 use crate::tools::{self, CmpOpts, DiffRow};
 use eframe::egui::{self, text::LayoutJob, Color32, FontId, Sense, Stroke, StrokeKind};
 use std::fs;
@@ -819,12 +820,12 @@ pub fn start(app: &mut App) {
     app.tool(w);
 }
 
-/// Opens the comparison of two files that another window chose (the row menu of the folder sync).
-pub fn open_pair(app: &mut App, l: &Path, r: &Path) {
+/// Opens the comparison of two files that another window chose; that one waits behind it.
+pub fn open_places(app: &mut App, l: (Place, String), r: (Place, String)) {
     let mut w = Cmp::new(app);
-    w.paths = [l.display().to_string(), r.display().to_string()];
+    w.paths = [l.0.text(app, &l.1), r.0.text(app, &r.1)];
     w.compare(app);
-    app.tool(w);
+    app.over_tool(Dlg::Tool(Box::new(w)));
 }
 
 /// The two files a comparison from the panels starts with: two marked files, else the cursor file and the

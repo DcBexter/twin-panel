@@ -1035,10 +1035,15 @@ impl Default for JobConf {
 
 /// Whether two files hold the same bytes.
 pub fn same_bytes(a: &Path, b: &Path) -> io::Result<bool> {
+    same_data(fs::File::open(a)?, fs::File::open(b)?)
+}
+
+/// Whether two sources give the same bytes.
+pub fn same_data(a: impl Read, b: impl Read) -> io::Result<bool> {
     use io::BufRead;
     // 64 KiB reads: the default 8 KiB buffer makes a big verify many small system calls
-    let mut x = io::BufReader::with_capacity(64 << 10, fs::File::open(a)?);
-    let mut y = io::BufReader::with_capacity(64 << 10, fs::File::open(b)?);
+    let mut x = io::BufReader::with_capacity(64 << 10, a);
+    let mut y = io::BufReader::with_capacity(64 << 10, b);
     loop {
         let (p, q) = (x.fill_buf()?, y.fill_buf()?);
         let n = p.len().min(q.len());

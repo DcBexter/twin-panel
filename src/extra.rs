@@ -183,7 +183,7 @@ pub fn parse_pos(v: &str) -> Option<[f32; 4]> {
 }
 
 /// A name from an FTP server that is safe to use as a file name here and as one path step there.
-fn ok_name(n: &str) -> bool {
+pub fn ok_name(n: &str) -> bool {
     let stem = n.split('.').next().unwrap_or("").to_uppercase();
     let device = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
         || (stem.len() == 4 && (stem.starts_with("COM") || stem.starts_with("LPT")));
@@ -323,7 +323,7 @@ pub fn download(
     res
 }
 
-fn upload(c: &mut ftp::Ftp, from: &Path, to: &str, stop: &tools::Stop, note: &Mutex<String>) -> io::Result<()> {
+pub fn upload(c: &mut ftp::Ftp, from: &Path, to: &str, stop: &tools::Stop, note: &Mutex<String>) -> io::Result<()> {
     halted(stop)?;
     let meta = std::fs::symlink_metadata(from)?;
     if meta.file_type().is_symlink() {
@@ -344,7 +344,7 @@ fn upload(c: &mut ftp::Ftp, from: &Path, to: &str, stop: &tools::Stop, note: &Mu
     res
 }
 
-fn rdelete(
+pub fn rdelete(
     c: &mut ftp::Ftp,
     path: &str,
     is_dir: bool,
@@ -1170,7 +1170,7 @@ impl App {
     }
 
     /// One question for everything that exists at the target already, then `go`.
-    fn ask_replace(&mut self, exist: Vec<String>, go: Box<dyn FnOnce(&mut App)>) {
+    pub fn ask_replace(&mut self, exist: Vec<String>, go: Box<dyn FnOnce(&mut App)>) {
         if exist.is_empty() {
             return go(self);
         }
@@ -1402,6 +1402,8 @@ impl App {
             | Cmd::FtpList
             | Cmd::FtpNew
             | Cmd::FtpOff
+            | Cmd::Sync
+            | Cmd::Diff
             | Cmd::CdTree => return false,
             c if cmds::remote_ok(c) => return false,
             _ => {
