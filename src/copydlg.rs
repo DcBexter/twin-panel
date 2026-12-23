@@ -307,32 +307,36 @@ impl CopyWin {
     }
 }
 
+/// Whether the other side cannot take what this window makes.
+fn nowhere(app: &App, kind: Kind, server: bool) -> bool {
+    let (a, o) = (app.active, 1 - app.active);
+    let archive = app.panels[a].zip.is_some() || app.panels[o].zip.is_some();
+    (kind == Kind::Link && (server || archive)) || (kind != Kind::Link && app.panels[o].zip.is_some())
+}
+
+/// A move out of an archive: only an archive that can be written to gives files away.
+fn archive_lets_go(app: &mut App, kind: Kind, server: bool) -> bool {
+    let (Kind::Move, Some((zip, _))) = (kind, app.panels[app.active].zip.clone()) else { return true };
+    if server {
+        let text = tr(
+            app.de,
+            "Aus einem Archiv auf einen Server geht nur Kopieren (F5).",
+            "From an archive to a server, only copying (F5) works.",
+        );
+        app.info("FTP", text);
+        return false;
+    }
+    !app.arc_closed(&zip)
+}
+
 /// Opens the copy, move or link window for the marked names of the active panel. Nothing happens
 /// when nothing is marked or the other side cannot take the copy.
 pub fn open_copy(app: &mut App, kind: Kind) {
     let (a, o) = (app.active, 1 - app.active);
     let names = app.panels[a].targets();
     let server = app.panels[a].remote.is_some() || app.panels[o].remote.is_some();
-    let archive = app.panels[a].zip.is_some() || app.panels[o].zip.is_some();
-    let blocked = names.is_empty()
-        || (kind == Kind::Link && (server || archive))
-        || (kind != Kind::Link && app.panels[o].zip.is_some());
-    if blocked {
+    if names.is_empty() || nowhere(app, kind, server) || !archive_lets_go(app, kind, server) {
         return;
-    }
-    // only an archive that can be written to gives files away
-    if let (Kind::Move, Some((zip, _))) = (kind, app.panels[a].zip.clone()) {
-        if server {
-            let text = tr(
-                app.de,
-                "Aus einem Archiv auf einen Server geht nur Kopieren (F5).",
-                "From an archive to a server, only copying (F5) works.",
-            );
-            return app.info("FTP", text);
-        }
-        if app.arc_closed(&zip) {
-            return;
-        }
     }
     let from = app.panels[a].dir.clone();
     let single_dir = names.len() == 1 && app.panels[a].entries.iter().any(|e| e.name == names[0] && e.is_dir);
@@ -451,13 +455,7 @@ impl CopyWin {
     fn go(&mut self, app: &mut App, queue: bool) -> bool {
         let text = self.target.trim().to_string();
         let t = text.strip_suffix("*.*").unwrap_or(&text).to_string();
-        // a mask in the last name ("*.bak") renames each copy; its folder part is the target. The name itself is
-        // no mask, whatever letters it has
-        let own = self.names.len() == 1 && Path::new(&t).ends_with(extra::leaf(&self.names[0]));
-        let (t, mask) = match target_mask(&t).filter(|_| !own) {
-            Some((base, m)) => (base.to_string(), Some(m.to_string())),
-            None => (t, None),
-        };
+        let (t, mask) = self.split_mask(t);
         form::remember(&mut app.set, HIST_TO, &text);
         if !self.only.trim().is_empty() {
             form::remember(&mut app.set, HIST_TYPE, self.only.trim());
@@ -473,13 +471,7 @@ impl CopyWin {
             return false;
         }
         let dst = self.from.join(&t);
-        // one name and a target that is no folder = a copy under a new name
-        let into = t.is_empty()
-            || t.ends_with(std::path::is_separator)
-            || (dst.is_dir() && !(self.names.len() == 1 && fsops::case_only(&self.from.join(&self.names[0]), &dst)))
-            || self.names.len() > 1
-            || mask.is_some()
-            || (self.all && !self.marked.is_empty());
+        let into = self.goes_into(&t, &dst, mask.is_some());
         let items = self.items_for(into, &dst, mask.as_deref());
         if self.kind == Kind::Link {
             self.create_shortcuts(app, items);
@@ -508,6 +500,26 @@ impl CopyWin {
         app.start(fsops::Job::copy_plan(title, items, mv, plan));
         app.save_conf();
         false
+    }
+
+    /// A mask in the last name ("*.bak") renames each copy; its folder part is the target. The name itself is
+    /// no mask, whatever letters it has.
+    fn split_mask(&self, t: String) -> (String, Option<String>) {
+        let own = self.names.len() == 1 && Path::new(&t).ends_with(extra::leaf(&self.names[0]));
+        match target_mask(&t).filter(|_| !own) {
+            Some((base, m)) => (base.to_string(), Some(m.to_string())),
+            None => (t, None),
+        }
+    }
+
+    /// Whether the names go into the target: one name and a target that is no folder = a copy under a new name.
+    fn goes_into(&self, t: &str, dst: &Path, masked: bool) -> bool {
+        t.is_empty()
+            || t.ends_with(std::path::is_separator)
+            || (dst.is_dir() && !(self.names.len() == 1 && fsops::case_only(&self.from.join(&self.names[0]), dst)))
+            || self.names.len() > 1
+            || masked
+            || (self.all && !self.marked.is_empty())
     }
 
     /// The (source, target) pairs of the copy: one per name and folder, or the one target when the copy goes under a new name.

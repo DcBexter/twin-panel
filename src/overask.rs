@@ -79,7 +79,6 @@ impl Pair {
 
     /// One of the two files: picture, folder and name, size and time; the newer and the bigger one say so.
     fn file(&self, ui: &mut egui::Ui, de: bool, n: usize, fmt: &mech::Fmt) {
-        let (len, time) = self.info[n];
         let other = self.info[1 - n];
         ui.horizontal(|ui| {
             if let Some(t) = &self.shown[n] {
@@ -94,17 +93,7 @@ impl Pair {
                 );
                 // whole: the name is at the end, and it is what the question is about
                 ui.add(egui::Label::new(text).wrap());
-                let mut line = format!("{} Bytes", mech::thousands(len, fmt));
-                if len > other.0 {
-                    line += tr(de, " (größer)", " (bigger)");
-                }
-                if let Some(t) = time {
-                    line += &format!(",  {}", chrono::DateTime::<chrono::Local>::from(t).format("%d.%m.%Y %H:%M:%S"));
-                    if other.1.is_some_and(|o| t > o) {
-                        line += tr(de, " (neuer)", " (newer)");
-                    }
-                }
-                ui.label(line);
+                ui.label(facts(de, self.info[n], other, fmt));
             });
         });
     }
@@ -135,6 +124,26 @@ impl Pair {
             Some(Err(e)) => e.as_str(),
         });
     }
+}
+
+/// The size and time line of a file; the bigger and the newer one of the two say so.
+fn facts(
+    de: bool,
+    (len, time): (u64, Option<SystemTime>),
+    other: (u64, Option<SystemTime>),
+    fmt: &mech::Fmt,
+) -> String {
+    let mut line = format!("{} Bytes", mech::thousands(len, fmt));
+    if len > other.0 {
+        line += tr(de, " (größer)", " (bigger)");
+    }
+    if let Some(t) = time {
+        line += &format!(",  {}", chrono::DateTime::<chrono::Local>::from(t).format("%d.%m.%Y %H:%M:%S"));
+        if other.1.is_some_and(|o| t > o) {
+            line += tr(de, " (neuer)", " (newer)");
+        }
+    }
+    line
 }
 
 /// What was clicked: yes or no (and for all), a rule for all, another name, or something added to the target.
@@ -219,34 +228,39 @@ fn more_answers(ui: &mut egui::Ui, de: bool, p: &mut Pair, got: &mut Option<Clic
         (tr(de, "Vorhandene umbenennen", "Rename existing"), Click::Rule(5)),
     ];
     row(ui, rules, got);
-    ui.horizontal(|ui| {
-        ui.label(tr(de, "Neuer Name:", "New name:"));
-        let color = p.bad.then_some(egui::Color32::RED);
-        let te = ui.add(egui::TextEdit::singleline(&mut p.name).desired_width(240.0).text_color_opt(color));
-        p.bad &= !te.changed();
-        let enter = te.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-        if more::push(ui, tr(de, "Umbenennen", "Rename")) || enter {
-            let n = p.name.trim();
-            if n.is_empty() || n.contains(std::path::is_separator) || !attrdlg::ok_step(n) {
-                p.bad = true;
-            } else {
-                *got = Some(Click::Name(n.to_string()));
-            }
+    ui.horizontal(|ui| new_name(ui, de, p, got));
+    ui.horizontal(|ui| add_on(ui, de, p, got));
+}
+
+/// The field for another name and its button.
+fn new_name(ui: &mut egui::Ui, de: bool, p: &mut Pair, got: &mut Option<Click>) {
+    ui.label(tr(de, "Neuer Name:", "New name:"));
+    let color = p.bad.then_some(egui::Color32::RED);
+    let te = ui.add(egui::TextEdit::singleline(&mut p.name).desired_width(240.0).text_color_opt(color));
+    p.bad &= !te.changed();
+    let enter = te.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+    if more::push(ui, tr(de, "Umbenennen", "Rename")) || enter {
+        let n = p.name.trim();
+        if n.is_empty() || n.contains(std::path::is_separator) || !attrdlg::ok_step(n) {
+            p.bad = true;
+        } else {
+            *got = Some(Click::Name(n.to_string()));
         }
-    });
-    ui.horizontal(|ui| {
-        if p.grows {
-            if more::push(ui, tr(de, "Anhängen", "Append")) {
-                *got = Some(Click::Add(fsops::APPEND));
-            }
-            // a copy that broke off
-            if p.info[0].0 > 0 && p.info[0].0 < p.info[1].0 && more::push(ui, tr(de, "Rest ergänzen", "Add the rest"))
-            {
-                *got = Some(Click::Add(fsops::RESUME));
-            }
+    }
+}
+
+/// Adding to the existing file, where it can grow, and the comparison.
+fn add_on(ui: &mut egui::Ui, de: bool, p: &mut Pair, got: &mut Option<Click>) {
+    if p.grows {
+        if more::push(ui, tr(de, "Anhängen", "Append")) {
+            *got = Some(Click::Add(fsops::APPEND));
         }
-        p.compare(ui, de);
-    });
+        // a copy that broke off
+        if p.info[0].0 > 0 && p.info[0].0 < p.info[1].0 && more::push(ui, tr(de, "Rest ergänzen", "Add the rest")) {
+            *got = Some(Click::Add(fsops::RESUME));
+        }
+    }
+    p.compare(ui, de);
 }
 
 /// Whether a job is under way, in front or in the background.

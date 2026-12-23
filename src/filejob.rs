@@ -1,6 +1,17 @@
 //! Copying, moving and deleting beside the window: neither a big file nor a huge tree nor a slow drive stops it.
 //! The job (`fsops::Job`) decides and asks; what takes time runs here, one piece at a time, in a thread.
-use super::*;
+#[cfg(unix)]
+use super::dir_mode;
+#[cfg(windows)]
+use super::wide;
+use super::{
+    copy_link, count_until, free_name, get_attrs, mech, oe, persist_new, same_dev, set_attrs, special, vol_info,
+};
+use super::{fs, io, AtomicBool, Duration, HashSet, Instant, OsString, Path, PathBuf, Read, Task, Write};
+#[cfg(test)]
+use super::{walk, Job, Plan};
+#[cfg(all(test, windows))]
+use super::{Command, SystemTime};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
 use std::sync::{mpsc, Arc};
 
@@ -197,12 +208,7 @@ struct Lister<'a> {
 /// A folder that cannot be read becomes a listing of its own, which asks about it when its turn comes.
 pub(super) fn list(items: &[(PathBuf, PathBuf)], way: Way, only: &str, ctl: &Ctl) -> io::Result<Found> {
     let mut l = Lister { ctl, way, filter: Filter::new(only), found: Found::default() };
-    if let [(src, dst)] = items {
-        let md = fs::symlink_metadata(src);
-        if md.is_ok_and(|m| m.is_dir()) && !l.at_once(src, dst) {
-            fs::read_dir(src)?.collect::<io::Result<Vec<_>>>()?;
-        }
-    }
+    l.readable(items)?;
     let mut need = 0;
     for (src, dst) in items {
         let before = l.found.bytes;
@@ -216,15 +222,18 @@ pub(super) fn list(items: &[(PathBuf, PathBuf)], way: Way, only: &str, ctl: &Ctl
     if way != Way::Delete && (items.len() > 1 || !cfg!(windows)) {
         found.twice = twice(&found.tasks);
     }
-    // the first target tells the drive
-    let dir = items.first().and_then(|(_, d)| d.ancestors().find(|a| a.is_dir()));
-    if let Some(dir) = dir.filter(|_| need > 0) {
-        let (_, free, all) = vol_info(dir);
-        if all > 0 && free < need {
-            found.tasks.insert(0, Task::Space(dir.to_path_buf()));
-        }
+    if let Some(task) = no_room(items, need) {
+        found.tasks.insert(0, task);
     }
     Ok(found)
+}
+
+/// The question about room, where the drive of the first target has less free than `need` bytes.
+fn no_room(items: &[(PathBuf, PathBuf)], need: u64) -> Option<Task> {
+    let dir = items.first().and_then(|(_, d)| d.ancestors().find(|a| a.is_dir()));
+    let dir = dir.filter(|_| need > 0)?;
+    let (_, free, all) = vol_info(dir);
+    (all > 0 && free < need).then(|| Task::Space(dir.to_path_buf()))
 }
 
 /// The targets that come up more than once.
@@ -275,6 +284,16 @@ impl Lister<'_> {
             && dst.parent().is_none_or(|d| fs::create_dir_all(d).is_ok())
     }
 
+    /// A single folder that cannot be read ends the listing with that error.
+    fn readable(&self, items: &[(PathBuf, PathBuf)]) -> io::Result<()> {
+        let [(src, dst)] = items else { return Ok(()) };
+        let md = fs::symlink_metadata(src);
+        if md.is_ok_and(|m| m.is_dir()) && !self.at_once(src, dst) {
+            fs::read_dir(src)?.collect::<io::Result<Vec<_>>>()?;
+        }
+        Ok(())
+    }
+
     fn top(&mut self, src: &Path, dst: &Path) -> io::Result<()> {
         self.ctl.go()?;
         let md = fs::symlink_metadata(src);
@@ -291,17 +310,22 @@ impl Lister<'_> {
         self.tree(src, dst, is_dir, md.map_or(0, |m| m.len()))
     }
 
+    /// One file of the listing, when its name passes the filter.
+    fn file(&mut self, src: &Path, dst: &Path, name: &str, len: u64) {
+        if self.filter.files.is_empty() || mech::wild(&self.filter.files, name) {
+            self.found.bytes += len;
+            self.found.tasks.push(match self.way {
+                Way::Delete => Task::Delete { path: src.to_path_buf(), trash: false },
+                way => Task::Copy { src: src.to_path_buf(), dst: dst.to_path_buf(), mv: way == Way::Move },
+            });
+        }
+    }
+
     fn tree(&mut self, src: &Path, dst: &Path, is_dir: bool, len: u64) -> io::Result<()> {
         self.ctl.go()?;
         let name = src.file_name().unwrap_or_default().to_string_lossy();
         if !is_dir {
-            if self.filter.files.is_empty() || mech::wild(&self.filter.files, &name) {
-                self.found.bytes += len;
-                self.found.tasks.push(match self.way {
-                    Way::Delete => Task::Delete { path: src.to_path_buf(), trash: false },
-                    way => Task::Copy { src: src.to_path_buf(), dst: dst.to_path_buf(), mv: way == Way::Move },
-                });
-            }
+            self.file(src, dst, &name, len);
             return Ok(());
         }
         if self.filter.dirs.iter().any(|d| mech::wild_one(d, &name)) {
@@ -439,44 +463,15 @@ fn copy(o: &Order, ctl: &Ctl) -> io::Result<Made> {
     let mut r = fs::File::open(&o.src)?;
     let md = r.metadata()?;
     let dir = o.dst.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
-    let (mut w, stage) = tempfile::Builder::new().prefix(".twin-").tempfile_in(dir)?.into_parts();
-    let mut from = 0;
-    if let (Some(shell), 0) = (o.whole, o.add) {
-        drop(w);
-        w = whole(&o.src, &stage, shell)?;
-        ctl.go()?;
-        ctl.bytes.fetch_add(md.len(), Relaxed);
-    } else {
-        if o.add == APPEND {
-            let count = Ctl::default();
-            let mut old = fs::File::open(&o.dst)?;
-            // the old part is no part of what the window counts
-            while from < old.metadata()?.len() {
-                ctl.go()?;
-                match pump(&mut (&mut old).take(o.block as u64), &mut w, o.block, &count)? {
-                    0 => break,
-                    n => from += n,
-                }
-            }
-        }
-        pump(&mut r, &mut w, o.block, ctl)?;
-    }
+    let (w, stage) = tempfile::Builder::new().prefix(".twin-").tempfile_in(dir)?.into_parts();
+    let (w, from) = fill(o, &mut r, w, &stage, md.len(), ctl)?;
     if o.sync || o.mv {
         w.sync_all()?;
     }
     let lost = extras(o, &stage);
     looks(o, &w, &md);
     drop(w);
-    if o.verify && !same_from(&o.src, &stage, from, ctl)? {
-        return Err(oe(DIFFERS));
-    }
-    if o.rights && o.add == 0 {
-        crate::sys::copy_acl(&o.src, &stage)?;
-    }
-    if o.mv {
-        unchanged(&o.src, &md)?;
-    }
-    ctl.go()?;
+    check(o, &stage, &md, from, ctl)?;
     place(&o.dst, o.aside, || match o.replace {
         true => stage.persist(&o.dst).map_err(|e| e.error),
         false => persist_new(stage, &o.dst),
@@ -490,6 +485,57 @@ fn copy(o: &Order, ctl: &Ctl) -> io::Result<Made> {
         (true, false) => gone(&o.src),
         _ => Made::Done,
     })
+}
+
+/// Puts the data into the prepared file `w`: the file, open for what comes after it, and the byte from which
+/// this copy wrote.
+fn fill(
+    o: &Order,
+    r: &mut fs::File,
+    mut w: fs::File,
+    stage: &Path,
+    len: u64,
+    ctl: &Ctl,
+) -> io::Result<(fs::File, u64)> {
+    if let (Some(shell), 0) = (o.whole, o.add) {
+        drop(w);
+        let w = whole(&o.src, stage, shell)?;
+        ctl.go()?;
+        ctl.bytes.fetch_add(len, Relaxed);
+        return Ok((w, 0));
+    }
+    let from = if o.add == APPEND { old_part(o, &mut w, ctl)? } else { 0 };
+    pump(r, &mut w, o.block, ctl)?;
+    Ok((w, from))
+}
+
+/// Appending: the existing target comes first. It is no part of what the window counts.
+fn old_part(o: &Order, w: &mut fs::File, ctl: &Ctl) -> io::Result<u64> {
+    let count = Ctl::default();
+    let mut old = fs::File::open(&o.dst)?;
+    let mut from = 0;
+    while from < old.metadata()?.len() {
+        ctl.go()?;
+        match pump(&mut (&mut old).take(o.block as u64), w, o.block, &count)? {
+            0 => break,
+            n => from += n,
+        }
+    }
+    Ok(from)
+}
+
+/// What has to hold before the written file may take its place.
+fn check(o: &Order, stage: &Path, md: &fs::Metadata, from: u64, ctl: &Ctl) -> io::Result<()> {
+    if o.verify && !same_from(&o.src, stage, from, ctl)? {
+        return Err(oe(DIFFERS));
+    }
+    if o.rights && o.add == 0 {
+        crate::sys::copy_acl(&o.src, stage)?;
+    }
+    if o.mv {
+        unchanged(&o.src, md)?;
+    }
+    ctl.go()
 }
 
 /// The system's own copy of a file into the prepared one, open for what comes after it.

@@ -508,6 +508,20 @@ fn one_disk(zip: &Path, starts: &[u64], len: u64) -> io::Result<()> {
     f.write_all(&out)
 }
 
+/// The field for big files holds only the numbers that did not fit.
+fn big_numbers(field: &[u8], nums: [&mut u64; 3], disk: &mut u64) {
+    let mut i = 4;
+    for v in nums {
+        if *v == B32 {
+            *v = n64(field, i);
+            i += 8;
+        }
+    }
+    if *disk == B16 {
+        *disk = n32(field, i);
+    }
+}
+
 /// One entry of the directory with its place in the whole file; what follows it comes back.
 fn one_disk_entry<'a>(d: &'a [u8], starts: &[u64], new: &mut Vec<u8>) -> Option<&'a [u8]> {
     let (name, extra, note) = (n16(d, 28) as usize, n16(d, 30) as usize, n16(d, 32) as usize);
@@ -523,17 +537,7 @@ fn one_disk_entry<'a>(d: &'a [u8], starts: &[u64], new: &mut Vec<u8>) -> Option<
         if n16(x, 0) != 1 {
             keep.extend(&x[..n]);
         } else {
-            // the field for big files holds only the numbers that did not fit
-            let mut i = 4;
-            for v in [&mut size, &mut packed, &mut at] {
-                if *v == B32 {
-                    *v = n64(&x[..n], i);
-                    i += 8;
-                }
-            }
-            if disk == B16 {
-                disk = n32(&x[..n], i);
-            }
+            big_numbers(&x[..n], [&mut size, &mut packed, &mut at], &mut disk);
         }
         x = &x[n..];
     }

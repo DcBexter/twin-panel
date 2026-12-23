@@ -1812,21 +1812,14 @@ pub fn own_way(req: &Req, conf: &Conf) -> bool {
     }
 }
 
-/// The program and its arguments for a packing run, and the folder to start it in.
-// ponytail: all names travel on the command line; a list file per packer would lift its length limit
-pub fn pack_line(req: &Req, conf: &Conf) -> io::Result<(PathBuf, Vec<String>, PathBuf)> {
-    let cwd = req.srcs.first().and_then(|s| s.parent()).unwrap_or(Path::new(".")).to_path_buf();
-    let short = match req.kind {
-        Kind::Arj => !conf.long_arj,
-        Kind::Zip => conf.short_zip,
-        _ => false,
-    };
+/// The names of a packing run as its program takes them, seen from the folder `cwd`.
+fn line_names(req: &Req, cwd: &Path, short: bool) -> Vec<String> {
     let s = |p: &Path| p.display().to_string();
-    let names: Vec<String> = if req.paths {
+    if req.paths {
         let keep = |p: &&PathBuf| req.recurse || !fs::symlink_metadata(p).is_ok_and(|m| m.is_dir());
         let name = |p: &PathBuf| match short {
             true => crate::sys::short_path(p).file_name().map_or(s(p), |n| n.to_string_lossy().into_owned()),
-            false => s(p.strip_prefix(&cwd).unwrap_or(p)),
+            false => s(p.strip_prefix(cwd).unwrap_or(p)),
         };
         // a name must not pass for a switch or a list of names
         let safe = |n: String| match n.starts_with(['-', '@', '/']) && !Path::new(&n).is_absolute() {
@@ -1837,7 +1830,20 @@ pub fn pack_line(req: &Req, conf: &Conf) -> io::Result<(PathBuf, Vec<String>, Pa
     } else {
         // without folders in the names: every file by its whole path
         items(&req.srcs, false, req.recurse, false, false).iter().map(|i| s(&i.0)).collect()
+    }
+}
+
+/// The program and its arguments for a packing run, and the folder to start it in.
+// ponytail: all names travel on the command line; a list file per packer would lift its length limit
+pub fn pack_line(req: &Req, conf: &Conf) -> io::Result<(PathBuf, Vec<String>, PathBuf)> {
+    let cwd = req.srcs.first().and_then(|s| s.parent()).unwrap_or(Path::new(".")).to_path_buf();
+    let short = match req.kind {
+        Kind::Arj => !conf.long_arj,
+        Kind::Zip => conf.short_zip,
+        _ => false,
     };
+    let s = |p: &Path| p.display().to_string();
+    let names = line_names(req, &cwd, short);
     let (l, pw, vol) = (req.how.level.unwrap_or(6).clamp(0, 9) as usize, &req.how.pass, req.volume);
     let on = |c: bool, t: &str| c.then(|| t.to_string());
     let with = |c: bool, t: String| c.then_some(t);
