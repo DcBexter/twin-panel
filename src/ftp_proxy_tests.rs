@@ -102,3 +102,48 @@ fn listing_rights_and_links_are_read() {
     assert_eq!(parse_line("drwsr-xr-t 2 o g 4096 Jan 12 2020 d", y, m).unwrap().mode, Some(0o755));
     assert_eq!(parse_line("-rwSr--r-- 1 o g 1 Jan 12 2020 f", y, m).unwrap().mode, Some(0o644));
 }
+
+/// Logs in through a firewall server that speaks FTP; returns what it was told. `answers` in order, "230 ok" after them.
+fn told_to_proxy(kind: ProxyKind, answers: &'static [&'static str]) -> (bool, Vec<String>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = std::thread::spawn(move || {
+        let mut w = listener.accept().unwrap().0;
+        let rd = BufReader::new(w.try_clone().unwrap());
+        w.write_all(b"220 firewall\r\n").unwrap();
+        let mut said = Vec::new();
+        for (n, line) in rd.lines().map_while(Result::ok).enumerate() {
+            said.push(line);
+            if w.write_all(format!("{}\r\n", answers.get(n).unwrap_or(&"230 ok")).as_bytes()).is_err() {
+                break;
+            }
+        }
+        said
+    });
+    let proxy = Proxy { kind, host: "127.0.0.1".into(), port, user: "fw".into(), pass: "gate".into() };
+    let conf = Conf { proxy: Some(proxy), ..Default::default() };
+    let ftp = Ftp::connect("files.example", 2121, "me", "secret", conf, &AtomicBool::new(false));
+    let ok = ftp.is_ok();
+    drop(ftp);
+    (ok, server.join().unwrap())
+}
+
+#[test]
+fn firewall_servers_with_a_login_get_the_server_named() {
+    let all = &["331 pass", "230 in", "331 pass", "230 in"];
+    let (ok, said) = told_to_proxy(ProxyKind::User, all);
+    assert!(ok);
+    assert_eq!(said[..4], ["USER fw", "PASS gate", "USER me@files.example:2121", "PASS secret"]);
+    let more = &["331 pass", "230 in", "220 connected", "331 pass", "230 in"];
+    for (kind, word) in [(ProxyKind::Site, "SITE"), (ProxyKind::Open, "OPEN")] {
+        let (ok, said) = told_to_proxy(kind, more);
+        assert!(ok);
+        assert_eq!(
+            said[..5],
+            ["USER fw", "PASS gate", &format!("{word} files.example:2121"), "USER me", "PASS secret"]
+        );
+    }
+    // the firewall does not go there: the server's login stays here
+    let (ok, said) = told_to_proxy(ProxyKind::Site, &["331 pass", "230 in", "500 no"]);
+    assert!(!ok && !said.iter().any(|l| l.contains("secret") || l == "USER me"), "{said:?}");
+}

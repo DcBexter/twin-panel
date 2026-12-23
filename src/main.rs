@@ -4255,6 +4255,8 @@ fn apply_args(app: &mut App, args: &[String], page: Option<String>, search: Opti
 
 #[cfg(test)]
 mod e2e;
+#[cfg(test)]
+mod e2e_ftp;
 
 #[cfg(test)]
 mod tests {

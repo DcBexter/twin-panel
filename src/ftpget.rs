@@ -166,11 +166,15 @@ impl Web {
         let time = chrono::DateTime::parse_from_rfc2822(head(&first, "last-modified")).map_or(0, |t| t.timestamp());
         let to = if into { to.join(name_of(&first)) } else { to };
         flow.begin(size);
-        let mut joins = |_: &Flow, file: &mut File, have: u64| self.joins(file, have);
+        let mut first = Some(first);
+        let mut joins = |_: &Flow, file: &mut File, have: u64| {
+            first = None; // some servers take one request at a time
+            self.joins(file, have)
+        };
         let Some((to, file, have)) = flow.place(&self.url, Side { size, time }, to, true, &mut joins)? else {
             return Ok(());
         };
-        let res = self.rest(flow, (have == 0 && asked.elapsed() < FRESH).then_some(first), &file, have);
+        let res = self.rest(flow, first.filter(|_| asked.elapsed() < FRESH), &file, have);
         let res = res.and_then(|_| match fs::metadata(&file)?.len() {
             got if size != 0 && got != size => {
                 Err(io::Error::new(io::ErrorKind::UnexpectedEof, format!("{got} != {size}")))

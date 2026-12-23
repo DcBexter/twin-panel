@@ -512,8 +512,9 @@ impl Ftp {
             let target = host_port(&self.host, self.port);
             match p.kind {
                 ProxyKind::User => user = format!("{user}@{target}"),
-                ProxyKind::Site => drop(self.cmd(&format!("SITE {target}"))?),
-                _ => drop(self.cmd(&format!("OPEN {target}"))?),
+                // refused: the login of the server is not sent to somebody else
+                ProxyKind::Site => drop(self.ok(&format!("SITE {target}"), 2)?),
+                _ => drop(self.ok(&format!("OPEN {target}"), 2)?),
             }
         }
         self.sign_in(&user, &pass)?;
@@ -1474,6 +1475,12 @@ fn fake_parent(p: &str) -> String {
     }
 }
 
+/// A file that holds "->/path" plays a link to that path.
+#[cfg(test)]
+fn fake_link(v: &Option<Vec<u8>>) -> Option<String> {
+    v.as_ref()?.strip_prefix(b"->").map(|t| String::from_utf8_lossy(t).to_string())
+}
+
 #[cfg(test)]
 fn fake_listing(fs: &FakeFs, dir: &str, all: bool) -> String {
     let mut s = String::from("total 0\r\n");
@@ -1483,8 +1490,11 @@ fn fake_listing(fs: &FakeFs, dir: &str, all: bool) -> String {
             if name.starts_with('.') && !all {
                 continue;
             }
-            let (t, size) = (if v.is_none() { 'd' } else { '-' }, v.as_ref().map_or(4096, |b| b.len()));
-            s += &format!("{t}rwxr-xr-x 1 owner group {size} Jan 12 2020 {name}\r\n");
+            let link = fake_link(v);
+            let t = if link.is_some() { 'l' } else { v.as_ref().map_or('d', |_| '-') };
+            let to = link.map_or(String::new(), |l| format!(" -> {l}"));
+            let size = v.as_ref().map_or(4096, |b| b.len());
+            s += &format!("{t}rwxr-xr-x 1 owner group {size} Jan 12 2020 {name}{to}\r\n");
         }
     }
     s
@@ -1638,6 +1648,7 @@ impl FakeSession {
 
     fn change_dir(&mut self, c: &str, p: &str) -> String {
         let p = if c == "CDUP" { fake_parent(&self.cwd) } else { p.to_string() };
+        let p = self.fs.lock().unwrap().get(&p).and_then(fake_link).unwrap_or(p);
         if fake_kind(&self.fs, &p) == Some(true) {
             self.cwd = p;
             "250 ok".into()

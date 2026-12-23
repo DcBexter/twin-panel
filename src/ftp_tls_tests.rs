@@ -127,3 +127,83 @@ fn ftps_verifies_certificate_and_encrypts_login_download_and_upload() {
     ftp.put_at("/copy", &mut Cursor::new(bytes), 0).unwrap();
     server.join().unwrap();
 }
+
+/// A server that begins with TLS at once and takes one login per connection; `ask` = it wants a client certificate
+/// from that authority. Returns its port, its certificate's SHA-256, and what each connection came to.
+fn implicit_server(ask: Option<RootCertStore>) -> (u16, String, std::sync::mpsc::Receiver<bool>) {
+    let cert = rcgen::generate_simple_self_signed(vec!["127.0.0.1".into()]).unwrap();
+    let print = <sha2::Sha256 as sha2::Digest>::digest(cert.cert.der()).iter().map(|b| format!("{b:02x}")).collect();
+    let make = ServerConfig::builder_with_provider(transport::crypto()).with_safe_default_protocol_versions().unwrap();
+    let make = match ask {
+        Some(roots) => {
+            let check =
+                rustls::server::WebPkiClientVerifier::builder_with_provider(Arc::new(roots), transport::crypto());
+            make.with_client_cert_verifier(check.build().unwrap())
+        }
+        None => make.with_no_client_auth(),
+    };
+    let key = PrivatePkcs8KeyDer::from(cert.signing_key.serialize_der()).into();
+    let config = Arc::new(make.with_single_cert(vec![cert.cert.der().clone()], key).unwrap());
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for s in listener.incoming().flatten() {
+            let mut io = BufReader::new(StreamOwned::new(ServerConnection::new(config.clone()).unwrap(), s));
+            let mut talk = || -> io::Result<bool> {
+                io.get_mut().write_all(b"220 hello\r\n")?;
+                let mut line = String::new();
+                while io.read_line(&mut line)? > 0 {
+                    let answer: &[u8] = if line.starts_with("USER") { b"331 pass\r\n" } else { b"230 ok\r\n" };
+                    io.get_mut().write_all(answer)?;
+                    line.clear();
+                }
+                Ok(true)
+            };
+            // the client may end without a goodbye: a finished handshake is what counts
+            let _ = talk();
+            let _ = tx.send(!io.get_ref().conn.is_handshaking());
+        }
+    });
+    (port, print, rx)
+}
+
+fn open_with(port: u16, trust: Trust) -> io::Result<Ftp> {
+    let conf = Conf { tls: true, implicit: Some(true), trust, ..Conf::default() };
+    Ftp::open("127.0.0.1", port, "example", "test", conf)
+}
+
+#[test]
+fn only_the_accepted_certificate_counts_and_a_changed_one_is_told() {
+    let (port, print, rx) = implicit_server(None);
+    let bad = BadCert::of(&open_with(port, Trust::default()).err().unwrap()).unwrap();
+    assert_eq!((&bad.print, bad.why), (&print, Why::Issuer));
+    assert!(!rx.recv().unwrap());
+    let pin = |p: &str| Trust { pin: Some(p.into()), ..Default::default() };
+    drop(open_with(port, pin(&print)).unwrap());
+    assert!(rx.recv().unwrap());
+    let bad = BadCert::of(&open_with(port, pin(&"0".repeat(64))).err().unwrap()).unwrap();
+    assert_eq!((&bad.print, bad.why), (&print, Why::Changed));
+}
+
+#[test]
+fn a_client_certificate_is_shown_to_a_server_that_asks() {
+    let me = rcgen::generate_simple_self_signed(vec!["me".into()]).unwrap();
+    let mut roots = RootCertStore::empty();
+    roots.add(me.cert.der().clone()).unwrap();
+    let (port, print, rx) = implicit_server(Some(roots));
+    let dir = tempfile::tempdir().unwrap();
+    let both = dir.path().join("me.pem");
+    let pem = |kind: &str, der: &[u8]| format!("-----BEGIN {kind}-----\n{}\n-----END {kind}-----\n", base64(der));
+    let text = pem("CERTIFICATE", me.cert.der()) + &pem("PRIVATE KEY", &me.signing_key.serialize_der());
+    std::fs::write(&both, text).unwrap();
+    let mut trust = Trust { pin: Some(print), ..Default::default() };
+    assert!(open_with(port, trust.clone()).is_err());
+    assert!(!rx.recv().unwrap());
+    trust.cert = both.display().to_string();
+    drop(open_with(port, trust.clone()).unwrap());
+    assert!(rx.recv().unwrap());
+    // a file without a certificate is an error that names it, before anything is sent
+    trust.cert = dir.path().join("none.pem").display().to_string();
+    assert!(open_with(port, trust).err().unwrap().to_string().contains("none.pem"));
+}
