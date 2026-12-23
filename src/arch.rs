@@ -642,6 +642,7 @@ impl App {
             level: Some(req.level as i64),
             temp: conf.temp.clone(),
             newest: conf.date_newest,
+            old_crypt: self.set.on("zip.altverschl"),
         };
         let title = tr(self.de, "Packen", "Pack");
         let moved = req.srcs.clone();

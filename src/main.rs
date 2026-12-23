@@ -1,5 +1,6 @@
 #![windows_subsystem = "windows"]
 //! Twin Panel: a two-panel file manager. Window, keys, menus and dialogs live here.
+mod arcfmt;
 mod arch;
 mod assoc;
 mod attrdlg;

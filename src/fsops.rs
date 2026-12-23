@@ -779,6 +779,11 @@ pub enum Task {
         index: usize,
         dst: PathBuf,
     },
+    /// a symbolic link of the archive, made at `dst` once its target is checked
+    Link {
+        index: usize,
+        dst: PathBuf,
+    },
     ZipAdd {
         src: PathBuf,
         name: String,
@@ -815,7 +820,7 @@ impl Task {
             Task::Copy { src, dst, mv } => (0, copy_line(src, dst, *mv)),
             Task::RmDir(p) => (2, format!("RemoveDir: {}", d(p))),
             Task::Delete { path, .. } => (1, format!("Delete: {}", d(path))),
-            Task::Extract { dst, .. } => (3, format!("Unpack: {}", d(dst))),
+            Task::Extract { dst, .. } | Task::Link { dst, .. } => (3, format!("Unpack: {}", d(dst))),
             Task::ZipAdd { src, .. } => (3, format!("Pack: {}", d(src))),
             Task::ZipDir(name) => (3, format!("Pack: {name}")),
             Task::DirTime { .. } | Task::Space(..) | Task::ZipKeep(..) => (2, String::new()),
@@ -871,6 +876,8 @@ pub struct ZipOpt {
     pub temp: Option<PathBuf>,
     /// the archive gets the time of its newest entry
     pub newest: bool,
+    /// packing with a password: the old ZipCrypto (weak) instead of AES-256
+    pub old_crypt: bool,
 }
 
 /// What a copy or unpack window asked for beyond the settings; one job carries its own.
@@ -1063,6 +1070,72 @@ fn persist_new(stage: tempfile::TempPath, dst: &Path) -> io::Result<()> {
     e.path.persist(dst).map_err(|e| e.error)
 }
 
+/// The longest target a link of an archive may have.
+const LINK_MAX: u64 = 4096;
+
+/// Makes the symbolic link `dst` with the target `to`; the kind of link Windows needs is taken from the target.
+fn make_link(to: &Path, dst: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    return std::os::unix::fs::symlink(to, dst);
+    #[cfg(windows)]
+    return if to.is_dir() {
+        std::os::windows::fs::symlink_dir(to, dst)
+    } else {
+        std::os::windows::fs::symlink_file(to, dst)
+    };
+}
+
+/// Whether a folder between `root` and `p` (not the root, nor `p` itself) is a link.
+fn through_link(root: &Path, p: &Path) -> bool {
+    let Ok(rest) = p.strip_prefix(root) else { return true };
+    let mut at = root.to_path_buf();
+    let parts: Vec<_> = rest.components().collect();
+    parts[..parts.len().saturating_sub(1)].iter().any(|c| {
+        at.push(c);
+        fs::symlink_metadata(&at).is_ok_and(|m| m.is_symlink())
+    })
+}
+
+/// A link from an archive may point only inside the folder it is unpacked to, and not through another link:
+/// its target is walked from the folder the link sits in.
+fn link_inside(root: &Path, dst: &Path, target: &str) -> bool {
+    if target.is_empty() || target.starts_with(['/', '\\']) || target.contains(':') {
+        return false;
+    }
+    let Some(mut at) = dst.parent().map(Path::to_path_buf) else { return false };
+    if !at.starts_with(root) {
+        return false;
+    }
+    for c in target.split(['/', '\\']) {
+        match c {
+            "" | "." => {}
+            ".." => {
+                if at == root || !at.pop() || !at.starts_with(root) {
+                    return false;
+                }
+            }
+            _ => {
+                at.push(c);
+                if fs::symlink_metadata(&at).is_ok_and(|m| m.is_symlink()) {
+                    return false;
+                }
+            }
+        }
+    }
+    true
+}
+
+/// Gives an unpacked file the rights its archive entry had (the owner's, group's and others' bits only).
+fn set_unix_mode(p: &Path, mode: Option<u32>) {
+    #[cfg(unix)]
+    if let Some(m) = mode {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(p, fs::Permissions::from_mode(m & 0o777));
+    }
+    #[cfg(not(unix))]
+    let _ = (p, mode);
+}
+
 /// Makes `dst` a link that points where the link `src` points. An existing `dst` is replaced only once the new one is made.
 fn copy_link(src: &Path, dst: &Path) -> io::Result<()> {
     let to = fs::read_link(src)?;
@@ -1187,6 +1260,8 @@ pub struct Job {
     pub zopt: ZipOpt,
     /// the ZIP file a packing run writes
     zip_at: PathBuf,
+    /// the folder an unpacking run writes into: nothing below it may be reached through a link
+    unpack_root: Option<PathBuf>,
     /// the kind of work: 0 copy, 1 move, 2 delete, 3 pack, 4 unpack
     pub what: u8,
     pub t0: Option<Instant>,
@@ -1392,6 +1467,7 @@ impl Job {
         let mut job = Job { what: 4, plan, ..Default::default() };
         let mut ar = open_zip(zip)?;
         job.zopt.pass = crate::pack::pass(zip).unwrap_or_default();
+        job.unpack_root = Some(dst.to_path_buf());
         for i in 0..ar.len() {
             let Ok(f) = ar.by_index_raw(i) else { continue };
             let Some(name) = zname(&f, cp) else { continue };
@@ -1421,6 +1497,8 @@ impl Job {
             }
             if f.is_dir() {
                 job.tasks.push_back(Task::MkDir(dst.join(rel)));
+            } else if f.is_symlink() {
+                job.tasks.push_back(Task::Link { index: i, dst: dst.join(rel) });
             } else {
                 job.tasks.push_back(Task::Extract { index: i, dst: dst.join(rel) });
             }
@@ -1710,6 +1788,7 @@ impl Job {
             }
             Task::Delete { path, trash } => self.run_delete(path, *trash),
             Task::Extract { index, dst } => self.run_extract(*index, dst),
+            Task::Link { index, dst } => self.run_link(*index, dst),
             Task::ZipAdd { src, name } => self.run_zip_add(src, name),
             Task::ZipDir(name) => self.run_zip_dir(name),
             Task::ZipKeep(i) => self.run_zip_keep(*i),
@@ -1718,6 +1797,9 @@ impl Job {
 
     fn run_mkdir(&mut self, p: &Path) -> io::Result<bool> {
         self.current = p.display().to_string();
+        if self.unpack_root.as_deref().is_some_and(|r| through_link(r, p)) {
+            return Err(oe("a link of the archive is in the way"));
+        }
         fs::create_dir_all(p)?;
         Ok(true)
     }
@@ -1868,6 +1950,9 @@ impl Job {
 
     fn run_extract(&mut self, index: usize, dst: &Path) -> io::Result<bool> {
         self.current = dst.display().to_string();
+        if self.unpack_root.as_deref().is_some_and(|r| through_link(r, dst)) {
+            return Err(oe("a link of the archive is in the way"));
+        }
         // the unpack window: overwrite (1) or leave the existing files (2); 0 asks
         let forced = match self.plan.over {
             1 => Some(true),
@@ -1882,12 +1967,18 @@ impl Job {
             }
             Some(true) => {}
         }
+        let pass = Some(self.zopt.pass.as_str()).filter(|p| !p.is_empty());
         let ar = self.zipr.as_mut().ok_or_else(|| oe("archive not open"))?;
+        let mode = ar.by_index_raw(index).map_err(oe)?.unix_mode();
         // ponytail: one archive entry per step; a very big entry pauses the window
-        let mut f = entry(ar, index, Some(self.zopt.pass.as_str()).filter(|p| !p.is_empty()))?;
+        let mut f = entry(ar, index, pass)?;
         let when = f.last_modified().and_then(zip_time);
         if let Some(p) = dst.parent() {
             fs::create_dir_all(p)?;
+        }
+        // a link that is replaced is removed first: writing would go through it to its target
+        if fs::symlink_metadata(dst).is_ok_and(|m| m.is_symlink()) {
+            fs::remove_file(dst)?;
         }
         let out = fs::File::create(dst)?;
         if let Err(e) = io::copy(&mut f, &mut &out) {
@@ -1900,15 +1991,58 @@ impl Job {
         if let Some(t) = when {
             let _ = out.set_modified(t);
         }
+        drop(out);
+        set_unix_mode(dst, mode);
+        Ok(true)
+    }
+
+    /// Makes the symbolic link of an archive entry, once its target is checked to stay inside the folder.
+    fn run_link(&mut self, index: usize, dst: &Path) -> io::Result<bool> {
+        self.current = dst.display().to_string();
+        let root = self.unpack_root.clone().ok_or_else(|| oe("archive not open"))?;
+        if through_link(&root, dst) {
+            return Err(oe("a link of the archive is in the way"));
+        }
+        let pass = Some(self.zopt.pass.as_str()).filter(|p| !p.is_empty());
+        let ar = self.zipr.as_mut().ok_or_else(|| oe("archive not open"))?;
+        let mut target = String::new();
+        entry(ar, index, pass)?.take(LINK_MAX + 1).read_to_string(&mut target)?;
+        if target.len() as u64 > LINK_MAX || !link_inside(&root, dst, &target) {
+            return Err(oe(format!("{target}: the link points outside the folder it is unpacked to, left out")));
+        }
+        match self.may_as(dst, false, None) {
+            None => return Ok(false),
+            Some(false) => {
+                self.skipped = true;
+                return Ok(true);
+            }
+            Some(true) => {}
+        }
+        if let Some(p) = dst.parent() {
+            fs::create_dir_all(p)?;
+        }
+        if fs::symlink_metadata(dst).is_ok() {
+            fs::remove_file(dst)?;
+        }
+        make_link(Path::new(&target), dst)?;
         Ok(true)
     }
 
     fn run_zip_add(&mut self, src: &Path, name: &str) -> io::Result<bool> {
         self.current = src.display().to_string();
+        let link = fs::symlink_metadata(src)?;
+        if link.is_symlink() {
+            let (head, opt) = named(SimpleFileOptions::default(), name, self.zopt.names)?;
+            let target = fs::read_link(src)?.to_string_lossy().into_owned();
+            let w = self.zipw.as_mut().ok_or_else(|| oe("archive not open"))?;
+            return w.add_symlink(head.as_str(), target, opt).map(|()| true).map_err(oe);
+        }
         let mut r = fs::File::open(src)?;
         let md = r.metadata()?;
         let level = self.zopt.level.unwrap_or(self.conf.zip_level);
-        let mut opt = SimpleFileOptions::default().large_file(md.len() > u32::MAX as u64);
+        let mut opt = SimpleFileOptions::default()
+            .large_file(md.len() > u32::MAX as u64)
+            .unix_permissions(crate::pack::mode_of(&md));
         opt = if level == 0 {
             opt.compression_method(zip::CompressionMethod::Stored)
         } else {
@@ -1918,13 +2052,19 @@ impl Job {
         if let Some(d) = when.and_then(|t| zip::DateTime::try_from(t).ok()) {
             opt = opt.last_modified_time(d);
         }
-        let (head, mut opt) = named(opt, name, self.zopt.names)?;
-        if !self.zopt.pass.is_empty() {
-            use zip::unstable::write::FileOptionsExt;
-            opt = opt.with_deprecated_encryption(self.zopt.pass.as_bytes()).map_err(oe)?;
-        }
+        let (head, opt) = named(opt, name, self.zopt.names)?;
         let w = self.zipw.as_mut().ok_or_else(|| oe("archive not open"))?;
-        w.start_file(head.as_str(), opt).map_err(oe)?;
+        let pass = self.zopt.pass.as_str();
+        if pass.is_empty() {
+            w.start_file(head.as_str(), opt).map_err(oe)?;
+        } else if self.zopt.old_crypt {
+            use zip::unstable::write::FileOptionsExt;
+            let opt = opt.with_deprecated_encryption(pass.as_bytes()).map_err(oe)?;
+            w.start_file(head.as_str(), opt).map_err(oe)?;
+        } else {
+            let opt = opt.with_aes_encryption(zip::AesMode::Aes256, pass);
+            w.start_file(head.as_str(), opt).map_err(oe)?;
+        }
         if let Err(e) = io::copy(&mut r, w) {
             // half an entry would stay in the archive as a broken file
             let _ = w.abort_file();

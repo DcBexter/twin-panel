@@ -35,14 +35,14 @@ pub fn wants_pass(e: &io::Error) -> bool {
     e.kind() == io::ErrorKind::PermissionDenied && e.to_string() == NEED
 }
 
-fn stopped(stop: &AtomicBool) -> io::Result<()> {
+pub fn stopped(stop: &AtomicBool) -> io::Result<()> {
     match stop.load(Ordering::Relaxed) {
         true => Err(io::ErrorKind::Interrupted.into()),
         false => Ok(()),
     }
 }
 
-fn say(note: &Mutex<String>, s: impl ToString) {
+pub fn say(note: &Mutex<String>, s: impl ToString) {
     if let Ok(mut n) = note.lock() {
         *n = s.to_string();
     }
@@ -60,6 +60,13 @@ pub enum Kind {
     Tar,
     Gz,
     Tgz,
+    /// XZ, BZIP2 and ZSTD: one file, or with a TAR file inside (`TarXz` and so on)
+    Xz,
+    Bz2,
+    Zst,
+    TarXz,
+    TarBz2,
+    TarZst,
     /// further formats the system's archive tool reads
     Sys,
     /// a line of the table of further packers
@@ -72,11 +79,20 @@ pub fn kind(name: &str) -> Option<Kind> {
     let ends = |e: &[&str]| e.iter().any(|e| n.ends_with(e));
     Some(if ends(&[".tar.gz", ".tgz"]) {
         Kind::Tgz
-    } else if ends(&[".tar.bz2", ".tar.xz", ".tar.zst", ".tbz", ".tbz2", ".txz", ".cab", ".iso", ".cpio"]) {
+    } else if ends(&[".tar.xz", ".txz"]) {
+        Kind::TarXz
+    } else if ends(&[".tar.bz2", ".tbz", ".tbz2"]) {
+        Kind::TarBz2
+    } else if ends(&[".tar.zst", ".tzst"]) {
+        Kind::TarZst
+    } else if ends(&[".cab", ".iso", ".cpio", ".tar.lz", ".tar.lzma"]) {
         Kind::Sys
     } else {
         match n.rsplit_once('.')?.1 {
             "zip" | "jar" => Kind::Zip,
+            "xz" => Kind::Xz,
+            "bz2" => Kind::Bz2,
+            "zst" => Kind::Zst,
             "arj" => Kind::Arj,
             "lha" | "lzh" => Kind::Lha,
             "rar" => Kind::Rar,
@@ -236,7 +252,7 @@ fn text(b: &[u8]) -> String {
 }
 
 /// Seconds since 1970 as the local time a ZIP file keeps.
-fn stamp(secs: i64) -> Option<zip::DateTime> {
+pub fn stamp(secs: i64) -> Option<zip::DateTime> {
     let t = chrono::DateTime::from_timestamp(secs, 0)?.with_timezone(&chrono::Local).naive_local();
     zip::DateTime::try_from(t).ok()
 }
@@ -294,7 +310,7 @@ impl Write for Crc<'_> {
 }
 
 /// The stored ZIP file a foreign archive is copied into.
-struct Out {
+pub struct Out {
     w: zip::ZipWriter<BufWriter<fs::File>>,
     seen: HashSet<String>,
     /// the entry at hand is left out: its bytes go nowhere
@@ -307,8 +323,8 @@ impl Out {
         Ok(Out { w, seen: HashSet::new(), skip: false })
     }
 
-    fn opt(t: Option<zip::DateTime>) -> SimpleFileOptions {
-        let o = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    fn opt(t: Option<zip::DateTime>, mode: u32) -> SimpleFileOptions {
+        let o = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored).unix_permissions(mode);
         t.map_or(o, |t| o.last_modified_time(t))
     }
 
@@ -323,19 +339,33 @@ impl Out {
 
     /// Begins a file; its bytes follow through `write`.
     fn file(&mut self, name: &str, t: Option<zip::DateTime>) -> io::Result<()> {
+        self.file_m(name, t, 0o644)
+    }
+
+    /// Begins a file with its Unix mode (its rights only; the x bit travels with it).
+    pub fn file_m(&mut self, name: &str, t: Option<zip::DateTime>, mode: u32) -> io::Result<()> {
         let name = self.name(name);
         self.skip = name.is_none();
         match name {
-            Some(n) => self.w.start_file(n, Out::opt(t).large_file(true)).map_err(oe),
+            Some(n) => self.w.start_file(n, Out::opt(t, mode).large_file(true)).map_err(oe),
             None => Ok(()),
         }
     }
 
-    fn dir(&mut self, name: &str, t: Option<zip::DateTime>) -> io::Result<()> {
+    pub fn dir(&mut self, name: &str, t: Option<zip::DateTime>, mode: u32) -> io::Result<()> {
         // a folder has no bytes: whatever data its entry still carries is dropped
         self.skip = true;
         match self.name(name) {
-            Some(n) => self.w.add_directory(n, Out::opt(t)).map_err(oe),
+            Some(n) => self.w.add_directory(n, Out::opt(t, mode)).map_err(oe),
+            None => Ok(()),
+        }
+    }
+
+    /// A symbolic link: an entry whose bytes are the target path, as ZIP tools that keep links store it.
+    pub fn link(&mut self, name: &str, target: &str, t: Option<zip::DateTime>) -> io::Result<()> {
+        self.skip = true;
+        match self.name(name) {
+            Some(n) => self.w.add_symlink(n, target, Out::opt(t, 0o777)).map_err(oe),
             None => Ok(()),
         }
     }
@@ -366,7 +396,29 @@ impl Write for Out {
     }
 }
 
-/// A folder with all it holds, as entries below `pre`. Links are left out: they could lead anywhere.
+/// The rights of a file as an archive keeps them: its Unix mode, or the usual one on Windows.
+pub fn mode_of(md: &fs::Metadata) -> u32 {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        md.permissions().mode() & 0o777
+    }
+    #[cfg(not(unix))]
+    {
+        if md.is_dir() {
+            0o755
+        } else {
+            0o644
+        }
+    }
+}
+
+/// The target of a symbolic link, as text.
+fn link_target(p: &Path) -> io::Result<String> {
+    fs::read_link(p).map(|t| t.to_string_lossy().into_owned())
+}
+
+/// A folder with all it holds, as entries below `pre`. Links are kept as links, not followed.
 fn dir_to_zip(dir: &Path, pre: &str, out: &mut Out, stop: &AtomicBool) -> io::Result<()> {
     let mut all: Vec<_> = fs::read_dir(dir)?.filter_map(|e| e.ok()).collect();
     all.sort_by_key(|e| e.file_name());
@@ -374,11 +426,13 @@ fn dir_to_zip(dir: &Path, pre: &str, out: &mut Out, stop: &AtomicBool) -> io::Re
         stopped(stop)?;
         let md = fs::symlink_metadata(e.path())?;
         let name = format!("{pre}{}", e.file_name().to_string_lossy());
-        if md.is_dir() {
-            out.dir(&name, file_stamp(&md))?;
+        if md.is_symlink() {
+            out.link(&name, &link_target(&e.path())?, file_stamp(&md))?;
+        } else if md.is_dir() {
+            out.dir(&name, file_stamp(&md), mode_of(&md))?;
             dir_to_zip(&e.path(), &format!("{name}/"), out, stop)?;
         } else if md.is_file() {
-            out.file(&name, file_stamp(&md))?;
+            out.file_m(&name, file_stamp(&md), mode_of(&md))?;
             io::copy(&mut fs::File::open(e.path())?, out)?;
         }
     }
@@ -411,9 +465,26 @@ fn tar_skip(r: &mut dyn Read, size: u64) -> io::Result<()> {
     Ok(())
 }
 
-fn tar_read(r: &mut dyn Read, out: &mut Out, stop: &AtomicBool) -> io::Result<()> {
+/// The header of a TAR entry, as far as the reader needs it.
+struct Tin {
+    typ: u8,
+    size: u64,
+    time: Option<zip::DateTime>,
+    name: String,
+    mode: u32,
+    link: String,
+}
+
+/// Long names (GNU) and PAX paths that the entry after them takes.
+#[derive(Default)]
+struct Long {
+    name: Option<String>,
+    link: Option<String>,
+}
+
+pub fn tar_read(r: &mut dyn Read, out: &mut Out, stop: &AtomicBool) -> io::Result<()> {
     let mut h = [0u8; 512];
-    let mut long: Option<String> = None;
+    let mut long = Long::default();
     while fill(r, &mut h)? {
         stopped(stop)?;
         if h.iter().all(|b| *b == 0) {
@@ -424,12 +495,19 @@ fn tar_read(r: &mut dyn Read, out: &mut Out, stop: &AtomicBool) -> io::Result<()
         }
         // links, devices and folders have no data; a size they give means something else (POSIX ustar)
         let size = if matches!(h[156], b'1'..=b'6') { 0 } else { tar_num(&h[124..136]) };
-        let time = stamp(tar_num(&h[136..148]) as i64);
         let mut name = text(&h[..100]);
         if &h[257..262] == b"ustar" && h[345] != 0 {
             name = format!("{}/{name}", text(&h[345..500]));
         }
-        tar_entry(r, out, h[156], size, time, name, &mut long)?;
+        let e = Tin {
+            typ: h[156],
+            size,
+            time: stamp(tar_num(&h[136..148]) as i64),
+            name,
+            mode: tar_num(&h[100..108]) as u32 & 0o7777,
+            link: text(&h[157..257]),
+        };
+        tar_entry(r, out, e, &mut long)?;
     }
     Ok(())
 }
@@ -439,44 +517,53 @@ fn tar_sum(h: &[u8; 512]) -> u64 {
     h.iter().enumerate().map(|(i, b)| if (148..156).contains(&i) { 32 } else { *b as u64 }).sum()
 }
 
-/// One entry by its type byte. `long` holds the long name that an entry before this one gave.
-fn tar_entry(
-    r: &mut dyn Read,
-    out: &mut Out,
-    typ: u8,
-    size: u64,
-    time: Option<zip::DateTime>,
-    name: String,
-    long: &mut Option<String>,
-) -> io::Result<()> {
-    match typ {
-        // GNU: the long name of the entry that follows
-        b'L' => *long = Some(text(&tar_body(r, size)?)),
+/// One entry by its type byte.
+fn tar_entry(r: &mut dyn Read, out: &mut Out, e: Tin, long: &mut Long) -> io::Result<()> {
+    match e.typ {
+        // GNU: the long name and the long link target of the entry that follows
+        b'L' => long.name = Some(text(&tar_body(r, e.size)?)),
+        b'K' => long.link = Some(text(&tar_body(r, e.size)?)),
         // POSIX: lines "length key=value" for the entry that follows
         b'x' => {
-            let body = tar_body(r, size)?;
-            let path = String::from_utf8_lossy(&body)
-                .lines()
-                .find_map(|l| l.split_once(' ')?.1.strip_prefix("path=").map(String::from));
-            *long = path.or(long.take());
+            let body = tar_body(r, e.size)?;
+            let (mut path, mut target) = (None, None);
+            for line in String::from_utf8_lossy(&body).lines() {
+                let kv = line.split_once(' ').map_or("", |p| p.1);
+                path = path.or_else(|| kv.strip_prefix("path=").map(String::from));
+                target = target.or_else(|| kv.strip_prefix("linkpath=").map(String::from));
+            }
+            long.name = path.or(long.name.take());
+            long.link = target.or(long.link.take());
         }
-        b'0' | 0 | b'7' => tar_file(r, out, &long.take().unwrap_or(name), time, size)?,
-        b'5' => out.dir(&long.take().unwrap_or(name), time)?,
-        // ponytail: links and devices are left out; a link would need the file it points to
+        b'0' | 0 | b'7' => tar_file(r, out, &long.name.take().unwrap_or(e.name), e.time, e.size, e.mode)?,
+        b'2' => {
+            let target = long.link.take().unwrap_or(e.link);
+            let name = long.name.take().unwrap_or(e.name);
+            out.link(&name, &target, e.time)?;
+        }
+        b'5' => out.dir(&long.name.take().unwrap_or(e.name), e.time, e.mode)?,
+        // ponytail: hard links and devices are left out; a hard link would need the copy it points to
         _ => {
-            *long = None;
-            tar_skip(r, size)?;
+            *long = Long::default();
+            tar_skip(r, e.size)?;
         }
     }
     Ok(())
 }
 
-/// A file or folder entry: its data is copied out and the block padding skipped.
-fn tar_file(r: &mut dyn Read, out: &mut Out, name: &str, time: Option<zip::DateTime>, size: u64) -> io::Result<()> {
+/// A file entry: its data is copied out and the block padding skipped.
+fn tar_file(
+    r: &mut dyn Read,
+    out: &mut Out,
+    name: &str,
+    time: Option<zip::DateTime>,
+    size: u64,
+    mode: u32,
+) -> io::Result<()> {
     if name.ends_with('/') {
-        out.dir(name, time)?;
+        out.dir(name, time, mode)?;
     } else {
-        out.file(name, time)?;
+        out.file_m(name, time, mode)?;
     }
     if io::copy(&mut (&mut *r).take(size), out)? != size {
         return Err(io::ErrorKind::UnexpectedEof.into());
@@ -485,53 +572,79 @@ fn tar_file(r: &mut dyn Read, out: &mut Out, name: &str, time: Option<zip::DateT
     Ok(())
 }
 
-/// One header block; the name must fit (see `tar_write`).
-fn tar_head(name: &[u8], prefix: &[u8], size: u64, secs: u64, typ: u8, gnu: bool) -> [u8; 512] {
-    let mut h = [0u8; 512];
-    let mut put = |at: usize, s: &[u8]| h[at..at + s.len()].copy_from_slice(s);
-    put(0, name);
-    put(100, if typ == b'5' { b"0000755\0" } else { b"0000644\0" });
-    put(108, b"0000000\0");
-    put(116, b"0000000\0");
-    if size < 1 << 33 {
-        put(124, format!("{size:011o}\0").as_bytes());
-    } else {
-        put(124, &[0x80, 0, 0, 0]);
-        put(128, &size.to_be_bytes());
-    }
-    put(136, format!("{:011o}\0", secs.min((1 << 33) - 1)).as_bytes());
-    put(148, b"        ");
-    put(156, &[typ]);
-    put(257, if gnu { b"ustar  \0" } else { b"ustar\x0000" });
-    put(345, prefix);
-    let sum: u32 = h.iter().map(|b| *b as u32).sum();
-    h[148..156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
-    h
+/// What a TAR header says about an entry besides its name.
+#[derive(Clone, Copy)]
+struct Hd<'a> {
+    typ: u8,
+    size: u64,
+    secs: u64,
+    mode: u32,
+    /// the target of a link
+    link: &'a [u8],
 }
 
-/// The header block of one entry; a name too long for it comes first as a GNU long-name entry,
-/// or is cut at a folder for plain POSIX.
-fn tar_names(w: &mut dyn Write, name: &str, size: u64, secs: u64, typ: u8, gnu: bool) -> io::Result<()> {
+/// One header block; the name must fit (see `tar_names`).
+fn tar_head(name: &[u8], prefix: &[u8], h: &Hd, gnu: bool) -> [u8; 512] {
+    let mut b = [0u8; 512];
+    let mut put = |at: usize, s: &[u8]| b[at..at + s.len()].copy_from_slice(s);
+    put(0, name);
+    put(100, format!("{:07o}\0", h.mode & 0o7777).as_bytes());
+    put(108, b"0000000\0");
+    put(116, b"0000000\0");
+    if h.size < 1 << 33 {
+        put(124, format!("{:011o}\0", h.size).as_bytes());
+    } else {
+        put(124, &[0x80, 0, 0, 0]);
+        put(128, &h.size.to_be_bytes());
+    }
+    put(136, format!("{:011o}\0", h.secs.min((1 << 33) - 1)).as_bytes());
+    put(148, b"        ");
+    put(156, &[h.typ]);
+    put(157, &h.link[..h.link.len().min(100)]);
+    put(257, if gnu { b"ustar  \0" } else { b"ustar\x0000" });
+    put(345, prefix);
+    let sum: u32 = b.iter().map(|b| *b as u32).sum();
+    b[148..156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
+    b
+}
+
+/// A GNU entry whose data is one long string (a name or a link target), with its padding.
+fn tar_long(w: &mut dyn Write, typ: u8, text: &[u8]) -> io::Result<()> {
+    let hd = Hd { typ, size: text.len() as u64 + 1, secs: 0, mode: 0o644, link: &[] };
+    w.write_all(&tar_head(b"././@LongLink", b"", &hd, true))?;
+    w.write_all(text)?;
+    w.write_all(&vec![0u8; 512 - text.len() % 512])
+}
+
+/// The header block of one entry; a name or link target too long for it comes first as a GNU
+/// long-name entry, or is cut at a folder for plain POSIX.
+fn tar_names(w: &mut dyn Write, name: &str, h: &Hd, gnu: bool) -> io::Result<()> {
     let n = name.as_bytes();
+    let mut h = *h;
+    if h.link.len() > 100 {
+        if !gnu {
+            return Err(oe(format!("{name}: the link target is too long for this kind of TAR file")));
+        }
+        tar_long(w, b'K', h.link)?;
+        h.link = &h.link[..100];
+    }
     if n.len() <= 100 {
-        w.write_all(&tar_head(n, b"", size, secs, typ, gnu))?;
+        w.write_all(&tar_head(n, b"", &h, gnu))?;
     } else if gnu {
-        w.write_all(&tar_head(b"././@LongLink", b"", n.len() as u64 + 1, 0, b'L', true))?;
-        w.write_all(n)?;
-        w.write_all(&vec![0u8; 512 - n.len() % 512])?;
-        w.write_all(&tar_head(&n[..100], b"", size, secs, typ, true))?;
+        tar_long(w, b'L', n)?;
+        w.write_all(&tar_head(&n[..100], b"", &h, true))?;
     } else {
         let cut = (0..n.len()).find(|i| n[*i] == b'/' && *i <= 155 && n.len() - i - 1 <= 100 && n.len() - i > 1);
         let Some(cut) = cut else {
             return Err(oe(format!("{name}: the name is too long for this kind of TAR file")));
         };
-        w.write_all(&tar_head(&n[cut + 1..], &n[..cut], size, secs, typ, false))?;
+        w.write_all(&tar_head(&n[cut + 1..], &n[..cut], &h, false))?;
     }
     Ok(())
 }
 
 /// Writes a TAR file: the GNU way (long names in an entry of their own), or plain POSIX, where
-/// a name has 100 bytes and its folders another 155.
+/// a name has 100 bytes and its folders another 155. Links stay links; the rights go with each entry.
 fn tar_write(
     w: &mut dyn Write,
     items: &[(PathBuf, String, bool)],
@@ -542,13 +655,18 @@ fn tar_write(
     for (path, name, is_dir) in items {
         stopped(stop)?;
         say(note, path.display());
-        let md = fs::metadata(path)?;
-        let name = if *is_dir { format!("{name}/") } else { name.clone() };
-        let (size, typ) = if *is_dir { (0, b'5') } else { (md.len(), b'0') };
+        let md = fs::symlink_metadata(path)?;
         let secs =
             md.modified().ok().and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
-        tar_names(w, &name, size, secs, typ, gnu)?;
-        if !*is_dir {
+        let mode = mode_of(&md);
+        if md.is_symlink() {
+            let target = link_target(path)?;
+            tar_names(w, name, &Hd { typ: b'2', size: 0, secs, mode: 0o777, link: target.as_bytes() }, gnu)?;
+        } else if *is_dir {
+            tar_names(w, &format!("{name}/"), &Hd { typ: b'5', size: 0, secs, mode, link: &[] }, gnu)?;
+        } else {
+            let size = md.len();
+            tar_names(w, name, &Hd { typ: b'0', size, secs, mode, link: &[] }, gnu)?;
             if io::copy(&mut fs::File::open(path)?.take(size), w)? != size {
                 return Err(oe(format!("{}: the file changed while it was read", path.display())));
             }
@@ -790,7 +908,7 @@ fn lzh_read(r: &mut dyn Read, out: &mut Out, stop: &AtomicBool) -> io::Result<()
         let full = format!("{}{}", text(&dir), text(&name));
         let data = read_n(r, csize)?;
         if &b[2..7] == b"-lhd-" {
-            out.dir(&full, time)?;
+            out.dir(&full, time, 0o755)?;
             continue;
         }
         let how = lzh_method(&b[2..7])?;
@@ -926,7 +1044,7 @@ fn arj_entry(r: &mut dyn Read, out: &mut Out, known: bool, head: &[u8]) -> io::R
         return Err(cannot("ARJ: an archive in several parts"));
     }
     if kind == 3 {
-        return out.dir(&name, time);
+        return out.dir(&name, time, 0o755);
     }
     out.file(&name, time)?;
     let mut w = Crc::new(out);
@@ -959,7 +1077,7 @@ fn salvage(arc: &Path, out: &mut Out, keep: bool, stop: &AtomicBool) -> io::Resu
             break;
         };
         if name.ends_with('/') {
-            out.dir(&name, time)?;
+            out.dir(&name, time, 0o755)?;
             continue;
         }
         if !salvage_supported(flags, method) {
@@ -1323,16 +1441,20 @@ fn own_read(
         Kind::Zip if conf.own[3] => with(&mut |o| salvage(arc, o, conf.keep_broken, stop)),
         Kind::Tar => with(&mut |o| tar_read(&mut file()?, o, stop)),
         Kind::Tgz => with(&mut |o| tar_read(&mut flate2::read::MultiGzDecoder::new(file()?), o, stop)),
-        Kind::Gz => with(&mut |o| {
+        Kind::Gz | Kind::Xz | Kind::Bz2 | Kind::Zst => with(&mut |o| {
             let inner = arc.file_stem().unwrap_or_default().to_string_lossy().into_owned();
             o.file(&inner, file_stamp(&fs::metadata(arc)?))?;
             // ponytail: one go; "cancel" waits for the end of a very big file
-            io::copy(&mut flate2::read::MultiGzDecoder::new(file()?), o).map(|_| ())
+            crate::arcfmt::single_read(kind, file()?, o).map(|_| ())
         }),
+        Kind::TarXz | Kind::TarBz2 | Kind::TarZst => {
+            with(&mut |o| crate::arcfmt::tar_stream_read(kind, file()?, o, stop))
+        }
         Kind::Arj if conf.own[0] => with(&mut |o| arj_read(&mut file()?, o, pw.is_some(), stop)),
         Kind::Lha if conf.own[1] => with(&mut |o| lzh_read(&mut file()?, o, stop)),
         Kind::Rar if !conf.own[2] => return None,
-        Kind::Rar | Kind::Seven | Kind::Sys => {
+        Kind::Seven => with(&mut |o| crate::arcfmt::seven_read(arc, pw, o, stop)),
+        Kind::Rar | Kind::Sys => {
             let s = |p: &Path| p.display().to_string();
             let mut args = vec!["-xf".to_string(), s(arc), "-C".into(), s(tmp)];
             if let Some(pw) = pw {
@@ -1428,9 +1550,17 @@ pub fn route(req: &Req, conf: &Conf) -> Route {
     let plain = req.volume == 0 && !req.sfx;
     match req.kind {
         Kind::Zip if conf.own_pack[0] && !conf.zip_7z && plain => Route::Zip,
-        Kind::Tar | Kind::Gz | Kind::Tgz => Route::Own,
-        // the system's tool knows neither passwords nor parts
-        Kind::Seven if conf.own_pack[1] && plain && req.pass.is_empty() => Route::Own,
+        Kind::Tar
+        | Kind::Gz
+        | Kind::Tgz
+        | Kind::Xz
+        | Kind::Bz2
+        | Kind::Zst
+        | Kind::TarXz
+        | Kind::TarBz2
+        | Kind::TarZst => Route::Own,
+        // the own writer knows passwords; parts and self-extracting files go to the system's tool
+        Kind::Seven if conf.own_pack[1] && plain => Route::Own,
         _ => Route::Prog,
     }
 }
@@ -1572,10 +1702,37 @@ fn write_own(req: &Req, conf: &Conf, stop: &AtomicBool, note: &Mutex<String>) ->
             tar_write(&mut w, &all, conf.gnu_tar, stop, note)?;
             w.finish()?.flush()
         }
+        Kind::TarXz | Kind::TarBz2 | Kind::TarZst => {
+            crate::arcfmt::write_stream(req.kind, file()?, req.level, &mut |w| {
+                tar_write(w, &all, conf.gnu_tar, stop, note)
+            })
+        }
+        Kind::Xz | Kind::Bz2 | Kind::Zst => write_single(&all, req.kind, req.level, file),
         Kind::Gz => write_gz(&all, level, file),
-        Kind::Seven => write_seven(req, conf, &all, stop),
+        Kind::Seven => {
+            let o = crate::arcfmt::SevenOpt {
+                how: conf.seven_how,
+                level: req.level,
+                pass: &req.pass,
+                hide: conf.seven_names,
+            };
+            crate::arcfmt::seven_write(&req.arc, &all, &o, stop, note)
+        }
         _ => Err(cannot("this format can only be read")),
     }
+}
+
+/// A XZ, BZIP2 or ZSTD file holds exactly one file, whose bytes it compresses.
+fn write_single(
+    all: &[(PathBuf, String, bool)],
+    kind: Kind,
+    level: u8,
+    file: impl FnOnce() -> io::Result<BufWriter<fs::File>>,
+) -> io::Result<()> {
+    let [(path, _, false)] = all else {
+        return Err(oe("this format holds exactly one file"));
+    };
+    crate::arcfmt::write_stream(kind, file()?, level, &mut |w| io::copy(&mut fs::File::open(path)?, w).map(drop))
 }
 
 /// A GZ file holds exactly one file; its name and time go into the header.
@@ -1596,70 +1753,6 @@ fn write_gz(
     let mut w = flate2::GzBuilder::new().filename(inner.as_bytes()).mtime(secs as u32).write(file()?, level);
     io::copy(&mut fs::File::open(path)?, &mut w)?;
     w.finish()?.flush()
-}
-
-/// 7-Zip through the system's archive tool: the options, then the file list.
-fn write_seven(req: &Req, conf: &Conf, all: &[(PathBuf, String, bool)], stop: &AtomicBool) -> io::Result<()> {
-    let how = ["lzma2", "lzma1", "ppmd", "bzip2"][conf.seven_how.min(3) as usize];
-    let opt = match req.level {
-        0 => "7zip:compression=copy".to_string(),
-        l => format!("7zip:compression={how},7zip:compression-level={}", l.min(9)),
-    };
-    let mut args = vec![
-        "--format".to_string(),
-        "7zip".into(),
-        "--options".into(),
-        opt,
-        "-cf".into(),
-        req.arc.display().to_string(),
-    ];
-    if !seven_list(req, all, &mut args)? {
-        return Err(oe("nothing to pack"));
-    }
-    run_sys(&args, stop)
-}
-
-/// Adds the entries of a 7-Zip run to `args`: `-C` with the folder, then the name.
-/// Tells whether anything was added.
-fn seven_list(req: &Req, all: &[(PathBuf, String, bool)], args: &mut Vec<String>) -> io::Result<bool> {
-    let mut any = false;
-    if !req.paths {
-        for (p, _, _) in all {
-            if let (Some(dir), Some(name)) = (p.parent(), p.file_name()) {
-                any = true;
-                seven_add(args, dir, name.to_os_string());
-            }
-        }
-        args.insert(6, "-n".into());
-        return Ok(any);
-    }
-    for src in &req.srcs {
-        let is_dir = fs::symlink_metadata(src).is_ok_and(|m| m.is_dir());
-        let (Some(dir), Some(name)) = (src.parent(), src.file_name()) else {
-            continue;
-        };
-        if is_dir && req.recurse && req.nobase {
-            let mut inside: Vec<_> = fs::read_dir(src)?.filter_map(|e| e.ok()).map(|e| e.file_name()).collect();
-            inside.sort();
-            any |= !inside.is_empty();
-            for n in inside {
-                seven_add(args, src, n);
-            }
-        } else if !is_dir || req.recurse {
-            any = true;
-            seven_add(args, dir, name.to_os_string());
-        }
-    }
-    Ok(any)
-}
-
-/// One entry of a 7-Zip run; a name that looks like a switch of the tool gets "./" in front.
-fn seven_add(args: &mut Vec<String>, dir: &Path, name: std::ffi::OsString) {
-    let name = match name.to_string_lossy().into_owned() {
-        n if n.starts_with(['-', '@']) => format!("./{n}"),
-        n => n,
-    };
-    args.extend(["-C".to_string(), dir.display().to_string(), name]);
 }
 
 /// Packs the way `route` does not hand to the ZIP worker. The packed files stay: a program
@@ -1912,8 +2005,15 @@ mod tests {
             [Some(Kind::Tgz), Some(Kind::Tgz), Some(Kind::Gz), Some(Kind::Tar)]
         );
         assert_eq!(
-            [k("a.7z"), k("a.JAR"), k("a.lzh"), k("a.tar.xz")],
-            [Some(Kind::Seven), Some(Kind::Zip), Some(Kind::Lha), Some(Kind::Sys)]
+            [k("a.7z"), k("a.JAR"), k("a.lzh"), k("a.tar.xz"), k("a.tbz2"), k("a.tzst")],
+            [
+                Some(Kind::Seven),
+                Some(Kind::Zip),
+                Some(Kind::Lha),
+                Some(Kind::TarXz),
+                Some(Kind::TarBz2),
+                Some(Kind::TarZst)
+            ]
         );
         assert_eq!([k("a.txt"), k("zip"), k("")], [None, None, None]);
         // the table of further packers comes first - for 7z only when the settings want that
@@ -2005,7 +2105,8 @@ mod tests {
             ("b.txt", b'0', 1, &b"!"[..]),
         ];
         for (name, typ, size, body) in entries {
-            t.extend(tar_head(name.as_bytes(), b"", size, 0, typ, true));
+            let hd = Hd { typ, size, secs: 0, mode: 0o644, link: &[] };
+            t.extend(tar_head(name.as_bytes(), b"", &hd, true));
             t.extend(body);
             t.resize(t.len().next_multiple_of(512), 0);
         }
@@ -2171,7 +2272,7 @@ mod tests {
         assert_eq!(way(&easy, &Conf { zip_7z: true, ..c.clone() }), Route::Prog);
         assert_eq!(way(&easy, &Conf { own_pack: [false, true], ..c.clone() }), Route::Prog);
         let seven = Req { kind: Kind::Seven, ..easy.clone() };
-        assert_eq!([way(&seven, &c), way(&Req { pass: "x".into(), ..seven.clone() }, &c)], [Route::Own, Route::Prog]);
+        assert_eq!([way(&seven, &c), way(&Req { pass: "x".into(), ..seven.clone() }, &c)], [Route::Own, Route::Own]);
         assert_eq!(way(&seven, &Conf { own_pack: [true, false], ..c.clone() }), Route::Prog);
         assert_eq!(
             [way(&Req { kind: Kind::Tgz, ..easy.clone() }, &c), way(&Req { kind: Kind::Rar, ..easy }, &c)],

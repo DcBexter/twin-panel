@@ -9,7 +9,7 @@ repository = "https://github.com/DcBexter/twin-panel"
 [dependencies]
 eframe = "0.37"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "bmp"] }
-zip = { version = "9.3", default-features = false, features = ["deflate-flate2-zlib-rs", "chrono"] }
+zip = { version = "9.3", default-features = false, features = ["deflate-flate2-zlib-rs", "chrono", "aes-crypto", "bzip2", "deflate64", "lzma", "xz", "zstd"] }
 flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 trash = "5"
@@ -30,6 +30,10 @@ webpki-roots = "1"
 serde_json = "1"
 ureq = { version = "3.6", default-features = false, features = ["rustls-no-provider", "platform-verifier"] }
 zeroize = "1"
+lzma-rust2 = "0.27"
+sevenz-rust2 = "0.30"
+bzip2 = "0.6"
+zstd = "0.14"
 
 [dev-dependencies]
 rcgen = { version = "0.14", default-features = false, features = ["ring", "crypto"] }
