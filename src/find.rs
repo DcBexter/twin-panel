@@ -1,7 +1,7 @@
 //! The search window, saved searches, and the selection types built from them.
 use super::{
     conf, egui, extra, form, fsops, hash, mech, ops, pack, preselect, props, sys, tools, tr, vec2, viewer, App, Arc,
-    AtomicU8, Dlg, Entry, HashMap, Key, Mutex, Ordering, Path, PathBuf,
+    AtomicU8, Entry, HashMap, Key, Mutex, Ordering, Path, PathBuf,
 };
 use chrono::Datelike;
 use regex::{Regex, RegexBuilder};
@@ -1032,7 +1032,7 @@ impl Find {
             None => return,
         };
         match viewer::Viewer::open(&app.set, files.into_iter().map(|f| f.1).collect(), at) {
-            Ok(v) => app.dlg = Dlg::View(Box::new(v)),
+            Ok(v) => app.view_show(v),
             Err(e) => app.error(e),
         }
     }

@@ -43,6 +43,26 @@ extern "system" {
 extern "system" {
     fn GetDC(hwnd: isize) -> isize;
     fn ReleaseDC(hwnd: isize, dc: isize) -> i32;
+    fn MonitorFromPoint(at: Point, or: u32) -> isize;
+}
+
+#[cfg(windows)]
+#[repr(C)]
+struct Point(i32, i32);
+
+/// Whether the title bar of a window at `x`, `y` (in points, `k` pixels each) can be reached on a screen that is there.
+/// Elsewhere than on Windows the desktop itself brings a lost window back.
+pub fn on_screen(x: f32, y: f32, k: f32) -> bool {
+    #[cfg(windows)]
+    {
+        let at = Point(((x + 60.0) * k) as i32, ((y + 12.0) * k) as i32);
+        // SAFETY: takes a point by value and only looks at the screens; 0 = none of them holds it
+        unsafe { MonitorFromPoint(at, 0) != 0 }
+    }
+    #[cfg(not(windows))]
+    {
+        x.is_finite() && y.is_finite() && k > 0.0
+    }
 }
 
 #[cfg(windows)]
@@ -1730,6 +1750,13 @@ pub fn new_kinds() -> Vec<(String, String, Vec<u8>)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_window_far_away_from_every_screen_is_lost() {
+        assert!(!cfg!(windows) || !on_screen(-90000.0, -90000.0, 1.0));
+        // a computer without a screen has no place at all
+        assert!(cfg!(windows) || on_screen(10.0, 10.0, 1.0));
+    }
 
     /// The system's menu is built for a file and for a drive, without being shown.
     #[cfg(windows)]
