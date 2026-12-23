@@ -57,30 +57,36 @@ fn job(text: &str, p: &Paint, d: &Deco, bold: bool) -> egui::text::LayoutJob {
         edges.iter().map(|e| places.by_ref().find(|c| c.0 == *e).map_or(text.len(), |c| c.1)).collect();
     at.push(text.len());
     for (i, col) in edges.iter().enumerate() {
-        let mut f = plain.clone();
-        let look = d.looks.iter().find(|l| (l.0..l.1).contains(col)).map(|l| l.2).unwrap_or_default();
-        f.italics = look.italic;
-        f.background = look.back.unwrap_or(f.background);
-        f.color = ink_on(look, p.ink);
-        if covers(&d.hits, *col) {
-            f.background = p.hit;
-            f.color = p.ink;
-        }
-        if covers(&d.sel, *col) {
-            (f.color, f.background) = p.sel;
-        }
-        let line = Stroke::new(1.0, f.color);
-        (f.underline, f.strikethrough) =
-            (if look.under { line } else { Stroke::NONE }, if look.strike { line } else { Stroke::NONE });
-        if bold {
-            f.background = Color32::TRANSPARENT;
-            if !look.bold {
-                (f.color, f.underline, f.strikethrough) = (Color32::TRANSPARENT, Stroke::NONE, Stroke::NONE);
-            }
-        }
+        let f = column_format(&plain, d, p, *col, bold);
         job.append(&text[at[i]..at[i + 1]], 0.0, f);
     }
     job
+}
+
+/// How the letters from column `col` on are drawn: the document's look, then the hits, then the marking.
+fn column_format(plain: &egui::TextFormat, d: &Deco, p: &Paint, col: usize, bold: bool) -> egui::TextFormat {
+    let mut f = plain.clone();
+    let look = d.looks.iter().find(|l| (l.0..l.1).contains(&col)).map(|l| l.2).unwrap_or_default();
+    f.italics = look.italic;
+    f.background = look.back.unwrap_or(f.background);
+    f.color = ink_on(look, p.ink);
+    if covers(&d.hits, col) {
+        f.background = p.hit;
+        f.color = p.ink;
+    }
+    if covers(&d.sel, col) {
+        (f.color, f.background) = p.sel;
+    }
+    let line = Stroke::new(1.0, f.color);
+    (f.underline, f.strikethrough) =
+        (if look.under { line } else { Stroke::NONE }, if look.strike { line } else { Stroke::NONE });
+    if bold {
+        f.background = Color32::TRANSPARENT;
+        if !look.bold {
+            (f.color, f.underline, f.strikethrough) = (Color32::TRANSPARENT, Stroke::NONE, Stroke::NONE);
+        }
+    }
+    f
 }
 
 /// The colour of letters: the document's own, unless it could not be read on this background.
