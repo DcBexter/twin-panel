@@ -587,12 +587,12 @@ impl Win {
     fn mixer(&mut self, ctx: &egui::Context, de: bool) {
         let Some((key, mut col)) = self.mix else { return };
         let (mut ok, mut cancel) = (false, false);
-        let r = egui::Modal::new(egui::Id::unique("mix")).show(ctx, |ui| {
+        let r = more::modal(ctx, "mix").show(ctx, |ui| {
             ui.strong(tr(de, "Farbe", "Colour"));
             egui::color_picker::color_picker_color32(ui, &mut col, egui::color_picker::Alpha::Opaque);
             ui.horizontal(|ui| {
-                ok = ui.button("   OK   ").clicked();
-                cancel = ui.button(tr(de, "Abbrechen", "Cancel")).clicked();
+                ok = more::push(ui, "OK");
+                cancel = more::push(ui, tr(de, "Abbrechen", "Cancel"));
             });
         });
         self.mix = Some((key, col));
@@ -614,7 +614,7 @@ impl Win {
             white: more::pal().paper,
             line: Stroke::new(1.0, if dark { more::pal().soft } else { rgb(220, 220, 220) }),
         };
-        toolkit_look(ui, cv.white, dark);
+        toolkit_look(ui, cv.white);
         let (top, foot) = win.split_top_bottom_at_y(win.bottom() - 38.0);
         let (left, right) = top.split_left_right_at_x(top.left() + 190.0);
         self.draw_pages(&mut area(ui, left, "left"), de);
@@ -1035,25 +1035,14 @@ struct Slot {
 }
 
 /// The toolkit's look for the window: white fields with a thin edge, blue under the mouse.
-fn toolkit_look(ui: &mut egui::Ui, white: Color32, dark: bool) {
+fn toolkit_look(ui: &mut egui::Ui, white: Color32) {
     for f in ui.style_mut().text_styles.values_mut() {
         *f = small();
     }
-    // buttons, fields and lists: white with a thin edge, blue under the mouse
     let v = ui.visuals_mut();
+    more::framed(v);
     v.text_edit_bg_color = Some(white);
     (v.selection.bg_fill, v.selection.stroke) = (rgb(0, 120, 215), Stroke::new(1.0, Color32::WHITE));
-    let looks = [
-        (&mut v.widgets.inactive, rgb(253, 253, 253), rgb(208, 208, 208)),
-        (&mut v.widgets.hovered, rgb(224, 238, 249), rgb(0, 120, 212)),
-        (&mut v.widgets.active, rgb(204, 228, 247), rgb(0, 84, 153)),
-        (&mut v.widgets.open, rgb(253, 253, 253), rgb(0, 120, 212)),
-    ];
-    // the dark mode keeps the toolkit's dark fields
-    for (w, fill, edge) in looks.into_iter().filter(|_| !dark) {
-        (w.weak_bg_fill, w.bg_fill, w.bg_stroke) = (fill, fill, Stroke::new(1.0, edge));
-        (w.corner_radius, w.expansion) = (3.0.into(), 0.0);
-    }
 }
 
 /// Background and text colour of list row `n`.
