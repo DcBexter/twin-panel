@@ -121,9 +121,21 @@ pub struct Fields {
     pub enter_only: bool,
     pub owner: String,
     pub group: String,
+    /// what a single chosen file has now, to read
+    now: String,
 }
 
 impl Fields {
+    pub fn new(paths: &[std::path::PathBuf]) -> Fields {
+        let [one] = paths else { return Fields::default() };
+        let now = std::fs::metadata(one).map(|m| {
+            let mode = m.mode();
+            let text = super::fsops::mode_text(mode);
+            format!("{text} ({:03o})  {} : {}", mode & 0o7777, name_of(false, m.uid()), name_of(true, m.gid()))
+        });
+        Fields { now: now.unwrap_or_default(), ..Default::default() }
+    }
+
     /// Takes over what a file has.
     pub fn from(&mut self, path: &Path) {
         if let Ok(md) = std::fs::metadata(path) {
@@ -172,6 +184,9 @@ impl Fields {
 
     pub fn ui(&mut self, ui: &mut egui::Ui, de: bool, sub: bool) {
         ui.strong(tr(de, "Rechte und Besitzer", "Rights and owner"));
+        if !self.now.is_empty() {
+            ui.label(format!("{} {}", tr(de, "Jetzt:", "Now:"), self.now));
+        }
         let mut hit = false;
         egui::Grid::new("rights").num_columns(4).show(ui, |ui| {
             let who = [("Besitzer", "Owner"), ("Gruppe", "Group"), ("Andere", "Others")];

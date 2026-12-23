@@ -695,7 +695,7 @@ pub struct Stops {
 }
 
 /// The room for the attributes at the right edge: four letters, or the nine of the rights outside Windows.
-const ATTR_W: f32 = if cfg!(windows) { 37.0 } else { 58.0 };
+const ATTR_W: f32 = if cfg!(windows) { 37.0 } else { 66.0 };
 
 pub fn stops(o: &Opts, left: f32, right: f32) -> Stops {
     let [ext, size, date, attr, _] = o.m.stops;

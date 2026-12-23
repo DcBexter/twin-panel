@@ -3194,7 +3194,7 @@ fn look_settings_reach_the_lists() {
     let fit = more::stops(&r.app.opts, 0.0, 500.0).attr;
     r.set("format.tabs_an_fensterbreite", "0");
     let fixed = more::stops(&r.app.opts, 0.0, 500.0);
-    assert!(fit > 440.0 && fixed.attr != fit && fixed.date < fixed.attr);
+    assert!(fit > 430.0 && fixed.attr != fit && fixed.date < fixed.attr);
 
     // colours by file type: the table in front of the settings
     r.set("farben.nach_typ", "1");

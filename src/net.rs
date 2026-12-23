@@ -217,7 +217,7 @@ impl Win {
         form::field(ui, "net", &mut self.l.addr, hist, 380.0);
         ui.checkbox(&mut self.l.anon, tr(de, "Als Gast, ohne Anmeldung", "As a guest, without a login"));
         ui.add_enabled_ui(!self.l.anon, |ui| {
-            egui::Grid::new("net").num_columns(2).show(ui, |ui| {
+            egui::Grid::new("net_login").num_columns(2).show(ui, |ui| {
                 let fields = [
                     (tr(de, "Benutzername:", "User name:"), &mut self.l.user, false),
                     (tr(de, "Domäne (meist leer):", "Domain (mostly empty):"), &mut self.l.domain, false),

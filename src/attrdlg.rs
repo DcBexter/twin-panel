@@ -1154,6 +1154,8 @@ enum Act {
 /// it fills the window in, and with "=" in front the change is made at once, without the window.
 pub fn open_attr(app: &mut App, paths: Vec<PathBuf>, arg: &str) {
     let (date, time) = stamp_of(&paths[0]).unwrap_or_default();
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let rights = rights::Fields::new(&paths);
     let mut w = AttrWin {
         paths,
         flags: [None; 4],
@@ -1166,7 +1168,7 @@ pub fn open_attr(app: &mut App, paths: Vec<PathBuf>, arg: &str) {
         pick: 0,
         naming: None,
         #[cfg(all(unix, not(target_os = "macos")))]
-        rights: Default::default(),
+        rights,
     };
     if w.params(app, arg) {
         w.run(app);

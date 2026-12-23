@@ -181,9 +181,11 @@ fn rights_show_in_the_list_and_change_below_folders() {
     }
     r.click(Role::Button, "OK", 0);
     r.wait();
-    assert_eq!([mode(&r, "d"), mode(&r, "d/sub/a.txt")], [0o275, 0o264]);
-    std::fs::set_permissions(r.p("d"), std::fs::Permissions::from_mode(0o755)).unwrap();
-    std::fs::set_permissions(r.p("d/sub"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    // a closed folder is opened again to look into it
+    for (n, m) in [("d", 0o275), ("d/sub", 0o275), ("d/sub/a.txt", 0o264)] {
+        assert_eq!(mode(&r, n), m);
+        std::fs::set_permissions(r.p(n), std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
 }
 
 #[test]
@@ -245,4 +247,48 @@ fn small_pictures_and_fast_lists_come_from_the_desktop() {
     assert_eq!(String::from_utf8(found).unwrap().trim(), r.p("sub/b.txt").display().to_string());
     assert!(ops::located(Path::new(&list), Path::new("/a[b]")).is_err());
     r.settle();
+}
+
+#[test]
+fn a_locked_folder_offers_the_administrator() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut r = Rig::plain("locked", &[("d/a.txt", "x"), ("d/b.txt", "x"), ("new.txt", "y")]);
+    let lock = |r: &Rig, m| std::fs::set_permissions(r.p("d"), std::fs::Permissions::from_mode(m)).unwrap();
+    lock(&r, 0o500);
+    if std::fs::write(r.p("d/probe"), "").is_ok() {
+        // the administrator is never refused anything (the build containers run as one)
+        return lock(&r, 0o700);
+    }
+    let asks = |r: &Rig| matches!(&r.app.dlg, Dlg::Confirm { title, .. } if title == "Fehlende Rechte");
+    // copying into it, deleting in it, renaming and a new folder: each is offered again, and then done
+    r.go(1, "d");
+    r.on("new.txt");
+    r.key(Key::F5, NONE);
+    r.key(Key::Enter, NONE);
+    r.wait();
+    assert!(asks(&r) && !r.has("d/new.txt"));
+    lock(&r, 0o700);
+    r.key(Key::Enter, NONE);
+    r.wait();
+    assert!(r.calm() && r.has("d/new.txt"));
+    lock(&r, 0o500);
+    r.key(Key::Tab, NONE);
+    r.on("a.txt");
+    r.key(Key::Delete, SHIFT);
+    r.key(Key::Enter, NONE);
+    r.wait();
+    assert!(asks(&r) && r.has("d/a.txt"));
+    lock(&r, 0o700);
+    r.key(Key::Enter, NONE);
+    r.wait();
+    assert!(r.calm() && !r.has("d/a.txt"));
+    lock(&r, 0o500);
+    r.on("b.txt");
+    r.app.do_rename("c.txt");
+    assert!(asks(&r));
+    lock(&r, 0o700);
+    r.settle();
+    r.key(Key::Enter, NONE);
+    r.wait();
+    assert!(r.calm() && r.has("d/c.txt") && !r.has("d/b.txt"));
 }

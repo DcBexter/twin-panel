@@ -2763,8 +2763,12 @@ impl App {
     fn mount_items(&mut self, ui: &mut egui::Ui, i: usize) {
         let de = self.de;
         let mut picked = false;
-        ui.separator();
-        for b in disks::unmounted() {
+        let (free, gone) = (disks::unmounted(), self.drives.iter().filter(|d| App::disk_can_go(d)).cloned());
+        let gone: Vec<PathBuf> = gone.collect();
+        if !free.is_empty() || !gone.is_empty() {
+            ui.separator();
+        }
+        for b in free {
             let name = if b.label.is_empty() { &b.dev } else { &b.label };
             let size = mech::size_text(b.size, self.opts.size_fmt, &self.opts.fmt);
             let verb = tr(de, "Einbinden", "Mount");
@@ -2773,7 +2777,7 @@ impl App {
                 picked = true;
             }
         }
-        for d in self.drives.clone().into_iter().filter(|d| App::disk_can_go(d)) {
+        for d in gone {
             let name = drive_caption(&d.display().to_string());
             let eject = sys::removable(&d) || sys::optical(&d);
             let verb = if eject { tr(de, "Auswerfen", "Eject") } else { tr(de, "Trennen", "Disconnect") };
