@@ -1087,7 +1087,7 @@ fn archives() {
 
 #[test]
 fn search_and_viewer() {
-    let big = "0123456789abcde\n".repeat((VIEW_MAX / 16 + 1) as usize);
+    let big = "0123456789abcde\n".repeat((VIEW_MAX / 16 + 1) as usize) + "the end";
     let mut r = Rig::new(
         "find",
         &[
@@ -1152,7 +1152,7 @@ fn search_and_viewer() {
     r.key(Key::Escape, NONE);
     assert!(r.calm());
 
-    // viewer: text, bytes, and a mark where a long file is cut off
+    // viewer: text, bytes, and the end of a long file
     let lines = |r: &Rig| match &r.app.dlg {
         Dlg::View(v) => v.lines(),
         _ => panic!("the viewer is not open"),
@@ -1169,8 +1169,8 @@ fn search_and_viewer() {
     assert!(r.calm());
     r.on("big.txt");
     r.click(Role::Button, "Anzeigen", 0); // middle strip
-    assert_eq!(lines(&r).len(), (VIEW_MAX / 16) as usize + 1);
-    assert_eq!(lines(&r).last().unwrap(), "[...]");
+    r.key(Key::End, NONE);
+    assert_eq!(lines(&r).last().unwrap(), "the end");
     r.key(Key::Escape, NONE);
     r.on("s");
     r.key(Key::F3, NONE); // nothing to show for a folder
@@ -2339,23 +2339,24 @@ fn list_styles_quick_view_and_tree_panel() {
     assert!(!r.app.vertical);
 
     // Ctrl+Q: the other panel shows the file under the cursor
-    let quick = |r: &Rig| r.app.qcache.clone().expect("a quick view");
+    let quick = |r: &Rig| {
+        let q = r.app.qcache.as_ref().expect("a quick view");
+        (q.title.clone(), q.v.lines(), q.v.pic_size())
+    };
     r.on("a.txt");
     r.key(Key::Q, CTRL);
     assert_eq!(r.app.quick, Some(1));
-    let q = quick(&r);
-    assert!(q.1 == "a.txt" && q.2.contains(&"alpha text".to_string()) && q.3.is_none(), "{:?}", q.2);
+    assert_eq!(quick(&r), ("a.txt".to_string(), vec!["alpha text".to_string()], None));
     assert!(r.sees(Role::Label, "a.txt"));
     assert_eq!(r.all(Role::ListBoxOption, "a.txt").len(), 1); // the list over there made room
     r.key(Key::ArrowDown, NONE);
-    let q = quick(&r);
-    assert!(q.1 == "b.txt" && q.2.contains(&"beta text".to_string()));
+    assert_eq!(quick(&r), ("b.txt".to_string(), vec!["beta text".to_string()], None));
     r.on("pic.png");
     r.settle();
-    assert!(quick(&r).3.is_some());
+    assert!(quick(&r).2.is_some());
     r.on("ta");
     r.settle();
-    assert!(quick(&r).2[0].starts_with("<DIR>"));
+    assert_eq!(quick(&r).1, ["<DIR>"]);
     r.key(Key::Q, CTRL);
     assert!(r.app.quick.is_none());
     assert_eq!(r.all(Role::ListBoxOption, "a.txt").len(), 2);
@@ -3588,7 +3589,7 @@ fn viewer_shows_searches_and_steps() {
     r.click(Role::TreeItem, "Anzeigen und Bearbeiten", 0);
     r.click(Role::Button, "Betrachter einstellen …", 0);
     r.click(Role::Button, "Multimedia", 0);
-    assert!(r.sees(Role::CheckBox, "RTF als Text ohne Steuerzeichen"));
+    assert!(r.sees(Role::CheckBox, "RTF als Text mit einfacher Formatierung"));
 }
 
 /// The page "Aktualisieren": the panels follow the disk when the program comes to the

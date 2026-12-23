@@ -285,6 +285,10 @@ pub struct AppX {
     pub arg: Option<String>,
     /// the quick view shows in a window of its own
     pub sepq: bool,
+    /// the quick view beside the list has the keyboard
+    pub qfocus: bool,
+    /// the windows of the viewer
+    pub wins: super::viewer::Wins,
     /// the right button was held long enough for the menu; nothing more until it is let go
     pub menu_held: bool,
 }

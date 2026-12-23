@@ -1,6 +1,6 @@
 //! The system's own menu for files, the kinds of new files, the quick view in a window of its own,
 //! and the code page of an archive's names.
-use super::{cmds, copydlg, egui, fsops, sys, tr, vec2, views, App, Key, PathBuf, Sense};
+use super::{cmds, copydlg, fsops, sys, tr, App, PathBuf};
 use std::{fs, io};
 
 /// How long the right button is held on a row before the menu opens, when that button marks (seconds).
@@ -115,28 +115,6 @@ impl App {
             let dir = app.panels[a].dir.clone();
             app.goto(a, dir, Some((zip, String::new())), None);
         });
-    }
-
-    /// The quick view in a window of its own: it shows the file under the active panel's cursor.
-    pub fn sep_quick(&mut self, ctx: &egui::Context) {
-        if !self.x.sepq {
-            return;
-        }
-        self.quick_fill(self.active);
-        let title = tr(self.de, "Schnellansicht", "Quick view");
-        let build = egui::ViewportBuilder::default().with_title(title).with_inner_size([560.0, 440.0]);
-        let close = ctx.show_viewport_immediate(egui::ViewportId::from_hash_of("sepq"), build, |ui, class| {
-            // a system without further windows shows it inside the main window
-            let inside = class == egui::ViewportClass::EmbeddedWindow;
-            let size = if inside { vec2(480.0, 360.0) } else { ui.available_size() };
-            let (area, _) = ui.allocate_exact_size(size, Sense::hover());
-            views::quick_ui(ui, ui.painter(), 2, area, self.qcache.as_ref(), &mut self.pics);
-            ui.input(|i| i.viewport().close_requested() || (!inside && i.key_pressed(Key::Escape)))
-        });
-        if close {
-            self.x.sepq = false;
-            self.qcache = None;
-        }
     }
 }
 
@@ -334,7 +312,7 @@ mod tests {
         assert!(r.app.x.sepq && r.app.quick.is_none());
         r.app.panels[0].resort(Some("a.txt"));
         r.settle();
-        assert!(r.app.qcache.as_ref().is_some_and(|q| q.2.iter().any(|l| l.contains("eins"))), "{:?}", r.app.qcache);
+        assert!(r.app.qcache.as_ref().is_some_and(|q| q.v.lines() == ["eins"]));
         r.app.command("cm_SeparateQuickView");
         r.settle();
         assert!(!r.app.x.sepq);

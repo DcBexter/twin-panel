@@ -2,8 +2,8 @@
 //! the folder tree, tabs, saved settings, FTP, and the tools of the Files, Mark, Commands and Net menus.
 use super::{
     assoc, attrdlg, bars, cmds, cmpdlg, copydlg, egui, favs, fsops, ftp, ftpdlg, mech, more, mpsc, picks, pos2,
-    renamer, syncdlg, tools, tr, viewer, views, watch, wire, App, Arc, Ask, Busy, Cmd, Dlg, Duration, Entry, Instant,
-    Job, Key, Mutex, Ordering, Out, Panel, Path, PathBuf, Tree, TOOLS, VIEW_MAX,
+    renamer, syncdlg, tools, tr, watch, wire, App, Arc, Ask, Busy, Cmd, Dlg, Duration, Entry, Instant, Job, Key, Mutex,
+    Ordering, Out, Panel, Path, PathBuf, Tree, TOOLS, VIEW_MAX,
 };
 use std::collections::HashSet;
 use std::io::{self, Read, Write};
@@ -418,42 +418,6 @@ impl App {
             }
         }
         true
-    }
-
-    /// Prepares the quick view of the entry under panel `o`'s cursor.
-    pub fn quick_fill(&mut self, o: usize) {
-        let p = &self.panels[o];
-        let Some(e) = p.cur() else {
-            self.qcache = None;
-            return;
-        };
-        let key = format!("{}|{}|{}|{}", p.shown(), e.name, e.size, e.mtime);
-        if self.qcache.as_ref().is_some_and(|q| q.0 == key) {
-            return;
-        }
-        let size =
-            if e.is_dir { "<DIR>".to_string() } else { format!("{} Bytes", mech::thousands(e.size, &self.opts.fmt)) };
-        let mut lines = vec![format!("{size}   {}", e.date), String::new()];
-        let mut pic = None;
-        if !e.is_dir {
-            let ext = mech::split_name(&e.name).1.to_lowercase();
-            let path = p.dir.join(&e.name);
-            let head = 64 << 10;
-            let body = match (&p.remote, &p.zip) {
-                (Some(_), _) => None, // files on a server are fetched with F3 only
-                (None, Some((z, pre))) => fsops::read_head(z, Some(&format!("{pre}{}", e.name)), head).ok(),
-                (None, None) if views::PIC_EXT.contains(&ext.as_str()) => {
-                    pic = Some((path, e.mtime));
-                    None
-                }
-                (None, None) => fsops::read_head(&path, None, head).ok(),
-            };
-            if let Some(b) = body {
-                let cut = (b.len() as u64) < e.size;
-                lines.extend(viewer::plain_lines(&self.set, &e.name, b, cut));
-            }
-        }
-        self.qcache = Some((key, e.name.clone(), lines, pic));
     }
 
     /// Shows tab `k` of side `i`: the open tab goes back to its slot, the other one comes out.

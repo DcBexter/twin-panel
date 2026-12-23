@@ -1,159 +1,132 @@
-//! Search through a whole file in windows of bytes. Each window also reads the start of the next one, so a hit
-//! that crosses a window border is found once, by the window its start belongs to.
-use regex::bytes::Regex;
-use std::fs::File;
-use std::io::{Read, Seek, SeekFrom};
-use std::path::Path;
+//! Search through a whole file part by part. Each part also reads some of its neighbours, so a hit that crosses
+//! a border is found, and found once: by the part its start belongs to.
+use super::find::Pat;
+use super::page::{Enc, Walk};
+use std::io;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-/// The most bytes a regular expression hit may take and still be found across a window border.
-// ponytail: a hit longer than this that crosses a window border is missed; the window is 1 MiB
-pub const REGEX_OVERLAP: usize = 4096;
+/// The bytes one step looks at.
+pub const PART: u64 = 1 << 20;
+/// How far a hit may reach beyond its part.
+// ponytail: a longer hit that crosses a border is cut or missed; only a regular expression can have one
+const BEYOND: u64 = 64 << 10;
+/// Read before each part, so that "start of a word" and "start of a line" see what stands there.
+const BEFORE: u64 = 4;
 
-/// What is searched for: the bytes (folded to lower case for ASCII when letters do not count), or a regex.
-pub enum Matcher {
-    Bytes { needle: Vec<u8>, words: bool, fold: bool },
-    Re(Regex),
+pub struct Scan<'a> {
+    pub pat: &'a Pat,
+    /// how the letters are read when `pat` looks for letters
+    pub enc: &'a Enc,
+    pub len: u64,
+    pub part: u64,
+    /// set from outside: the search ends without a hit
+    pub stop: &'a AtomicBool,
+    /// the bytes looked at so far
+    pub done: &'a AtomicU64,
 }
 
-impl Matcher {
-    /// The bytes a window reads past its own end.
-    fn overlap(&self) -> usize {
-        match self {
-            Matcher::Bytes { needle, .. } => needle.len().saturating_sub(1),
-            Matcher::Re(_) => REGEX_OVERLAP,
+/// Reads bytes: from a place on, at most so many.
+type Read<'r> = dyn FnMut(u64, u64) -> io::Result<Vec<u8>> + 'r;
+
+impl Scan<'_> {
+    /// The first hit that starts at or after `at`, or with `back` the last one that starts before it.
+    pub fn find(&self, read: &mut Read, at: u64, back: bool) -> io::Result<Option<(u64, u64)>> {
+        let (mut lo, mut hi) = (at.min(self.len), at.min(self.len));
+        while if back { lo > 0 } else { hi < self.len } {
+            (lo, hi) = if back { (lo.saturating_sub(self.part), lo) } else { (hi, (hi + self.part).min(self.len)) };
+            if self.stop.load(Ordering::Relaxed) {
+                break;
+            }
+            let from = lo.saturating_sub(BEFORE) & !1;
+            let buf = read(from, hi + BEYOND - from)?;
+            let skip = match self.pat {
+                Pat::Bytes(_) => 0,
+                Pat::Text(_) if from == 0 => self.enc.mark(&buf),
+                Pat::Text(_) => self.enc.sync(0, &buf),
+            };
+            let place = |at: u64| (at - from).saturating_sub(skip as u64) as usize;
+            if let Some((s, e)) = self.hit(&buf[skip..], place(lo)..place(hi), back) {
+                let base = from + skip as u64;
+                return Ok(Some((base + s as u64, base + e as u64)));
+            }
+            self.done.fetch_add(hi - lo, Ordering::Relaxed);
         }
+        Ok(None)
     }
-}
 
-fn word_byte(b: Option<&u8>) -> bool {
-    b.is_some_and(u8::is_ascii_alphanumeric)
-}
-
-/// Calls `f` with every hit that starts among the first `owned` bytes of `buf` (file offset `base`), in order,
-/// until `f` returns false.
-fn each_hit(buf: &[u8], base: u64, owned: usize, m: &Matcher, mut f: impl FnMut(u64, u64) -> bool) {
-    match m {
-        Matcher::Bytes { needle, words, fold } => {
-            let n = needle.len();
-            if n == 0 || buf.len() < n {
-                return;
+    /// The first or the last hit of `buf` that starts in `own`.
+    fn hit(&self, buf: &[u8], own: std::ops::Range<usize>, back: bool) -> Option<(usize, usize)> {
+        let mut best = None;
+        // false = the hits after this one do not matter
+        let mut take = |s: usize, e: usize| {
+            if own.contains(&s) && e > s {
+                best = Some((s, e));
             }
-            for s in 0..owned.min(buf.len() + 1 - n) {
-                let w = &buf[s..s + n];
-                let same = if *fold { w.eq_ignore_ascii_case(needle) } else { w == needle.as_slice() };
-                let whole = !words || (!(s > 0 && word_byte(buf.get(s - 1))) && !word_byte(buf.get(s + n)));
-                if same && whole && !f(base + s as u64, base + (s + n) as u64) {
-                    return;
-                }
+            s < own.end && (back || best.is_none())
+        };
+        match self.pat {
+            Pat::Bytes(re) => {
+                let _ = re.find_iter(buf).all(|m| take(m.start(), m.end()));
+            }
+            Pat::Text(re) => {
+                let text = self.enc.text(buf);
+                let mut walk = Walk::new(self.enc, buf, &text);
+                let _ = re.find_iter(&text).all(|m| {
+                    let s = walk.to(m.start());
+                    take(s, walk.to(m.end()))
+                });
             }
         }
-        Matcher::Re(re) => {
-            let mut p = 0;
-            while let Some(hit) = re.find_at(buf, p) {
-                if hit.start() >= owned {
-                    return;
-                }
-                if hit.end() > hit.start() && !f(base + hit.start() as u64, base + hit.end() as u64) {
-                    return;
-                }
-                p = hit.start() + 1;
-            }
-        }
+        best
     }
-}
-
-/// The first hit starting at or after `at` when `back` is false; the last hit starting before `at` when it is true.
-/// `window` is the number of bytes each step owns. `cancel` stops the search (None then); `done` gets the offset
-/// the search has read to.
-pub fn find(
-    path: &Path,
-    m: &Matcher,
-    back: bool,
-    at: u64,
-    window: usize,
-    cancel: &AtomicBool,
-    done: &AtomicU64,
-) -> std::io::Result<Option<(u64, u64)>> {
-    let len = std::fs::metadata(path)?.len();
-    let mut file = File::open(path)?;
-    let (mut pos, stop) = if back { (0, at.min(len)) } else { (at.min(len), len) };
-    let mut found = None;
-    while pos < stop {
-        if cancel.load(Ordering::Relaxed) {
-            return Ok(None);
-        }
-        let own = (stop - pos).min(window as u64) as usize;
-        let want = own + m.overlap();
-        let mut buf = vec![0u8; want];
-        file.seek(SeekFrom::Start(pos))?;
-        let mut got = 0;
-        while got < want {
-            match file.read(&mut buf[got..])? {
-                0 => break,
-                n => got += n,
-            }
-        }
-        buf.truncate(got);
-        let mut last = None;
-        each_hit(&buf, pos, own.min(got), m, |s, e| {
-            // a hit before `at` in a backward search, or any hit in a forward one, is the one asked for
-            if back {
-                last = Some((s, e));
-                true
-            } else if s >= at {
-                last = Some((s, e));
-                false
-            } else {
-                true
-            }
-        });
-        if last.is_some() {
-            if !back {
-                return Ok(last);
-            }
-            found = last.or(found);
-        }
-        pos += own as u64;
-        done.store(pos, Ordering::Relaxed);
-    }
-    Ok(found)
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::{find, Find};
     use super::*;
 
-    fn file(name: &str, data: &[u8]) -> (tempfile::TempDir, std::path::PathBuf) {
-        let dir = tempfile::tempdir().unwrap();
-        let p = dir.path().join(name);
-        std::fs::write(&p, data).unwrap();
-        (dir, p)
+    fn run(data: &[u8], enc: &Enc, f: Find, at: u64, back: bool) -> Option<(u64, u64)> {
+        let (stop, done) = (AtomicBool::new(false), AtomicU64::new(0));
+        let pat = find::text(&f).unwrap();
+        // parts of 5 bytes: every hit crosses a border somewhere
+        let s = Scan { pat: &pat, enc, len: data.len() as u64, part: 5, stop: &stop, done: &done };
+        let mut read = |at: u64, n: u64| {
+            let at = at as usize;
+            Ok(data[at..data.len().min(at + n as usize)].to_vec())
+        };
+        s.find(&mut read, at, back).unwrap()
     }
 
     #[test]
-    fn finds_across_window_borders_in_both_directions() {
+    fn finds_across_borders_in_both_directions() {
+        let f = |t: &str| Find { text: t.into(), ..Default::default() };
         let data = b"abcdefgh_NEEDLE_xyz_NEEDLE_";
-        let (_d, p) = file("s.bin", data);
-        let m = Matcher::Bytes { needle: b"needle".to_vec(), words: false, fold: true };
-        let (stop, done) = (AtomicBool::new(false), AtomicU64::new(0));
-        // windows of 5 bytes: the hit at 9 crosses the border at 10
-        assert_eq!(find(&p, &m, false, 0, 5, &stop, &done).unwrap(), Some((9, 15)));
-        assert_eq!(find(&p, &m, false, 10, 5, &stop, &done).unwrap(), Some((20, 26)));
-        assert_eq!(find(&p, &m, true, 27, 5, &stop, &done).unwrap(), Some((20, 26)));
-        assert_eq!(find(&p, &m, true, 20, 5, &stop, &done).unwrap(), Some((9, 15)));
-        assert_eq!(find(&p, &m, true, 9, 5, &stop, &done).unwrap(), None);
+        let go = |at, back| run(data, &Enc::Utf8, f("needle"), at, back);
+        assert_eq!((go(0, false), go(10, false), go(21, false)), (Some((9, 15)), Some((20, 26)), None));
+        assert_eq!((go(27, true), go(20, true), go(9, true)), (Some((20, 26)), Some((9, 15)), None));
+        // the edge of a word and the start of a line are right at a border too
+        let words = Find { words: true, ..f("cat") };
+        assert_eq!(run(b"cat concat cat\n", &Enc::Utf8, words, 1, false), Some((11, 14)));
+        let line = Find { regex: true, ..f("^c") };
+        assert_eq!(run(b"abcdecab\nc", &Enc::Utf8, line, 0, false), Some((9, 10)));
+        // the mark at the start of a file is no letter
+        let first = Find { regex: true, ..f("^b") };
+        assert_eq!(run(b"\xEF\xBB\xBFb", &Enc::Utf8, first, 0, false), Some((3, 4)));
+        // letters of several bytes, in UTF-8 and in 16 bits
+        let t = "ääääÄÖÜ€wort€";
+        assert_eq!(run(t.as_bytes(), &Enc::Utf8, f("€WORT"), 0, false), Some((14, 21)));
+        let wide: Vec<u8> = t.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        assert_eq!(run(&wide, &Enc::Utf16(false), f("€WORT"), 0, false), Some((14, 24)));
+        assert_eq!(run(&wide, &Enc::Utf16(false), f("ä"), 24, true), Some((8, 10)));
     }
 
     #[test]
-    fn words_regex_and_cancel() {
-        let (_d, p) = file("w.txt", b"cat concat cat\n");
-        let words = Matcher::Bytes { needle: b"cat".to_vec(), words: true, fold: false };
-        let (stop, done) = (AtomicBool::new(false), AtomicU64::new(0));
-        assert_eq!(find(&p, &words, false, 1, 4, &stop, &done).unwrap(), Some((11, 14)));
-        let re = Matcher::Re(Regex::new(r"c\w+t").unwrap());
-        assert_eq!(find(&p, &re, false, 0, 4, &stop, &done).unwrap(), Some((0, 3)));
-        stop.store(true, Ordering::Relaxed);
-        assert_eq!(find(&p, &words, false, 0, 4, &stop, &done).unwrap(), None);
+    fn stops_when_told() {
+        let (stop, done) = (AtomicBool::new(true), AtomicU64::new(0));
+        let pat = find::text(&Find { text: "a".into(), ..Default::default() }).unwrap();
+        let s = Scan { pat: &pat, enc: &Enc::Utf8, len: 9, part: 5, stop: &stop, done: &done };
+        assert_eq!(s.find(&mut |_, _| Ok(b"aaaaaaaaa".to_vec()), 0, false).unwrap(), None);
+        assert_eq!(done.into_inner(), 0);
     }
 }

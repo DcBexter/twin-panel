@@ -107,7 +107,6 @@ impl App {
                 p.vol = vol;
             }
         }
-        self.qcache = None;
     }
 
     /// Once a frame. `focused`: the window is in front.

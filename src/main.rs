@@ -790,9 +790,6 @@ enum Out {
     Then(Box<dyn FnOnce(&mut App) + Send>),
 }
 
-/// Quick view: what it was made for, title, text lines, picture (file, time stamp).
-type Quick = (String, String, Vec<String>, Option<(PathBuf, i64)>);
-
 /// Work run on the window once a dialog answer comes in.
 type OnYes = Box<dyn FnOnce(&mut App)>;
 /// Work run on the window with the picked option.
@@ -870,7 +867,7 @@ struct App {
     tab: [usize; 2],
     /// panel that shows the quick view of the other panel's cursor file
     quick: Option<usize>,
-    qcache: Option<Quick>,
+    qcache: Option<viewer::Quick>,
     vertical: bool,
     /// every setting of the settings window; `opts` is what the program reads of it
     set: conf::Settings,
@@ -1090,7 +1087,6 @@ impl App {
 
     fn reload(&mut self) {
         self.drives = fsops::drives();
-        self.qcache = None;
         let hidden = self.hidden;
         // a transfer in its thread holds the FTP connection: the server's panels wait for it
         let away = self.ftp.is_none() && self.busy.is_some();
@@ -1261,7 +1257,7 @@ impl App {
             Some(Ok(())) => {}
             Some(Err(e)) => self.error(e),
             None => match viewer::Viewer::open(&self.set, list, at) {
-                Ok(v) => self.dlg = Dlg::View(Box::new(v)),
+                Ok(v) => self.view_show(v),
                 Err(e) => self.error(e),
             },
         }
@@ -1383,6 +1379,10 @@ impl App {
             i.events = rest;
             mine
         });
+        if self.quick_active() {
+            self.x.qfocus = self.quick_keys(ctx, &events);
+            return;
+        }
         for e in events {
             match e {
                 // Alt with a key arrives as text too on Windows; the key itself is handled below
@@ -1466,6 +1466,11 @@ impl App {
             // to the tree beside the lists; from there Tab comes back
             Key::Tab if m.shift && self.sep() > 0 => {
                 self.tree_focus(self.active);
+                None
+            }
+            // the quick view beside the list takes the keys; the same key gives them back
+            Key::Tab if self.quick == Some(1 - self.active) => {
+                self.x.qfocus = true;
                 None
             }
             Key::Tab => {
@@ -2619,6 +2624,14 @@ impl App {
     /// Makes the panel the active one when the mouse goes down in it (a tab click may leave the other one active).
     fn take_focus(&mut self, ui: &egui::Ui, i: usize, r: Rect, idle: bool, o: &Opts, tab_band: Option<Rect>) {
         let on_tabs = |q: egui::Pos2| !o.tab_activate && tab_band.is_some_and(|b| b.contains(q));
+        let pressed = ui.input(|inp| inp.pointer.any_pressed().then(|| inp.pointer.interact_pos()).flatten());
+        if let Some(q) = pressed.filter(|q| idle && r.contains(*q)) {
+            // a click into the quick view gives it the keys and leaves the other panel the active one
+            self.x.qfocus = self.quick == Some(i) && self.x.rects[i].is_some_and(|b| b.contains(q));
+            if self.x.qfocus {
+                return;
+            }
+        }
         if idle
             && self.active != i
             && ui.input(|inp| {
@@ -2881,7 +2894,7 @@ impl App {
     ) -> (Option<(usize, bool, bool)>, Option<Rect>) {
         let i = pass.i;
         if pass.quick {
-            views::quick_ui(ui, &pass.p, i, geo.area, self.qcache.as_ref(), &mut self.pics);
+            self.quick_show(ui, i, geo.area, pass.idle);
             return (None, None);
         }
         if self.panels[i].tree.is_some() {
@@ -4062,6 +4075,7 @@ impl eframe::App for App {
         self.dialogs(&ctx, had);
         self.transfers_ui(&ctx);
         self.sep_quick(&ctx);
+        self.view_wins(&ctx);
         more::style(&ctx, &self.opts.m, false);
         // a command may queue further ones
         for _ in 0..8 {
@@ -4085,7 +4099,9 @@ impl eframe::App for App {
             self.goto(i, dir, None, None);
         }
         // only the command line may hold the keyboard while the panels are in front (Tab switches panels)
-        if self.idle(&ctx) && self.rename.is_none() {
+        // or the line that is typed into in the quick view
+        let typing = self.quick_active() && self.qcache.as_ref().is_some_and(|q| q.v.typing());
+        if self.idle(&ctx) && self.rename.is_none() && !typing {
             if let Some(f) = ctx.memory(|m| m.focused()).filter(|f| *f != cmd_id()) {
                 ctx.memory_mut(|m| m.surrender_focus(f));
             }
