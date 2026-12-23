@@ -489,8 +489,8 @@ mod tests {
         }
     }
 
-    /// By hand, with a session bus, an X server and a window manager of its own (see tools in CONTRIBUTING.md):
-    /// the whole way out of the task bar and back.
+    /// The whole way out of the task bar and back. By hand:
+    /// `xvfb-run sh -c 'openbox & dbus-run-session -- cargo test a_minimized_window -- --ignored'`.
     #[test]
     #[ignore = "needs a session bus, an X server and a window manager of its own"]
     fn a_minimized_window_waits_behind_the_icon() {
