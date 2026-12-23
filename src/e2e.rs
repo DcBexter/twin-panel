@@ -97,6 +97,17 @@ impl Rig {
         for _ in 0..6 {
             self.run(vec![], NONE);
         }
+        // a job works in a thread: what a click started is done or asks; one with a speed limit is to be seen at work
+        let (t, mut worked) = (Instant::now(), false);
+        let works = |j: &fsops::Job| j.ask.is_none() && !j.paused && j.conf.rate == 0;
+        while self.app.job.as_ref().is_some_and(works) && t.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(1));
+            self.run(vec![], NONE);
+            worked = true;
+        }
+        for _ in 0..6 * worked as usize {
+            self.run(vec![], NONE);
+        }
     }
 
     pub fn key(&mut self, key: Key, modifiers: M) {
@@ -644,6 +655,7 @@ fn selection() {
 
     r.key(Key::ArrowDown, NONE);
     r.text(" "); // space marks a folder and counts what is in it
+    r.wait();
     let d = &r.app.panels[0].entries[1];
     assert!(d.selected && d.sized && d.size == 4096);
     assert_eq!(foot(&r), "4 k / 3 k in 0 / 4 Datei(en), 1 / 1 Verzeichnis(sen)");
@@ -1196,12 +1208,14 @@ fn search_and_viewer() {
     assert!(r.calm());
     r.on("s");
     r.key(Key::L, CTRL);
+    r.wait();
     let (title, text) = r.info();
     assert_eq!(title, "Speicherbedarf");
     assert!(text.contains("2 Dateien") && text.contains("22 Bytes"), "{text}");
     r.key(Key::Escape, NONE);
     assert!(r.calm());
     r.menu("Dateien", "Speicherbedarf ermitteln...");
+    r.wait();
     assert_eq!(r.info().0, "Speicherbedarf");
 }
 

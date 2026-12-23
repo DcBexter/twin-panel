@@ -657,29 +657,35 @@ impl App {
             }
         }
         self.finish_background_check(ctx);
-        // the background queue: one copy at a time, in small steps
+        self.work_bg(ctx);
+    }
+
+    /// The jobs in the background: one of the queue at a time, and those that run beside it.
+    fn work_bg(&mut self, ctx: &egui::Context) {
         let free = matches!(self.dlg, Dlg::None);
-        let paused = self.bg_pause;
-        let Some(j) = self.bg.first_mut() else { return };
-        if j.ask.is_some() {
-            self.bg_open = true; // the question shows in the transfers window
-            return;
+        let (mut turn, mut ended) = (true, None);
+        for (n, j) in self.bg.iter_mut().enumerate() {
+            j.paused = self.bg_pause || !(j.beside || std::mem::take(&mut turn));
+            if j.ask.is_some() {
+                self.bg_open = true; // the question shows in the transfers window
+                continue;
+            }
+            // a finished copy with errors waits until its message can be shown
+            if j.step(Duration::from_millis(8)) && (j.errors.is_empty() || free) {
+                ended = Some(n);
+                break;
+            }
+            if !j.paused {
+                ctx.request_repaint_after(Duration::from_millis(if j.busy() { 40 } else { 0 }));
+            }
         }
-        if paused {
-            return;
-        }
-        ctx.request_repaint();
-        // a finished copy with errors waits until its message can be shown
-        if j.step(Duration::from_millis(8)) && (j.errors.is_empty() || free) {
-            let job = self.bg.remove(0);
+        if let Some(n) = ended {
+            ctx.request_repaint();
+            let job = self.bg.remove(n);
             self.job_sound(&job);
             self.reload_keep();
             if !job.errors.is_empty() {
-                let more = job.errors.len().saturating_sub(12);
-                let mut text = job.errors[..job.errors.len() - more].join("\n");
-                if more > 0 {
-                    text += &format!("\n... (+{more})");
-                }
+                let text = self.job_report(&job.errors);
                 self.error(text);
             }
         }

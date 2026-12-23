@@ -214,7 +214,7 @@ fn both(x: &Item, y: &Item, o: &Opts, stop: &tools::Stop) -> io::Result<u8> {
 
 fn same_content(x: &Item, y: &Item, stop: &tools::Stop) -> io::Result<bool> {
     let open = |i: &Item| fs::File::open(&i.path).map(|f| pack::Halt(f, stop));
-    fsops::same_data(open(x)?, open(y)?)
+    fsops::same_data(open(x)?, open(y)?, &mut || Ok(()))
 }
 
 /// Pairs the files and empty folders of two places and sets the action of each row.
@@ -2239,8 +2239,10 @@ mod tests {
         // the file "sub" on the right would go left onto a folder: that part is left out here
         win(&mut r).run.as_mut().unwrap().cp_l = false;
         r.click(Role::Button, "OK", 0);
+        // the copy into the file "sub" fails and is left out: the message comes, then the window
+        assert_eq!(r.asks(), 7);
+        r.click(Role::Button, "Alle Fehler überspringen", 0);
         r.wait();
-        // the copy into the file "sub" fails: the message comes, then the window
         assert!(matches!(r.app.dlg, Dlg::Info { .. }));
         r.key(Key::Enter, NONE);
         assert!(matches!(r.app.dlg, Dlg::Tool(_)));

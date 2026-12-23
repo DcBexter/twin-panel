@@ -1,5 +1,7 @@
 //! The windows around single files: attributes, comment, new folder, new file, split, combine, encode, decode, checksums.
-use super::{codec, egui, extra, form, fsops, mech, preselect, props, sys, tools, tr, App, Dlg, Out, Path, PathBuf};
+use super::{
+    codec, egui, extra, form, fsops, mech, newnames, preselect, props, sys, tools, tr, App, Dlg, Out, Path, PathBuf,
+};
 use std::{fs, io};
 
 /// The "±" button: keeps the text in the drop-down of the field `name`, or takes it out when it is there.
@@ -33,19 +35,58 @@ fn cursor_stem(app: &App) -> String {
     }
 }
 
-/// True for one step of a path: a name that Windows accepts, not "." or "..".
-fn ok_step(s: &str) -> bool {
-    s != "." && s != ".." && !s.contains(|c: char| c.is_control() || ":*?\"<>|".contains(c))
+/// True for one step of a path: a name the system accepts, not "." or "..". Windows refuses more characters than Linux.
+pub fn ok_step(s: &str) -> bool {
+    if s == "." || s == ".." {
+        return false;
+    }
+    if cfg!(windows) {
+        !s.contains(|c: char| c.is_control() || ":*?\"<>|".contains(c))
+    } else {
+        !s.contains('\0')
+    }
 }
 
 /// The folder steps of each name in "a\b|c/d": None when a name is empty or has a step that is not allowed.
+/// On Linux "\" is a letter like others.
 fn folder_steps(spec: &str) -> Option<Vec<Vec<&str>>> {
     spec.split('|')
         .map(|p| {
-            let steps: Vec<&str> = p.split(['\\', '/']).map(str::trim).filter(|s| !s.is_empty()).collect();
+            let steps: Vec<&str> = p.split(std::path::is_separator).map(str::trim).filter(|s| !s.is_empty()).collect();
             (!steps.is_empty() && steps.iter().all(|s| ok_step(s))).then_some(steps)
         })
         .collect()
+}
+
+/// The names a text for new ones stands for (see newnames.rs), or None when it is none.
+fn new_names(app: &App, text: &str) -> Option<Vec<String>> {
+    let p = &app.panels[app.active];
+    let cur = p.cur().filter(|e| e.name != "..");
+    let from = newnames::From {
+        dir: &p.dir,
+        name: cur.map_or("", |e| e.name.as_str()),
+        mtime: cur.map_or(0, |e| e.mtime),
+        now: chrono::Local::now().timestamp(),
+    };
+    let taken = |n: &str| p.dir.join(n).symlink_metadata().is_ok();
+    let all = newnames::Mask::new(text.trim())?.all(&from, &taken);
+    (!all.is_empty()).then_some(all)
+}
+
+/// Under the field: what a text with placeholders will make. It is worked out again when the text changes.
+fn preview(ui: &mut egui::Ui, app: &App, text: &str, seen: &mut (String, String)) {
+    if !text.starts_with('<') {
+        return;
+    }
+    if seen.0 != text {
+        let line = match new_names(app, text).as_deref() {
+            Some([one]) => one.clone(),
+            Some([first, .., last]) => format!("{first}  …  {last}"),
+            _ => tr(app.de, "Ungültiger Name", "Invalid name").into(),
+        };
+        *seen = (text.into(), line);
+    }
+    ui.add(egui::Label::new(seen.1.as_str()).truncate());
 }
 
 // ----- new folder (F7) -----
@@ -54,11 +95,12 @@ fn folder_steps(spec: &str) -> Option<Vec<Vec<&str>>> {
 pub struct FolderWin {
     text: String,
     fresh: bool,
+    seen: (String, String),
 }
 
 pub fn open_folder(app: &mut App) {
     let text = cursor_stem(app);
-    app.tool(FolderWin { text, fresh: true });
+    app.tool(FolderWin { text, fresh: true, seen: Default::default() });
 }
 
 impl form::Tool for FolderWin {
@@ -74,7 +116,9 @@ impl form::Tool for FolderWin {
                     preselect(ui.ctx(), te.id, self.text.chars().count());
                     self.fresh = false;
                 }
+                preview(ui, app, &self.text, &mut self.seen);
                 ui.horizontal(|ui| {
+                    newnames::menu(ui, de, &mut self.text);
                     plus = ui
                         .button("±")
                         .on_hover_text(tr(
@@ -96,7 +140,8 @@ impl form::Tool for FolderWin {
         if !ok || self.text.trim().is_empty() {
             return true;
         }
-        let Some(steps) = folder_steps(&self.text) else {
+        let all = new_names(app, &self.text).map(|v| v.join("|"));
+        let Some(steps) = all.as_deref().and_then(folder_steps) else {
             app.error(tr(de, "Ungültiger Name", "Invalid name"));
             return true;
         };
@@ -109,9 +154,9 @@ impl form::Tool for FolderWin {
                 errs.push(format!("{}: {e}", p.display()));
             }
         }
-        let first = steps[0][0].to_string();
+        let last = steps[steps.len() - 1][0].to_string();
         app.reload();
-        app.panels[a].resort(Some(first.as_str()));
+        app.panels[a].resort(Some(last.as_str()));
         if errs.is_empty() {
             return false;
         }
@@ -127,11 +172,12 @@ pub struct FileWin {
     text: String,
     fresh: bool,
     pick: form::Pick,
+    seen: (String, String),
 }
 
 pub fn open_file(app: &mut App) {
     let text = String::new();
-    app.tool(FileWin { text, fresh: true, pick: form::Pick::default() });
+    app.tool(FileWin { text, fresh: true, pick: form::Pick::default(), seen: Default::default() });
 }
 
 impl form::Tool for FileWin {
@@ -147,7 +193,9 @@ impl form::Tool for FileWin {
                 preselect(ui.ctx(), te.id, self.text.chars().count());
                 self.fresh = false;
             }
+            preview(ui, app, &self.text, &mut self.seen);
             ui.horizontal(|ui| {
+                newnames::menu(ui, de, &mut self.text);
                 plus = ui
                     .button("±")
                     .on_hover_text(tr(
@@ -180,13 +228,25 @@ impl form::Tool for FileWin {
             return true;
         }
         let a = app.active;
-        let text = self.text.trim().to_string();
-        let p = app.panels[a].dir.join(&text); // an absolute path replaces the folder
-        let made =
-            if p.exists() { Ok(()) } else { fs::OpenOptions::new().write(true).create_new(true).open(&p).map(|_| ()) };
+        let Some(names) = new_names(app, &self.text) else {
+            app.error(tr(de, "Ungültiger Name", "Invalid name"));
+            return true;
+        };
+        let dir = app.panels[a].dir.clone();
+        let make = |n: &String| {
+            let p = dir.join(n); // an absolute path replaces the folder
+            let new = || fs::OpenOptions::new().write(true).create_new(true).open(&p).map(|_| ());
+            if p.exists() {
+                return Ok(());
+            }
+            new()
+        };
+        let made: std::io::Result<()> = names.iter().try_for_each(make);
         app.reload();
-        app.panels[a].resort(Some(text.as_str()));
-        if let Err(e) = made.and_then(|_| fsops::edit(&p, &app.opts.editor)) {
+        app.panels[a].resort(names.last().map(String::as_str));
+        // several new files are only made: that many editors are no help
+        let edit = |_| if let [one] = &names[..] { fsops::edit(&dir.join(one), &app.opts.editor) } else { Ok(()) };
+        if let Err(e) = made.and_then(edit) {
             app.error(e);
             return true;
         }
@@ -1719,16 +1779,19 @@ mod tests {
 
     #[test]
     fn folders_nested_several_and_refused() {
+        #[cfg(windows)]
         assert_eq!(folder_steps("a\\b/c|d").unwrap(), vec![vec!["a", "b", "c"], vec!["d"]]);
+        #[cfg(not(windows))]
+        assert_eq!(folder_steps("a\\b/c|d").unwrap(), vec![vec!["a\\b", "c"], vec!["d"]]);
         assert!(folder_steps("a||b").is_none());
         assert!(folder_steps("a/../b").is_none());
-        assert!(folder_steps("x:y").is_none());
+        assert_eq!(folder_steps("x:y").is_none(), cfg!(windows));
         let mut r = Rig::plain("attrdlg-folder", &[("a/", ""), ("f.txt", "f")]);
         r.on("f.txt");
         r.key(Key::F7, NONE);
         // the name under the cursor, without its extension, is typed over
         assert!(form::state::<FolderWin>(&mut r.app.dlg).is_some());
-        r.text("n1|n2\\n3");
+        r.text("n1|n2/n3");
         r.key(Key::Enter, NONE);
         assert!(r.calm());
         assert!(r.p("n1").is_dir() && r.p("n2/n3").is_dir());
