@@ -79,6 +79,24 @@ pub fn sw(s: &[(char, String)], k: char) -> Option<&str> {
     s.iter().rev().find(|x| x.0 == k).map(|x| x.1.as_str())
 }
 
+/// The archive a command names with /T; `old` is the usual one, `ext` the ending of a format that was asked for.
+fn pack_target(named: Option<&str>, dir: &Path, old: PathBuf, ext: Option<&str>) -> PathBuf {
+    let mut to = old.clone();
+    if let Some(t) = named {
+        // no name of its own: the usual one, in this folder or in the one before the dot
+        let folder = t.strip_suffix('.').filter(|t| t.is_empty() || t.ends_with(['/', '\\']));
+        to = match (folder, t.is_empty()) {
+            (None, false) => dir.at(t),
+            (f, _) => dir.at(f.unwrap_or("")).join(old.file_name().unwrap_or_default()),
+        };
+    }
+    let usual = to == old || named.is_none_or(|t| t.is_empty() || t.ends_with('.'));
+    if let Some(ext) = ext.filter(|_| usual) {
+        to.set_extension(ext);
+    }
+    to
+}
+
 /// Puts a yes/no switch (`V`, `V1` on, `V0` off) into `to`.
 pub fn sw_on(s: &[(char, String)], k: char, to: &mut bool) {
     if let Some(v) = sw(s, k) {
@@ -633,18 +651,7 @@ impl App {
         let kind = sw(s, 'E').and_then(|e| arch::KINDS.iter().position(|k| k.1.eq_ignore_ascii_case(e)));
         d.kind = kind.unwrap_or(d.kind);
         let old = raw::path(d.target.split_once(':').map_or(d.target.as_str(), |t| t.1));
-        let mut to = old.clone();
-        if let Some(t) = sw(s, 'T') {
-            // no name of its own: the usual one, in this folder or in the one before the dot
-            let folder = t.strip_suffix('.').filter(|t| t.is_empty() || t.ends_with(['/', '\\']));
-            to = match (folder, t.is_empty()) {
-                (None, false) => dir.at(t),
-                (f, _) => dir.at(f.unwrap_or("")).join(old.file_name().unwrap_or_default()),
-            };
-        }
-        if kind.is_some() && (to == old || sw(s, 'T').is_none_or(|t| t.is_empty() || t.ends_with('.'))) {
-            to.set_extension(arch::KINDS[d.kind].2);
-        }
+        let to = pack_target(sw(s, 'T'), dir, old, kind.map(|k| arch::KINDS[k].2));
         d.target = format!("{}:{}", arch::KINDS[d.kind].1, to.text());
         for (k, v) in [
             ('D', &mut d.paths),

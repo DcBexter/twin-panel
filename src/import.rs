@@ -1435,6 +1435,26 @@ fn joined(theirs: Vec<favs::Fav>, own: Vec<favs::Fav>) -> Vec<favs::Fav> {
 }
 
 impl App {
+    fn import_rec(&mut self, list: &str, mut rec: Vec<String>) -> bool {
+        let mut all = self.set.recs(list);
+        // the password entered here stays with its firewall server
+        let same = |r: &&Vec<String>| list == ftpdlg::PROXY && r.len() > 5 && r[..5] == rec[..5];
+        if let Some(pass) = all.iter().find(same).map(|r| r[5].clone()) {
+            rec[5] = pass;
+        }
+        // the first view mode is the one without a name
+        if list == "modes" && all.is_empty() && rec[0] != "-" {
+            all.push([vec!["-".to_string()], vec![String::new(); 10]].concat());
+        }
+        match all.iter().position(|r| r[0].eq_ignore_ascii_case(&rec[0])) {
+            Some(n) => all[n] = rec,
+            None if all.len() >= 200 => return false,
+            None => all.push(rec),
+        }
+        self.set.set_recs(list, &all);
+        true
+    }
+
     fn import_put(&mut self, p: Put) -> bool {
         match p {
             Put::Set(k, v) => {
@@ -1465,24 +1485,7 @@ impl App {
                 }
                 return self.import_put(Put::Rec("modes", rec));
             }
-            Put::Rec(list, mut rec) => {
-                let mut all = self.set.recs(list);
-                // the password entered here stays with its firewall server
-                let same = |r: &&Vec<String>| list == ftpdlg::PROXY && r.len() > 5 && r[..5] == rec[..5];
-                if let Some(pass) = all.iter().find(same).map(|r| r[5].clone()) {
-                    rec[5] = pass;
-                }
-                // the first view mode is the one without a name
-                if list == "modes" && all.is_empty() && rec[0] != "-" {
-                    all.push([vec!["-".to_string()], vec![String::new(); 10]].concat());
-                }
-                match all.iter().position(|r| r[0].eq_ignore_ascii_case(&rec[0])) {
-                    Some(n) => all[n] = rec,
-                    None if all.len() >= 200 => return false,
-                    None => all.push(rec),
-                }
-                self.set.set_recs(list, &all);
-            }
+            Put::Rec(list, rec) => return self.import_rec(list, rec),
             Put::Auto(dirs, title) => {
                 let modes = self.set.recs("modes");
                 let at = modes.iter().position(|m| m[0].eq_ignore_ascii_case(&title));

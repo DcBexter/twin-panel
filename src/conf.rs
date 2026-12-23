@@ -565,6 +565,20 @@ fn hits(find: &str, de: bool) -> Vec<Hit> {
     out
 }
 
+/// The hit the arrow keys and Enter lead to while the search field, or nothing, has the keyboard.
+fn hit_step(ui: &egui::Ui, now: Option<usize>, len: usize) -> Option<usize> {
+    if ui.memory(|m| m.focused().is_some_and(|f| f != find_id())) {
+        return None;
+    }
+    let (down, up) =
+        ui.input(|i| (i.key_pressed(Key::ArrowDown) || i.key_pressed(Key::Enter), i.key_pressed(Key::ArrowUp)));
+    match (down, up) {
+        (true, _) => Some(now.map_or(0, |n| (n + 1).min(len - 1))),
+        (_, true) => Some(now.map_or(0, |n| n.saturating_sub(1))),
+        _ => None,
+    }
+}
+
 pub fn find_id() -> egui::Id {
     egui::Id::unique("settings.find")
 }
@@ -778,45 +792,36 @@ impl Win {
             ui.weak(tr(de, "Nichts gefunden.", "Nothing found."));
             return;
         }
-        let busy = self.mix.is_some() || self.front.is_some() || egui::Popup::is_any_open(ui.ctx());
-        let (down, up) =
-            ui.input(|i| (i.key_pressed(Key::ArrowDown) || i.key_pressed(Key::Enter), i.key_pressed(Key::ArrowUp)));
-        let typing = ui.memory(|m| m.focused().is_none_or(|f| f == find_id()));
         let now = self.hit.map(|h| h.0);
-        let mut go = match (down && !busy && typing, up && !busy && typing) {
-            (true, _) => Some(now.map_or(0, |n| (n + 1).min(hits.len() - 1))),
-            (_, true) => Some(now.map_or(0, |n| n.saturating_sub(1))),
-            _ => None,
-        };
+        let free = self.mix.is_none() && self.front.is_none() && !egui::Popup::is_any_open(ui.ctx());
+        let mut go = free.then(|| hit_step(ui, now, hits.len())).flatten();
         let by_key = go.is_some();
         egui::ScrollArea::vertical().id_salt("hits").auto_shrink(false).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
-            let mut page = None;
             for (n, h) in hits.iter().enumerate() {
-                if page != Some(h.page) {
-                    page = Some(h.page);
+                if n == 0 || hits[n - 1].page != h.page {
                     let pg = &PAGES[h.page];
                     section_head(ui, n, (pg.de, pg.en), de);
                 }
-                let text = if h.row.is_none() { tr(de, "Ganze Seite", "Whole page") } else { h.text.as_str() };
                 let here = go.or(now) == Some(n);
                 let top = ui.cursor().top();
+                let text = h.row.map_or(tr(de, "Ganze Seite", "Whole page"), |_| h.text.as_str());
                 if page_row(ui, n, text, here) {
                     go = Some(n);
-                }
-                if by_key && here {
+                } else if by_key && here {
                     let row = Rect::from_min_max(egui::pos2(ui.min_rect().left(), top), ui.min_rect().right_bottom());
                     ui.scroll_to_rect(row, None);
                 }
             }
         });
-        if let Some(n) = go {
-            let h = &hits[n];
-            (self.hit, self.jump) = (Some((n, h.row.unwrap_or(usize::MAX))), true);
-            if self.page != h.page {
-                self.page = h.page;
-                self.note.clear();
-            }
+        go.into_iter().for_each(|n| self.hit_open(n, &hits[n]));
+    }
+
+    fn hit_open(&mut self, n: usize, h: &Hit) {
+        (self.hit, self.jump) = (Some((n, h.row.unwrap_or(usize::MAX))), true);
+        if self.page != h.page {
+            self.page = h.page;
+            self.note.clear();
         }
     }
 

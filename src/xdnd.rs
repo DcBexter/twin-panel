@@ -114,17 +114,25 @@ impl Source<'_> {
             }
             self.tell(spot)?;
             if let Some(since) = up {
-                let answered = self.told == Some(spot) && self.asked.is_none();
-                if self.target.is_none() || answered || since.elapsed() > STATUS_WAIT {
-                    let takes = self.target.is_some() && answered && self.flight.over.load(Relaxed);
-                    if !takes {
-                        self.enter(None)?;
-                    }
+                if let Some(takes) = self.landed(spot, since)? {
                     return Ok(takes);
                 }
             }
             std::thread::sleep(Duration::from_millis(5));
         }
+    }
+
+    /// The button went up at `spot`: whether the target takes the files; None = its answer is still to come.
+    fn landed(&mut self, spot: Spot, since: Instant) -> Res<Option<bool>> {
+        let answered = self.told == Some(spot) && self.asked.is_none();
+        if self.target.is_some() && !answered && since.elapsed() <= STATUS_WAIT {
+            return Ok(None);
+        }
+        let takes = self.target.is_some() && answered && self.flight.over.load(Relaxed);
+        if !takes {
+            self.enter(None)?;
+        }
+        Ok(Some(takes))
     }
 
     /// The files are dropped: the target fetches them and says when it has them.

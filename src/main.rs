@@ -1610,6 +1610,26 @@ impl App {
         }
     }
 
+    fn text_event(&mut self, ctx: &egui::Context, s: &str) {
+        let m = ctx.input(|i| i.modifiers);
+        // Alt with a key arrives as text too on Windows; the key itself is handled as a key, but the * has none
+        if m.alt && !m.ctrl {
+            if s == "*" {
+                self.own_key(Some("*"), Key::Plus, egui::Modifiers::ALT);
+            }
+            return;
+        }
+        // without Ctrl and Alt these three arrive as text; a layout may need Shift for them, so a command
+        // for the key with Shift counts first, then the one without
+        let sign = matches!(s, "+" | "-" | "*") && self.cmdline.is_empty();
+        let own = sign
+            && (m.shift && self.own_key(Some(s), Key::Plus, egui::Modifiers::SHIFT)
+                || self.own_key(Some(s), Key::Plus, Default::default()));
+        if !own {
+            self.text_key(ctx, s);
+        }
+    }
+
     fn keys(&mut self, ctx: &egui::Context) {
         let star = wired::num_star();
         if !self.idle(ctx) || self.rename.is_some() || ctx.egui_wants_keyboard_input() {
@@ -1639,21 +1659,7 @@ impl App {
         }
         for e in events {
             match e {
-                // Alt with a key arrives as text too on Windows; the key itself is handled below, but the * has none
-                egui::Event::Text(s) if ctx.input(|i| i.modifiers.alt && !i.modifiers.ctrl) => {
-                    if s == "*" {
-                        self.own_key(Some("*"), Key::Plus, egui::Modifiers::ALT);
-                    }
-                }
-                // without Ctrl and Alt these three arrive as text; a layout may need Shift for them, so a command
-                // for the key with Shift counts first, then the one without
-                egui::Event::Text(s)
-                    if matches!(s.as_str(), "+" | "-" | "*")
-                        && self.cmdline.is_empty()
-                        && (ctx.input(|i| i.modifiers.shift)
-                            && self.own_key(Some(s.as_str()), Key::Plus, egui::Modifiers::SHIFT)
-                            || self.own_key(Some(s.as_str()), Key::Plus, Default::default())) => {}
-                egui::Event::Text(s) => self.text_key(ctx, &s),
+                egui::Event::Text(s) => self.text_event(ctx, &s),
                 egui::Event::Copy => self.clip_set(ctx, false),
                 egui::Event::Cut => self.clip_set(ctx, true),
                 egui::Event::Paste(s) => {
@@ -4285,12 +4291,8 @@ fn main() -> eframe::Result {
         .filter(|d| d.is_dir());
     let cwd = std::env::current_dir().unwrap_or_default();
     let start = startargs::parse(&args, &cwd);
-    if let Some(p) = start.settings.clone() {
-        let _ = startargs::SETTINGS.set(p);
-    }
-    if let Some(p) = start.servers.clone() {
-        let _ = startargs::SERVERS.set(p);
-    }
+    let _ = start.settings.clone().map(|p| startargs::SETTINGS.set(p));
+    let _ = start.servers.clone().map(|p| startargs::SERVERS.set(p));
     std::thread::sleep(Duration::from_secs(start.wait));
     let shot = args.iter().position(|a| a == "--screenshot").and_then(|i| args.get(i + 1)).map(PathBuf::from);
     // for pictures of the settings window: opens it on this page

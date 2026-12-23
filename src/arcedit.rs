@@ -66,21 +66,27 @@ struct Plan<'a> {
     dirs: Vec<String>,
 }
 
+/// No two files get one name, and none the name of a file that stays.
+fn names_free(rename: &[(String, String)], old: &HashMap<String, bool>) -> io::Result<()> {
+    let mut taken = HashSet::new();
+    for (_, to) in rename {
+        if !taken.insert(fold(to)) {
+            return Err(oe(format!("{to}: two files would have this name")));
+        }
+        if old.contains_key(&fold(to)) && !rename.iter().any(|r| fold(&r.0) == fold(to)) {
+            return Err(io::Error::new(io::ErrorKind::AlreadyExists, to.clone()));
+        }
+    }
+    Ok(())
+}
+
 impl Plan<'_> {
     /// `have`: the names in the archive so far, and whether each is a folder.
     fn new<'a>(c: &'a Change, arc: &Path, have: &HashMap<String, bool>) -> io::Result<Plan<'a>> {
         let gone = |n: &str| c.remove.iter().any(|d| below(n, d).is_some());
         let old: HashMap<String, bool> =
             have.iter().filter(|(n, _)| !gone(n)).map(|(n, dir)| (fold(n), *dir)).collect();
-        let mut taken = HashSet::new();
-        for (_, to) in &c.rename {
-            if !taken.insert(fold(to)) {
-                return Err(oe(format!("{to}: two files would have this name")));
-            }
-            if old.contains_key(&fold(to)) && !c.rename.iter().any(|r| fold(&r.0) == fold(to)) {
-                return Err(io::Error::new(io::ErrorKind::AlreadyExists, to.clone()));
-            }
-        }
+        names_free(&c.rename, &old)?;
         let me = fs::canonicalize(arc).ok();
         let mut add = Vec::new();
         let mut twice = Vec::new();
@@ -862,12 +868,13 @@ mod tests {
                 let (stop, note, seen) = (AtomicBool::new(false), Mutex::new(String::new()), Mutex::new(false));
                 let got = std::thread::scope(|s| {
                     s.spawn(|| {
+                        let on_its_way = |n: &String| {
+                            n.split_once(" %").is_some_and(|(p, _)| p.parse::<u64>().is_ok_and(|p| p < 100))
+                        };
                         while !stop.load(std::sync::atomic::Ordering::Relaxed) {
-                            let n = note.lock().unwrap().clone();
-                            if n.split_once(" %").is_some_and(|(p, _)| p.parse::<u64>().is_ok_and(|p| p < 100)) {
-                                *seen.lock().unwrap() = n.contains(name);
-                                stop.store(true, std::sync::atomic::Ordering::Relaxed);
-                            }
+                            let Some(n) = Some(note.lock().unwrap().clone()).filter(on_its_way) else { continue };
+                            *seen.lock().unwrap() = n.contains(name);
+                            stop.store(true, std::sync::atomic::Ordering::Relaxed);
                         }
                     });
                     let got = change((&arc, kind), &t.conf, &c, &how, &stop, &note);

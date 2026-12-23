@@ -1628,14 +1628,14 @@ impl App {
                 got[side].0.push(p);
             }
         } else if let Some(p) = got[side].0.last_mut() {
-            if k.ends_with("_caption") {
-                p.x.title = v.chars().take(100).collect();
-            } else if k.ends_with("_filter") {
-                p.x.filter = v.into();
-            } else if k.ends_with("_locked") || k.ends_with("_options") {
-                // the lock alone, or as the sixth of the options
-                let lock = v.split('|').nth(if k.ends_with("_locked") { 0 } else { 5 });
-                lock_panel(p, lock.and_then(|l| l.trim().parse::<u8>().ok()).unwrap_or(0).min(2));
+            // the lock stands alone, or as the sixth of the options
+            let lock = |n| v.split('|').nth(n).and_then(|l| l.trim().parse::<u8>().ok()).unwrap_or(0).min(2);
+            match k.rsplit('_').next() {
+                Some("caption") => p.x.title = v.chars().take(100).collect(),
+                Some("filter") => p.x.filter = v.into(),
+                Some("locked") => lock_panel(p, lock(0)),
+                Some("options") => lock_panel(p, lock(5)),
+                _ => {}
             }
         }
     }

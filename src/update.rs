@@ -570,9 +570,7 @@ impl Fresh {
             egui::ScrollArea::vertical().max_height(230.0).auto_shrink([false, true]).show(ui, |ui| match &self.1 {
                 News::There(all) => {
                     for (n, r) in all.iter().enumerate() {
-                        if n > 0 {
-                            ui.add_space(12.0);
-                        }
+                        ui.add_space(12.0 * n.min(1) as f32);
                         if !r.notes.starts_with('#') {
                             notes_ui(ui, &format!("## {} {}", tr(de, "Neu in", "New in"), r.version));
                         }

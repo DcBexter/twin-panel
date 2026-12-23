@@ -105,6 +105,20 @@ pub fn join_names(v: &[String]) -> String {
     out
 }
 
+/// Makes the folders; returns what went wrong, and what administrator rights would help with.
+fn make_dirs(dirs: impl Iterator<Item = PathBuf>) -> (Vec<String>, Vec<admin::Op>) {
+    let (mut errs, mut denied) = (Vec::new(), Vec::new());
+    for p in dirs {
+        if let Err(e) = fs::create_dir_all(&p) {
+            errs.push(format!("{}: {e}", p.display()));
+            if e.kind() == io::ErrorKind::PermissionDenied {
+                denied.push(admin::Op::MkDir(p));
+            }
+        }
+    }
+    (errs, denied)
+}
+
 /// The folder steps of each name in "a\b|c/d": None when a name is empty or has a step that is not allowed.
 /// On Linux "\" is a letter like others.
 fn folder_steps(spec: &str) -> Option<Vec<Vec<String>>> {
@@ -239,16 +253,7 @@ impl form::Tool for FolderWin {
         let steps = steps.concat();
         let a = app.active;
         let dir = app.panels[a].dir.clone();
-        let (mut errs, mut denied) = (Vec::new(), Vec::new());
-        for s in &steps {
-            let p = s.iter().fold(dir.clone(), |p, st| p.join(st));
-            if let Err(e) = fs::create_dir_all(&p) {
-                errs.push(format!("{}: {e}", p.display()));
-                if e.kind() == io::ErrorKind::PermissionDenied {
-                    denied.push(admin::Op::MkDir(p));
-                }
-            }
-        }
+        let (errs, denied) = make_dirs(steps.iter().map(|s| s.iter().fold(dir.clone(), |p, st| p.join(st))));
         let last = steps[steps.len() - 1][0].to_string();
         app.reload();
         app.panels[a].resort(Some(last.as_str()));

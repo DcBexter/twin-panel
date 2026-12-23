@@ -2000,6 +2000,36 @@ fn line_names(req: &Req, cwd: &Path, short: bool) -> Vec<String> {
     }
 }
 
+/// A switch that is only there sometimes.
+fn on(c: bool, t: &str) -> Option<String> {
+    c.then(|| t.to_string())
+}
+
+fn with(c: bool, t: String) -> Option<String> {
+    c.then_some(t)
+}
+
+/// The switches of the 7-Zip program; with `talk` it asks for the password and gets it there.
+fn seven_args(req: &Req, conf: &Conf, level: usize, talk: bool, zip: bool) -> Vec<Option<String>> {
+    let (pw, vol) = (&req.how.pass, req.volume);
+    let kind = if zip { "-tzip" } else { "-t7z" };
+    let mut v = vec![on(true, "a"), on(true, kind), on(true, "-y"), Some(format!("-mx={level}"))];
+    if !zip {
+        // the run's own switch takes the place of the one from the settings; anything else would be a file name
+        let more = || req.more.iter().filter(|m| m.starts_with('-'));
+        let key = |s: &str| s.split('=').next().unwrap_or(s).to_lowercase();
+        let kept = conf.seven_sw.iter().filter(|s| !more().any(|m| key(m) == key(s)));
+        v.extend(kept.chain(more()).cloned().map(Some));
+        v.extend([on(!pw.is_empty() && req.how.hide, "-mhe=on"), on(req.sfx, "-sfx")]);
+    }
+    v.extend(match talk {
+        true => [on(true, "-p"), on(true, "-sccUTF-8")],
+        false => [with(!pw.is_empty(), format!("-p{pw}")), None],
+    });
+    v.extend([with(vol > 0, format!("-v{vol}m")), on(req.mv, "-sdel")]);
+    v
+}
+
 /// The program and its arguments for a packing run, and the folder to start it in.
 pub fn pack_line(req: &Req, conf: &Conf) -> io::Result<Line> {
     let cwd = req.srcs.first().and_then(|s| s.parent()).unwrap_or(Path::new(".")).to_path_buf();
@@ -2011,28 +2041,12 @@ pub fn pack_line(req: &Req, conf: &Conf) -> io::Result<Line> {
     let s = |p: &Path| p.text();
     let names = line_names(req, &cwd, short);
     let (l, pw, vol) = (req.how.level.unwrap_or(6).clamp(0, 9) as usize, &req.how.pass, req.volume);
-    let on = |c: bool, t: &str| c.then(|| t.to_string());
-    let with = |c: bool, t: String| c.then_some(t);
     let verb = |add: &str, mv: &str| Some(if req.mv { mv } else { add }.to_string());
     let has_pw = !pw.is_empty();
     let by_seven = req.kind == Kind::Seven || req.kind == Kind::Zip && !conf.zip_nt && (conf.zip_7z || vol > 0);
     let talk = if by_seven && has_pw { seven_console(&conf.prog(SEVEN)?) } else { None };
     let seven = |zip: bool| {
-        let mut v =
-            vec![on(true, "a"), on(true, if zip { "-tzip" } else { "-t7z" }), on(true, "-y"), Some(format!("-mx={l}"))];
-        if !zip {
-            // the run's own switch takes the place of the one from the settings; anything else would be a file name
-            let more = || req.more.iter().filter(|m| m.starts_with('-'));
-            let key = |s: &str| s.split('=').next().unwrap_or(s).to_lowercase();
-            let kept = conf.seven_sw.iter().filter(|s| !more().any(|m| key(m) == key(s)));
-            v.extend(kept.chain(more()).cloned().map(Some));
-            v.extend([on(has_pw && req.how.hide, "-mhe=on"), on(req.sfx, "-sfx")]);
-        }
-        v.extend(match &talk {
-            Some(_) => [on(true, "-p"), on(true, "-sccUTF-8")],
-            None => [with(has_pw, format!("-p{pw}")), None],
-        });
-        v.extend([with(vol > 0, format!("-v{vol}m")), on(req.mv, "-sdel")]);
+        let mut v = seven_args(req, conf, l, talk.is_some(), zip);
         // a "*" in a name is no wildcard
         v.push(on(names.iter().any(|n| n.contains(['*', '?'])), "-spd"));
         (SEVEN, v)

@@ -5,7 +5,10 @@
 //! would knock there for it. Only the port is taken from it, the address is the one this program is connected to.
 //!
 //! With TLS the data is encrypted between the servers, too, but hardly any server checks the other one's certificate.
-use super::*;
+use super::{
+    expect, invalid, io, near, parse_epsv, parse_pasv, port_line, AtomicBool, Duration, Ftp, IpAddr, Ordering,
+    IO_TIMEOUT,
+};
 
 /// The time a server has to turn down a transfer before the other one is told to start.
 const REFUSAL: Duration = Duration::from_secs(1);
@@ -26,9 +29,8 @@ fn no<T>(why: &str) -> io::Result<T> {
     Err(invalid(format!("no direct transfer: {why}")))
 }
 
-/// Sends the file `from` of the server `a` to the server `b` as `to`. After an error nobody knows how much of it
-/// arrived; the connections may be gone then, and are made anew by the next use.
-pub fn direct(a: &mut Ftp, b: &mut Ftp, (from, to): (&str, &str), stop: &AtomicBool) -> io::Result<()> {
+/// Whether the two connections are of a kind that can work together.
+fn fitting(a: &mut Ftp, b: &mut Ftp, (from, to): (&str, &str)) -> io::Result<()> {
     if a.conf.proxy.is_some() || b.conf.proxy.is_some() {
         return no("one goes through a firewall server");
     }
@@ -38,6 +40,13 @@ pub fn direct(a: &mut Ftp, b: &mut Ftp, (from, to): (&str, &str), stop: &AtomicB
     if a.kind(from)? || b.kind(to)? {
         return no("the file travels as text");
     }
+    Ok(())
+}
+
+/// Sends the file `from` of the server `a` to the server `b` as `to`. After an error nobody knows how much of it
+/// arrived; the connections may be gone then, and are made anew by the next use.
+pub fn direct(a: &mut Ftp, b: &mut Ftp, (from, to): (&str, &str), stop: &AtomicBool) -> io::Result<()> {
+    fitting(a, b, (from, to))?;
     if a.packed != b.packed {
         for c in [&mut *a, &mut *b].into_iter().filter(|c| c.packed) {
             c.ok("MODE S", 2)?;
@@ -172,6 +181,8 @@ impl Ftp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ftp::{fake_server, Conf, FakeFs};
+    use std::time::Instant;
 
     #[test]
     fn a_private_address_is_no_place_to_send_others_to() {

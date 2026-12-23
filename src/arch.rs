@@ -509,6 +509,21 @@ fn pack_left(ui: &mut egui::Ui, d: &mut Draft, de: bool, packer: &pack::Conf) {
     }
 }
 
+/// The top of the window that asks for the password of an archive; `bad` says why the last one did not do.
+fn pass_field(ui: &mut egui::Ui, de: bool, (arc, bad): (&Path, &str), text: &mut String) {
+    ui.set_width(420.0);
+    more::title(ui, tr(de, "Passwort", "Password"));
+    ui.add(egui::Label::new(arc.display().to_string()).truncate());
+    if !bad.is_empty() {
+        ui.colored_label(RED, bad);
+    }
+    ui.label(tr(de, "Passwort für dieses Archiv:", "Password for this archive:"));
+    let te = ui.add(egui::TextEdit::singleline(text).password(true).desired_width(f32::INFINITY));
+    if ui.memory(|m| m.focused().is_none()) {
+        te.request_focus();
+    }
+}
+
 /// Said before a password goes to a program that takes it in its command line only.
 fn pass_open(ui: &mut egui::Ui, de: bool) {
     let text = tr(
@@ -1145,17 +1160,7 @@ impl App {
             Dlg::Pass { arc, text, bad, open, then } => {
                 let mut go = enter;
                 let r = more::modal(ctx, "arcpass").show(ctx, |ui| {
-                    ui.set_width(420.0);
-                    more::title(ui, tr(de, "Passwort", "Password"));
-                    ui.add(egui::Label::new(arc.display().to_string()).truncate());
-                    if !bad.is_empty() {
-                        ui.colored_label(RED, bad.as_str());
-                    }
-                    ui.label(tr(de, "Passwort für dieses Archiv:", "Password for this archive:"));
-                    let te = ui.add(egui::TextEdit::singleline(text).password(true).desired_width(f32::INFINITY));
-                    if ui.memory(|m| m.focused().is_none()) {
-                        te.request_focus();
-                    }
+                    pass_field(ui, de, (arc, bad), text);
                     if *open {
                         pass_open(ui, de);
                     }

@@ -385,6 +385,13 @@ pub fn list_zip(zip: &Path, prefix: &str) -> io::Result<Vec<Entry>> {
     list_packed(zip, prefix, false)
 }
 
+/// The time of a file in a ZIP file, as a number and as text.
+fn entry_time(d: zip::DateTime) -> (i64, String) {
+    let [y, mo, day, h, mi, s] =
+        [d.year() as i64, d.month() as i64, d.day() as i64, d.hour() as i64, d.minute() as i64, d.second() as i64];
+    (local_stamp(y, mo, day, h, mi, s), format!("{day:02}.{mo:02}.{y:04} {h:02}:{mi:02}"))
+}
+
 /// The same, or with `branch` every file below `prefix`, named by its path from there with `/`, as in the archive.
 pub fn list_packed(zip: &Path, prefix: &str, branch: bool) -> io::Result<Vec<Entry>> {
     let mut ar = open_zip(zip)?;
@@ -409,20 +416,8 @@ pub fn list_packed(zip: &Path, prefix: &str, branch: bool) -> io::Result<Vec<Ent
         if first.is_empty() || (deeper && !dirs.insert(first.to_string())) {
             continue;
         }
-        let (mtime, date) = match f.last_modified() {
-            Some(d) if !deeper || f.is_dir() => (
-                local_stamp(
-                    d.year() as i64,
-                    d.month() as i64,
-                    d.day() as i64,
-                    d.hour() as i64,
-                    d.minute() as i64,
-                    d.second() as i64,
-                ),
-                format!("{:02}.{:02}.{:04} {:02}:{:02}", d.day(), d.month(), d.year(), d.hour(), d.minute()),
-            ),
-            _ => (0, String::new()),
-        };
+        // a folder that only its files tell of has no time
+        let (mtime, date) = f.last_modified().filter(|_| !deeper || f.is_dir()).map(entry_time).unwrap_or_default();
         let size = if deeper { 0 } else { f.size() };
         out.push(Entry {
             name: first.into(),

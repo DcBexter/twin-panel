@@ -79,9 +79,7 @@ fn run(screen: Screen) -> Res<()> {
     loop {
         let act = wait(&rx);
         let away = screen.minimized()?;
-        if !away {
-            again = None;
-        }
+        again = again.filter(|_| away);
         if act.is_some() {
             screen.back(true)?;
             icon = None;

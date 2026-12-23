@@ -8,7 +8,7 @@ use super::{egui, more, sys, thumbs, Entry, Rect};
 use egui::emath::GuiRounding;
 use image::RgbaImage;
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -264,11 +264,11 @@ impl Theme {
             if let Some(index) = index {
                 layers.push(dirs_of(&index, &places));
                 let more = value(&index, "Icon Theme", "Inherits").unwrap_or_default();
-                for n in more.split(',').map(str::trim).filter(|n| !n.is_empty() && !n.contains('/')) {
-                    if !names.iter().any(|k| k == n) {
-                        names.push(n.to_string());
-                    }
-                }
+                names.extend(
+                    more.split(',').map(|n| n.trim().to_string()).filter(|n| !n.is_empty() && !n.contains('/')),
+                );
+                let mut seen = HashSet::new();
+                names.retain(|n| seen.insert(n.clone()));
             }
             at += 1;
             // what every theme builds on comes last

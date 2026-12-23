@@ -836,14 +836,12 @@ impl App {
             }
             // a finished copy with errors waits until its message can be shown
             if j.step(Duration::from_millis(8)) {
-                let ready = if j.chain.is_some() { idle } else { j.errors.is_empty() || free };
+                let ready = [j.errors.is_empty() || free, idle][usize::from(j.chain.is_some())];
                 if ready {
                     return Some(n);
                 }
                 ctx.request_repaint_after(Duration::from_millis(100));
-                continue;
-            }
-            if !j.paused {
+            } else if !j.paused {
                 // at once while there is work, a little later while it waits
                 ctx.request_repaint_after(Duration::from_millis(40 * u64::from(j.slow())));
             }

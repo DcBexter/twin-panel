@@ -825,9 +825,7 @@ impl Walk {
                 continue;
             }
             let Ok(md) = fs::metadata(&r) else {
-                if let Some((zip, inner)) = archive_of(&r) {
-                    self.in_archive(&zip, &inner, flat);
-                }
+                archive_of(&r).into_iter().for_each(|(zip, inner)| self.in_archive(&zip, &inner, flat));
                 continue;
             };
             if flat || !md.is_dir() {

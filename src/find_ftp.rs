@@ -1,6 +1,6 @@
 //! The search on a server: by name, size and time from what the server lists; for a text each file that fits so far is
 //! copied to a folder of its own on this computer, read there, and taken away again.
-use super::*;
+use super::{extra, fs, io, mech, place, tr, viewer, App, Arc, Dlg, Hit, Job, Ordering, Place, Walk};
 use crate::ftp::Item;
 use crate::ftpcopy::DEPTH;
 use crate::ftplink::Link;
@@ -92,24 +92,30 @@ impl Walk {
                 return self.missed(got.is_err() && !self.stopped());
             }
             self.missed(got.is_err());
-            let mut subs = Vec::new();
-            for it in got.unwrap_or_default() {
-                // the panel does not show such a name either; what is below it is not searched
-                if !extra::ok_name(&it.name) {
-                    self.missed(true);
-                    continue;
-                }
-                // a link is not followed: it may lead back up
-                if it.is_dir && it.link.is_none() {
-                    match level < limit {
-                        true => subs.push((rjoin(&dir, &it.name), level + 1)),
-                        false => self.missed(level == DEPTH),
-                    }
-                }
-                self.asked(&link, &dir, it);
+            let subs = self.listed(&link, &dir, got.unwrap_or_default());
+            match level < limit {
+                true => stack.extend(subs.into_iter().rev().map(|d| (d, level + 1))),
+                false => self.missed(level == DEPTH && !subs.is_empty()),
             }
-            stack.extend(subs.into_iter().rev());
         }
+    }
+
+    /// Looks at what a folder of a server has; returns the folders in it.
+    fn listed(&mut self, link: &Arc<Link>, dir: &str, items: Vec<Item>) -> Vec<String> {
+        let mut subs = Vec::new();
+        for it in items {
+            // the panel does not show such a name either; what is below it is not searched
+            if !extra::ok_name(&it.name) {
+                self.missed(true);
+                continue;
+            }
+            // a link is not followed: it may lead back up
+            if it.is_dir && it.link.is_none() {
+                subs.push(rjoin(dir, &it.name));
+            }
+            self.asked(link, dir, it);
+        }
+        subs
     }
 
     fn missed(&self, yes: bool) {
