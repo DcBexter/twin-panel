@@ -8,6 +8,8 @@ on:
   # ohne paths-ignore: main verlangt beide Prüfungen, sonst hinge ein PR nur mit Doku fest
   pull_request:
   workflow_dispatch:
+  # release.yml lässt vor jeder Version dieselben Prüfungen laufen
+  workflow_call:
 
 permissions:
   contents: read
