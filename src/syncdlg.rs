@@ -221,14 +221,15 @@ fn walk_folder(
     Ok(())
 }
 
-/// Runs the hauls behind the wait window, then the sides are compared again.
-fn run_hauls(app: &mut App, title: &'static str, hauls: Vec<Haul>) {
+/// Runs the hauls behind the wait window, then the sides are compared again; or behind the panels.
+// ponytail: there it begins at once, beside the queue; `App::line_up` is the way into it
+fn run_hauls(app: &mut App, title: &'static str, hauls: Vec<Haul>, behind: bool) {
     app.at_desk(
         title,
         move |desk| hauls.iter().flat_map(|h| h.run(desk)).collect::<Vec<String>>(),
-        |app, errors| {
+        move |app, errors| {
             app.reload();
-            if let Some(w) = app.window::<SyncWin>() {
+            if let Some(w) = app.window::<SyncWin>().filter(|_| !behind) {
                 w.again = true;
             }
             if !errors.is_empty() {
@@ -236,6 +237,14 @@ fn run_hauls(app: &mut App, title: &'static str, hauls: Vec<Haul>) {
             }
         },
     );
+    if behind {
+        app.x.free = true;
+        app.go_behind(true, 0);
+        let de = app.de;
+        if let Some(w) = app.window::<SyncWin>() {
+            w.behind(de);
+        }
+    }
 }
 
 /// The same beside the window's own work, over connections of its own. Its end is told, and the panels read again, as
@@ -534,10 +543,14 @@ impl Run {
         let to_r = self.goal(app, self.cp_r, &self.to_r, &self.r)?;
         let to_l = self.goal(app, self.cp_l, &self.to_l, &self.l)?;
         let (Place::Dir(l), Place::Dir(r), Place::Dir(tl), Place::Dir(tr_)) = (&self.l, &self.r, &to_l, &to_r) else {
-            // an archive is written anew as a whole: nothing else may change it meanwhile
-            if behind && [&self.l, &self.r, &to_l, &to_r].iter().any(|p| matches!(p, Place::Arc(..))) {
-                let text =
-                    tr(de, "Mit einem Archiv geht das nicht im Hintergrund.", "Not in the background with an archive.");
+            // the two ways into the background differ: one has connections of its own, the other the queue's archives
+            let has = |f: fn(&Place) -> bool| [&self.l, &self.r, &to_l, &to_r].into_iter().any(f);
+            if behind && has(|p| matches!(p, Place::Arc(..))) && has(|p| matches!(p, Place::Ftp(..))) {
+                let text = tr(
+                    de,
+                    "Zwischen Server und Archiv geht das nicht im Hintergrund.",
+                    "Not in the background between a server and an archive.",
+                );
                 return Err(text.into());
             }
             let asked = self.haul(app, to_l, to_r, behind);
@@ -657,9 +670,11 @@ impl Run {
         self.haul_way(false, to_l, conf, app.opts.trash, &mut hauls, &mut old);
         hauls.retain(|h| !h.files.is_empty() || !h.del.is_empty());
         let title = tr(de, "Ordner abgleichen", "Match folders");
-        let go = move |app: &mut App| match behind {
+        let ftp = [&self.l, &self.r].into_iter().any(|p| matches!(p, Place::Ftp(..)))
+            || hauls.iter().any(|h| matches!(h.to, Place::Ftp(..)));
+        let go = move |app: &mut App| match behind && ftp {
             true => run_behind(app, title, hauls),
-            false => run_hauls(app, title, hauls),
+            false => run_hauls(app, title, hauls, behind),
         };
         let asked = self.ask && !old.is_empty();
         app.ask_replace(if asked { old } else { Vec::new() }, Box::new(go));

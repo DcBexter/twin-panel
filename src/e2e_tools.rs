@@ -97,8 +97,6 @@ fn sync_with_an_archive() {
     let row = |n: &str, act: u8| (n.to_string(), act);
     assert_eq!(todo(&mut r), [row("both.txt", 1), row("gone.txt", 2), row("new.txt", 1), row("sub/deep.txt", 2)]);
     r.click(Role::Button, "Synchronisieren...", 0);
-    r.click(Role::Button, "Hintergrund", 0);
-    assert!(r.sees(Role::Label, "Mit einem Archiv geht das nicht im Hintergrund."));
     r.click(Role::Button, "OK", 0);
     // one question names the file that is replaced in the archive
     assert!(matches!(&r.app.dlg, Dlg::Confirm { text, .. } if text.contains("both.txt") && !text.contains("new.txt")));
@@ -110,6 +108,30 @@ fn sync_with_an_archive() {
     let mut text = |n: &str| std::io::read_to_string(zip.by_name(n).unwrap()).unwrap();
     assert_eq!((text("both.txt"), text("new.txt")), ("newer".into(), "new".into()));
     drop(zip);
+    // the same behind the panels: only the question comes first
+    std::fs::write(r.p("dir/both.txt"), "third").unwrap();
+    fsops::set_mtime(&r.p("dir/both.txt"), later + Duration::from_secs(100)).unwrap();
+    r.click(Role::Button, "Vergleichen", 0);
+    r.wait();
+    assert_eq!(todo(&mut r), [row("both.txt", 1)]);
+    r.click(Role::Button, "Synchronisieren...", 0);
+    r.click(Role::Button, "Hintergrund", 0);
+    r.key(Key::Enter, NONE);
+    assert!(r.app.busy.is_none() && r.app.x.checks_bg.len() == 1 && r.app.bg_open);
+    let read = |r: &Rig| {
+        let mut zip = zip::ZipArchive::new(std::fs::File::open(r.p("a.zip")).unwrap()).unwrap();
+        let text = std::io::read_to_string(zip.by_name("both.txt").unwrap()).unwrap();
+        text
+    };
+    let t = Instant::now();
+    while read(&r) != "third" {
+        assert!(t.elapsed() < Duration::from_secs(20), "the run behind never came");
+        std::thread::sleep(Duration::from_millis(10));
+        r.run(vec![], NONE);
+    }
+    r.click(Role::Button, "Vergleichen", 0);
+    r.wait();
+    assert_eq!(todo(&mut r), []);
     // F6 gives a file another name in the folder and in the archive
     let first = syncdlg::list_of(&mut r.app.dlg).expect("the list is there")[0].0.clone();
     r.key(Key::ArrowDown, NONE);

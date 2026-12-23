@@ -11,6 +11,7 @@ use zip::write::SimpleFileOptions;
 
 #[path = "filejob.rs"]
 mod filejob;
+pub(crate) use filejob::BARE;
 pub use filejob::{case_only, same_data, say, Way, APPEND, RESUME};
 use filejob::{Found, Made, Order, Worker};
 
@@ -154,6 +155,7 @@ pub fn zname<R: Read>(f: &zip::read::ZipFile<'_, R>, cp: Option<u32>) -> Option<
         Some(cp) if !f.name_raw().is_ascii() => Some(
             crate::sys::decode(cp, f.name_raw()).unwrap_or_else(|| String::from_utf8_lossy(f.name_raw()).into_owned()),
         ),
+        _ if std::str::from_utf8(f.name_raw()).is_err() => Some(crate::tools::dos_guess(f.name_raw())),
         _ => f.name().ok().map(|n| n.into_owned()),
     }
 }
@@ -163,14 +165,15 @@ pub fn zname<R: Read>(f: &zip::read::ZipFile<'_, R>, cp: Option<u32>) -> Option<
 fn unpack_path(
     name: &str,
     prefix: &str,
-    names: Option<&[String]>,
+    names: Option<&HashSet<&str>>,
     is_dir: bool,
     paths: bool,
     errors: &mut Vec<String>,
 ) -> Option<PathBuf> {
     let rest = name.strip_prefix(prefix)?;
-    let first = rest.split('/').next().unwrap_or("");
-    if names.is_some_and(|n| !n.iter().any(|s| s == first)) {
+    // a name taken along is that of the entry or of a folder above it
+    let mut ups = rest.match_indices('/').map(|(i, _)| &rest[..i]).chain([rest]);
+    if names.is_some_and(|n| !ups.any(|s| n.contains(s))) {
         return None;
     }
     let Some(rel) = safe_rel(rest) else {
@@ -248,13 +251,10 @@ pub fn zip_newest(zip: &Path) -> Option<SystemTime> {
     (0..ar.len()).filter_map(|i| ar.by_index_raw(i).ok()?.last_modified().and_then(zip_time)).max()
 }
 
-/// The letters beyond ASCII that the DOS code page of Western Europe (850) spells.
+/// Whether a name can be written with the letters of the DOS code page of Western Europe alone.
 // ponytail: one fixed page; asking the system for its own page would suit other regions better
-const DOS: &str = "ÇüéâäàåçêëèïîìÄÅÉæÆôöòûùÿÖÜø£Ø×ƒáíóúñÑªº¿®¬½¼¡«»ÁÂÀ©¢¥ãÃ¤ðÐÊËÈıÍÎÏ¦ÌÓßÔÒõÕµþÞÚÛÙýÝ¯´±¾¶§÷¸°¨·¹³²";
-
-/// Whether a name can be written with the DOS letters alone.
 pub fn dos_name(name: &str) -> bool {
-    name.chars().all(|c| c.is_ascii() || DOS.contains(c))
+    name.chars().all(|c| c.is_ascii() || crate::tools::DOS_850.contains(c))
 }
 
 /// The name an entry's header gets, and whether the real name goes into an extra field beside it (see `ZipOpt::names`).
@@ -263,7 +263,10 @@ fn zip_name(name: &str, mode: u8) -> (String, bool) {
     match mode {
         1 if !dos_name(name) => (plain(), true),
         2 if !name.is_ascii() => (plain(), true),
-        3 => (name.chars().map(|c| if c.is_ascii() || DOS.contains(c) { c } else { '?' }).collect(), false),
+        3 => (
+            name.chars().map(|c| if c.is_ascii() || crate::tools::DOS_850.contains(c) { c } else { '?' }).collect(),
+            false,
+        ),
         _ => (name.to_string(), false),
     }
 }
@@ -378,6 +381,11 @@ pub fn zip_put<W: Write + io::Seek>(
 
 /// Entries directly below `prefix` ("" or "folder/sub/") inside a ZIP file.
 pub fn list_zip(zip: &Path, prefix: &str) -> io::Result<Vec<Entry>> {
+    list_packed(zip, prefix, false)
+}
+
+/// The same, or with `branch` every file below `prefix`, named by its path from there with `/`, as in the archive.
+pub fn list_packed(zip: &Path, prefix: &str, branch: bool) -> io::Result<Vec<Entry>> {
     let mut ar = open_zip(zip)?;
     let mut out: Vec<Entry> = Vec::new();
     let mut dirs = HashSet::new();
@@ -389,7 +397,11 @@ pub fn list_zip(zip: &Path, prefix: &str) -> io::Result<Vec<Entry>> {
         let Some(rest) = name.strip_prefix(prefix) else {
             continue;
         };
-        let (first, deeper) = match rest.split_once('/') {
+        // no folders, and nothing with a path that would lead out
+        if branch && rest.split('/').any(|c| matches!(c, "" | "." | "..")) {
+            continue;
+        }
+        let (first, deeper) = match rest.split_once('/').filter(|_| !branch) {
             Some((a, _)) => (a, true),
             None => (rest, false),
         };
@@ -788,7 +800,7 @@ pub fn test_zip(zip: &Path, stop: &AtomicBool) -> io::Result<(usize, Vec<String>
             Ok(f) if f.is_dir() => {}
             Ok(mut f) => {
                 n += 1;
-                let name = f.name().map(|s| s.to_string()).unwrap_or_default();
+                let name = zname(&f, zip_cp(zip)).unwrap_or_default();
                 let got = io::copy(&mut crate::pack::Halt(&mut f, stop), &mut io::sink());
                 if let Err(e) = crate::pack::or_stopped(stop, got) {
                     bad.push(format!("{name}: {e}"));
@@ -1029,7 +1041,12 @@ pub enum Task {
         items: Vec<(PathBuf, PathBuf)>,
         way: Way,
     },
+    /// stands for the many tasks the thread works off in one go
+    Run,
 }
+
+/// The first run of a job takes so many tasks, the next ones more and more.
+const RUN: usize = 64;
 
 fn copy_line(src: &Path, dst: &Path, mv: bool) -> String {
     format!("{}: {} -> {}", if mv { "Move" } else { "Copy" }, src.display(), dst.display())
@@ -1047,12 +1064,26 @@ impl Task {
             Task::RmDir(p) => (2, format!("RemoveDir: {}", d(p))),
             Task::Delete { path, .. } => (1, format!("Delete: {}", d(path))),
             Task::Extract { dst, .. } | Task::Link { dst, .. } => (3, format!("Unpack: {}", d(dst))),
-            Task::DirTime { .. } | Task::Space(..) | Task::FolderEnd { .. } | Task::List { .. } => (2, String::new()),
+            Task::DirTime { .. } | Task::Space(..) | Task::FolderEnd { .. } | Task::List { .. } | Task::Run => {
+                (2, String::new())
+            }
         }
     }
 }
 
 impl Task {
+    /// The file or folder the window names while this task runs.
+    fn place(&self) -> Option<&Path> {
+        match self {
+            Task::Copy { src: p, .. }
+            | Task::MkDir(p)
+            | Task::DirLike { dst: p, .. }
+            | Task::DirTime { dst: p, .. }
+            | Task::RmDir(p) => Some(p),
+            _ => None,
+        }
+    }
+
     /// Whether this task needs the folder `d` at the target.
     fn below(&self, d: &Path) -> bool {
         match self {
@@ -1140,6 +1171,8 @@ pub struct Plan {
     pub ntfs: bool,
     /// compare every copy with its source, on top of the settings
     pub verify: bool,
+    /// encrypted files may lie unencrypted at a target that cannot do better
+    pub bare: bool,
     /// unpacking: the folder names of the entries are kept; without, the files land in the target folder
     pub paths: bool,
     /// unpacking: the code page of the entry names; none = as the archive has them
@@ -1484,11 +1517,14 @@ pub struct Job {
     /// set while waiting for the person's answer about this file or folder
     pub ask: Option<PathBuf>,
     /// what is asked: 0 the file exists, 1 it is read-only, 2 hidden or a system file (overwriting);
-    /// 3 the folder is not empty, 4 read-only, 5 hidden or system (deleting); 6 not enough room; 7 a failure
+    /// 3 the folder is not empty, 4 read-only, 5 hidden or system (deleting); 6 not enough room; 7 a failure;
+    /// 8 the target cannot keep an encrypted file encrypted
     pub why: u8,
     pub conf: JobConf,
     /// "all" answers, one for each kind of question
-    all: [Option<bool>; 8],
+    all: [Option<bool>; 9],
+    /// the encrypted file that may lie unencrypted at the target
+    bare: Option<PathBuf>,
     once: Option<bool>,
     skipped: bool,
     pub errors: Vec<String>,
@@ -1526,6 +1562,8 @@ pub struct Job {
     pub paused: bool,
     /// in the background: runs beside the queue, not in it
     pub beside: bool,
+    /// in the background: what follows it
+    pub chain: Option<Box<crate::extra::Chain>>,
     /// the failure question 7 is about
     pub err_text: String,
     /// the two files an overwrite question is about
@@ -1538,6 +1576,11 @@ pub struct Job {
     twice: HashMap<OsString, bool>,
     /// the bytes to copy, once they are listed
     sum: u64,
+    /// how many tasks the next run takes, and how many of the one under way are not done yet
+    run_len: usize,
+    ahead: usize,
+    /// the next task is one that a run gave back: the window looks at it
+    alone: bool,
     /// a synchronisation run: (ask before overwriting, verify); None for the other jobs
     pub sync: Option<(bool, bool)>,
 }
@@ -1606,14 +1649,15 @@ impl Job {
         let mut links = Vec::new();
         // who empties the archive afterwards must know that something stayed behind
         let mut left = 0;
-        let mut seen = std::collections::HashSet::new();
+        let mut seen = HashSet::new();
+        let names: Option<HashSet<&str>> = names.map(|n| n.iter().map(String::as_str).collect());
         for i in 0..ar.len() {
             let Some((f, name)) = ar.by_index_raw(i).ok().and_then(|f| zname(&f, cp).map(|n| (f, n))) else {
                 left += 1;
                 continue;
             };
             let name = name.replace('\\', "/");
-            let Some(rel) = unpack_path(&name, prefix, names, f.is_dir(), paths, &mut job.errors) else {
+            let Some(rel) = unpack_path(&name, prefix, names.as_ref(), f.is_dir(), paths, &mut job.errors) else {
                 continue;
             };
             if filtered(&only, &rel, f.is_dir()) {
@@ -1642,7 +1686,7 @@ impl Job {
     }
 
     pub fn done(&self) -> usize {
-        self.total.saturating_sub(self.tasks.len())
+        self.total.saturating_sub(self.tasks.len() + self.ahead)
     }
 
     /// 0 to 1: by bytes when they are known, else by the number of steps.
@@ -1685,13 +1729,48 @@ impl Job {
             if let Some(task) = self.tasks.pop_front() {
                 self.leave(task, &msg);
             }
-        } else if self.why == 7 {
-        } else {
+        } else if self.why == 8 {
+            self.answer_bare(yes, all);
+        } else if self.why != 7 {
             self.once = Some(yes);
             if all {
                 self.all[self.why as usize] = Some(yes);
             }
         }
+    }
+
+    /// The answer for an encrypted file the target can only store unencrypted: it is copied so, or left out.
+    fn answer_bare(&mut self, yes: bool, all: bool) {
+        self.plan.bare |= yes && all;
+        self.all[8] = all.then_some(yes);
+        match self.tasks.front() {
+            // a run of many knows nothing of this answer
+            Some(Task::Copy { src, .. }) if yes => (self.bare, self.alone) = (Some(src.clone()), true),
+            Some(Task::Copy { .. }) => {
+                let task = self.tasks.pop_front();
+                task.into_iter().for_each(|t| self.leave_bare(t));
+            }
+            _ => {}
+        }
+    }
+
+    /// An encrypted file stays where it is.
+    fn leave_bare(&mut self, task: Task) {
+        if let Task::Copy { src, .. } = &task {
+            let len = fs::metadata(src).map_or(0, |m| m.len());
+            self.work.ctl.bytes.fetch_add(len, Ordering::Relaxed);
+        }
+        self.settle(task, Ok(true), true);
+    }
+
+    /// The target can store this file only unencrypted. That is never done unasked.
+    fn ask_bare(&mut self, task: Task) {
+        if self.all[8] == Some(false) {
+            return self.leave_bare(task);
+        }
+        self.ask = Some(PathBuf::from(&self.current));
+        self.why = 8;
+        self.tasks.push_front(task);
     }
 
     /// The answer to "file exists" that holds from this file on: `over` as in `Plan::over`.
@@ -1799,6 +1878,9 @@ impl Job {
                 self.landed(task, res);
                 continue;
             }
+            if self.start_run() {
+                continue;
+            }
             let Some(task) = self.tasks.pop_front() else {
                 self.carry_notes();
                 return true;
@@ -1815,13 +1897,64 @@ impl Job {
         }
     }
 
-    /// Whether the thread is still at it: the window need not look again at once.
-    pub fn busy(&self) -> bool {
-        self.work.busy()
+    /// Hands the next tasks to the thread in one go, as far as no question can come up before the first is done:
+    /// whatever has a target already is looked at here, one by one.
+    fn start_run(&mut self) -> bool {
+        let quiet = self.what < 2 && self.twice.is_empty() && !matches!(self.plan.over, 4..);
+        let free = |t: &Task| match t {
+            Task::Copy { dst, .. } => fs::symlink_metadata(dst).is_err(),
+            t => t.place().is_some(),
+        };
+        if std::mem::take(&mut self.alone) || !quiet || !self.tasks.front().is_some_and(free) {
+            return false;
+        }
+        let n = self.tasks.iter().take(self.run_len.max(RUN)).take_while(|t| t.place().is_some()).count();
+        let tasks: Vec<Task> = self.tasks.drain(..n).collect();
+        self.ahead = n;
+        let (conf, plan) = (self.conf, self.plan.clone());
+        self.work.start(Task::Run, move |ctl| filejob::run(tasks, &conf, &plan, ctl));
+        true
+    }
+
+    /// A run of tasks ended: the rest waits again, and the last one is looked at like one that ran alone.
+    fn ran(&mut self, r: filejob::Ran) {
+        self.count_done();
+        self.ahead = 0;
+        // short after a stop: what is there already in a big folder must not send all the rest to and fro each time
+        self.alone = r.last.is_none() && !r.rest.is_empty();
+        self.run_len = if r.rest.is_empty() { (self.run_len.max(RUN) * 4).min(RUN << 8) } else { RUN };
+        for t in r.rest.into_iter().rev() {
+            self.tasks.push_front(t);
+        }
+        if let Some((task, res)) = r.last {
+            self.current = task.place().map(|p| p.display().to_string()).unwrap_or_default();
+            if let Task::Copy { dst, .. } = &task {
+                self.cleared = Some((dst.clone(), false));
+            }
+            self.landed(task, res);
+        }
+    }
+
+    /// Settles the tasks of a run that are done by now.
+    fn count_done(&mut self) {
+        let did = std::mem::take(&mut *self.work.ctl.did.lock().unwrap_or_else(|e| e.into_inner()));
+        self.ahead = self.ahead.saturating_sub(did.len());
+        for task in did {
+            self.settle(task, Ok(true), false);
+        }
+    }
+
+    /// Whether the thread takes its time: the window need not look again at once.
+    pub fn slow(&self) -> bool {
+        self.work.slow()
     }
 
     /// The bytes copied so far, for the window that shows them.
     fn tally(&mut self) {
+        if self.ahead > 0 {
+            self.count_done();
+            self.current = self.work.ctl.at.lock().map(|p| p.display().to_string()).unwrap_or_default();
+        }
         if self.conf.precount && self.sum > 0 {
             self.size = Some((self.work.ctl.bytes.load(Ordering::Relaxed).min(self.sum), self.sum));
         }
@@ -1864,6 +1997,8 @@ impl Job {
                 self.fail(Task::Delete { path: src, trash: false }, e);
             }
             Ok(Made::Found(f)) => self.unfold(*f),
+            Ok(Made::Ran(r)) => self.ran(*r),
+            Err(e) if e.to_string() == filejob::BARE => self.ask_bare(task),
             Err(e) => self.settle(task, Err(e), false),
         }
     }
@@ -1991,21 +2126,14 @@ impl Job {
                 Ok(true)
             }
             Task::DirLike { src, dst } => {
-                let done = self.run_mkdir(dst)?;
-                dir_mode(src, dst, true);
-                Ok(done)
+                self.current = dst.display().to_string();
+                filejob::new_dir(src, dst).map(|()| true)
             }
             Task::DirTime { src, dst, new, time } => {
                 self.current = dst.display().to_string();
-                if *new {
-                    filejob::dress(src, dst, self.plan.ntfs)?;
-                }
-                if let (true, Some(t)) = (self.conf.dir_dates, time) {
-                    // a time that cannot be set is no reason to call the copy failed
-                    let _ = set_mtime(dst, *t);
-                }
-                Ok(true)
+                filejob::end_dir((src, dst), *new, *time, &self.conf, &self.plan).map(|()| true)
             }
+            Task::Run => Ok(true),
             Task::Delete { path, trash } => self.run_delete(path, *trash),
             Task::Extract { index, dst } => self.run_extract(*index, dst),
             Task::Link { index, dst } => self.run_link(*index, dst),
@@ -2084,20 +2212,12 @@ impl Job {
 
     /// What the thread is to do with the file of `len` bytes, now that all questions are answered.
     fn order(&mut self, src: &Path, to: &Path, mv: bool, aside: bool, len: u64) -> Order {
-        let shell = self.conf.method == 2 && cfg!(windows);
-        let (block, sync) = self.conf.block(len, src, to);
         Order {
-            src: src.to_path_buf(),
-            dst: to.to_path_buf(),
-            mv,
             replace: !aside && fs::symlink_metadata(to).is_ok(),
             aside,
             add: std::mem::take(&mut self.add),
-            verify: self.conf.verify || self.plan.verify,
-            rights: self.plan.ntfs,
-            whole: (shell || (self.conf.method != 2 && self.conf.whole(src, to))).then_some(shell),
-            block,
-            sync,
+            bare: self.plan.bare || self.bare.as_deref() == Some(src),
+            ..Order::new((src, to), mv, len, &self.conf, &self.plan)
         }
     }
 
@@ -2150,7 +2270,7 @@ impl Job {
             None => return Ok(false),
             Some(false) => self.skipped = true,
             Some(true) if self.conf.shell_del && cfg!(windows) => {
-                self.work.start(task(false), move |_| crate::sys::shell_op(3, &p, None).map(|()| Made::Done))
+                self.work.start(task(false), move |_| crate::sys::shell_delete(&p).map(|()| Made::Done))
             }
             // file by file: that can be stopped, and what is protected in it is asked about
             Some(true) if dir => self.tasks.push_front(Task::List { items: vec![(p.clone(), p)], way: Way::Delete }),

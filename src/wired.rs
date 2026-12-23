@@ -8,10 +8,8 @@ use conf::Win;
 use conf_data::Ctl;
 
 /// Why a setting cannot work in this program or on this system; its control is greyed and says so.
-pub fn limit(key: &str, val: &str, de: bool) -> Option<&'static str> {
-    let explorer = tr(de, "Den Explorer gibt es nur unter Windows.", "Explorer exists on Windows only.");
+pub fn limit(key: &str, de: bool) -> Option<&'static str> {
     match key {
-        "kopieren.kopiermethode_nur_fuer" if val == "2" && cfg!(not(windows)) => Some(explorer),
         "kopieren.usb_speichersticks" if cfg!(target_os = "macos") => Some(tr(
             de,
             "Wechsellaufwerke erkennt Twin Panel nur unter Windows und Linux; ein * im Feld gilt für alle Laufwerke.",

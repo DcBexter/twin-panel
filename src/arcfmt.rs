@@ -239,6 +239,8 @@ pub enum From7 {
 /// Reads its source from the first byte asked for on: thousands of files are not all open at once.
 struct Feed<'a> {
     from: From7,
+    /// its name in the archive
+    name: String,
     r: Option<Box<dyn Read>>,
     stop: &'a AtomicBool,
     note: &'a Mutex<String>,
@@ -254,6 +256,7 @@ impl Feed<'_> {
                 Box::new(BufReader::new(fs::File::open(p)?))
             }
             From7::Part(p, at, len) => {
+                pack::say(self.note, &self.name);
                 let mut f = fs::File::open(p)?;
                 f.seek(SeekFrom::Start(*at))?;
                 Box::new(BufReader::new(f.take(*len)))
@@ -295,8 +298,8 @@ pub fn seven_push<W: Write + Seek>(
             continue;
         }
         sum += e.size;
+        rs.push(SourceReader::new(Feed { from, name: e.name.clone(), r: None, stop, note }));
         es.push(e);
-        rs.push(SourceReader::new(Feed { from, r: None, stop, note }));
         if sum >= SOLID {
             sum = 0;
             w.push_archive_entries(std::mem::take(&mut es), std::mem::take(&mut rs)).map_err(seven_err)?;

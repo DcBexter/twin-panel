@@ -675,15 +675,15 @@ impl Panel {
             self.vol = fsops::vol_info(&self.dir);
             return Ok(());
         }
-        let mut v = match self.x.full.take().filter(|_| self.branch) {
+        let plain = self.remote.is_none() && self.zip.is_none();
+        let mut v = match self.x.full.take().filter(|_| self.branch && plain) {
             Some(v) => v,
             None => {
                 let v = self.read_source(hidden)?;
-                self.x.cut = self.branch && self.x.feed.is_empty() && v.len() >= fsops::BRANCH_FIRST;
+                self.x.cut = plain && self.branch && self.x.feed.is_empty() && v.len() >= fsops::BRANCH_FIRST;
                 v
             }
         };
-        let plain = self.remote.is_none() && self.zip.is_none();
         let (list, dir) = (self.list.clone(), self.dir.clone());
         self.filter_visible(&mut v, &list, &dir, plain);
         let local = plain.then_some(dir.as_path());
@@ -717,7 +717,7 @@ impl Panel {
         match (&self.remote, &self.zip) {
             (Some(_), _) if self.link.is_none() => Err(std::io::Error::other("FTP: not connected")),
             (Some(_), _) => Ok(ftplink::entries(&self.listed)),
-            (None, Some((z, pre))) => fsops::list_zip(z, pre),
+            (None, Some((z, pre))) => fsops::list_packed(z, pre, self.branch),
             (None, None) if self.branch && !self.x.feed.is_empty() => Ok(fsops::list_paths(&self.dir, &self.x.feed)),
             (None, None) if self.branch => fsops::list_branch(&self.dir, hidden, fsops::BRANCH_FIRST, |_| true),
             (None, None) => fsops::list_dir(&self.dir, hidden),
@@ -900,6 +900,8 @@ enum Ask {
 /// A long-running tool in its own thread; the window shows `note` and offers to stop it.
 struct Busy {
     can_background: bool,
+    /// what follows it, once it runs behind the panels
+    chain: Option<Box<extra::Chain>>,
     title: String,
     note: Arc<Mutex<String>>,
     stop: tools::Stop,
@@ -958,6 +960,8 @@ enum Dlg {
         arc: PathBuf,
         text: String,
         bad: String,
+        /// the program for it will show the password to others
+        open: bool,
         then: Option<OnDone>,
     },
     Pack(Box<arch::Draft>),
@@ -2026,16 +2030,13 @@ impl App {
 
     /// Opens the file under the cursor in the editor; inside an archive a copy of it, which goes back once it is changed.
     fn edit_cur(&mut self, a: usize, dir: &Path) {
-        let cur = self.panels[a].cur().filter(|e| !e.is_dir).map(|e| dir.join(&e.name));
-        if let (Some(p), Some((arc, pre))) = (&cur, self.panels[a].zip.clone()) {
-            let name = p.file_name().unwrap_or_default().to_string_lossy();
+        let Some(name) = self.panels[a].cur().filter(|e| !e.is_dir).map(|e| e.name.clone()) else { return };
+        if let Some((arc, pre)) = self.panels[a].zip.clone() {
             return self.arc_edit(arc, format!("{pre}{name}"));
         }
-        if let Some(p) = cur {
-            if !self.in_zip() {
-                if let Err(e) = fsops::edit(&p, &self.opts.editor) {
-                    self.error(e);
-                }
+        if !self.in_zip() {
+            if let Err(e) = fsops::edit(&dir.join(name), &self.opts.editor) {
+                self.error(e);
             }
         }
     }
@@ -2179,7 +2180,8 @@ impl App {
     fn rename_one(&mut self, names: &[String]) {
         if let [one] = names {
             if self.panels[self.active].zip.is_some() || !self.in_zip() {
-                self.rename = Some((one.clone(), true));
+                // in a branch view the file stays in its folder: only the name itself is written anew
+                self.rename = Some((extra::leaf(one).to_string(), true));
             }
         }
     }
@@ -2350,7 +2352,8 @@ impl App {
                 }
                 let dst = full(t);
                 if let Some((zip, pre)) = self.panels[a].zip.clone() {
-                    match Job::unpack(title, &zip, &pre, Some(names.as_slice()), &dst) {
+                    let plan = fsops::Plan { paths: !self.panels[a].branch, ..Default::default() };
+                    match Job::unpack_plan(title, &zip, &pre, Some(names.as_slice()), &dst, plan) {
                         Ok(j) => self.start(j),
                         Err(e) => self.error(e),
                     }
@@ -2381,7 +2384,7 @@ impl App {
             return;
         };
         let new = new.trim();
-        if new.is_empty() || new == old {
+        if new.is_empty() || new == extra::leaf(&old) {
             return;
         }
         if p.remote.is_some() {
@@ -2469,7 +2472,7 @@ impl App {
     fn step_job(&mut self, ctx: &egui::Context) {
         let ends = self.job.as_mut().is_some_and(|j| j.step(Duration::from_millis(12)));
         // a big file: the window looks again now and then; many small ones: at once
-        let slow = self.job.as_ref().is_some_and(|j| j.busy() || j.paused || j.ask.is_some());
+        let slow = self.job.as_ref().is_some_and(|j| j.slow() || j.paused || j.ask.is_some());
         if ends {
             let job = self.job.take().unwrap();
             self.job_sound(&job);
@@ -2477,13 +2480,18 @@ impl App {
             if let Some(name) = self.land.take() {
                 self.panels[self.active].resort(Some(&name));
             }
-            if !job.errors.is_empty() {
-                self.show_job_errors(&job.errors, job.denied);
-            }
-            let ok = job.errors.is_empty();
-            self.job_after(ok, ok && job.left_out == 0);
+            self.job_end(job);
         }
         ctx.request_repaint_after(Duration::from_millis(if slow { 40 } else { 0 }));
+    }
+
+    /// What went wrong in a job that is done is told, and what follows it runs.
+    fn job_end(&mut self, job: Job) {
+        let ok = job.errors.is_empty();
+        if !ok {
+            self.show_job_errors(&job.errors, job.denied);
+        }
+        self.job_after(ok, ok && job.left_out == 0);
     }
 
     /// The errors of a run (at most twelve, the rest is counted).
@@ -3601,7 +3609,7 @@ impl App {
         let Some(job) = &mut self.job else {
             return;
         };
-        let free = !bound && job.sync.is_none();
+        let free = (!bound || self.x.free) && job.sync.is_none();
         more::modal(ctx, "job").show(ctx, |ui| {
             ui.set_width(640.0);
             more::head(ui, job.title.as_str());
@@ -3622,12 +3630,8 @@ impl App {
         match act {
             Some(JobAct::Cancel) => self.job_cancel(),
             Some(act) => {
-                if let Some(mut job) = self.job.take() {
-                    (job.beside, job.paused) = (act == JobAct::Beside, false);
-                    self.land = None;
-                    self.bg.push(job);
-                    self.bg_open = true;
-                }
+                self.land = None;
+                self.go_behind(act == JobAct::Beside, self.bg.len());
             }
             None => {}
         }

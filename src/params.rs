@@ -93,7 +93,7 @@ fn names(v: &str) -> Vec<String> {
     if !v.contains('|') && v.contains('"') {
         return super::cmds::split_args(v);
     }
-    v.split('|').map(|n| n.trim().trim_matches('"').to_string()).filter(|n| !n.is_empty()).collect()
+    attrdlg::split_bar(v).iter().map(|n| n.trim().trim_matches('"').to_string()).filter(|n| !n.is_empty()).collect()
 }
 
 /// Place `n` of `len`, counted from 1, or with a minus from the end. The hundreds stand for the same places.
@@ -530,7 +530,7 @@ impl App {
         if !one.starts_with('<') {
             return Some(list);
         }
-        let made = attrdlg::new_names(self, one, &super::clip::text_for(&[one]));
+        let made = attrdlg::new_names(self, one, &super::clip::text_for(&[one]), false);
         if made.is_none() {
             self.error(format!("{one}\n{}", tr(self.de, "Ungültiger Name", "Invalid name")));
         }
@@ -543,7 +543,7 @@ impl App {
         let s = switches(arg, "NGLSsW").unwrap_or_else(|| vec![('N', arg.into())]);
         let list = names(sw(&s, 'N').unwrap_or_default());
         if sw(&s, 'G').is_none() || list.is_empty() {
-            return attrdlg::open_folder_named(self, list.join("|"));
+            return attrdlg::open_folder_named(self, attrdlg::join_names(&list));
         }
         let Some(list) = self.made_names(list) else { return };
         let a = self.active;
@@ -679,7 +679,7 @@ impl App {
             d.level = z.min(9);
         }
         if sw(s, 'G').is_some() {
-            match self.pack_go(&d) {
+            match self.pack_go(&d, false) {
                 Ok(()) => return,
                 Err(e) => d.note = e,
             }

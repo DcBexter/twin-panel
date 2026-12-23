@@ -12,6 +12,10 @@ pub const CTRL: M = M::CTRL;
 pub const ALT: M = M::ALT;
 pub const SHIFT: M = M::SHIFT;
 
+/// One test at a time on the memory drive: some of them fill it.
+#[cfg(target_os = "linux")]
+pub static SHM: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 pub struct Rig {
     pub ctx: egui::Context,
     pub frame: eframe::Frame,
@@ -319,8 +323,10 @@ impl Rig {
     pub fn queue_asks(&mut self) {
         for _ in 0..400 {
             if self.app.bg.first().is_some_and(|j| j.ask.is_some()) {
-                return;
+                return self.settle();
             }
+            // what comes before it may be no copy: that takes its time beside the frames
+            std::thread::sleep(Duration::from_millis(5));
             self.run(vec![], NONE);
         }
         panic!("the queue did not ask");

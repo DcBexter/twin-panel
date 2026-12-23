@@ -202,7 +202,23 @@ pub fn rjoin(dir: &str, name: &str) -> String {
 
 /// The file name of a list entry (the branch view lists files with their sub-folder).
 pub fn leaf(n: &str) -> &str {
-    n.rsplit(std::path::MAIN_SEPARATOR).next().unwrap_or(n)
+    n.rsplit(std::path::is_separator).next().unwrap_or(n)
+}
+
+/// What follows a step of work behind the panels: the same as `PanelX` holds for the one in front.
+#[derive(Default)]
+pub struct Chain {
+    then: Option<super::cmds::JobEnd>,
+    packq: Vec<super::pack::Req>,
+    gone: super::arch::Gone,
+    names: Option<u8>,
+    /// it does not wait for the queue, and the queue not for it
+    beside: bool,
+}
+
+/// Whether this is a step of work that has its place in the queue.
+pub fn queued(b: &Busy) -> bool {
+    b.chain.as_ref().is_some_and(|c| !c.beside)
 }
 
 /// Time and size of a file: what tells that it changed.
@@ -668,8 +684,62 @@ impl App {
         std::thread::spawn(move || {
             let _ = tx.send(f(&s, &n));
         });
-        self.busy = Some(Busy { can_background: false, title: title.into(), note, stop, rx });
+        self.busy = Some(Busy { can_background: self.x.free, chain: None, title: title.into(), note, stop, rx });
         self.x.ftp_since = None;
+    }
+
+    /// Puts work of several steps into the queue; `f` begins it once its turn comes.
+    pub fn line_up(&mut self, title: &str, what: String, f: impl FnOnce(&mut App) + 'static) {
+        // an empty job waits like the others, and ends as soon as it may begin
+        let chain = Chain { then: Some(Box::new(|app: &mut App, _| f(app))), ..Default::default() };
+        let mut job = Job::default();
+        (job.title, job.current, job.chain) = (title.into(), what, Some(chain.into()));
+        self.bg.push(job);
+        self.bg_open = true;
+    }
+
+    /// The work in front goes on behind the panels, with all that follows it: beside the queue, or in it at the place `at`.
+    pub fn go_behind(&mut self, beside: bool, at: usize) {
+        let chain = std::mem::take(&mut self.x.free).then(|| {
+            let x = &mut self.x;
+            let (then, packq, gone) = (x.then.take(), std::mem::take(&mut x.packq), x.arc_gone.take());
+            Box::new(Chain { then, packq, gone, names: x.pack_names.take(), beside })
+        });
+        self.x.behind = None;
+        if let Some(b) = self.busy.take() {
+            self.x.checks_bg.push(Busy { chain, ..b });
+        } else if let Some(mut j) = self.job.take() {
+            (j.beside, j.paused, j.chain) = (beside, false, chain);
+            self.bg.insert(at.min(self.bg.len()), j);
+        }
+        self.bg_open = true;
+    }
+
+    /// A step behind the panels is done: `f` ends it in front, where a question can come up, and the next step goes
+    /// back behind them.
+    // ponytail: it waits for that until nothing else is in front; a state of its own for each work would lift it
+    fn step_behind(&mut self, chain: Chain, f: impl FnOnce(&mut App)) {
+        let marks = self.marks();
+        let x = &mut self.x;
+        (x.then, x.packq, x.arc_gone, x.pack_names) = (chain.then, chain.packq, chain.gone, chain.names);
+        (x.free, x.behind) = (true, Some(chain.beside));
+        f(self);
+        self.mark_again(&marks);
+        self.back_behind();
+    }
+
+    /// Once a frame: what was answered for work behind the panels goes on there; nothing in front ends it.
+    fn back_behind(&mut self) {
+        let works = self.busy.is_some() || self.job.is_some();
+        match self.x.behind {
+            Some(beside) if works => self.go_behind(beside, 0),
+            _ if !works && matches!(self.dlg, Dlg::None) && self.x.back.is_empty() => {
+                (self.x.free, self.x.behind) = (false, None);
+                // a question was closed instead of answered: the runs that waited for it are given up
+                (self.x.packq, self.x.arc_gone) = (Vec::new(), None);
+            }
+            _ => {}
+        }
     }
 
     pub fn spawn_checksum(
@@ -689,6 +759,10 @@ impl App {
         }
         ctx.request_repaint_after(Duration::from_millis(100));
         for i in 0..self.x.checks_bg.len() {
+            // the step that runs cannot be paused; the one after it waits
+            if self.bg_pause && queued(&self.x.checks_bg[i]) {
+                continue;
+            }
             let result = match self.x.checks_bg[i].rx.try_recv() {
                 Err(mpsc::TryRecvError::Empty) => continue,
                 Err(mpsc::TryRecvError::Disconnected) => Out::Err(
@@ -696,7 +770,10 @@ impl App {
                 ),
                 Ok(out) => out,
             };
-            self.x.checks_bg.remove(i);
+            if let Some(chain) = self.x.checks_bg.remove(i).chain {
+                self.step_behind(*chain, |app| app.busy_done(result));
+                break;
+            }
             match result {
                 Out::Msg(title, text, true) => {
                     self.reload_keep();
@@ -732,6 +809,7 @@ impl App {
                 }
             }
         }
+        self.back_behind();
         self.finish_background_check(ctx);
         self.work_bg(ctx);
     }
@@ -746,7 +824,9 @@ impl App {
     /// Lets the background jobs work a little; the place of the first one that is finished.
     fn step_jobs(&mut self, ctx: &egui::Context) -> Option<usize> {
         let free = matches!(self.dlg, Dlg::None);
-        let mut turn = true;
+        let idle = self.idle(ctx) && self.x.back.is_empty();
+        // a step of the queue's work that is no job, or its question, holds the others too
+        let mut turn = self.x.behind != Some(false) && !self.x.checks_bg.iter().any(queued);
         for (n, j) in self.bg.iter_mut().enumerate() {
             j.paused = self.bg_pause || !(j.beside || std::mem::take(&mut turn));
             if j.ask.is_some() {
@@ -754,12 +834,17 @@ impl App {
                 continue;
             }
             // a finished copy with errors waits until its message can be shown
-            if j.step(Duration::from_millis(8)) && (j.errors.is_empty() || free) {
-                return Some(n);
+            if j.step(Duration::from_millis(8)) {
+                let ready = if j.chain.is_some() { idle } else { j.errors.is_empty() || free };
+                if ready {
+                    return Some(n);
+                }
+                ctx.request_repaint_after(Duration::from_millis(100));
+                continue;
             }
             if !j.paused {
                 // at once while there is work, a little later while it waits
-                ctx.request_repaint_after(Duration::from_millis(40 * u64::from(j.busy())));
+                ctx.request_repaint_after(Duration::from_millis(40 * u64::from(j.slow())));
             }
         }
         None
@@ -768,8 +853,14 @@ impl App {
     /// Takes the finished job `n` out of the list and tells what went wrong.
     fn job_done(&mut self, ctx: &egui::Context, n: usize) {
         ctx.request_repaint();
-        let job = self.bg.remove(n);
+        let mut job = self.bg.remove(n);
         self.job_sound(&job);
+        if let Some(chain) = job.chain.take() {
+            return self.step_behind(*chain, |app| {
+                app.reload();
+                app.job_end(job);
+            });
+        }
         self.reload_keep();
         if !job.errors.is_empty() {
             let text = self.job_report(&job.errors);
@@ -801,12 +892,21 @@ impl App {
 
     /// Reads both panels again and keeps what was marked.
     pub fn reload_keep(&mut self) {
-        let marks: [HashSet<String>; 2] = [0, 1].map(|i| {
+        let marks = self.marks();
+        self.reload();
+        self.mark_again(&marks);
+    }
+
+    /// The names marked in both panels.
+    fn marks(&self) -> [HashSet<String>; 2] {
+        [0, 1].map(|i| {
             let marked = self.panels[i].entries.iter().filter(|e| e.selected);
             marked.map(|e| e.name.clone()).collect()
-        });
-        self.reload();
-        for (p, m) in self.panels.iter_mut().zip(&marks) {
+        })
+    }
+
+    fn mark_again(&mut self, marks: &[HashSet<String>; 2]) {
+        for (p, m) in self.panels.iter_mut().zip(marks) {
             for e in &mut p.entries {
                 e.selected = m.contains(&e.name);
             }
@@ -1164,7 +1264,7 @@ impl App {
 
     fn toggle_branch(&mut self, a: usize) {
         let on = !self.panels[a].branch;
-        if on && (self.panels[a].tree.is_some() || self.in_zip()) {
+        if on && (self.panels[a].tree.is_some() || self.panels[a].zip.is_none() && self.in_zip()) {
             return;
         }
         self.panels[a].branch = on;

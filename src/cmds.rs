@@ -237,8 +237,8 @@ impl PanelX {
 
     /// Whether a name is one of the branch's files or lies inside one of its folders.
     fn in_branch(&self, name: &str) -> bool {
-        let sep = std::path::MAIN_SEPARATOR;
-        self.branch_of.iter().any(|d| name == *d || name.strip_prefix(d.as_str()).is_some_and(|r| r.starts_with(sep)))
+        let below = |d: &str| name.strip_prefix(d).is_some_and(|r| r.starts_with(std::path::is_separator));
+        self.branch_of.iter().any(|d| name == *d || below(d))
     }
 
     /// Whether a file passes the pattern, the programs-only switch and the quick filter.
@@ -290,7 +290,11 @@ pub struct AppX {
     /// the packing runs still to do (the last one first)
     pub packq: Vec<pack::Req>,
     /// a move from one archive into another: what goes from the first (its folder, the names) once all is packed
-    pub arc_gone: Option<(PathBuf, String, Vec<String>)>,
+    pub arc_gone: super::arch::Gone,
+    /// what follows the work in front needs nothing of the panels: it can go on behind them
+    pub free: bool,
+    /// the step in front belongs to work behind the panels, beside the queue (true) or in it; there it goes back to
+    pub behind: Option<bool>,
     /// the question whether to quit although jobs are running is open
     pub quit: bool,
     /// how names beyond ASCII go into ZIP files, once asked
@@ -2227,9 +2231,8 @@ impl App {
     }
 
     fn mark_like(&mut self, a: usize, kind: u8, on: bool) {
-        let sep = std::path::MAIN_SEPARATOR;
         let parts = |n: &str| {
-            let (path, leaf) = n.rsplit_once(sep).unwrap_or(("", n));
+            let (path, leaf) = n.rsplit_once(std::path::is_separator).unwrap_or(("", n));
             let (stem, ext) = mech::split_name(leaf);
             [path.to_lowercase(), stem.to_lowercase(), ext.to_lowercase()]
         };
@@ -2637,7 +2640,8 @@ impl App {
     fn branch_sel(&mut self, h: &Here) {
         let a = h.a;
         let names = self.panels[a].targets();
-        if names.is_empty() || self.panels[a].tree.is_some() || self.in_zip() {
+        let p = &self.panels[a];
+        if names.is_empty() || p.tree.is_some() || p.zip.is_none() && self.in_zip() {
             return;
         }
         let p = &mut self.panels[a];

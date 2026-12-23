@@ -50,12 +50,68 @@ pub fn ok_step(s: &str) -> bool {
     }
 }
 
+/// The names of a text, split at "|". On Linux a name may hold that sign: it is written "\|" there. "\" is a
+/// letter like others on Linux, so only those right in front of a "|" count, and two of them stand for one.
+pub fn split_bar(spec: &str) -> Vec<String> {
+    if cfg!(windows) {
+        return spec.split('|').map(String::from).collect();
+    }
+    let (mut out, mut cur, mut slashes) = (Vec::new(), String::new(), 0);
+    for c in spec.chars() {
+        match c {
+            '\\' => {
+                slashes += 1;
+                continue;
+            }
+            '|' => {
+                cur += &"\\".repeat(slashes / 2);
+                match slashes % 2 {
+                    0 => out.push(std::mem::take(&mut cur)),
+                    _ => cur.push('|'),
+                }
+            }
+            c => {
+                cur += &"\\".repeat(slashes);
+                cur.push(c);
+            }
+        }
+        slashes = 0;
+    }
+    out.push(cur + &"\\".repeat(slashes));
+    out
+}
+
+/// The reverse of `split_bar`.
+pub fn join_names(v: &[String]) -> String {
+    if cfg!(windows) {
+        return v.join("|");
+    }
+    let mut out = String::new();
+    for (i, name) in v.iter().enumerate() {
+        let mut slashes = 0;
+        for c in name.chars() {
+            if c == '|' {
+                out += &"\\".repeat(slashes + 1);
+            }
+            slashes = if c == '\\' { slashes + 1 } else { 0 };
+            out.push(c);
+        }
+        if i + 1 < v.len() {
+            out += &"\\".repeat(slashes);
+            out.push('|');
+        }
+    }
+    out
+}
+
 /// The folder steps of each name in "a\b|c/d": None when a name is empty or has a step that is not allowed.
 /// On Linux "\" is a letter like others.
-fn folder_steps(spec: &str) -> Option<Vec<Vec<&str>>> {
-    spec.split('|')
+fn folder_steps(spec: &str) -> Option<Vec<Vec<String>>> {
+    split_bar(spec)
+        .iter()
         .map(|p| {
-            let steps: Vec<&str> = p.split(std::path::is_separator).map(str::trim).filter(|s| !s.is_empty()).collect();
+            let steps: Vec<String> =
+                p.split(std::path::is_separator).map(str::trim).filter(|s| !s.is_empty()).map(String::from).collect();
             (!steps.is_empty() && steps.iter().all(|s| ok_step(s))).then_some(steps)
         })
         .collect()
@@ -70,19 +126,24 @@ struct Seen {
     clip: String,
 }
 
-/// The names a text for new ones stands for (see newnames.rs), or None when it is none.
-pub fn new_names(app: &App, text: &str, clip: &str) -> Option<Vec<String>> {
+/// The names a text for new ones stands for (see newnames.rs), or None when it is none. `many`: a "|" in it parts
+/// names, so the name under the cursor is written as `join_names` does.
+pub fn new_names(app: &App, text: &str, clip: &str, many: bool) -> Option<Vec<String>> {
     let p = &app.panels[app.active];
     let cur = p.cur().filter(|e| e.name != "..");
+    let name = cur.map(|e| if many { join_names(std::slice::from_ref(&e.name)) } else { e.name.clone() });
     let now = chrono::Local::now();
     let from = newnames::From {
         dir: &p.dir,
-        name: cur.map_or("", |e| e.name.as_str()),
+        name: name.as_deref().unwrap_or_default(),
         mtime: cur.map_or(0, |e| e.mtime),
         now: (now.timestamp(), now.timestamp_subsec_millis()),
         clip,
     };
-    let taken = |n: &str| p.dir.join(n).symlink_metadata().is_ok();
+    let taken = |n: &str| {
+        let n = if many { split_bar(n).concat() } else { n.to_string() };
+        p.dir.join(n).symlink_metadata().is_ok()
+    };
     let all = newnames::Mask::new(text.trim())?.all(&from, &taken);
     (!all.is_empty()).then_some(all)
 }
@@ -94,7 +155,7 @@ fn preview(ui: &mut egui::Ui, app: &App, text: &str, seen: &mut Seen) {
     }
     if seen.text != text {
         let clip = super::clip::text_for(&[text]);
-        let line = match new_names(app, text, &clip).as_deref() {
+        let line = match new_names(app, text, &clip, false).as_deref() {
             Some([one]) => one.clone(),
             Some([first, .., last]) => format!("{first}  …  {last}"),
             _ => tr(app.de, "Ungültiger Name", "Invalid name").into(),
@@ -114,7 +175,7 @@ pub struct FolderWin {
 }
 
 pub fn open_folder(app: &mut App) {
-    let text = cursor_stem(app);
+    let text = join_names(&[cursor_stem(app)]);
     open_folder_named(app, text);
 }
 
@@ -137,6 +198,13 @@ impl form::Tool for FolderWin {
                     self.fresh = false;
                 }
                 preview(ui, app, &self.text, &mut self.seen);
+                if !cfg!(windows) && self.text.contains('|') {
+                    ui.label(tr(
+                        de,
+                        "\"|\" trennt mehrere Ordner. Gehört es zum Namen, \"\\|\" schreiben.",
+                        "\"|\" separates several folders. For one inside a name write \"\\|\".",
+                    ));
+                }
                 ui.horizontal(|ui| {
                     newnames::menu(ui, de, &mut self.text);
                     plus = ui
@@ -162,11 +230,12 @@ impl form::Tool for FolderWin {
         if !ok || self.text.trim().is_empty() {
             return true;
         }
-        let all = new_names(app, &self.text, &self.seen.clip).map(|v| v.join("|"));
-        let Some(steps) = all.as_deref().and_then(folder_steps) else {
+        let all = new_names(app, &self.text, &self.seen.clip, true);
+        let Some(steps) = all.and_then(|v| v.iter().map(|n| folder_steps(n)).collect::<Option<Vec<_>>>()) else {
             app.error(tr(de, "Ungültiger Name", "Invalid name"));
             return true;
         };
+        let steps = steps.concat();
         let a = app.active;
         let dir = app.panels[a].dir.clone();
         let (mut errs, mut denied) = (Vec::new(), Vec::new());
@@ -212,7 +281,7 @@ impl FileWin {
     fn create(&self, app: &mut App) -> bool {
         let de = app.de;
         let a = app.active;
-        let Some(names) = new_names(app, &self.text, &self.seen.clip) else {
+        let Some(names) = new_names(app, &self.text, &self.seen.clip, false) else {
             app.error(tr(de, "Ungültiger Name", "Invalid name"));
             return true;
         };
@@ -1906,12 +1975,21 @@ mod tests {
         r.app.opts.editor = "twin-panel-no-editor-for-tests".into();
     }
 
+    fn s(v: &[&str]) -> Vec<String> {
+        v.iter().map(|x| x.to_string()).collect()
+    }
+
     #[test]
     fn folders_nested_several_and_refused() {
         #[cfg(windows)]
-        assert_eq!(folder_steps("a\\b/c|d").unwrap(), vec![vec!["a", "b", "c"], vec!["d"]]);
+        assert_eq!(folder_steps("a\\b/c|d").unwrap(), vec![s(&["a", "b", "c"]), s(&["d"])]);
         #[cfg(not(windows))]
-        assert_eq!(folder_steps("a\\b/c|d").unwrap(), vec![vec!["a\\b", "c"], vec!["d"]]);
+        assert_eq!(folder_steps("a\\b/c|d").unwrap(), vec![s(&["a\\b", "c"]), s(&["d"])]);
+        // whatever names are joined come apart again, on Linux also with "|" in them and "\" at their end
+        let odd: &[&str] = if cfg!(windows) { &["a", "b c"] } else { &["x|y", "a\\", "b\\|c\\\\", "|", "e\\f\\"] };
+        assert_eq!(split_bar(&join_names(&s(odd))), odd);
+        #[cfg(not(windows))]
+        assert_eq!(folder_steps("x\\|y|z\\\\|w\\").unwrap(), vec![s(&["x|y"]), s(&["z\\"]), s(&["w\\"])]);
         assert!(folder_steps("a||b").is_none());
         assert!(folder_steps("a/../b").is_none());
         assert_eq!(folder_steps("x:y").is_none(), cfg!(windows));
