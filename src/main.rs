@@ -19,7 +19,10 @@ mod find;
 mod form;
 mod fsops;
 mod ftp;
+mod ftpcopy;
 mod ftpdlg;
+mod ftpget;
+mod ftplink;
 mod ftpx;
 mod hash;
 mod icons;
@@ -271,6 +274,17 @@ const MENUS: &[(&str, &str, &[Item])] = &[
             ("FTP Verbinden...", "FTP connect...", "Strg+F", Some(Cmd::FtpList)),
             ("FTP Neue Verbindung...", "FTP new connection...", "Strg+N", Some(Cmd::FtpNew)),
             ("FTP Verbindung trennen", "FTP disconnect", "Strg+Umschalt+F", Some(Cmd::FtpOff)),
+            SEP,
+            ("Von Adresse herunterladen...", "Download from address...", "", Some(Cmd::X(cmds::X::FtpDo(8)))),
+            ("Download-Liste...", "Download list...", "", Some(Cmd::X(cmds::X::FtpDo(5)))),
+            ("Zur Download-Liste hinzufügen", "Add to download list", "", Some(Cmd::X(cmds::X::FtpDo(4)))),
+            ("Download fortsetzen", "Resume download", "", Some(Cmd::X(cmds::X::FtpDo(2)))),
+            SEP,
+            ("Rechte ändern...", "Change rights...", "", Some(Cmd::X(cmds::X::FtpDo(6)))),
+            ("Befehl an den Server...", "Command to the server...", "", Some(Cmd::X(cmds::X::FtpDo(7)))),
+            ("Übertragungsmodus...", "Transfer mode...", "Strg+Umschalt+M", Some(Cmd::X(cmds::X::FtpDo(3)))),
+            ("Versteckte Dateien des Servers", "Hidden files of the server", "", Some(Cmd::X(cmds::X::FtpDo(0)))),
+            ("FTP-Übertragung abbrechen", "Abort FTP transfer", "", Some(Cmd::X(cmds::X::FtpDo(1)))),
         ],
     ),
     (
@@ -554,6 +568,10 @@ struct Panel {
     branch: bool,
     /// FTP server and the folder on it; `dir` stays the local folder to come back to
     remote: Option<(String, String)>,
+    /// the connection to that server, kept while the panel shows a folder of this computer in between
+    link: Option<Arc<ftplink::Link>>,
+    /// the folder as the server listed it
+    listed: Arc<Vec<ftp::Item>>,
     /// names kept by "save selection"
     saved: Vec<String>,
     /// file comments, read for the comments style
@@ -570,7 +588,7 @@ impl Panel {
         Panel { dir: dir.clone(), hist: vec![dir], ..Default::default() }
     }
 
-    fn load(&mut self, hidden: bool, focus: Option<&str>, ftp: Option<&mut ftp::Ftp>) -> std::io::Result<()> {
+    fn load(&mut self, hidden: bool, focus: Option<&str>) -> std::io::Result<()> {
         if self.tree.is_some() {
             // ponytail: the tree is rebuilt down to the folder; other opened branches close on a reread
             self.tree = Some(Tree::new(&self.dir, hidden));
@@ -579,7 +597,7 @@ impl Panel {
             self.vol = fsops::vol_info(&self.dir);
             return Ok(());
         }
-        let mut v = self.read_source(hidden, ftp)?;
+        let mut v = self.read_source(hidden)?;
         let plain = self.remote.is_none() && self.zip.is_none();
         let (list, dir) = (self.list.clone(), self.dir.clone());
         self.filter_visible(&mut v, &list, &dir, plain);
@@ -601,12 +619,10 @@ impl Panel {
     }
 
     /// The files of the folder: from the FTP server, from a ZIP, a branch view or the disk.
-    fn read_source(&self, hidden: bool, ftp: Option<&mut ftp::Ftp>) -> std::io::Result<Vec<Entry>> {
+    fn read_source(&self, hidden: bool) -> std::io::Result<Vec<Entry>> {
         match (&self.remote, &self.zip) {
-            (Some((_, path)), _) => {
-                let ftp = ftp.ok_or_else(|| std::io::Error::other("FTP: not connected"))?;
-                extra::remote_list(ftp, path)
-            }
+            (Some(_), _) if self.link.is_none() => Err(std::io::Error::other("FTP: not connected")),
+            (Some(_), _) => Ok(ftplink::entries(&self.listed)),
             (None, Some((z, pre))) => fsops::list_zip(z, pre),
             (None, None) if self.branch && !self.x.feed.is_empty() => Ok(fsops::list_paths(&self.dir, &self.x.feed)),
             (None, None) if self.branch => fsops::list_branch(&self.dir, hidden),
@@ -776,6 +792,9 @@ enum Ask {
     /// network drive: connect (true) or disconnect, where the system has no window of its own
     Net(bool),
     FtpMkDir,
+    FtpChmod,
+    FtpMove,
+    FtpRaw,
     X(cmds::Q),
 }
 
@@ -793,8 +812,6 @@ enum Out {
     /// title, text (empty = say nothing), reread the panels
     Msg(String, String, bool),
     Err(String),
-    /// the connection coming back from its thread, the folder to show after a connect, the outcome
-    Ftp(Option<Box<ftp::Ftp>>, Option<String>, Result<String, String>),
     /// work for the window once the thread is done
     Then(Box<dyn FnOnce(&mut App) + Send>),
 }
@@ -890,7 +907,6 @@ struct App {
     /// saved window position and size: x, y, width, height
     pos: Option<[f32; 4]>,
     busy: Option<Busy>,
-    ftp: Option<ftp::Ftp>,
     /// saved FTP connections: name, host, port, user (never the password)
     ftps: Vec<ftpdlg::Entry>,
     /// copies running in the background, the first one is worked on
@@ -1000,7 +1016,6 @@ impl App {
             hot: vec![],
             pos: None,
             busy: None,
-            ftp: None,
             ftps: vec![],
             bg: vec![],
             bg_open: false,
@@ -1091,19 +1106,18 @@ impl App {
 
     /// Nothing is in front of the panels: keys and clicks belong to them.
     fn idle(&self, ctx: &egui::Context) -> bool {
-        matches!(self.dlg, Dlg::None) && self.job.is_none() && self.busy.is_none() && !egui::Popup::is_any_open(ctx)
+        matches!(self.dlg, Dlg::None)
+            && self.job.is_none()
+            && self.busy.is_none()
+            && !self.ftp_asks()
+            && !egui::Popup::is_any_open(ctx)
     }
 
     fn reload(&mut self) {
         self.drives = fsops::drives();
         let hidden = self.hidden;
-        // a transfer in its thread holds the FTP connection: the server's panels wait for it
-        let away = self.ftp.is_none() && self.busy.is_some();
         for p in &mut self.panels {
-            if away && p.remote.is_some() {
-                continue;
-            }
-            while p.load(hidden, None, self.ftp.as_mut()).is_err() {
+            while p.load(hidden, None).is_err() {
                 // the connection is gone: back to the local folder
                 if p.remote.take().is_some() {
                     continue;
@@ -1143,7 +1157,7 @@ impl App {
         );
         let old_more = (std::mem::replace(&mut p.remote, remote), std::mem::replace(&mut p.branch, false));
         p.cursor = 0;
-        match p.load(hidden, focus, self.ftp.as_mut()) {
+        match p.load(hidden, focus) {
             Ok(()) => {
                 p.top = 0;
                 p.reveal();
@@ -1667,7 +1681,7 @@ impl App {
             );
         }
         match c {
-            Cmd::Reread => self.reread_forgetting(),
+            Cmd::Reread => self.ftp_reread(),
             Cmd::Open => self.open(),
             Cmd::Parent => self.parent(),
             Cmd::Root => self.goto_root(a, &dir),
@@ -1742,14 +1756,6 @@ impl App {
             }
             _ => self.run_more(c, ctx),
         }
-    }
-
-    /// Rereads the folders; the FTP connection forgets what it knows first.
-    fn reread_forgetting(&mut self) {
-        if let Some(c) = &mut self.ftp {
-            c.forget();
-        }
-        self.reload()
     }
 
     /// The root of the folder's drive, as a folder of the panel.
@@ -2050,7 +2056,7 @@ impl App {
             Ask::Copy => {
                 let title = tr(de, "Kopieren", "Copy");
                 let t = text.strip_suffix("*.*").unwrap_or(text);
-                if self.ftp_copy(t) {
+                if self.ftp_copy(t, 0, "") {
                     return;
                 }
                 let dst = full(t);
@@ -3771,7 +3777,6 @@ impl eframe::App for App {
         self.update_frame(&ctx);
         self.import_frame();
         self.ftp_frame(&ctx);
-        self.ftp_keep(&ctx);
         self.layout(ui);
         self.drag_frame(ui);
         self.ops_frame(ui.ctx());
@@ -3976,6 +3981,8 @@ fn apply_args(app: &mut App, args: &[String], page: Option<String>, search: Opti
 
 #[cfg(test)]
 mod e2e;
+#[cfg(test)]
+mod e2e_ftp;
 #[cfg(test)]
 mod e2e_viewer;
 

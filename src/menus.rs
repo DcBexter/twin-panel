@@ -48,7 +48,9 @@ impl App {
             return;
         }
         if k < 2 {
-            self.choose_cmd(tr(de, "Datei", "File"), cmds::CONTEXT);
+            let server = self.panels[a].remote.is_some();
+            let items = if server { cmds::CONTEXT_FTP } else { cmds::CONTEXT };
+            self.choose_cmd(tr(de, "Datei", "File"), items);
         }
     }
 

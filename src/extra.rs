@@ -1,12 +1,11 @@
 //! What stands behind the menu entries that main.rs does not handle itself:
 //! the folder tree, tabs, saved settings, FTP, and the tools of the Files, Mark, Commands and Net menus.
 use super::{
-    assoc, attrdlg, bars, cmds, cmpdlg, copydlg, egui, favs, fsops, ftp, ftpdlg, mech, more, mpsc, picks, pos2,
-    renamer, syncdlg, tools, tr, watch, wire, App, Arc, Ask, Busy, Cmd, Dlg, Duration, Entry, Instant, Job, Key, Mutex,
-    Ordering, Out, Panel, Path, PathBuf, Tree, TOOLS, VIEW_MAX,
+    assoc, attrdlg, bars, cmpdlg, egui, favs, fsops, ftpdlg, mech, more, mpsc, picks, pos2, renamer, syncdlg, tools,
+    tr, App, Arc, Ask, Busy, Cmd, Dlg, Duration, Job, Key, Mutex, Out, Panel, Path, PathBuf, Tree, TOOLS,
 };
 use std::collections::HashSet;
-use std::io::{self, Read, Write};
+use std::io::{self, Write};
 
 /// What the file commands of the active side need, read once when the command starts.
 struct Scope {
@@ -183,7 +182,7 @@ pub fn parse_pos(v: &str) -> Option<[f32; 4]> {
 }
 
 /// A name from an FTP server that is safe to use as a file name here and as one path step there.
-fn ok_name(n: &str) -> bool {
+pub fn ok_name(n: &str) -> bool {
     let stem = n.split('.').next().unwrap_or("").to_uppercase();
     let device = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
         || (stem.len() == 4 && (stem.starts_with("COM") || stem.starts_with("LPT")));
@@ -196,25 +195,6 @@ fn ok_name(n: &str) -> bool {
             || (!n.contains(['\\', ':', '*', '?', '"', '<', '>', '|']) && !n.ends_with(['.', ' ']) && !device))
 }
 
-/// The folder `path` on the server as list entries.
-pub fn remote_list(ftp: &mut ftp::Ftp, path: &str) -> io::Result<Vec<Entry>> {
-    Ok(ftp
-        .list(path)?
-        .into_iter()
-        .filter(|it| ok_name(&it.name))
-        .enumerate()
-        .map(|(n, it)| Entry {
-            size: if it.is_dir { 0 } else { it.size },
-            name: it.name,
-            is_dir: it.is_dir,
-            mtime: it.mtime,
-            date: it.date,
-            order: n,
-            ..Default::default()
-        })
-        .collect())
-}
-
 pub fn rjoin(dir: &str, name: &str) -> String {
     format!("{}/{name}", dir.trim_end_matches('/'))
 }
@@ -224,47 +204,8 @@ pub fn leaf(n: &str) -> &str {
     n.rsplit(std::path::MAIN_SEPARATOR).next().unwrap_or(n)
 }
 
-fn halted(stop: &tools::Stop) -> io::Result<()> {
-    if stop.load(Ordering::Relaxed) {
-        Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"))
-    } else {
-        Ok(())
-    }
-}
-
-/// Reads and writes that end once "cancel" was pressed.
-pub struct Guard<'a, T>(pub T, pub &'a tools::Stop);
-
-impl<T: Read> Read for Guard<'_, T> {
-    fn read(&mut self, b: &mut [u8]) -> io::Result<usize> {
-        // not "Interrupted": that kind means "try again" to the transfer loops
-        if self.1.load(Ordering::Relaxed) {
-            return Err(io::Error::other("cancelled"));
-        }
-        self.0.read(b)
-    }
-}
-
-impl<T: Write> Write for Guard<'_, T> {
-    fn write(&mut self, b: &[u8]) -> io::Result<usize> {
-        if self.1.load(Ordering::Relaxed) {
-            return Err(io::Error::other("cancelled"));
-        }
-        self.0.write(b)
-    }
-    fn flush(&mut self) -> io::Result<()> {
-        self.0.flush()
-    }
-}
-
-impl<T: io::Seek> io::Seek for Guard<'_, T> {
-    fn seek(&mut self, p: io::SeekFrom) -> io::Result<u64> {
-        self.0.seek(p)
-    }
-}
-
 /// Time and size of a file: what tells that it changed.
-fn stamp(p: &Path) -> Option<(std::time::SystemTime, u64)> {
+pub fn stamp(p: &Path) -> Option<(std::time::SystemTime, u64)> {
     let m = std::fs::metadata(p).ok()?;
     Some((m.modified().ok()?, m.len()))
 }
@@ -273,102 +214,6 @@ pub fn say(note: &Mutex<String>, s: impl ToString) {
     if let Ok(mut n) = note.lock() {
         *n = s.to_string();
     }
-}
-
-/// Folders nested deeper than this on a server are not followed (a server may answer anything).
-const DEPTH: usize = 64;
-
-fn too_deep(depth: usize) -> io::Result<()> {
-    if depth > DEPTH {
-        return Err(io::Error::other("FTP: folders nested too deeply"));
-    }
-    Ok(())
-}
-
-pub fn download(
-    c: &mut ftp::Ftp,
-    from: &str,
-    is_dir: bool,
-    to: &Path,
-    stop: &tools::Stop,
-    note: &Mutex<String>,
-    depth: usize,
-) -> io::Result<()> {
-    halted(stop)?;
-    too_deep(depth)?;
-    if is_dir {
-        std::fs::create_dir_all(to)?;
-        for it in c.list(from)? {
-            if ok_name(&it.name) {
-                download(c, &rjoin(from, &it.name), it.is_dir, &to.join(&it.name), stop, note, depth + 1)?;
-            }
-        }
-        return Ok(());
-    }
-    say(note, from);
-    // the file gets its name only when it is complete
-    let part = PathBuf::from(format!("{}.part", to.display()));
-    let res = std::fs::File::create(&part).and_then(|f| {
-        let mut w = Guard(io::BufWriter::new(f), stop);
-        c.get(from, &mut w, None)?;
-        w.flush()
-    });
-    // what came of a broken download stays: "resume download" goes on behind it
-    let res = res.and_then(|_| std::fs::rename(&part, to)).inspect_err(|_| {
-        if std::fs::metadata(&part).is_ok_and(|m| m.len() == 0) {
-            let _ = std::fs::remove_file(&part);
-        }
-    });
-    wire::log(4, res.is_err() as usize, &format!("FTP download: {from} -> {}", to.display()));
-    res
-}
-
-fn upload(c: &mut ftp::Ftp, from: &Path, to: &str, stop: &tools::Stop, note: &Mutex<String>) -> io::Result<()> {
-    halted(stop)?;
-    let meta = std::fs::symlink_metadata(from)?;
-    if meta.file_type().is_symlink() {
-        return Ok(()); // links are left out: they may point anywhere, also back up
-    }
-    if meta.is_dir() {
-        let _ = c.mkdir(to); // it may exist already; a real failure shows at the first file
-        for e in std::fs::read_dir(from)? {
-            let e = e?;
-            upload(c, &e.path(), &rjoin(to, &e.file_name().to_string_lossy()), stop, note)?;
-        }
-        return Ok(());
-    }
-    say(note, from.display());
-    let mut r = Guard(std::fs::File::open(from)?, stop);
-    let res = c.put(to, &mut r).map(|_| ());
-    wire::log(4, res.is_err() as usize, &format!("FTP upload: {} -> {to}", from.display()));
-    res
-}
-
-fn rdelete(
-    c: &mut ftp::Ftp,
-    path: &str,
-    is_dir: bool,
-    stop: &tools::Stop,
-    note: &Mutex<String>,
-    depth: usize,
-) -> io::Result<()> {
-    halted(stop)?;
-    too_deep(depth)?;
-    say(note, path);
-    if !is_dir {
-        let res = c.delete(path);
-        wire::log(4, res.is_err() as usize, &format!("FTP delete: {path}"));
-        return res;
-    }
-    for it in c.list(path)? {
-        if ok_name(&it.name) {
-            rdelete(c, &rjoin(path, &it.name), it.is_dir, stop, note, depth + 1)?;
-        }
-    }
-    let _ = c.cwd("/"); // listing went into the folder; no server removes the one it stands in
-    let res = c.rmdir(path);
-    wire::log(4, res.is_err() as usize, &format!("FTP delete: {path}"));
-    res
 }
 
 /// A stopped tool says nothing, a failed one shows its error.
@@ -745,6 +590,7 @@ impl App {
             let _ = tx.send(f(&s, &n));
         });
         self.busy = Some(Busy { can_background: false, title: title.into(), note, stop, rx });
+        self.x.ftp_since = None;
     }
 
     pub fn spawn_checksum(
@@ -851,36 +697,6 @@ impl App {
                 self.error(e);
             }
             Out::Then(f) => f(self),
-            Out::Ftp(conn, go, res) => self.ftp_done(conn, go, res),
-        }
-    }
-
-    /// The end of an FTP job: the connection is kept, and a new place shows in the panel the page names.
-    fn ftp_done(&mut self, conn: Option<Box<ftp::Ftp>>, go: Option<String>, res: Result<String, String>) {
-        self.ftp = conn.map(|b| *b);
-        match res {
-            Ok(text) => {
-                match go {
-                    // a new connection shows in the panel the page "FTP" names
-                    Some(path) => {
-                        let i = match self.set.num("ftp.neu_in", 0, 3) {
-                            1 => 0,
-                            2 => 1,
-                            3 => 1 - self.active,
-                            _ => self.active,
-                        };
-                        self.goto_remote(i, &path, None)
-                    }
-                    None => self.reload(),
-                }
-                if !text.is_empty() {
-                    self.info("FTP", text);
-                }
-            }
-            Err(e) => {
-                self.reload();
-                self.error(e);
-            }
         }
     }
 
@@ -927,503 +743,6 @@ impl App {
         Some(p.dir.clone())
     }
 
-    // ----- FTP -----
-
-    /// Hands the connection to a thread for `f` and takes it back when that is done.
-    pub fn ftp_run(
-        &mut self,
-        title: &str,
-        f: impl FnOnce(&mut ftp::Ftp, &tools::Stop, &Mutex<String>) -> io::Result<()> + Send + 'static,
-    ) {
-        let Some(mut conn) = self.ftp.take() else {
-            let text = tr(self.de, "Keine Verbindung.", "Not connected.");
-            return self.info("FTP", text);
-        };
-        self.spawn(title, move |stop, note| {
-            let res = match f(&mut conn, stop, note) {
-                Err(_) if stop.load(Ordering::Relaxed) => Ok(()), // stopped on request: nothing to report
-                r => r,
-            };
-            // an error may have been the end of the connection
-            let alive = res.is_ok() || conn.pwd().is_ok();
-            let res = res.map(|_| String::new()).map_err(|e| e.to_string());
-            Out::Ftp(alive.then(|| Box::new(conn)), None, res)
-        });
-    }
-
-    pub fn ftp_off(&mut self) {
-        if let Some(c) = self.ftp.take() {
-            c.quit();
-        }
-        for p in self.panels.iter_mut().chain(self.tabs.iter_mut().flatten()) {
-            p.remote = None;
-        }
-        self.reload();
-    }
-
-    /// The page "FTP" as a connection needs it.
-    pub fn ftp_conf(&self, passive: bool) -> ftp::Conf {
-        let s = &self.set;
-        let port = |k| s.num(k, 1024, 65535) as u16;
-        ftp::Conf {
-            tries: s.num("ftp.versuche", 1, 999) as u32,
-            delay: s.num("ftp.verzoegerung", 0, 3600) as u64,
-            mode: s.num("ftp.modus", 0, 2) as u8,
-            passive,
-            ports: s.on("ftp.port_modus_nur").then(|| (port("ftp.port_von"), port("ftp.port_bis"))),
-            external: match s.on("ftp.port_modus_externe") {
-                true => s.get("ftp.extern_adresse").trim().to_string(),
-                false => String::new(),
-            },
-            pack: (s.on("ftp.komprimieren_waehrend_des"), s.on("ftp.nicht_im_lan")),
-            hidden: s.free("ftp_hidden") == "1",
-            resume: s.on("ftp.autom_wiederaufnahme_des").then(|| s.num("ftp.wieder_sek", 1, 3600) as u64),
-            log: Some(wire::expand(s.get("ftp.logdatei").trim()))
-                .filter(|f| s.on("ftp.erzeuge_eine_logdatei") && !f.is_empty())
-                .map(PathBuf::from),
-            ..Default::default()
-        }
-    }
-
-    /// A copy from or to the server: behind the wait window or - when the page "FTP" says so -
-    /// beside the window's work, over a second connection to the same server.
-    pub fn ftp_transfer(
-        &mut self,
-        title: &str,
-        f: impl FnOnce(&mut ftp::Ftp, &tools::Stop, &Mutex<String>) -> io::Result<()> + Send + 'static,
-    ) {
-        let second = self.ftp.as_ref().filter(|_| self.set.on("ftp.alle_transfers_im")).map(|c| c.again());
-        let Some(second) = second else {
-            return self.ftp_run(title, f);
-        };
-        // the second connection changes the server while the listings kept here stay as they were
-        if let Some(c) = &mut self.ftp {
-            c.forget();
-        }
-        let (tx, rx) = mpsc::channel();
-        let stop = tools::Stop::default();
-        let note = Arc::new(Mutex::new(String::new()));
-        let (s, n) = (stop.clone(), note.clone());
-        std::thread::spawn(move || {
-            let res = second(&s).and_then(|mut c| {
-                let res = f(&mut c, &s, &n);
-                c.quit();
-                res
-            });
-            let _ = tx.send(match res {
-                // stopped on request: nothing to report
-                Err(e) if !s.load(Ordering::Relaxed) => Out::Err(e.to_string()),
-                _ => Out::Msg(String::new(), String::new(), true),
-            });
-        });
-        self.x.ftp_bg.push(Busy { can_background: false, title: title.into(), note, stop, rx });
-        self.bg_open = true;
-    }
-
-    /// F4 on a file of the server: a copy in the temp folder goes to the editor; `ftp_frame`
-    /// sees when it changes. The copies stay where they are: an editor may still hold one open.
-    fn ftp_edit(&mut self, remote: &str, name: &str) {
-        self.x.ftp_n += 1;
-        let dir =
-            std::env::temp_dir().join(format!("twin-panel-ftp-{}", std::process::id())).join(self.x.ftp_n.to_string());
-        let local = dir.join(name);
-        // ponytail: fetched on the spot like F3; the window waits for the server
-        let res = match &mut self.ftp {
-            Some(c) => std::fs::create_dir_all(&dir)
-                .and_then(|_| std::fs::File::create(&local))
-                .and_then(|mut f| c.get(remote, &mut f, None))
-                .map(|_| c.endpoint()),
-            None => Err(io::Error::other("FTP: not connected")),
-        };
-        match res {
-            Ok(host) => {
-                self.x.ftp_edits.push((local.clone(), host, remote.to_string(), stamp(&local)));
-                // the test rig starts no programs
-                let started = if self.shot.is_none() { fsops::edit(&local, &self.opts.editor) } else { Ok(()) };
-                if let Err(e) = started {
-                    self.error(e);
-                }
-            }
-            Err(e) => self.error(e),
-        }
-    }
-
-    /// Once a frame: the transfers beside the window's work that came to an end, and the server
-    /// files that changed in an editor.
-    pub fn ftp_frame(&mut self, ctx: &egui::Context) {
-        if self.x.ftp_bg.is_empty() && self.x.ftp_edits.is_empty() {
-            return;
-        }
-        ctx.request_repaint_after(watch::POLL.min(Duration::from_millis(200)));
-        // what there is to say waits until the window is free for it
-        if !matches!(self.dlg, Dlg::None) || self.busy.is_some() {
-            return;
-        }
-        let mut n = 0;
-        while n < self.x.ftp_bg.len() {
-            match self.x.ftp_bg[n].rx.try_recv() {
-                Err(mpsc::TryRecvError::Empty) => n += 1,
-                got => {
-                    self.x.ftp_bg.remove(n);
-                    self.reload_keep();
-                    if let Ok(Out::Err(e)) = got {
-                        return self.error(e);
-                    }
-                }
-            }
-        }
-        let now = Instant::now();
-        if self.x.ftp_look.is_some_and(|t| now < t) {
-            return;
-        }
-        self.x.ftp_look = Some(now + watch::POLL);
-        let Some(n) = self.x.ftp_edits.iter().position(|e| stamp(&e.0) != e.3) else {
-            return;
-        };
-        let (local, host, remote, _) = self.x.ftp_edits[n].clone();
-        // ponytail: a copy caught half written goes up again once the editor is done with it (the next look sees that change)
-        self.x.ftp_edits[n].3 = stamp(&local);
-        if self.x.ftp_edits[n].3.is_none() {
-            self.x.ftp_edits.remove(n); // the copy is gone: nothing to send
-            return;
-        }
-        let de = self.de;
-        if !self.ftp.as_ref().is_some_and(|c| c.endpoint().eq_ignore_ascii_case(&host)) {
-            self.x.ftp_edits.remove(n);
-            let text = tr(
-                de,
-                "Die Verbindung zum Server besteht nicht mehr. Die geänderte Datei liegt hier:",
-                "The connection to the server is gone. The changed file lies here:",
-            );
-            return self.info("FTP", format!("{text}\n{}", local.display()));
-        }
-        let ask = tr(
-            de,
-            "Die Datei wurde geändert. Wieder auf den Server hochladen?",
-            "The file was changed. Upload it to the server again?",
-        );
-        let text = format!("{ask}\n{remote}");
-        let go = move |app: &mut App| {
-            let title = format!("FTP: {remote}");
-            app.ftp_run(&title, move |c, stop, note| upload(c, &local, &remote, stop, note))
-        };
-        if self.set.on("viewer.plugins_ftp_geaenderte") {
-            go(self)
-        } else {
-            self.dlg = Dlg::Confirm { title: "FTP".into(), text, yes: Some(Box::new(go)) };
-        }
-    }
-
-    /// Shows the folder `path` of the server in panel `i`.
-    pub fn goto_remote(&mut self, i: usize, path: &str, focus: Option<&str>) {
-        let Some(host) = self.ftp.as_ref().map(|c| c.endpoint()) else {
-            return;
-        };
-        self.panels[i].tree = None;
-        let dir = self.panels[i].dir.clone();
-        // ponytail: folders on the server are read on the spot; a slow server pauses the window
-        self.goto_to(i, dir, None, Some((host, path.to_string())), focus);
-    }
-
-    fn remote_up(&mut self, i: usize, path: &str) {
-        let cut = path.trim_end_matches('/');
-        if let Some((up, name)) = cut.rsplit_once('/') {
-            let up = if up.is_empty() { "/" } else { up };
-            self.goto_remote(i, up, Some(name));
-        }
-    }
-
-    /// One question for everything that exists at the target already, then `go`.
-    fn ask_replace(&mut self, exist: Vec<String>, go: Box<dyn FnOnce(&mut App)>) {
-        if exist.is_empty() {
-            return go(self);
-        }
-        let de = self.de;
-        let mut text = format!(
-            "{}\n\n{}",
-            tr(
-                de,
-                "Diese Namen gibt es am Ziel schon. Überschreiben?",
-                "These names exist at the target already. Overwrite?"
-            ),
-            exist[..exist.len().min(12)].join("\n")
-        );
-        if exist.len() > 12 {
-            text += "\n...";
-        }
-        // ponytail: one question for the whole transfer; files inside a folder that exists are replaced too
-        self.dlg = Dlg::Confirm { title: tr(de, "Überschreiben", "Overwrite").into(), text, yes: Some(go) };
-    }
-
-    /// F5 from or to the server. False = not an FTP copy, the normal copy goes on.
-    pub fn ftp_copy(&mut self, t: &str) -> bool {
-        let (a, de) = (self.active, self.de);
-        let title = tr(de, "Kopieren", "Copy");
-        let secure = t.get(..7).is_some_and(|s| s.eq_ignore_ascii_case("ftps://"));
-        let to_ftp = secure || t.get(..6).is_some_and(|s| s.eq_ignore_ascii_case("ftp://"));
-        let names = self.panels[a].targets();
-        let dir = self.panels[a].dir.clone();
-        if let Some((_, from)) = self.panels[a].remote.clone() {
-            if to_ftp {
-                let text = tr(
-                    de,
-                    "Vom Server kann nur in einen Ordner dieses Rechners kopiert werden.",
-                    "From the server, files can only be copied into a folder of this computer.",
-                );
-                self.info("FTP", text);
-            } else {
-                // an absolute path replaces dir
-                self.ftp_download(a, &from, names, dir.join(t), title);
-            }
-            return true;
-        }
-        if !to_ftp {
-            return false;
-        }
-        if self.panels[a].zip.is_some() {
-            let text = tr(
-                de,
-                "Aus einem Archiv bitte zuerst in einen Ordner entpacken.",
-                "Please unpack from an archive into a folder first.",
-            );
-            self.info("FTP", text);
-            return true;
-        }
-        self.ftp_upload(t, secure, names, dir, title);
-        true
-    }
-
-    /// Copies the marked files of a server panel (folder `from`) into the folder `dst` of this computer.
-    fn ftp_download(&mut self, a: usize, from: &str, names: Vec<String>, dst: PathBuf, title: &'static str) {
-        let items: Vec<(String, bool, PathBuf)> = self.panels[a]
-            .entries
-            .iter()
-            .filter(|e| names.contains(&e.name))
-            .map(|e| (rjoin(from, &e.name), e.is_dir, dst.join(&e.name)))
-            .collect();
-        let exist = items.iter().filter(|i| i.2.exists()).map(|i| i.2.display().to_string()).collect();
-        let go = move |app: &mut App| {
-            app.ftp_transfer(title, move |c, stop, note| {
-                std::fs::create_dir_all(&dst)?;
-                for (from, is_dir, to) in &items {
-                    download(c, from, *is_dir, to, stop, note, 0)?;
-                }
-                Ok(())
-            })
-        };
-        self.ask_replace(exist, Box::new(go));
-    }
-
-    /// Copies the marked files of this computer to the server folder that the address `t` names.
-    fn ftp_upload(&mut self, t: &str, secure: bool, names: Vec<String>, dir: PathBuf, title: &'static str) {
-        let de = self.de;
-        let rest = &t[if secure { 7 } else { 6 }..];
-        let (host, path) = match rest.split_once('/') {
-            Some((h, p)) => (h, format!("/{p}")),
-            None => (rest, "/".to_string()),
-        };
-        let endpoint = if secure { format!("ftps://{host}") } else { host.to_owned() };
-        let listed = match &mut self.ftp {
-            Some(c) if c.endpoint().eq_ignore_ascii_case(&endpoint) => c.list(&path),
-            _ => Err(io::Error::other(format!("{} {host}", tr(de, "Keine Verbindung zu", "Not connected to")))),
-        };
-        let there = match listed {
-            Ok(v) => v,
-            Err(e) => {
-                self.error(format!("{t}\n{e}"));
-                return;
-            }
-        };
-        let items: Vec<(PathBuf, String)> = names.iter().map(|n| (dir.join(n), rjoin(&path, leaf(n)))).collect();
-        let exist =
-            names.iter().map(|n| leaf(n).to_string()).filter(|n| there.iter().any(|it| it.name == *n)).collect();
-        let go = move |app: &mut App| {
-            app.ftp_transfer(title, move |c, stop, note| {
-                for (from, to) in &items {
-                    upload(c, from, to, stop, note)?;
-                }
-                Ok(())
-            })
-        };
-        self.ask_replace(exist, Box::new(go));
-    }
-
-    pub fn ftp_rename(&mut self, old: &str, new: &str) {
-        let (a, de) = (self.active, self.de);
-        let Some((_, path)) = self.panels[a].remote.clone() else {
-            return;
-        };
-        if !ok_name(new) {
-            return self.error(tr(de, "Ungültiger Name", "Invalid name"));
-        }
-        if self.panels[a].entries.iter().any(|e| e.name == new) {
-            return self.error(tr(de, "Name existiert bereits", "Name already exists"));
-        }
-        let res = match &mut self.ftp {
-            Some(c) => c.rename(&rjoin(&path, old), &rjoin(&path, new)),
-            None => Err(io::Error::other("FTP: not connected")),
-        };
-        match res {
-            Ok(()) => {
-                self.reload();
-                self.panels[a].resort(Some(new));
-            }
-            Err(e) => self.error(e),
-        }
-    }
-
-    /// Commands while the active panel shows the server. True = done here.
-    pub fn run_remote(&mut self, c: Cmd) -> bool {
-        let (a, de) = (self.active, self.de);
-        let Some((_, path)) = self.panels[a].remote.clone() else {
-            return false;
-        };
-        let cur = self.panels[a].cur().cloned();
-        let names = self.panels[a].targets();
-        let what = match names.as_slice() {
-            [one] => format!("\"{one}\""),
-            many => format!("{} {}", many.len(), tr(de, "Dateien/Verzeichnisse", "files/folders")),
-        };
-        match c {
-            Cmd::Open => self.open_remote(a, &path, cur),
-            Cmd::Parent => self.remote_up(a, &path),
-            Cmd::Root => self.goto_remote(a, "/", None),
-            Cmd::View | Cmd::ViewCur | Cmd::ViewExt => {
-                let Some(e) = cur.filter(|e| !e.is_dir) else {
-                    return true;
-                };
-                self.view_remote(&path, e);
-            }
-            Cmd::Copy => {
-                if names.is_empty() {
-                    return true;
-                }
-                copydlg::open_copy(self, copydlg::Kind::Copy);
-            }
-            Cmd::Edit => {
-                if let Some(e) = cur.filter(|e| !e.is_dir) {
-                    self.ftp_edit(&rjoin(&path, &e.name), &e.name);
-                }
-            }
-            Cmd::MkDir => self.input(
-                Ask::FtpMkDir,
-                tr(de, "Neuer Ordner", "New folder"),
-                tr(de, "Neues Verzeichnis auf dem Server erstellen:", "Create new directory on the server:").into(),
-                String::new(),
-            ),
-            Cmd::Delete | Cmd::DeleteHard => {
-                if names.is_empty() {
-                    return true;
-                }
-                self.delete_remote(a, &path, &names, &what, de);
-            }
-            Cmd::Rename => {
-                if let [one] = names.as_slice() {
-                    self.rename = Some((one.clone(), true));
-                }
-            }
-            // these work the same on a server's list, or lead away from it
-            Cmd::Reread
-            | Cmd::Back
-            | Cmd::Forward
-            | Cmd::SelGroup
-            | Cmd::UnselGroup
-            | Cmd::SelAll
-            | Cmd::UnselAll
-            | Cmd::Invert
-            | Cmd::SelExt
-            | Cmd::Sort(_)
-            | Cmd::Reverse
-            | Cmd::Swap
-            | Cmd::Hidden
-            | Cmd::CopyNames
-            | Cmd::Cd
-            | Cmd::Desktop
-            | Cmd::Exit
-            | Cmd::About
-            | Cmd::Keys
-            | Cmd::Lang
-            | Cmd::SelSave
-            | Cmd::SelRestore
-            | Cmd::CopyDetails
-            | Cmd::Mode(_)
-            | Cmd::Quick
-            | Cmd::Vertical
-            | Cmd::NewTab
-            | Cmd::CloseTab
-            | Cmd::CloseTabs
-            | Cmd::Tab(_)
-            | Cmd::Options
-            | Cmd::EditBar
-            | Cmd::SavePos
-            | Cmd::EditStart
-            | Cmd::Start(_)
-            | Cmd::SysInfo
-            | Cmd::Hotlist
-            | Cmd::Transfers
-            | Cmd::NetMap
-            | Cmd::NetUnmap
-            | Cmd::FtpList
-            | Cmd::FtpNew
-            | Cmd::FtpOff
-            | Cmd::CdTree => return false,
-            c if cmds::remote_ok(c) => return false,
-            _ => {
-                let text = tr(de, "Das geht auf einem FTP-Server nicht.", "This does not work on an FTP server.");
-                self.info("FTP", text);
-            }
-        }
-        true
-    }
-
-    /// Enters a folder of the server, goes up on "..", or views a file.
-    fn open_remote(&mut self, a: usize, path: &str, cur: Option<Entry>) {
-        match cur {
-            Some(e) if e.name == ".." => self.remote_up(a, path),
-            Some(e) if e.is_dir => self.goto_remote(a, &rjoin(path, &e.name), None),
-            Some(_) => self.todo.push(Cmd::View),
-            None => {}
-        }
-    }
-
-    /// Views a file of the server, fetched on the spot (at most VIEW_MAX).
-    fn view_remote(&mut self, path: &str, e: Entry) {
-        // ponytail: fetched on the spot (at most VIEW_MAX); the window waits for the server
-        let mut buf = Vec::new();
-        let res = match &mut self.ftp {
-            Some(c) => c.get(&rjoin(path, &e.name), &mut buf, Some(VIEW_MAX)),
-            None => Err(io::Error::other("FTP: not connected")),
-        };
-        match res {
-            Ok(_) => {
-                let cut = (buf.len() as u64) < e.size;
-                self.view_mem(e.name, buf, cut);
-            }
-            Err(err) => self.error(err),
-        }
-    }
-
-    /// Deletes the marked files and folders of a server panel, after a question.
-    fn delete_remote(&mut self, a: usize, path: &str, names: &[String], what: &str, de: bool) {
-        let items: Vec<(String, bool)> = self.panels[a]
-            .entries
-            .iter()
-            .filter(|e| names.contains(&e.name))
-            .map(|e| (rjoin(path, &e.name), e.is_dir))
-            .collect();
-        let title = tr(de, "Löschen", "Delete");
-        let text = format!("{what} {}", tr(de, "endgültig vom Server löschen?", "delete from the server for good?"));
-        let go = move |app: &mut App| {
-            app.ftp_run(title, move |c, stop, note| {
-                for (p, is_dir) in &items {
-                    rdelete(c, p, *is_dir, stop, note, 0)?;
-                }
-                Ok(())
-            })
-        };
-        self.dlg = Dlg::Confirm { title: title.into(), text, yes: Some(Box::new(go)) };
-    }
-
     // ----- answers of the input window -----
 
     pub fn input_more(&mut self, ask: Ask, text: &str) {
@@ -1433,7 +752,10 @@ impl App {
             Ask::SelToFile => self.selection_file_written(a, &dir, text),
             Ask::SelFromFile => self.selection_file_read(a, &dir, text, de),
             Ask::Net(connect) => self.net_address(connect, text, de),
-            Ask::FtpMkDir => self.ftp_mkdir(a, text, de),
+            Ask::FtpMkDir => self.ftp_mkdir(a, text),
+            Ask::FtpChmod => self.ftp_chmod(a, text),
+            Ask::FtpMove => self.ftp_move(a, text),
+            Ask::FtpRaw => self.ftp_raw(text),
             other => self.input_cmds(other, text),
         }
     }
@@ -1483,27 +805,6 @@ impl App {
         }
         if let Err(e) = fsops::net_drive(connect, text) {
             self.error(e);
-        }
-    }
-
-    fn ftp_mkdir(&mut self, a: usize, text: &str, de: bool) {
-        let Some((_, path)) = self.panels[a].remote.clone() else {
-            return;
-        };
-        if !ok_name(text) {
-            return self.error(tr(de, "Ungültiger Name", "Invalid name"));
-        }
-        let res = match &mut self.ftp {
-            Some(c) => c.mkdir(&rjoin(&path, text)),
-            None => Err(io::Error::other("FTP: not connected")),
-        };
-        wire::log(4, res.is_err() as usize, &format!("FTP NewDir: {}", rjoin(&path, text)));
-        match res {
-            Ok(()) => {
-                self.reload();
-                self.panels[a].resort(Some(text));
-            }
-            Err(e) => self.error(e),
         }
     }
 
@@ -1574,7 +875,7 @@ impl App {
             Cmd::Unshare => self.share_folder(s, false),
             Cmd::FtpList => self.ftp_list_window(None),
             Cmd::FtpNew => self.ftp_quick_window(),
-            Cmd::FtpOff => self.ftp_off_cmd(de),
+            Cmd::FtpOff => self.ftp_off_cmd(),
             Cmd::Mode(m) => self.set_mode(a, m),
             Cmd::Tree => self.toggle_tree(a),
             Cmd::Quick => self.toggle_quick(o),
@@ -1822,13 +1123,6 @@ impl App {
                 }
             })),
         };
-    }
-
-    fn ftp_off_cmd(&mut self, de: bool) {
-        if self.ftp.is_none() {
-            return self.info("FTP", tr(de, "Keine Verbindung.", "Not connected."));
-        }
-        self.ftp_off();
     }
 
     fn set_mode(&mut self, a: usize, m: u8) {

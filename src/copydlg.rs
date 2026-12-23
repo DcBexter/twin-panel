@@ -316,7 +316,7 @@ impl CopyWin {
             form::remember(&mut app.set, HIST_TYPE, self.only.trim());
         }
         // a copy to or from a server goes through the FTP code
-        if self.kind == Kind::Copy && app.ftp_copy(&t) {
+        if self.kind == Kind::Copy && app.ftp_copy(&t, self.over, &only_of(&self.only)) {
             app.save_conf();
             return false;
         }
@@ -1175,9 +1175,9 @@ fn transfer_controls(ui: &mut egui::Ui, de: bool, q: &mut Queues, pick: &mut Pic
     });
 }
 
-/// The cancel button for a check worker that is selected.
+/// The cancel button for a worker that is selected.
 fn cancel_worker(ui: &mut egui::Ui, de: bool, q: &Queues, sel: usize) {
-    if let Some(worker) = sel.checked_sub(q.bg.len() + q.ftp.len()).and_then(|i| q.checks.get(i)) {
+    if let Some(worker) = sel.checked_sub(q.bg.len()).and_then(|i| q.ftp.iter().chain(q.checks).nth(i)) {
         if ui.button(tr(de, "Abbrechen", "Cancel")).clicked() {
             worker.stop.store(true, std::sync::atomic::Ordering::Relaxed);
         }

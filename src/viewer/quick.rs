@@ -1,5 +1,5 @@
 //! The quick view: the viewer in place of a panel (or in a window) for the file under the cursor of the other one.
-use super::super::{cmds::X, ctl, extra, ftp, mech, pos2, text, Align2, Cmd};
+use super::super::{cmds::X, ctl, extra, ftplink::Link, mech, pos2, text, Align2, Cmd};
 use super::win::view_colors;
 use super::{egui, more, tr, vec2, Act, App, Key, Rect, Sense, Src, Stroke, Viewer, QUICK_MAX};
 use std::io;
@@ -21,15 +21,16 @@ pub struct Quick {
     pub v: Viewer,
     /// a file of a server that is still to come, by its path there; the time the cursor came to it
     wait: Option<(String, Instant, bool)>,
+    /// the connection of the panel the file is in
+    link: Option<Arc<Link>>,
     server: Option<Server>,
 }
 
-type Connect = Box<dyn FnOnce(&AtomicBool) -> io::Result<ftp::Ftp> + Send>;
-
 /// A second connection to the server in a thread of its own, so that neither the window nor the panel waits for it.
 struct Server {
-    host: String,
-    ask: mpsc::Sender<(String, Connect)>,
+    /// the panel's own connection; this one only has the same login
+    of: Arc<Link>,
+    ask: mpsc::Sender<String>,
     got: mpsc::Receiver<(String, io::Result<Vec<u8>>)>,
     stop: Arc<AtomicBool>,
 }
@@ -41,34 +42,26 @@ impl Drop for Server {
 }
 
 impl Server {
-    fn new(host: String) -> Server {
-        let (ask, jobs) = mpsc::channel::<(String, Connect)>();
+    fn new(of: Arc<Link>) -> Server {
+        let (ask, jobs) = mpsc::channel::<String>();
         let (tx, got) = mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));
-        let end = stop.clone();
+        let (end, own) = (stop.clone(), of.second());
         std::thread::spawn(move || {
-            let mut conn: Option<ftp::Ftp> = None;
-            while let Ok(mut job) = jobs.recv() {
+            while let Ok(mut path) = jobs.recv() {
                 // the cursor went on meanwhile: only the last file counts
                 while let Ok(later) = jobs.try_recv() {
-                    job = later;
+                    path = later;
                 }
-                let (path, connect) = job;
                 let mut buf = vec![];
-                let res = conn.take().map_or_else(|| connect(&end), Ok).and_then(|mut c| {
-                    c.get(&path, &mut buf, Some(QUICK_MAX))?;
-                    conn = Some(c);
-                    Ok(())
-                });
+                let res = own.run(&end, |c| c.get(&path, &mut buf, Some(QUICK_MAX)));
                 if tx.send((path, res.map(|_| buf))).is_err() {
                     break;
                 }
             }
-            if let Some(c) = conn {
-                c.quit();
-            }
+            own.close();
         });
-        Server { host, ask, got, stop }
+        Server { of, ask, got, stop }
     }
 }
 
@@ -109,9 +102,10 @@ impl App {
             Some((z, pre)) => Src::Zip(z.clone(), format!("{pre}{}", e.name)),
             None => Src::File(path),
         };
+        let link = p.link.clone();
         let v = self.quick_viewer(src);
         let server = self.qcache.take().and_then(|q| q.server);
-        self.qcache = Some(Quick { key, title, info, v, wait, server });
+        self.qcache = Some(Quick { key, title, info, v, wait, link, server });
     }
 
     /// The viewer for `src`; what was searched for in the file before is kept.
@@ -132,14 +126,13 @@ impl App {
             return;
         };
         if !*asked {
-            // a transfer may have the connection just now: then it is tried again in the next frame
-            let Some(c) = self.ftp.as_ref().filter(|_| since.elapsed() > REST) else {
+            let Some(link) = q.link.clone().filter(|_| since.elapsed() > REST) else {
                 return;
             };
-            if q.server.as_ref().is_none_or(|s| s.host != c.endpoint()) {
-                q.server = Some(Server::new(c.endpoint()));
+            if q.server.as_ref().is_none_or(|s| !Arc::ptr_eq(&s.of, &link)) {
+                q.server = Some(Server::new(link));
             }
-            *asked = q.server.as_ref().is_some_and(|s| s.ask.send((path.clone(), Box::new(c.again()))).is_ok());
+            *asked = q.server.as_ref().is_some_and(|s| s.ask.send(path.clone()).is_ok());
             return;
         }
         let Some((_, res)) = q.server.as_ref().and_then(|s| s.got.try_iter().find(|g| g.0 == *path)) else {
@@ -155,7 +148,11 @@ impl App {
                     q.v = v;
                 }
             }
-            Err(e) => q.v.note = e.to_string(),
+            Err(e) => {
+                q.v.note = e.to_string();
+                // the next file begins with a new connection
+                q.server = None;
+            }
         }
     }
 

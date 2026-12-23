@@ -1,0 +1,376 @@
+//! Servers played through the whole program: questions about existing files, two servers at once, moving on a
+//! server, links, certificates, downloads by address. Every server is one of the tests' own on 127.0.0.1.
+use super::e2e::{Rig, CTRL, NONE};
+use super::*;
+use egui::Role;
+use std::collections::BTreeMap;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpListener;
+
+fn cmd(r: &mut Rig, line: &str) {
+    r.app.command(line);
+    r.settle();
+}
+
+/// Connects the active panel over the quick connection.
+fn connect(r: &mut Rig, port: u16) {
+    r.app.set.set("ftp.neu_in", "0");
+    r.key(Key::N, CTRL);
+    r.fill(0, &format!("ftp://127.0.0.1:{port}"));
+    r.click(Role::Button, "OK", 0);
+    r.wait();
+    assert!(r.calm());
+}
+
+fn enter(r: &mut Rig, name: &str) {
+    r.on(name);
+    r.key(Key::Enter, NONE);
+    r.wait();
+}
+
+fn copy(r: &mut Rig) {
+    r.key(Key::F5, NONE);
+    r.key(Key::Enter, NONE);
+}
+
+fn on_server(fs: &ftp::FakeFs, path: &str) -> Option<String> {
+    fs.lock().unwrap().get(path)?.as_ref().map(|b| String::from_utf8_lossy(b).to_string())
+}
+
+/// 12 January 2020, 10:00 UTC: the time of all files of the fake server.
+const THEN: i64 = 1_578_823_200;
+
+fn time(r: &Rig, rel: &str) -> i64 {
+    ftpcopy::unix(std::fs::metadata(r.p(rel)).unwrap().modified())
+}
+
+#[test]
+fn ftp_asks_about_files_that_exist_and_keeps_times() {
+    let long: String = (0..9000).map(|n| char::from(b'a' + (n % 23) as u8)).collect();
+    let (port, fs) = ftp::fake_server(&[
+        ("/pub/a.txt", b"new a"),
+        ("/pub/b.txt", b"new b"),
+        ("/pub/long.bin", long.as_bytes()),
+        ("/pub/sub/c.txt", b"new c"),
+    ]);
+    let mut r = Rig::plain("ftpask", &[("here/a.txt", "old a"), ("here/b.txt", "old b")]);
+    r.go(1, "here");
+    connect(&mut r, port);
+    enter(&mut r, "pub");
+
+    // files here are newer than those of 2020: they stay, new ones come with the server's time
+    r.mark(&["a.txt", "b.txt", "sub"]);
+    copy(&mut r);
+    r.asked();
+    r.click(Role::Button, "Nur neuere", 0);
+    r.wait();
+    assert!(r.calm());
+    assert_eq!((r.read("here/a.txt"), r.read("here/sub/c.txt")), ("old a".into(), "new c".into()));
+    assert_eq!(time(&r, "here/sub/c.txt"), THEN);
+
+    // another name; one that is taken is asked for again
+    r.mark(&["a.txt"]);
+    copy(&mut r);
+    r.asked();
+    let name = |r: &mut Rig, n: &str| {
+        r.fill(0, n);
+        r.click(Role::Button, "Umbenennen", 0);
+    };
+    name(&mut r, "b.txt");
+    r.asked();
+    assert!(r.sees(Role::Label, "Name existiert bereits"));
+    name(&mut r, "a2.txt");
+    r.wait();
+    assert!(r.calm());
+    assert_eq!((r.read("here/a.txt"), r.read("here/a2.txt")), ("old a".into(), "new a".into()));
+
+    // a piece of something else does not go on; the right one does
+    std::fs::write(r.p("here/long.bin"), "x".repeat(5000)).unwrap();
+    r.mark(&["long.bin"]);
+    copy(&mut r);
+    r.asked();
+    r.click(Role::Button, "Fortsetzen", 0);
+    r.asked();
+    assert!(r.greyed("Fortsetzen"));
+    r.click(Role::Button, "Abbrechen", 0);
+    r.wait();
+    assert_eq!(r.read("here/long.bin"), "x".repeat(5000));
+    std::fs::write(r.p("here/long.bin"), &long[..5000]).unwrap();
+    r.mark(&["long.bin"]);
+    copy(&mut r);
+    r.asked();
+    r.click(Role::Button, "Fortsetzen", 0);
+    r.wait();
+    assert_eq!(r.read("here/long.bin"), long);
+    assert!(on_server(&fs, "/.seen").unwrap().contains("REST 5000"));
+
+    // the same the other way: an upload goes on, a file up there is only replaced when that was said
+    fs.lock().unwrap().insert("/pub/long.bin".into(), Some(long.as_bytes()[..6000].to_vec()));
+    r.key(Key::Tab, NONE);
+    r.mark(&["a.txt", "long.bin"]);
+    copy(&mut r);
+    r.asked();
+    r.click(Role::Button, "Überspringen", 0);
+    r.asked();
+    r.click(Role::Button, "Fortsetzen", 0);
+    r.wait();
+    assert!(r.calm());
+    assert_eq!(on_server(&fs, "/pub/a.txt").unwrap(), "new a");
+    assert_eq!(on_server(&fs, "/pub/long.bin").unwrap(), long);
+    assert!(on_server(&fs, "/.seen").unwrap().contains("APPE /pub/long.bin"));
+    assert!(on_server(&fs, "/.time/pub/long.bin").is_some());
+}
+
+#[test]
+fn two_servers_at_once_copy_move_and_links() {
+    let (one, a) = ftp::fake_server(&[("/pub/x.txt", b"from one"), ("/pub/deep/y.txt", b"y")]);
+    let (two, b) = ftp::fake_server(&[("/in/x.txt", b"on two"), ("/keep/z.txt", b"z")]);
+    let mut r = Rig::plain("ftptwo", &[]);
+    connect(&mut r, one);
+    enter(&mut r, "pub");
+    r.key(Key::Tab, NONE);
+    connect(&mut r, two);
+    enter(&mut r, "in");
+    assert_eq!(r.app.links().len(), 2);
+
+    // from one server to the other, with the question
+    r.key(Key::Tab, NONE);
+    r.mark(&["x.txt", "deep"]);
+    copy(&mut r);
+    r.asked();
+    r.click(Role::Button, "Überschreiben", 0);
+    r.wait();
+    assert!(r.calm());
+    assert_eq!(on_server(&b, "/in/x.txt").unwrap(), "from one");
+    assert_eq!(on_server(&b, "/in/deep/y.txt").unwrap(), "y");
+    assert!(r.names(1).contains(&"deep"));
+
+    // F6 on one server: to another name, never onto something that is there
+    r.key(Key::Tab, NONE);
+    r.mark(&["x.txt"]);
+    let move_to = |r: &mut Rig, to: &str| {
+        r.key(Key::F6, NONE);
+        r.fill(0, to);
+        r.key(Key::Enter, NONE);
+        r.wait();
+    };
+    move_to(&mut r, "/keep/z.txt");
+    assert!(r.said().1.contains("Name existiert bereits"));
+    assert_eq!(on_server(&b, "/keep/z.txt").unwrap(), "z");
+    r.mark(&["x.txt"]);
+    move_to(&mut r, "/keep/");
+    assert!(r.calm());
+    assert_eq!(on_server(&b, "/keep/x.txt").unwrap(), "from one");
+    assert!(on_server(&b, "/in/x.txt").is_none());
+
+    // a link goes, what it leads to stays
+    b.lock().unwrap().insert("/in/deep/link".into(), Some(b"->/keep".to_vec()));
+    r.mark(&["deep"]);
+    r.key(Key::F8, NONE);
+    r.click(Role::Button, "Ja", 0);
+    r.wait();
+    assert!(r.calm());
+    assert!(!b.lock().unwrap().keys().any(|k| k.starts_with("/in/")));
+    assert_eq!(on_server(&b, "/keep/z.txt").unwrap(), "z");
+
+    // hanging up on one leaves the other alone
+    r.key(Key::F, CTRL | e2e::SHIFT);
+    assert!(r.app.panels[1].remote.is_none() && r.app.panels[0].remote.is_some());
+    assert_eq!(on_server(&a, "/pub/x.txt").unwrap(), "from one");
+}
+
+/// A web server for a few files (path -> content). It knows ranges unless the path has "whole" in it.
+/// The second value collects the head of every request.
+fn web(files: &[(&str, &str)]) -> (u16, Arc<Mutex<String>>) {
+    let files: BTreeMap<String, String> = files.iter().map(|(p, c)| (p.to_string(), c.to_string())).collect();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let seen = Arc::new(Mutex::new(String::new()));
+    let log = seen.clone();
+    std::thread::spawn(move || {
+        for mut s in listener.incoming().flatten() {
+            let head: Vec<String> =
+                BufReader::new(&s).lines().map_while(Result::ok).take_while(|l| !l.is_empty()).collect();
+            *log.lock().unwrap() += &(head.join("\n") + "\n");
+            let path = head.first().and_then(|l| l.split(' ').nth(1)).unwrap_or_default();
+            let Some(all) = files.get(path) else {
+                let _ = s.write_all(b"HTTP/1.1 404 no\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                continue;
+            };
+            let range = head.iter().find_map(|l| l.to_lowercase().strip_prefix("range: bytes=").map(String::from));
+            let range = range.filter(|_| !path.contains("whole")).and_then(|r| {
+                let (a, b) = r.split_once('-')?;
+                Some((a.parse::<usize>().ok()?, b.parse().map_or(all.len(), |b: usize| b + 1)))
+            });
+            let (code, more, body) = match range {
+                Some((a, b)) => {
+                    ("206 part", format!("Content-Range: bytes {a}-{}/{}\r\n", b - 1, all.len()), &all[a..b])
+                }
+                None => ("200 ok", String::new(), all.as_str()),
+            };
+            let _ = s.write_all(
+                format!(
+                    "HTTP/1.1 {code}\r\nContent-Length: {}\r\n{more}Last-Modified: Sun, 12 Jan 2020 10:00:00 GMT\r\n\
+                     Connection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .as_bytes(),
+            );
+            let _ = s.shutdown(std::net::Shutdown::Write);
+            let _ = s.read(&mut [0; 64]);
+        }
+    });
+    (port, seen)
+}
+
+#[test]
+fn downloads_by_address_and_from_a_list_file() {
+    let long: String = (0..9000).map(|n| char::from(b'a' + (n % 23) as u8)).collect();
+    let (port, seen) = web(&[("/f/long.bin", &long), ("/f/whole.bin", &long), ("/f/n%20%C3%BC.txt", "text")]);
+    let (ftp_port, _fs) = ftp::fake_server(&[("/pub/docs/a.txt", b"A")]);
+    let mut r = Rig::plain("webget", &[("down/", ""), ("lists/", "")]);
+    r.go(1, "down");
+    let at = format!("http://127.0.0.1:{port}/f");
+    let get = |r: &mut Rig, url: &str| {
+        r.menu("Netz", "Von Adresse herunterladen...");
+        r.fill(0, url);
+        r.click(Role::Button, "OK", 0);
+        r.settle();
+    };
+
+    // the login goes into the request and nowhere else; name and time come from the server
+    get(&mut r, &format!("http://me:geheim@127.0.0.1:{port}/f/n ü.txt"));
+    r.wait();
+    assert!(r.calm());
+    assert_eq!((r.read("down/n ü.txt"), time(&r, "down/n ü.txt")), ("text".into(), THEN));
+    let login = format!("Basic {}", ftp::base64(b"me:geheim"));
+    assert!(seen.lock().unwrap().contains(&login));
+    assert!(!r.app.conf_extra().contains("geheim"));
+    get(&mut r, "gopher://x/y");
+    assert!(matches!(r.app.dlg, Dlg::Tool(_)));
+    r.click(Role::Button, "Abbrechen", 0);
+    get(&mut r, &format!("{at}/none"));
+    r.wait();
+    assert!(r.said().1.contains("404"));
+    assert!(!r.has("down/none") && !r.has("down/none.part"));
+
+    // a started one goes on where the server can do that, else it starts again only when told to
+    std::fs::write(r.p("down/long.bin.part"), &long[..5000]).unwrap();
+    get(&mut r, &format!("{at}/long.bin"));
+    r.asked();
+    r.click(Role::Button, "Fortsetzen", 0);
+    r.wait();
+    assert!(r.calm() && r.read("down/long.bin") == long && !r.has("down/long.bin.part"));
+    assert!(seen.lock().unwrap().to_lowercase().contains("range: bytes=5000-\n"));
+    std::fs::write(r.p("down/whole.bin.part"), &long[..5000]).unwrap();
+    get(&mut r, &format!("{at}/whole.bin"));
+    r.asked();
+    r.click(Role::Button, "Fortsetzen", 0);
+    r.asked();
+    assert!(r.greyed("Fortsetzen") && r.read("down/whole.bin.part") == long[..5000]);
+    r.click(Role::Button, "Überschreiben", 0);
+    r.wait();
+    assert_eq!(r.read("down/whole.bin"), long);
+
+    // a list out of a file: web and FTP lines, notes, a target of its own; what failed is still in the list
+    let own = r.p("down/own.txt").display().to_string();
+    let list = format!("# mine\n{at}/n%20%C3%BC.txt -> {own}\nftp://127.0.0.1:{ftp_port}/pub/docs/\n{at}/none\n");
+    std::fs::write(r.p("lists/in.txt"), list).unwrap();
+    let file = r.p("lists/in.txt").display().to_string();
+    r.menu("Netz", "Download-Liste...");
+    r.fill(1, &file); // the text above is a field of another kind
+    r.click(Role::Button, "Laden", 0);
+    // saving onto a file that exists is asked first
+    r.click(Role::Button, "Speichern", 0);
+    assert!(matches!(&r.app.dlg, Dlg::Confirm { title, .. } if title == "Überschreiben"));
+    r.click(Role::Button, "Nein", 0);
+    r.settle();
+    r.click(Role::Button, "Alle herunterladen", 0);
+    r.wait();
+    assert!(r.said().1.contains("/f/none"));
+    assert_eq!((r.read("down/own.txt"), r.read("down/docs/a.txt")), ("text".into(), "A".into()));
+    let left: Vec<String> = r.app.set.recs("ftplist").into_iter().flatten().collect();
+    assert_eq!(left, ["# mine".to_string(), format!("{at}/none")]);
+}
+
+#[test]
+fn a_certificate_nobody_knows_is_shown_and_kept_only_when_trusted() {
+    use rustls::{pki_types::PrivatePkcs8KeyDer, ServerConfig, ServerConnection, StreamOwned};
+    let cert = rcgen::generate_simple_self_signed(vec!["127.0.0.1".into()]).unwrap();
+    let key = PrivatePkcs8KeyDer::from(cert.signing_key.serialize_der()).into();
+    let config = ServerConfig::builder_with_provider(ftp::crypto())
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(vec![cert.cert.der().clone()], key)
+        .unwrap();
+    let config = Arc::new(config);
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for s in listener.incoming().flatten() {
+            let mut io = StreamOwned::new(ServerConnection::new(config.clone()).unwrap(), s);
+            // the server is full, but it said so over TLS
+            let _ = io.write_all(b"530 full\r\n");
+            let _ = io.read(&mut [0; 64]);
+        }
+    });
+    let mut r = Rig::plain("ftpcert", &[]);
+    let e = ftpdlg::Entry {
+        name: "S".into(),
+        host: "127.0.0.1".into(),
+        port,
+        ssl: true,
+        implicit: Some(true),
+        ..Default::default()
+    };
+    r.app.ftp_with_pass(e.clone());
+    r.wait();
+    assert!(r.sees(Role::Label, "Zertifikat des Servers prüfen"));
+    // Enter is no consent
+    r.key(Key::Enter, NONE);
+    assert!(matches!(r.app.dlg, Dlg::Tool(_)));
+    r.click(Role::Button, "Abbrechen", 0);
+    assert!(r.calm() && r.app.set.recs("ftp.pins").is_empty());
+    r.app.ftp_with_pass(e.clone());
+    r.wait();
+    r.click(Role::Button, "Vertrauen", 0);
+    r.wait();
+    assert!(r.said().1.contains("530 full"));
+    assert_eq!(r.app.set.recs("ftp.pins")[0][0], format!("127.0.0.1:{port}"));
+
+    // another certificate than the trusted one: a warning, not a quiet change
+    r.app.set.set_recs("ftp.pins", &[vec![format!("127.0.0.1:{port}"), "ab".repeat(32)]]);
+    r.app.ftp_with_pass(e);
+    r.wait();
+    assert!(r.sees(Role::Label, "Achtung: Das Zertifikat des Servers ist ein anderes"));
+    r.click(Role::Button, "Abbrechen", 0);
+    assert_eq!(r.app.set.recs("ftp.pins")[0][1], "ab".repeat(32));
+}
+
+#[test]
+fn rights_and_space_of_what_is_marked_on_the_server() {
+    let (port, fs) = ftp::fake_server(&[("/pub/a.txt", b"12345"), ("/pub/d/b.txt", b"678")]);
+    let mut r = Rig::plain("ftprights", &[]);
+    cmd(&mut r, "cm_FtpChmod");
+    assert_eq!(r.said().0, "FTP");
+    connect(&mut r, port);
+    enter(&mut r, "pub");
+    r.mark(&["a.txt"]);
+    r.menu("Netz", "Rechte ändern...");
+    assert_eq!(r.input(), "755");
+    r.fill(0, "640");
+    r.key(Key::Enter, NONE);
+    r.wait();
+    assert!(r.calm() && on_server(&fs, "/.seen").unwrap().contains("SITE CHMOD 640 /pub/a.txt"));
+    r.mark(&["a.txt", "d"]);
+    r.app.todo.push(Cmd::CalcSpace);
+    r.settle();
+    r.wait();
+    assert!(r.said().1.starts_with("2 Dateien, 1 Verzeichnisse\n8 Bytes"));
+    r.menu("Netz", "Befehl an den Server...");
+    r.fill(0, "OPTS X");
+    r.key(Key::Enter, NONE);
+    r.wait();
+    assert_eq!(r.said().1, "200 ok");
+}

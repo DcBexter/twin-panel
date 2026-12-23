@@ -197,6 +197,9 @@ impl App {
 
     /// The wait window of a tool that runs in its own thread. True = one is running.
     pub fn busy_ui(&mut self, ctx: &egui::Context) -> bool {
+        if self.ftp_question(ctx) || (self.busy.is_some() && self.ftp_brief()) {
+            return true;
+        }
         let Some(b) = &self.busy else {
             return false;
         };
