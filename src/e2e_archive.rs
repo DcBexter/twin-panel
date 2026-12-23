@@ -467,7 +467,9 @@ fn a_branch_view_in_an_archive() {
         r.click(Role::Button, "Überspringen", 0);
         r.wait();
         assert!(r.said().1.contains("Im Archiv bleibt alles"), "{arc}");
-        assert_eq!((r.read("out/a.txt"), names(&r, 0).len()), ("one".into(), 5));
+        // the one that comes first in the archive, and that is as the file system listed them
+        assert!(["one", "two"].contains(&r.read("out/a.txt").as_str()), "{arc}");
+        assert_eq!(names(&r, 0).len(), 5);
         // within the archive they cannot become one either
         enter(&mut r, 1, arc);
         side(&mut r, 0);
