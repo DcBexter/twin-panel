@@ -1,14 +1,12 @@
 //! The two button bars: buttons of the user's own, bar files, and the window that changes them.
 use super::{
-    cmds, conf, conf_path, ctl, egui, extra, favs, icon_at, mech, more, picks, pos2, rgb, runas, sys, text, tr, vec2,
+    cmds, conf, conf_path, ctl, egui, extra, favs, icons, mech, more, picks, pos2, rgb, runas, sys, text, tr, vec2,
     wire, wired, Align2, App, Ask, Cmd, Color32, Dlg, FontId, HashMap, Path, PathBuf, Pos2, Rect, Sense, Stroke,
     StrokeKind, Tool, GAP, SIDE, TOOLS,
 };
 use std::{fs, io};
 
 pub const MAX: usize = 100;
-/// how many pictures `icon_at` draws
-const PICS: u8 = 32;
 /// the picture of a button that has none of its own
 const PLAIN: u8 = 30;
 const HELP: (&str, &str) = (
@@ -517,10 +515,10 @@ impl App {
     /// What a button shows: the picture it names, the one of its command, or the symbol of its program.
     fn bar_pic(&mut self, ctx: &egui::Context, b: &Btn) -> Pic {
         let icon = b.icon.trim();
-        if let Some(n) = icon.parse().ok().filter(|n| *n < PICS) {
+        if let Some(n) = icon.parse().ok().filter(|n| *n < icons::PICS) {
             return Pic::N(n);
         }
-        let own = b.tool().map(|t| t.0);
+        let own = b.hit.and_then(icons::pic_of);
         for file in [icon, b.cmd.trim()] {
             if file.is_empty() || (own.is_some() && file != icon) {
                 continue;
@@ -671,7 +669,7 @@ impl App {
 
     fn bar_paint(&mut self, ui: &egui::Ui, rect: Rect, b: &Btn, px: f32) {
         match self.bar_pic(ui.ctx(), b) {
-            Pic::N(i) => icon_at(ui.painter(), rect, i, px / 16.0),
+            Pic::N(i) => icons::icon_at(ui.painter(), rect, i, px / 16.0),
             Pic::Tex(t) => {
                 let to = Rect::from_center_size(rect.center().round(), vec2(px, px));
                 ui.painter().image(t.id(), to, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
@@ -967,7 +965,7 @@ fn bar_fields(ui: &mut egui::Ui, de: bool, b: &mut Btn, pics: &mut bool, pick_cm
 fn bar_picture_grid(ui: &mut egui::Ui, de: bool, b: &mut Btn, pics: &mut bool) {
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = vec2(1.0, 1.0);
-        for i in 0..PICS {
+        for i in 0..icons::PICS {
             let (rect, _) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::hover());
             let name = format!("{} {i}", tr(de, "Bild", "Picture"));
             let resp = ctl(ui, rect, ("pic", i), Sense::click(), egui::Role::Button, &name);
@@ -980,7 +978,7 @@ fn bar_picture_grid(ui: &mut egui::Ui, de: bool, b: &mut Btn, pics: &mut bool) {
                     StrokeKind::Inside,
                 );
             }
-            icon_at(ui.painter(), rect, i, 1.0);
+            icons::icon_at(ui.painter(), rect, i, 1.0);
             if resp.clicked() {
                 b.icon = i.to_string();
                 *pics = false;

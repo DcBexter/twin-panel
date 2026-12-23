@@ -1,8 +1,9 @@
 //! Settings wired last: the user's own menu, redefined keys and aliases, sounds after file operations,
 //! the history list with the often used folders, and dragging files with the mouse.
 use super::{
-    arch, cmds, conf, conf_data, conf_path, confx, copydlg, egui, fsops, icon_at, mech, more, picks, runas, text, thumbs, tr,
-    vec2, viewer, views, wire, Align2, App, Arc, Ask, Cmd, Dlg, Key, Path, PathBuf, Rect, Stroke, StrokeKind, MENUS,
+    arch, cmds, conf, conf_data, conf_path, confx, copydlg, egui, fsops, icon_at, mech, more, picks, runas, text,
+    thumbs, tr, vec2, viewer, views, wire, Align2, App, Arc, Ask, Cmd, Dlg, Key, Path, PathBuf, Rect, Stroke,
+    StrokeKind, MENUS,
 };
 use conf::Win;
 use conf_data::Ctl;
