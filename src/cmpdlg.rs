@@ -1505,6 +1505,18 @@ impl Cmp {
         self.left = self.left.saturating_add_signed((-d.x / 4.0).round() as isize);
     }
 
+    /// Moves the current row `by` rows of the view, at most to `last`; the columns stay where they are.
+    fn step_row(&mut self, by: isize, last: usize) {
+        let to = view_pos(&self.view, self.cur).saturating_add_signed(by).min(last);
+        // a gap is stepped over
+        let next = if by > 0 { to + 1 } else { to.saturating_sub(1) };
+        if let Some(k) = view_row(&self.view, to).or_else(|| view_row(&self.view, next)) {
+            let left = self.left;
+            self.reveal(k);
+            self.left = left;
+        }
+    }
+
     /// The keys of the panes while no field is typed in.
     fn keys(&mut self, ctx: &egui::Context, de: bool) {
         use egui::Key;
@@ -1523,14 +1535,7 @@ impl Cmp {
         ];
         for (key, by) in steps {
             if hit(key) {
-                let to = view_pos(&self.view, self.cur).saturating_add_signed(by).min(last);
-                // a gap is stepped over
-                let next = if by > 0 { to + 1 } else { to.saturating_sub(1) };
-                if let Some(k) = view_row(&self.view, to).or_else(|| view_row(&self.view, next)) {
-                    let left = self.left;
-                    self.reveal(k);
-                    self.left = left;
-                }
+                self.step_row(by, last);
             }
         }
         let side = i32::from(hit(Key::ArrowRight)) - i32::from(hit(Key::ArrowLeft));
@@ -1564,6 +1569,21 @@ impl Cmp {
     }
 }
 
+impl Cmp {
+    /// The folder tree: what is chosen there is where the file chooser goes.
+    fn pick_folder(&mut self, app: &mut App, ctx: &egui::Context, enter: bool) {
+        if !self.pick.is_open() {
+            return;
+        }
+        let Some(dir) = self.pick.show(app, ctx, enter) else {
+            return;
+        };
+        if let Some(c) = self.chooser.as_mut() {
+            *c = Chooser::open(c.side, dir);
+        }
+    }
+}
+
 impl form::Tool for Cmp {
     fn show(&mut self, app: &mut App, ctx: &egui::Context, enter: bool) -> bool {
         let de = app.de;
@@ -1574,13 +1594,7 @@ impl form::Tool for Cmp {
         if self.work.is_some() {
             ctx.request_repaint_after(Duration::from_millis(50));
         }
-        if self.pick.is_open() {
-            if let Some(dir) = self.pick.show(app, ctx, enter) {
-                if let Some(c) = self.chooser.as_mut() {
-                    *c = Chooser::open(c.side, dir);
-                }
-            }
-        }
+        self.pick_folder(app, ctx, enter);
         let sub = self.chooser.is_some() || self.pick.is_open() || self.ask.is_some() || self.font_ui.is_some();
         let enter = enter && !sub;
         if !sub {
