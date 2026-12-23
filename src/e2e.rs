@@ -2078,9 +2078,9 @@ fn tree_window_and_hotlist() {
     // Ctrl+D: favourite folders
     let here = r.p("ta/ty");
     r.key(Key::D, CTRL);
-    assert!(matches!(r.app.dlg, Dlg::Hot) && r.sees(Role::Label, "Noch keine Favoriten."));
+    assert!(matches!(r.app.dlg, Dlg::Hot(_)) && r.sees(Role::Label, "Noch keine Favoriten."));
     r.click(Role::Button, "Aktuelles Verzeichnis hinzufügen", 0);
-    assert_eq!(r.app.hot, std::slice::from_ref(&here));
+    assert_eq!(r.app.hot, [crate::favs::fav(&here.display().to_string(), &here.display().to_string(), "")]);
     assert!(!r.sees(Role::Button, "Aktuelles Verzeichnis hinzufügen")); // listed already
     r.click(Role::Button, "Schließen", 0);
     assert!(r.calm());
@@ -2091,8 +2091,33 @@ fn tree_window_and_hotlist() {
     assert!(r.calm());
     assert_eq!(r.dir(0), here);
     r.key(Key::D, CTRL);
-    r.click(Role::Button, "Entfernen", 0);
-    assert!(r.app.hot.is_empty() && r.sees(Role::Label, "Noch keine Favoriten."));
+    // the entry gets a name and a letter, and a submenu beside it
+    r.click(Role::Button, "Bearbeiten …", 0);
+    let path = here.display().to_string();
+    r.click(Role::Button, &format!("{path}   ({path})"), 0);
+    r.fill(0, "&Ziel");
+    r.click(Role::Button, "Ändern", 0);
+    r.fill(0, "&Mehr");
+    r.click(Role::Button, "Untermenü", 0);
+    r.fill(0, "Oben");
+    r.fill(1, "cd ..");
+    r.click(Role::Button, "Hinzufügen", 0);
+    r.click(Role::Button, "OK", 0);
+    assert_eq!(r.app.hot.iter().map(|f| f[0].as_str()).collect::<Vec<_>>(), ["&Ziel", "-&Mehr", "Oben", "--"]);
+    r.go(0, "tb");
+    r.key(Key::D, CTRL);
+    r.text("z");
+    assert!(r.calm());
+    assert_eq!(r.dir(0), here);
+    r.key(Key::D, CTRL);
+    r.text("m");
+    assert!(r.sees(Role::Button, "Oben") && !r.sees(Role::Button, "Ziel"));
+    r.text("o");
+    assert!(r.calm());
+    assert_eq!(r.dir(0), r.p("ta"));
+    r.app.hot.clear();
+    r.key(Key::D, CTRL);
+    assert!(r.sees(Role::Label, "Noch keine Favoriten."));
     r.key(Key::Escape, NONE);
     assert!(r.calm());
 }
@@ -2575,19 +2600,23 @@ fn options_button_bar_position_and_starter() {
     r.click(Role::Button, "Hinzufügen", 0);
     assert!(r.sees(Role::Button, "Echo   (echo %N)"));
     r.click(Role::Button, "OK", 0);
-    assert_eq!(r.app.starts, [("Echo".to_string(), "echo %N".to_string())]);
+    assert_eq!(r.app.starts, [crate::favs::fav("Echo", "echo %N", "")]);
     // a name that would change the command is not handed to the system
     r.on("50%.txt");
-    r.menu("Starter", "Echo");
-    let (title, text) = r.said();
-    assert!(title == "Fehler" && text.contains("nicht gestartet"), "{text}");
+    if cfg!(windows) {
+        r.menu("Starter", "Echo");
+        let (title, text) = r.said();
+        assert!(title == "Fehler" && text.contains("nicht gestartet"), "{text}");
+    } else {
+        assert_eq!(r.app.fill("echo %N").unwrap(), "echo \"50%.txt\"");
+    }
     r.menu("Starter", "Starter-Menü ändern...");
     r.click(Role::Button, "Echo   (echo %N)", 0);
     r.fill(0, "Echo2");
     r.click(Role::Button, "Ändern", 0);
     assert!(r.sees(Role::Button, "Echo2   (echo %N)"));
     r.click(Role::Button, "OK", 0);
-    assert_eq!(r.app.starts[0].0, "Echo2");
+    assert_eq!(r.app.starts[0][0], "Echo2");
     r.menu("Starter", "Starter-Menü ändern...");
     r.click(Role::Button, "Echo2   (echo %N)", 0);
     r.click(Role::Button, "Entfernen", 0);
@@ -2833,8 +2862,9 @@ fn settings_survive_a_restart() {
         show: 2,
         ..Default::default()
     });
-    r.app.hot = vec![data.clone()];
-    r.app.starts = vec![("Echo".into(), "echo %N".into())];
+    r.app.hot = vec![crate::favs::fav("Data", &data.display().to_string(), "")];
+    r.app.starts = vec![crate::favs::fav("Echo", "echo %N", "")];
+    r.app.bars[2].push(bars::Btn { cmd: "notepad".into(), name: "em_new".into(), ..Default::default() });
     r.app.ftps = vec![crate::ftpdlg::Entry {
         name: "Test".into(),
         host: "example.org".into(),
@@ -4258,9 +4288,11 @@ fn buttons_of_ones_own_and_bar_files() {
     r.key(Key::Enter, NONE);
     assert_eq!(r.marked(0), ["a b.txt"]);
     r.on("50%.txt");
-    r.click(Role::Button, "Zeige", 0);
-    let (title, text) = r.said();
-    assert!(title == "Fehler" && text.contains("nicht gestartet"), "{text}");
+    if cfg!(windows) {
+        r.click(Role::Button, "Zeige", 0);
+        let (title, text) = r.said();
+        assert!(title == "Fehler" && text.contains("nicht gestartet"), "{text}");
+    }
     r.mark(&["a b.txt", "c.txt"]);
     r.on("a b.txt");
     let dir = r.p("in").display().to_string();
@@ -4268,6 +4300,24 @@ fn buttons_of_ones_own_and_bar_files() {
         r.app.fill("x %P %N %O.%E %M %S %% %Q %").unwrap(),
         format!("x \"{dir}\" \"a b.txt\" \"a b\".\"txt\" \"\" \"a b.txt\" \"c.txt\" % %Q %")
     );
+
+    // a name behind its folder is one path; a list file holds the marked names
+    let sep = std::path::MAIN_SEPARATOR;
+    assert_eq!(r.app.fill("%P%N \"%P%N\"").unwrap(), format!("\"{dir}{sep}a b.txt\" \"{dir}{sep}a b.txt\""));
+    let list = r.app.fill("%UF").unwrap();
+    let text = std::fs::read_to_string(list.trim_matches('"')).unwrap();
+    assert_eq!(text.lines().collect::<Vec<_>>(), ["a b.txt", "c.txt"]);
+    // a command of one's own, by its name; one that calls itself ends with a message
+    r.app.bars[2] = vec![
+        Btn { name: "em_ziel".into(), cmd: "cd".into(), par: "%T".into(), ..Default::default() },
+        Btn { name: "em_kreis".into(), cmd: "em_kreis".into(), ..Default::default() },
+    ];
+    r.app.command("em_Kreis");
+    assert!(r.said().1.contains("ruft sich selbst auf"));
+    r.app.command("em_ziel");
+    r.settle();
+    assert_eq!(r.dir(0), r.p("out"));
+    r.go(0, "in");
 
     // the bar below the menu: kept in a file, with its looks
     r.menu("Konfigurieren", "Symbolleiste bearbeiten...");

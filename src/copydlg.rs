@@ -591,14 +591,22 @@ impl CopyWin {
         }
         ui.horizontal(|ui| {
             ui.add_enabled(
-                cfg!(windows) && !view.remote,
+                !view.remote,
                 egui::Checkbox::new(
                     &mut self.ntfs,
-                    tr(
-                        de,
-                        "Zugriffsrechte übernehmen (NTFS, eventuell nur als Administrator)",
-                        "Take over access rights (NTFS, perhaps as administrator only)",
-                    ),
+                    if cfg!(windows) {
+                        tr(
+                            de,
+                            "Zugriffsrechte übernehmen (NTFS, eventuell nur als Administrator)",
+                            "Take over access rights (NTFS, perhaps as administrator only)",
+                        )
+                    } else {
+                        tr(
+                            de,
+                            "Alle Rechte, Besitzer und Attribute übernehmen",
+                            "Take over all rights, the owner and attributes",
+                        )
+                    },
                 ),
             );
         });

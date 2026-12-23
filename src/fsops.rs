@@ -790,6 +790,13 @@ pub enum Task {
     DirTime {
         src: PathBuf,
         dst: PathBuf,
+        /// the copy made the folder, so it gets the rights as well
+        new: bool,
+    },
+    /// a new folder like the one it is copied from
+    DirLike {
+        src: PathBuf,
+        dst: PathBuf,
     },
     /// asks before a copy for which the drive of this folder has too little room
     Space(PathBuf),
@@ -804,7 +811,7 @@ impl Task {
     fn line(&self) -> (usize, String) {
         let d = |p: &Path| p.display().to_string();
         match self {
-            Task::MkDir(p) => (2, format!("NewDir: {}", d(p))),
+            Task::MkDir(p) | Task::DirLike { dst: p, .. } => (2, format!("NewDir: {}", d(p))),
             Task::Copy { src, dst, mv } => (0, copy_line(src, dst, *mv)),
             Task::RmDir(p) => (2, format!("RemoveDir: {}", d(p))),
             Task::Delete { path, .. } => (1, format!("Delete: {}", d(path))),
@@ -1046,6 +1053,63 @@ pub fn same_bytes(a: &Path, b: &Path) -> io::Result<bool> {
     }
 }
 
+/// Gives a finished file its name, where nothing has that name yet.
+fn persist_new(stage: tempfile::TempPath, dst: &Path) -> io::Result<()> {
+    let Err(e) = stage.persist_noclobber(dst) else { return Ok(()) };
+    // some drives know no way to do both in one step: look first, then rename
+    if fs::symlink_metadata(dst).is_ok() {
+        return Err(io::Error::from(io::ErrorKind::AlreadyExists));
+    }
+    e.path.persist(dst).map_err(|e| e.error)
+}
+
+/// Makes `dst` a link that points where the link `src` points. An existing `dst` is replaced only once the new one is made.
+fn copy_link(src: &Path, dst: &Path) -> io::Result<()> {
+    let to = fs::read_link(src)?;
+    let dir = dst.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    fs::create_dir_all(dir)?;
+    let made = tempfile::Builder::new().prefix(".twin-").make_in(dir, |p| {
+        #[cfg(unix)]
+        return std::os::unix::fs::symlink(&to, p);
+        #[cfg(windows)]
+        return if fs::metadata(src).is_ok_and(|m| m.is_dir()) {
+            std::os::windows::fs::symlink_dir(&to, p)
+        } else {
+            std::os::windows::fs::symlink_file(&to, p)
+        };
+    })?;
+    made.into_temp_path().persist(dst).map_err(|e| e.error)
+}
+
+/// Pipes, sockets and devices: opening one can wait for ever, and it has no content to copy.
+pub fn special(md: &fs::Metadata) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::FileTypeExt;
+        let t = md.file_type();
+        t.is_fifo() || t.is_socket() || t.is_block_device() || t.is_char_device()
+    }
+    #[cfg(windows)]
+    {
+        let _ = md;
+        false
+    }
+}
+
+/// The rights of the folder `src` for the new folder `dst`; `all` = while files still go into it, its owner may write.
+fn dir_mode(src: &Path, dst: &Path, all: bool) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if let Ok(m) = fs::metadata(src) {
+            let mode = m.permissions().mode() & 0o7777 | if all { 0o700 } else { 0 };
+            let _ = fs::set_permissions(dst, fs::Permissions::from_mode(mode));
+        }
+    }
+    #[cfg(windows)]
+    let _ = (src, dst, all);
+}
+
 struct Copying {
     r: fs::File,
     w: fs::File,
@@ -1074,7 +1138,8 @@ impl Copying {
             use std::os::unix::fs::PermissionsExt;
             let source = if self.replace { &self.dst } else { &self.src };
             let mode = fs::metadata(source)?.permissions().mode() & 0o777;
-            self.w.set_permissions(fs::Permissions::from_mode(mode))?;
+            // drives over the network and sticks may know no rights: the copy counts all the same
+            let _ = self.w.set_permissions(fs::Permissions::from_mode(mode));
         }
         drop(self.w);
         if verify && !same_bytes(&self.src, &self.stage)? {
@@ -1086,7 +1151,7 @@ impl Copying {
         if self.replace {
             self.stage.persist(&self.dst).map_err(|e| e.error)?;
         } else {
-            self.stage.persist_noclobber(&self.dst).map_err(|e| e.error)?;
+            persist_new(self.stage, &self.dst)?;
         }
         drop(self.r);
         if self.mv {
@@ -1187,16 +1252,22 @@ impl Job {
             let rel = p.strip_prefix(src).unwrap_or(Path::new(""));
             let d = if rel.as_os_str().is_empty() { dst.to_path_buf() } else { dst.join(rel) };
             if is_dir {
-                self.tasks.push_back(Task::MkDir(d.clone()));
-                dirs.push((p.to_path_buf(), d));
+                // a folder that is there already keeps its rights
+                let new = !d.exists();
+                self.tasks.push_back(if new {
+                    Task::DirLike { src: p.to_path_buf(), dst: d.clone() }
+                } else {
+                    Task::MkDir(d.clone())
+                });
+                dirs.push((p.to_path_buf(), d, new));
             } else if only.is_empty() || p.file_name().is_some_and(|n| mech::wild(only, &n.to_string_lossy())) {
                 self.tasks.push_back(Task::Copy { src: p.to_path_buf(), dst: d, mv });
             }
             // else: not of the type asked for
         });
         // the times last: every file written into a folder changes its time
-        for (src, dst) in dirs.iter().rev().cloned() {
-            self.tasks.push_back(Task::DirTime { src, dst });
+        for (src, dst, new) in dirs.iter().rev().cloned() {
+            self.tasks.push_back(Task::DirTime { src, dst, new });
         }
         if mv {
             self.tasks.extend(dirs.into_iter().rev().map(|d| Task::RmDir(d.0)));
@@ -1622,10 +1693,18 @@ impl Job {
                 self.skipped = fs::remove_dir(p).is_err(); // stays when files in it were skipped
                 Ok(true)
             }
-            Task::DirTime { src, dst } => {
+            Task::DirLike { src, dst } => {
+                let done = self.run_mkdir(dst)?;
+                dir_mode(src, dst, true);
+                Ok(done)
+            }
+            Task::DirTime { src, dst, new } => {
                 if self.conf.dir_dates {
                     // a time that cannot be set is no reason to call the copy failed
                     let _ = fs::metadata(src).and_then(|m| m.modified()).and_then(|t| set_mtime(dst, t));
+                }
+                if *new {
+                    dir_mode(src, dst, false);
                 }
                 Ok(true)
             }
@@ -1649,7 +1728,12 @@ impl Job {
         if src == dst || (dst.try_exists()? && same_file::is_same_file(src, dst)?) {
             return Err(oe("source and target are the same file"));
         }
-        if self.plan.skip_unread && fs::File::open(src).is_err() {
+        let md = fs::symlink_metadata(src)?;
+        if special(&md) && !mv {
+            return Err(oe("a pipe, socket or device has no content to copy"));
+        }
+        let link = md.is_symlink();
+        if self.plan.skip_unread && !link && !special(&md) && fs::File::open(src).is_err() {
             self.skipped = true;
             return Ok(true);
         }
@@ -1676,6 +1760,18 @@ impl Job {
                 s.0 += m.len();
             }
             return Ok(true);
+        }
+        if special(&md) {
+            return Err(oe("a pipe, socket or device cannot go to another drive"));
+        }
+        if link {
+            match copy_link(src, dst) {
+                Ok(()) if mv => return fs::remove_file(src).map(|()| true),
+                Ok(()) => return Ok(true),
+                // a drive without links, or a user who may not make them: the file itself goes over
+                Err(_) if fs::metadata(src).is_ok_and(|m| m.is_file()) => {}
+                Err(e) => return Err(e),
+            }
         }
         let shell = self.conf.method == 2 && cfg!(windows);
         if shell || (self.conf.method != 2 && self.conf.whole(src, dst)) {
@@ -1860,6 +1956,41 @@ impl Job {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn links_pipes_and_rights_survive_a_copy() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let t = tempfile::tempdir().unwrap();
+        let (a, b) = (t.path().join("a"), t.path().join("b"));
+        fs::create_dir_all(a.join("closed")).unwrap();
+        fs::write(a.join("run.sh"), "x").unwrap();
+        fs::write(a.join("closed/in"), "y").unwrap();
+        let mode = |p: &Path, m| fs::set_permissions(p, fs::Permissions::from_mode(m)).unwrap();
+        mode(&a.join("run.sh"), 0o755);
+        mode(&a.join("closed"), 0o500);
+        symlink("run.sh", a.join("file")).unwrap();
+        symlink("closed", a.join("dir")).unwrap();
+        symlink("gone", a.join("broken")).unwrap();
+        assert!(Command::new("mkfifo").arg(a.join("pipe")).status().unwrap().success());
+        let mut job = Job::copy("t", vec![(a.clone(), b.clone())], false);
+        while !job.step(Duration::from_millis(50)) {}
+        assert_eq!(job.errors.len(), 1, "{:?}", job.errors); // the pipe, and nothing hangs on it
+        for (l, to) in [("file", "run.sh"), ("dir", "closed"), ("broken", "gone")] {
+            assert_eq!(fs::read_link(b.join(l)).unwrap(), Path::new(to));
+        }
+        let got = |p: &str| fs::metadata(b.join(p)).unwrap().permissions().mode() & 0o777;
+        assert_eq!(
+            (got("run.sh"), got("closed"), fs::read(b.join("closed/in")).unwrap()),
+            (0o755, 0o500, b"y".to_vec())
+        );
+        mode(&a.join("closed"), 0o700);
+        mode(&b.join("closed"), 0o700);
+        // the link itself is replaced, never the file it points to
+        fs::write(t.path().join("new"), "z").unwrap();
+        persist_new(tempfile::NamedTempFile::new_in(t.path()).unwrap().into_temp_path(), &b.join("broken"))
+            .unwrap_err();
+    }
 
     #[test]
     fn copy_move_pack_unpack_roundtrip() {

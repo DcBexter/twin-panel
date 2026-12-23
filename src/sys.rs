@@ -574,6 +574,16 @@ pub fn gui_objects() -> Option<(u32, u32)> {
     Some(unsafe { (GetGuiResources(GetCurrentProcess(), 0), GetGuiResources(GetCurrentProcess(), 1)) })
 }
 
+/// A path as one word of a command line. None = it carries something the command line would act on.
+pub fn quoted(path: &Path) -> Option<String> {
+    let s = path.to_str()?;
+    if cfg!(windows) {
+        crate::extra::shell_safe(s).then(|| format!("\"{s}\""))
+    } else {
+        Some(format!("'{}'", s.replace('\'', "'\\''")))
+    }
+}
+
 /// Runs a command line in a terminal window that stays open afterwards.
 pub fn run_keep(dir: &Path, line: &str) -> io::Result<()> {
     #[cfg(windows)]
@@ -875,7 +885,8 @@ extern "system" {
     ) -> u32;
 }
 
-/// The access rules (DACL) of `src` put on `dst` as well; the owner of `dst` stays. Windows only.
+/// The access rules of `src` put on `dst` as well. Windows: the DACL, the owner of `dst` stays.
+/// Linux: rights, extended attributes and access lists, and the owner where this user may set it.
 pub fn copy_acl(src: &Path, dst: &Path) -> io::Result<()> {
     #[cfg(windows)]
     {
@@ -898,7 +909,12 @@ pub fn copy_acl(src: &Path, dst: &Path) -> io::Result<()> {
         }
         Ok(())
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        let mut c = Command::new("cp");
+        output(c.args(["--attributes-only", "--no-dereference", "--preserve=all", "--"]).arg(src).arg(dst)).map(drop)
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         let _ = (src, dst);
         Err(no())

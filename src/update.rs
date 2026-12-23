@@ -312,7 +312,8 @@ impl App {
 
     /// Looks for an update once after the start, unseen, and takes in what it found.
     pub fn update_frame(&mut self, ctx: &egui::Context) {
-        if self.shot.is_some() {
+        // the tests never go to the internet
+        if self.shot.is_some() || cfg!(test) {
             return;
         }
         let now = chrono::Utc::now().timestamp();

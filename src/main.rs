@@ -14,6 +14,7 @@ mod confx;
 mod copydlg;
 mod dialogs;
 mod extra;
+mod favs;
 mod find;
 mod form;
 mod fsops;
@@ -301,6 +302,7 @@ const MENUS: &[(&str, &str, &[Item])] = &[
         &[
             ("Einstellungen...", "Options...", "", Some(Cmd::Options)),
             ("Symbolleiste bearbeiten...", "Edit the toolbar...", "", Some(Cmd::EditBar)),
+            ("Eigene Befehle bearbeiten...", "Edit your own commands...", "", Some(Cmd::X(cmds::X::Own))),
             ("Sprache: English", "Language: Deutsch", "", Some(Cmd::Lang)),
             ("Position speichern", "Save position", "", Some(Cmd::SavePos)),
         ],
@@ -823,15 +825,12 @@ enum Dlg {
         options: Vec<String>,
         then: Option<OnPick>,
     },
-    Hot,
+    /// the folder favourites; the submenu that is open
+    Hot(Option<usize>),
     Options(Box<conf::Win>),
     Bar(Box<bars::Edit>),
-    /// start menu editor: (title, command), chosen row, the two text fields
-    Start {
-        list: Vec<(String, String)>,
-        pick: Option<usize>,
-        f: [String; 2],
-    },
+    /// changes the favourites or the start menu
+    Favs(Box<favs::Edit>),
     /// the password of an archive, and what goes on once it opens
     Pass {
         arc: PathBuf,
@@ -877,10 +876,11 @@ struct App {
     set: conf::Settings,
     opts: Opts,
     /// the buttons below the menu and those between the panels
-    bars: [Vec<bars::Btn>; 2],
+    /// the two button bars, and the commands of the user's own
+    bars: [Vec<bars::Btn>; 3],
     /// start menu: (title, command)
-    starts: Vec<(String, String)>,
-    hot: Vec<PathBuf>,
+    starts: Vec<favs::Fav>,
+    hot: Vec<favs::Fav>,
     /// saved window position and size: x, y, width, height
     pos: Option<[f32; 4]>,
     busy: Option<Busy>,
@@ -908,7 +908,13 @@ struct App {
 fn conf_path() -> Option<PathBuf> {
     match std::env::var_os("APPDATA") {
         Some(a) => Some(PathBuf::from(a).join("twin-panel.conf")),
-        None => fsops::home().map(|h| h.join(".config").join("twin-panel.conf")),
+        None => {
+            let own = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).filter(|p| p.is_absolute());
+            let old = fsops::home().map(|h| h.join(".config"));
+            // settings of a version that did not look there yet stay in use
+            let used = old.clone().filter(|p| own.is_none() || p.join("twin-panel.conf").exists());
+            used.or(own).or(old).map(|p| p.join("twin-panel.conf"))
+        }
     }
 }
 
@@ -983,7 +989,7 @@ impl App {
             vertical: false,
             set: Default::default(),
             opts: conf::opts_of(&Default::default(), rig),
-            bars: [bars::standard(0), bars::standard(1)],
+            bars: [0, 1, 2].map(bars::standard),
             starts: vec![],
             hot: vec![],
             pos: None,
@@ -2076,7 +2082,8 @@ impl App {
         let land = Path::new(&old).with_file_name(new).to_string_lossy().into_owned();
         let (from, to) = (p.dir.join(&old), p.dir.join(&land));
         // a different existing file must not be replaced silently (same file = only upper/lower case changed)
-        let res = if to.exists() && old.to_lowercase() != land.to_lowercase() {
+        let taken = std::fs::symlink_metadata(&to).is_ok() && !same_file::is_same_file(&from, &to).unwrap_or(false);
+        let res = if taken {
             Err(std::io::Error::other(tr(self.de, "Name existiert bereits", "Name already exists")))
         } else {
             std::fs::rename(from, to)
@@ -2258,12 +2265,9 @@ impl App {
     fn menu_items(&mut self, ui: &mut egui::Ui, items: &[Item]) {
         // the start menu lists the person's own entries first
         if items.iter().any(|it| it.3 == Some(Cmd::EditStart)) && !self.starts.is_empty() {
-            for (n, (title, _)) in self.starts.iter().enumerate() {
-                if ui.button(title.as_str()).clicked() {
-                    self.todo.push(Cmd::Start(n));
-                    ui.close();
-                }
-            }
+            let mut run = None;
+            wired::menu_rows(ui, &favs::menu(&self.starts, None), &mut run);
+            self.todo.extend(run.and_then(|n| n.parse().ok()).map(Cmd::Start));
             ui.separator();
         }
         for (de, en, key, cmd) in items {

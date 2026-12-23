@@ -1,9 +1,9 @@
 //! What stands behind the menu entries that main.rs does not handle itself:
 //! the folder tree, tabs, saved settings, FTP, and the tools of the Files, Mark, Commands and Net menus.
 use super::{
-    assoc, attrdlg, bars, cmds, cmpdlg, copydlg, egui, fsops, ftp, ftpdlg, mech, more, mpsc, picks, pos2, renamer,
-    syncdlg, tools, tr, viewer, views, watch, wire, App, Arc, Ask, Busy, Cmd, Dlg, Duration, Entry, Instant, Job, Key,
-    Mutex, Ordering, Out, Panel, Path, PathBuf, Tree, TOOLS, VIEW_MAX,
+    assoc, attrdlg, bars, cmds, cmpdlg, copydlg, egui, favs, fsops, ftp, ftpdlg, mech, more, mpsc, picks, pos2,
+    renamer, syncdlg, tools, tr, viewer, views, watch, wire, App, Arc, Ask, Busy, Cmd, Dlg, Duration, Entry, Instant,
+    Job, Key, Mutex, Ordering, Out, Panel, Path, PathBuf, Tree, TOOLS, VIEW_MAX,
 };
 use std::collections::HashSet;
 use std::io::{self, Read, Write};
@@ -556,10 +556,10 @@ impl App {
             }
         }
         for h in &self.hot {
-            put_line(out, "hot", h.display().to_string());
+            put_line(out, "hot", h.join("\t"));
         }
-        for (t, c) in &self.starts {
-            put_line(out, "start", format!("{}\t{c}", t.replace('\t', " ")));
+        for s in &self.starts {
+            put_line(out, "start", s.join("\t"));
         }
         // Saved credentials are sealed by the connection editor.
         for f in &self.ftps {
@@ -672,7 +672,7 @@ impl App {
                 }
             }
             "barset" => {
-                if let Some(k) = v.parse::<usize>().ok().filter(|k| *k < 2) {
+                if let Some(k) = v.parse::<usize>().ok().filter(|k| *k < 3) {
                     self.bars[k].clear();
                 }
             }
@@ -689,13 +689,20 @@ impl App {
     fn conf_list_line(&mut self, k: &str, v: &str) {
         match k {
             "hot" => {
-                if Path::new(v).is_absolute() && self.hot.len() < 200 {
-                    self.hot.push(v.into());
+                let f = match v.split('\t').collect::<Vec<_>>()[..] {
+                    [t, c, d] => favs::fav(t, c, d),
+                    // earlier versions kept the folder alone
+                    _ if Path::new(v).is_absolute() => favs::fav(&v.replace('&', "&&"), v, ""),
+                    _ => return,
+                };
+                if self.hot.len() < favs::MAX {
+                    self.hot.push(f);
                 }
             }
             "start" => {
-                if let Some((t, c)) = v.split_once('\t') {
-                    self.starts.push((t.into(), c.into()));
+                let mut p = v.splitn(3, '\t').map(str::to_string);
+                if let (Some(t), Some(c)) = (p.next(), p.next()) {
+                    self.starts.push([t, c, p.next().unwrap_or_default()]);
                 }
             }
             "ftp" => {
@@ -1594,7 +1601,7 @@ impl App {
                 let arg = self.x.arg.take().unwrap_or_default();
                 syncdlg::open(self, &arg);
             }
-            Cmd::Hotlist => self.dlg = Dlg::Hot,
+            Cmd::Hotlist => self.dlg = Dlg::Hot(None),
             Cmd::Branch => self.toggle_branch(a),
             Cmd::Transfers => self.bg_open = true,
             Cmd::NetMap => self.net_drive(de, true),
@@ -1621,8 +1628,12 @@ impl App {
             Cmd::Options => self.conf_open("layout"),
             Cmd::EditBar => self.bar_edit(0),
             Cmd::SavePos => self.save_position(ctx, de),
-            Cmd::EditStart => self.dlg = Dlg::Start { list: self.starts.clone(), pick: None, f: Default::default() },
-            Cmd::Start(k) => self.run_start(s, k),
+            Cmd::EditStart => self.fav_edit(false),
+            Cmd::Start(k) => {
+                if let Some(f) = self.starts.get(k).cloned() {
+                    self.fav_run(&f, false);
+                }
+            }
             _ => self.run_cmds(c, ctx),
         }
     }
@@ -1943,22 +1954,6 @@ impl App {
         let text =
             tr(de, "Position und Größe des Fensters sind gespeichert.", "The window's position and size are saved.");
         self.info(tr(de, "Position speichern", "Save position"), text);
-    }
-
-    fn run_start(&mut self, s: Scope, k: usize) {
-        let Some((_, cmd)) = self.starts.get(k).cloned() else {
-            return;
-        };
-        let line = match self.fill(&cmd) {
-            Ok(l) => l,
-            Err(e) => return self.error(e),
-        };
-        if self.command(&line) {
-            return;
-        }
-        if let Err(e) = fsops::run_cmd(&s.dir, &line) {
-            self.error(e);
-        }
     }
 }
 

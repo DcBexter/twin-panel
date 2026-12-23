@@ -78,6 +78,8 @@ pub enum X {
     Thumbs,
     /// the window that changes the buttons between the panels
     Bar2,
+    /// the window that changes the commands of the user's own
+    Own,
     BranchSel,
     /// the menu of the files: 0 the program's own, 1 the system's, 2 the system's for the folder
     Context(u8),
@@ -275,6 +277,8 @@ pub struct AppX {
     pub es: Option<Option<PathBuf>>,
     /// the button whose parameters are being asked for
     pub bar_wait: Option<bars::Btn>,
+    /// how many commands of the user's own are running one inside the other
+    pub own_deep: u8,
     /// pictures of buttons by the file they come from; None = that file gives none
     pub bar_pics: HashMap<String, Option<egui::TextureHandle>>,
     /// what was typed behind a command that opens a window, until that window takes it
@@ -577,6 +581,7 @@ const BASE: &[(&str, u8, Cmd, u8)] = &[
     ("cm_Register", 0, C(X::Note(2)), N),
     ("cm_VisitHomepage", 0, C(X::Update(2)), J),
     ("cm_CheckForUpdates", 0, C(X::Update(0)), J),
+    ("cm_OwnCommands", 0, C(X::Own), J),
     ("cm_OtherVersion", 0, C(X::Update(1)), J),
     ("cm_About", 0, Cmd::About, J),
     // window
@@ -1373,6 +1378,12 @@ impl App {
             self.cm_command(word, arg, &up);
             return true;
         }
+        if up.starts_with("EM_") {
+            if !self.own_command(word, arg) {
+                self.cm_command(word, arg, &up);
+            }
+            return true;
+        }
         if !PARAMS.iter().any(|p| p.0 == up && p.0 != "CD") {
             return false;
         }
@@ -1568,7 +1579,14 @@ impl App {
             let Some(p) = self.file_at().filter(|p| p.is_file()) else {
                 return;
             };
-            line = format!("\"{}\"", p.display());
+            line = match sys::quoted(&p) {
+                Some(q) => q,
+                None => return self.error(tr(
+                    self.de,
+                    "Der Name enthält Zeichen, die in einer Befehlszeile etwas anderes bedeuten. Der Befehl wurde nicht gestartet.",
+                    "The name contains characters that mean something else on a command line. The command was not started.",
+                )),
+            };
         }
         let dir = self.panels[self.active].dir.clone();
         if let Err(e) = sys::run_keep(&dir, &line) {
@@ -1732,6 +1750,7 @@ impl App {
             X::Version => self.version_cmd(),
             X::Keep => self.exec_keep(),
             X::Bar2 => self.bar_edit(1),
+            X::Own => self.bar_edit(2),
             X::Update(k) => self.update_cmd(k),
             X::Note(k) => self.info(tr(de, "Hinweis", "Note"), note_text(k, de)),
             X::View(_) | X::VMode(_) | X::SortCol(_) | X::Fields(_) => self.view_cmd(x),

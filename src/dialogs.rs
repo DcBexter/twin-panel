@@ -55,18 +55,15 @@ type Yes = Option<Box<dyn FnOnce(&mut App)>>;
 /// The action a choice runs with the option picked.
 type Then = Option<Box<dyn FnOnce(&mut App, usize)>>;
 
-const START_MAX: usize = 50;
-const HOT_MAX: usize = 200;
-
 impl App {
     pub fn dialogs_more(&mut self, ctx: &egui::Context, dlg: &mut Dlg, keep: &mut bool, enter: bool) {
         match dlg {
             Dlg::Confirm { title, text, yes } => self.confirm_dlg(ctx, title, text, yes, keep, enter),
             Dlg::Choice { title, options, then } => self.choice_dlg(ctx, title, options, then, keep),
-            Dlg::Hot => self.hot_dlg(ctx, keep),
+            Dlg::Hot(at) => self.hot_dlg(ctx, at, keep),
             Dlg::Options(win) => self.options_dlg(ctx, win, keep),
             Dlg::Bar(ed) => self.bar_dialog(ctx, ed, keep),
-            Dlg::Start { list, pick, f } => self.start_dlg(ctx, list, pick, f, keep),
+            Dlg::Favs(ed) => self.fav_dlg(ctx, ed, keep),
             other => self.dialogs_arch(ctx, other, keep, enter),
         }
     }
@@ -127,45 +124,6 @@ impl App {
         }
     }
 
-    /// The directory favourites: remove one, add the current folder, or go to one.
-    fn hot_dlg(&mut self, ctx: &egui::Context, keep: &mut bool) {
-        let de = self.de;
-        let close_text = tr(de, "Schließen", "Close");
-        let a = self.active;
-        let here = self.panels[a].dir.clone();
-        let plain = self.panels[a].zip.is_none() && self.panels[a].remote.is_none();
-        let can_add = plain && !self.hot.contains(&here) && self.hot.len() < HOT_MAX;
-        let (mut go, mut del, mut add) = (None, None, false);
-        let hot = &self.hot;
-        let r = egui::Modal::new(egui::Id::unique("hot")).show(ctx, |ui| {
-            ui.set_width(540.0);
-            ui.strong(tr(de, "Verzeichnis-Favoriten", "Directory hotlist"));
-            if hot.is_empty() {
-                ui.label(tr(de, "Noch keine Favoriten.", "No favourites yet."));
-            }
-            hot_rows(ui, de, hot, &mut del, &mut go);
-            ui.separator();
-            ui.horizontal(|ui| {
-                let b = egui::Button::new(tr(de, "Aktuelles Verzeichnis hinzufügen", "Add current directory"));
-                add = ui.add_enabled(can_add, b).clicked();
-                *keep &= !ui.button(close_text).clicked();
-            });
-        });
-        *keep &= !r.should_close();
-        if let Some(n) = del {
-            self.hot.remove(n);
-            self.save_conf();
-        }
-        if add {
-            self.hot.push(here);
-            self.save_conf();
-        }
-        if let Some(d) = go {
-            *keep = false;
-            self.goto(a, d, None, None);
-        }
-    }
-
     /// The settings window: Cancel closes it, OK and Apply store its copy, a button of a page runs its action.
     fn options_dlg(&mut self, ctx: &egui::Context, win: &mut conf::Win, keep: &mut bool) {
         match win.show(ctx, self.de) {
@@ -180,47 +138,6 @@ impl App {
             }
             Some(conf::Act::Push(key)) => *keep = !self.conf_push(win, key),
             None => {}
-        }
-    }
-
-    /// The start menu's entries: pick one, then change its title and command, add or remove it.
-    fn start_dlg(
-        &mut self,
-        ctx: &egui::Context,
-        list: &mut Vec<(String, String)>,
-        pick: &mut Option<usize>,
-        f: &mut [String; 2],
-        keep: &mut bool,
-    ) {
-        let de = self.de;
-        let cancel_text = tr(de, "Abbrechen", "Cancel");
-        let mut ok = false;
-        let r = egui::Modal::new(egui::Id::unique("start")).show(ctx, |ui| {
-            ui.set_width(540.0);
-            ui.strong(tr(de, "Starter-Menü ändern", "Change Start menu"));
-            if list.is_empty() {
-                ui.label(tr(de, "Noch keine Einträge.", "No entries yet."));
-            }
-            start_rows(ui, list, pick, f);
-            ui.separator();
-            start_fields(ui, de, f);
-            ui.label(tr(
-                de,
-                "%P = Verzeichnis, %N = Datei unter dem Cursor",
-                "%P = folder, %N = file under the cursor",
-            ));
-            ui.horizontal(|ui| start_edit_buttons(ui, de, list, pick, f));
-            ui.separator();
-            ui.horizontal(|ui| {
-                ok = ui.button("   OK   ").clicked();
-                *keep &= !ui.button(cancel_text).clicked();
-            });
-        });
-        *keep &= !r.should_close();
-        if ok {
-            *keep = false;
-            self.starts = std::mem::take(list);
-            self.save_conf();
         }
     }
 
@@ -312,76 +229,5 @@ impl App {
     pub fn transfers_ui(&mut self, ctx: &egui::Context) {
         // the window and its controls live in copydlg.rs
         crate::copydlg::transfers(self, ctx);
-    }
-}
-
-/// The favourites, each with its Remove button; a click on a folder goes to it.
-fn hot_rows(ui: &mut egui::Ui, de: bool, hot: &[PathBuf], del: &mut Option<usize>, go: &mut Option<PathBuf>) {
-    egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
-        for (n, h) in hot.iter().enumerate() {
-            ui.horizontal(|ui| {
-                if ui.button(tr(de, "Entfernen", "Remove")).clicked() {
-                    *del = Some(n);
-                }
-                if ui.selectable_label(false, h.display().to_string()).clicked() {
-                    *go = Some(h.clone());
-                }
-            });
-        }
-    });
-}
-
-/// The entries of the start menu; a click picks one and loads it into the fields.
-fn start_rows(ui: &mut egui::Ui, list: &[(String, String)], pick: &mut Option<usize>, f: &mut [String; 2]) {
-    egui::ScrollArea::vertical().max_height(240.0).show(ui, |ui| {
-        for (n, (t, c)) in list.iter().enumerate() {
-            if ui.selectable_label(*pick == Some(n), format!("{t}   ({c})")).clicked() {
-                *pick = Some(n);
-                *f = [t.clone(), c.clone()];
-            }
-        }
-    });
-}
-
-/// The title and command fields of the start menu entry.
-fn start_fields(ui: &mut egui::Ui, de: bool, f: &mut [String; 2]) {
-    egui::Grid::new("start_grid").num_columns(2).show(ui, |ui| {
-        ui.label(tr(de, "Titel:", "Title:"));
-        ui.add(egui::TextEdit::singleline(&mut f[0]).desired_width(420.0));
-        ui.end_row();
-        ui.label(tr(de, "Befehl:", "Command:"));
-        ui.add(egui::TextEdit::singleline(&mut f[1]).desired_width(420.0));
-        ui.end_row();
-    });
-}
-
-/// Add, change and remove for the start menu; the fields make the entry.
-fn start_edit_buttons(
-    ui: &mut egui::Ui,
-    de: bool,
-    list: &mut Vec<(String, String)>,
-    pick: &mut Option<usize>,
-    f: &[String; 2],
-) {
-    let entry = (f[0].trim().replace('\t', " "), f[1].trim().to_string());
-    let full = !entry.0.is_empty() && !entry.1.is_empty();
-    let chosen = pick.filter(|n| *n < list.len());
-    let add = egui::Button::new(tr(de, "Hinzufügen", "Add"));
-    if ui.add_enabled(full && list.len() < START_MAX, add).clicked() {
-        list.push(entry.clone());
-        *pick = Some(list.len() - 1);
-    }
-    let change = egui::Button::new(tr(de, "Ändern", "Change"));
-    if ui.add_enabled(full && chosen.is_some(), change).clicked() {
-        if let Some(n) = chosen {
-            list[n] = entry;
-        }
-    }
-    let del = egui::Button::new(tr(de, "Entfernen", "Remove"));
-    if ui.add_enabled(chosen.is_some(), del).clicked() {
-        if let Some(n) = chosen {
-            list.remove(n);
-            *pick = None;
-        }
     }
 }

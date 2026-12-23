@@ -1,10 +1,8 @@
 //! The two button bars: buttons of the user's own, bar files, and the window that changes them.
-#[cfg(windows)]
-use super::sys;
 use super::{
-    cmds, conf, conf_path, ctl, egui, extra, fsops, icon_at, mech, more, picks, pos2, rgb, text, tr, vec2, wire, wired,
-    Align2, App, Ask, Cmd, Color32, Dlg, FontId, HashMap, Path, PathBuf, Pos2, Rect, Sense, Stroke, StrokeKind, Tool,
-    GAP, SIDE, TOOLS,
+    cmds, conf, conf_path, ctl, egui, extra, favs, fsops, icon_at, mech, more, picks, pos2, rgb, sys, text, tr, vec2,
+    wire, wired, Align2, App, Ask, Cmd, Color32, Dlg, FontId, HashMap, Path, PathBuf, Pos2, Rect, Sense, Stroke,
+    StrokeKind, Tool, GAP, SIDE, TOOLS,
 };
 use std::{fs, io};
 
@@ -16,11 +14,13 @@ const PLAIN: u8 = 30;
 const HELP: (&str, &str) = (
     "Kommando: ein Programm, ein Befehl wie cm_CopyNamesToClip, cd Ordner oder eine Symbolleisten-Datei. \
 In den Parametern: %P Quellordner, %N Datei unter dem Cursor, %T Zielordner, %M Datei im Ziel, %O Name ohne Endung, \
-%E Endung, %S alle markierten Namen, %% ein Prozentzeichen. Ein ? am Anfang fragt vor dem Start. \
+%E Endung, %S alle markierten Namen, %R die im Ziel, %L eine Datei mit der Liste der markierten Dateien samt Ordner, \
+%F nur mit den Namen (%UL, %UF in UTF-8, %WL, %WF in UTF-16), %% ein Prozentzeichen. Kleine Buchstaben geben die kurzen DOS-Namen. Ein ? am Anfang fragt vor dem Start. \
 Ein leeres Kommando ergibt einen Abstand.",
     "Command: a program, a command such as cm_CopyNamesToClip, cd folder, or a toolbar file. \
 In the parameters: %P source folder, %N file under the cursor, %T target folder, %M file in the target, %O name without ending, \
-%E ending, %S all marked names, %% a percent sign. A ? in front asks before the start. \
+%E ending, %S all marked names, %R those in the target, %L a file that lists the marked files with their folder, \
+%F with the names alone (%UL, %UF in UTF-8, %WL, %WF in UTF-16), %% a percent sign. Small letters give the short names of DOS. A ? in front asks before the start. \
 An empty command makes a gap.",
 );
 
@@ -35,6 +35,8 @@ pub struct Btn {
     pub tip: String,
     /// 0 normal, 1 as a symbol, 2 maximised
     pub show: u8,
+    /// what a command of the user's own is called (`em_...`); empty on a bar
+    pub name: String,
     /// the built-in command behind `cmd`, looked up and never saved
     pub hit: Option<Cmd>,
 }
@@ -73,8 +75,9 @@ impl Btn {
     /// One line of the settings file.
     pub fn line(&self, k: usize) -> String {
         let f = |s: &str| s.trim().replace(['\t', '\r', '\n'], " ");
+        let own = if k == 2 { format!("\t{}", f(&self.name)) } else { String::new() };
         format!(
-            "{k}\t{}\t{}\t{}\t{}\t{}\t{}",
+            "{k}\t{}\t{}\t{}\t{}\t{}\t{}{own}",
             f(&self.cmd),
             f(&self.par),
             f(&self.dir),
@@ -86,12 +89,15 @@ impl Btn {
 
     pub fn parse(v: &str) -> Option<(usize, Btn)> {
         match v.split('\t').collect::<Vec<_>>()[..] {
-            [k, cmd, par, dir, icon, tip, show] => {
-                let k = k.parse().ok().filter(|k| *k < 2)?;
+            [k, cmd, par, dir, icon, tip, show, ref name @ ..] => {
+                // only a command of the user's own has a name
+                let k = k.parse().ok().filter(|k: &usize| *k < 3 && name.len() == usize::from(*k == 2))?;
+                let name = name.concat();
                 let [cmd, par, dir, icon, tip] = [cmd, par, dir, icon, tip].map(String::from);
                 Some((
                     k,
-                    Btn { cmd, par, dir, icon, tip, show: show.parse().ok().filter(|s| *s < 3)?, hit: None }.fix(),
+                    Btn { cmd, par, dir, icon, tip, show: show.parse().ok().filter(|s| *s < 3)?, name, hit: None }
+                        .fix(),
                 ))
             }
             _ => None,
@@ -101,7 +107,7 @@ impl Btn {
 
 /// The bars as they come: 0 the row below the menu, 1 the column between the panels.
 pub fn standard(k: usize) -> Vec<Btn> {
-    if k == 0 { TOOLS } else { SIDE }.iter().map(Btn::of).collect()
+    [TOOLS, SIDE, &[]][k].iter().map(Btn::of).collect()
 }
 
 /// A bar from the numbers an older settings file kept.
@@ -139,10 +145,35 @@ pub fn file_read(text: &str) -> Vec<Btn> {
                 "-1" => 2,
                 _ => 0,
             };
-            Btn { cmd: g("cmd"), par: g("param"), dir: g("path"), icon: g("button"), tip: g("menu"), show, hit: None }
-                .fix()
+            Btn {
+                cmd: g("cmd"),
+                par: g("param"),
+                dir: g("path"),
+                icon: g("button"),
+                tip: g("menu"),
+                show,
+                ..Default::default()
+            }
+            .fix()
         })
         .collect()
+}
+
+/// Text behind a mark: one that goes on right behind a folder belongs to its path.
+fn join(out: &mut String, text: &str, open: bool) {
+    if open && !text.is_empty() && !text.starts_with([' ', '"', '/', '\\', '\t', ',', ';']) {
+        // the quote moves behind the folder's separator
+        let quote = out.ends_with('"');
+        if quote {
+            out.pop();
+        }
+        // a backslash before the quote would keep it from closing
+        out.push(if quote && cfg!(windows) { '/' } else { std::path::MAIN_SEPARATOR });
+        if quote {
+            out.push('"');
+        }
+    }
+    out.push_str(text);
 }
 
 /// How a bar looks: the size of a button, the size of small pictures, flat until the mouse is over it, soft edges.
@@ -233,62 +264,133 @@ pub struct Edit {
 }
 
 impl App {
-    /// Parameters with the panels' names in place of %P, %N, %T, %M, %O, %E and %S; names of the
+    /// Parameters with the panels' names in place of their marks (see `value`); names of the
     /// environment stay. Err: a name that a command line would take apart.
     pub fn fill(&self, text: &str) -> Result<String, String> {
-        let a = self.active;
-        let name = |i: usize| self.panels[i].cur().map(|e| e.name.clone()).filter(|n| n != "..").unwrap_or_default();
-        let folder = |i: usize| {
-            let mut f = self.panels[i].dir.display().to_string();
-            if f.ends_with('\\') {
-                f.push('.'); // a quote right after a backslash would not close
-            }
-            f
-        };
         let (mut out, mut rest) = (String::new(), text);
+        // the text ends with a folder that nothing followed yet
+        let mut open = false;
         while let Some((head, tail)) = rest.split_once('%') {
-            out += head;
+            join(&mut out, head, open);
+            open &= head.is_empty();
             if let Some((var, after)) =
                 tail.split_once('%').filter(|(v, _)| !v.is_empty() && std::env::var_os(v).is_some())
             {
                 out += &format!("%{var}%");
-                rest = after;
+                (rest, open) = (after, false);
                 continue;
             }
-            let vals = match tail.chars().next() {
-                Some('P') => vec![folder(a)],
-                Some('T') => vec![folder(1 - a)],
-                Some('N') => vec![name(a)],
-                Some('M') => vec![name(1 - a)],
-                Some('O') => vec![mech::split_name(&name(a)).0.to_string()],
-                Some('E') => vec![mech::split_name(&name(a)).1.to_string()],
-                Some('S') => self.panels[a].targets(),
-                Some('%') => {
-                    out.push('%');
-                    rest = &tail[1..];
-                    continue;
-                }
-                _ => {
-                    out.push('%');
-                    rest = tail;
-                    continue;
-                }
+            let Some((len, vals)) = self.value(tail).map_err(|e| e.to_string())? else {
+                out.push('%');
+                rest = tail.strip_prefix('%').unwrap_or(tail);
+                open = false;
+                continue;
             };
-            rest = &tail[1..];
+            // between quotes the line has already, the name stands as it is
+            let quoted = out.matches('"').count() % 2 == 1;
+            let q = if quoted { "" } else { "\"" };
             for (n, v) in vals.iter().enumerate() {
-                // file names go into a command line: none may carry anything the shell acts on
-                if !extra::shell_safe(v) {
-                    let why = tr(
-                        self.de,
-                        "Der Name enthält Zeichen, die in einer Befehlszeile etwas anderes bedeuten. Der Befehl wurde nicht gestartet.",
-                        "The name contains characters that mean something else on a command line. The command was not started.",
-                    );
-                    return Err(format!("{v}\n{why}"));
+                let v = self.shell_text(v)?;
+                if n == 0 && open {
+                    // a name right behind its folder: one path
+                    out.truncate(out.len() - q.len());
+                    let sep = if out.ends_with(['/', '\\']) { "" } else { std::path::MAIN_SEPARATOR_STR };
+                    out += &format!("{sep}{v}{q}");
+                } else {
+                    out += &format!("{}{q}{v}{q}", if n > 0 { " " } else { "" });
                 }
-                out += &format!("{}\"{v}\"", if n > 0 { " " } else { "" });
             }
+            open = "PpTt".contains(&tail[..1]);
+            rest = &tail[len..];
         }
-        Ok(out + rest)
+        join(&mut out, rest, open);
+        Ok(out)
+    }
+
+    /// A name as it may stand between double quotes on a command line.
+    fn shell_text(&self, v: &str) -> Result<String, String> {
+        if cfg!(windows) && !extra::shell_safe(v) {
+            let why = tr(
+                self.de,
+                "Der Name enthält Zeichen, die in einer Befehlszeile etwas anderes bedeuten. Der Befehl wurde nicht gestartet.",
+                "The name contains characters that mean something else on a command line. The command was not started.",
+            );
+            return Err(format!("{v}\n{why}"));
+        }
+        if cfg!(windows) {
+            // a quote right after a backslash would not close
+            return Ok(if v.ends_with('\\') { format!("{v}.") } else { v.to_string() });
+        }
+        Ok(v.chars().flat_map(|c| "\"$`\\".contains(c).then_some('\\').into_iter().chain([c])).collect())
+    }
+
+    /// What the mark at the start of `t` stands for, and how long the mark is. None = not a mark.
+    /// P T folders, N M names under the cursor, O E name and ending, S R marked names (left: source, right:
+    /// target), L F D and with U or W in front: a file that lists them. Small letters: the short names of DOS.
+    fn value(&self, t: &str) -> io::Result<Option<(usize, Vec<String>)>> {
+        let a = self.active;
+        let name = |i: usize| self.panels[i].cur().map(|e| e.name.clone()).filter(|n| n != "..").unwrap_or_default();
+        let short = |i: usize, n: &str| {
+            let p = sys::short_path(&self.panels[i].dir.join(n));
+            p.file_name().filter(|_| !n.is_empty()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+        };
+        let folder = |i: usize| self.panels[i].dir.display().to_string();
+        let mut c = t.chars();
+        let first = c.next();
+        let v = match first {
+            Some('P') => vec![folder(a)],
+            Some('T') => vec![folder(1 - a)],
+            Some('p') => vec![sys::short_path(&self.panels[a].dir).display().to_string()],
+            Some('t') => vec![sys::short_path(&self.panels[1 - a].dir).display().to_string()],
+            Some('N') => vec![name(a)],
+            Some('M') => vec![name(1 - a)],
+            Some('n') => vec![short(a, &name(a))],
+            Some('m') => vec![short(1 - a, &name(1 - a))],
+            Some('O') => vec![mech::split_name(&name(a)).0.to_string()],
+            Some('E') => vec![mech::split_name(&name(a)).1.to_string()],
+            Some('o') => vec![mech::split_name(&short(a, &name(a))).0.to_string()],
+            Some('e') => vec![mech::split_name(&short(a, &name(a))).1.to_string()],
+            Some('S') => self.panels[a].targets(),
+            Some('s') => self.panels[a].targets().iter().map(|n| short(a, n)).collect(),
+            Some('R') => self.panels[1 - a].targets(),
+            Some('r') => self.panels[1 - a].targets().iter().map(|n| short(1 - a, n)).collect(),
+            Some(k @ ('L' | 'l' | 'F' | 'f' | 'D' | 'd')) => vec![self.name_list(k, 'A')?],
+            Some(set @ ('U' | 'W')) => match c.next() {
+                Some(k @ ('L' | 'l' | 'F' | 'f')) => return Ok(Some((2, vec![self.name_list(k, set)?]))),
+                _ => return Ok(None),
+            },
+            _ => return Ok(None),
+        };
+        Ok(Some((1, v)))
+    }
+
+    /// Writes the marked names into a file for the program that is started; its path.
+    /// `kind`: L with folder, F names, D names in the letters of DOS. `set`: A the system's, U UTF-8, W UTF-16.
+    /// ponytail: the files stay in the temp folder, the program reads them after we return
+    fn name_list(&self, kind: char, set: char) -> io::Result<String> {
+        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let p = &self.panels[self.active];
+        let mut text = String::new();
+        for n in p.targets() {
+            let mut full = p.dir.join(&n);
+            if kind.is_lowercase() {
+                full = sys::short_path(&full);
+            }
+            let file = full.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or(n);
+            text += &if kind.eq_ignore_ascii_case(&'L') { full.display().to_string() } else { file };
+            text += if cfg!(windows) { "\r\n" } else { "\n" };
+        }
+        let data = match set {
+            'W' => [0xFEFF].into_iter().chain(text.encode_utf16()).flat_map(u16::to_le_bytes).collect(),
+            'A' if cfg!(windows) => {
+                sys::encode(u32::from(kind.eq_ignore_ascii_case(&'D')), &text).unwrap_or(text.into_bytes())
+            }
+            _ => text.into_bytes(),
+        };
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!("twin-panel-{}-{n}.lst", std::process::id()));
+        fs::write(&path, data)?;
+        Ok(path.display().to_string())
     }
 
     /// A bar file by its name: as it stands, or beside the settings file.
@@ -598,7 +700,23 @@ impl App {
                 "The sizes are numbers from 16 to 64.",
             ))?;
         }
-        let list: Vec<Btn> = ed.list.iter().cloned().map(Btn::fix).collect();
+        let mut list: Vec<Btn> = ed.list.iter().cloned().map(Btn::fix).collect();
+        if ed.k == 2 {
+            for b in &mut list {
+                b.name = favs::own_name(&b.name);
+            }
+            if list.iter().any(|b| b.name.is_empty() || b.gap()) {
+                return Err(tr(
+                    de,
+                    "Jeder Befehl braucht einen Namen und ein Kommando.",
+                    "Every command needs a name and a command.",
+                )
+                .into());
+            }
+            self.bars[2] = list;
+            self.save_conf();
+            return Ok(());
+        }
         let file = ed.file.trim();
         if !file.is_empty() {
             let path = self.bar_path(file);
@@ -627,19 +745,28 @@ impl App {
         let (mut ok, mut load, mut pick_cmd) = (false, false, false);
         let r = egui::Modal::new(egui::Id::unique("bar")).show(ctx, |ui| {
             ui.set_width(600.0);
-            ui.strong(if ed.k == 0 {
-                tr(de, "Symbolleiste bearbeiten", "Edit the toolbar")
-            } else {
-                tr(de, "Vertikale Symbolleiste ändern", "Change vertical toolbar")
+            ui.strong(match ed.k {
+                0 => tr(de, "Symbolleiste bearbeiten", "Edit the toolbar"),
+                1 => tr(de, "Vertikale Symbolleiste ändern", "Change vertical toolbar"),
+                _ => tr(de, "Eigene Befehle", "Your own commands"),
             });
-            bar_file_row(ui, de, &mut ed.file, &mut load);
-            bar_look_row(ui, de, ed);
+            if ed.k < 2 {
+                bar_file_row(ui, de, &mut ed.file, &mut load);
+                bar_look_row(ui, de, ed);
+            }
             bar_list_buttons(ui, de, ed);
-            self.bar_strip(ui, de, ed);
+            if ed.k < 2 {
+                self.bar_strip(ui, de, ed);
+            } else {
+                own_rows(ui, ed);
+            }
             ui.separator();
             let any = ed.pick < ed.list.len();
             let mut blank = Btn::default();
             let b = ed.list.get_mut(ed.pick).unwrap_or(&mut blank);
+            if ed.k == 2 {
+                ui.add_enabled_ui(any, |ui| ui.horizontal(|ui| bar_wide(ui, "Name (em_...):", &mut b.name)));
+            }
             ui.add_enabled_ui(any, |ui| bar_fields(ui, de, b, &mut ed.pics, &mut pick_cmd));
             if !ed.note.is_empty() {
                 ui.label(ed.note.as_str());
@@ -778,9 +905,23 @@ fn bar_list_buttons(ui: &mut egui::Ui, de: bool, ed: &mut Edit) {
             ed.list.swap(n, n + 1);
             ed.pick += 1;
         }
-        if ui.button(tr(de, "Standard", "Default")).clicked() {
+        if ed.k < 2 && ui.button(tr(de, "Standard", "Default")).clicked() {
             ed.list = standard(ed.k);
             ed.pick = 0;
+        }
+    });
+}
+
+/// The commands of the user's own by their names; a click picks one.
+fn own_rows(ui: &mut egui::Ui, ed: &mut Edit) {
+    egui::ScrollArea::vertical().id_salt("own").max_height(180.0).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        for (n, b) in ed.list.iter().enumerate() {
+            let name = if b.name.trim().is_empty() { "em_..." } else { b.name.trim() };
+            let text = format!("{name}   ({})", format!("{} {}", b.cmd.trim(), b.par.trim()).trim());
+            if ui.selectable_label(ed.pick == n, text).clicked() {
+                ed.pick = n;
+            }
         }
     });
 }
@@ -882,7 +1023,7 @@ mod tests {
             icon: "7".into(),
             tip: "Notes".into(),
             show: 2,
-            hit: None,
+            ..Default::default()
         };
         assert!(Btn::parse(&b.line(1)) == Some((1, b.clone())));
         assert!(Btn::parse("2\ta\t\t\t\t\t0").is_none() && Btn::parse("0\ta").is_none());

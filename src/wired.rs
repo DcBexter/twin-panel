@@ -134,7 +134,7 @@ pub fn menu_text(de: bool) -> String {
     out
 }
 
-fn menu_rows(ui: &mut egui::Ui, items: &[MenuItem], run: &mut Option<String>) {
+pub fn menu_rows(ui: &mut egui::Ui, items: &[MenuItem], run: &mut Option<String>) {
     for it in items {
         match it {
             MenuItem::Sep => drop(ui.separator()),
