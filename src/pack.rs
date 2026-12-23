@@ -243,6 +243,12 @@ impl Conf {
         })
     }
 
+    /// No program for place `i` is installed; one that only unpacks does not count for RAR.
+    pub fn lacks(&self, i: usize) -> bool {
+        let named = self.find(&self.progs[i]).is_ok_and(|p| there(&p));
+        !named && self.other(i).is_none_or(|p| p.file_stem().is_some_and(|s| s.eq_ignore_ascii_case("unrar")))
+    }
+
     /// Another program that takes the same arguments as the one in place `i`, where one is installed.
     fn other(&self, i: usize) -> Option<PathBuf> {
         let names: &[&str] = match i {
@@ -280,8 +286,14 @@ impl Conf {
             [d.join("7-Zip"), d.join("WinRAR")]
         });
         let path = std::env::var_os("PATH").unwrap_or_default();
-        std::env::split_paths(&path).chain(near).map(|d| d.join(&file)).find(|f| f.is_file()).ok_or_else(none)
+        std::env::split_paths(&path).chain(near).map(|d| d.join(&file)).find(|f| there(f)).ok_or_else(none)
     }
+}
+
+/// A program file. The names that apps of the Microsoft Store put into the search path (NanaZip as `7z.exe`) are links
+/// only the system can follow; what they lead to cannot be asked for.
+fn there(f: &Path) -> bool {
+    f.is_file() || fs::symlink_metadata(f).is_ok_and(|m| m.is_file())
 }
 
 // ----- small helpers for the readers -----

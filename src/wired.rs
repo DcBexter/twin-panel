@@ -386,7 +386,7 @@ impl Win {
             | "diverses.alias" => self.form_load(),
             "verlauf.schrift" if v == "2" => self.font_front(3),
             "verlauf.oft_ort" if v.starts_with("Benutzerdefiniert") => {
-                let here = local_data().unwrap_or_default();
+                let here = own_folder().unwrap_or_default();
                 self.front = Some(confx::Front::file("verlauf.oft_ort", "", &here));
             }
             // the list on the page is the content of this file
@@ -539,30 +539,23 @@ pub fn play(path: PathBuf) {
 
 // ---- the history list and the often used folders ----
 
-fn local_data() -> Option<PathBuf> {
-    // the tests never touch the person's own list
+/// The folder of the settings; the tests never touch the person's own.
+fn own_folder() -> Option<PathBuf> {
     if cfg!(test) {
         return Some(std::env::temp_dir().join(format!("twin-panel-test-data-{}", std::process::id())));
     }
-    match std::env::var_os("LOCALAPPDATA") {
-        Some(a) => Some(PathBuf::from(a).join("TwinPanel")),
-        None => fsops::home().map(|h| h.join(".local").join("share").join("twin-panel")),
-    }
+    conf_path()?.parent().map(Path::to_path_buf)
 }
 
 /// Where the often used folders are kept; none when the settings turn that off.
 pub fn often_file(set: &conf::Settings) -> Option<PathBuf> {
     let v = set.get("verlauf.oft_ort").trim();
+    // the words of the list, also those of earlier versions; anything else is a folder
+    let beside = ["Neben ", "Gleicher Ordner", "Standard", "Vorgabe", "Benutzerdefiniert"];
     let dir = if v == "Aus" || v.starts_with("Deaktiviert") {
         return None;
-    } else if v.starts_with("Neben ") || v.starts_with("Gleicher Ordner") {
-        conf_path()?.parent()?.to_path_buf()
-    } else if v.is_empty()
-        || v.starts_with("Standard")
-        || v.starts_with("Vorgabe")
-        || v.starts_with("Benutzerdefiniert")
-    {
-        local_data()?
+    } else if v.is_empty() || beside.iter().any(|b| v.starts_with(b)) {
+        own_folder()?
     } else {
         PathBuf::from(wire::expand(v))
     };

@@ -155,22 +155,24 @@ fn retarget(target: &str, to: usize) -> String {
     }
 }
 
+/// The settings with the programs, in the order of `pack::Conf::progs`.
+const PROGS: [&str; 8] = [
+    "packer.arj",
+    "packer.lha",
+    "packer.rar",
+    "packer.uc2",
+    "packer.ace",
+    "zip.packer",
+    "zip.entpacker",
+    "7zip.packer",
+];
+
 /// What the settings say about archives. `rig`: see `pack::Conf::rig`.
 pub fn conf_of(s: &conf::Settings, rig: bool) -> pack::Conf {
     let prog = |k: &str| wire::expand(s.get(k).trim());
     let other_temp = s.get("zip.verzeichnis_fuer_temporaere") == "1";
     pack::Conf {
-        progs: [
-            "packer.arj",
-            "packer.lha",
-            "packer.rar",
-            "packer.uc2",
-            "packer.ace",
-            "zip.packer",
-            "zip.entpacker",
-            "7zip.packer",
-        ]
-        .map(prog),
+        progs: PROGS.map(prog),
         own: [
             "packer.benutze_wenn_moeglich_4",
             "packer.benutze_wenn_moeglich_3",
@@ -203,6 +205,64 @@ pub fn conf_of(s: &conf::Settings, rig: bool) -> pack::Conf {
     }
 }
 
+/// The program that makes archives of a format nothing else can make.
+fn maker(i: usize) -> Option<&'static str> {
+    let win = cfg!(windows);
+    Some(match i {
+        pack::ARJ => "ARJ",
+        pack::LHA => "LHA",
+        pack::RAR if win => "WinRAR",
+        pack::RAR => "RAR",
+        pack::UC2 => "UltraCompressor II",
+        pack::ACE if win => "WinAce",
+        pack::ACE => "unace",
+        _ => return None,
+    })
+}
+
+/// What the text below hangs on, for the field of a program; None for all other fields.
+pub fn prog_asked(set: &conf::Settings, key: &str) -> Option<String> {
+    PROGS.contains(&key).then(|| {
+        let c = conf_of(set, false);
+        format!("{:?}{:?}{}", c.own, c.own_pack, set.get(key))
+    })
+}
+
+/// What stands below the field of a program that is not installed: what does not work now, and what helps.
+pub fn prog_hint(set: &conf::Settings, key: &str, de: bool) -> Option<String> {
+    let i = PROGS.iter().position(|k| *k == key)?;
+    let c = conf_of(set, false);
+    let own = [pack::ZIP, pack::UNZIP, pack::SEVEN].iter().position(|k| *k == i);
+    if own.is_some_and(|n| [c.own_pack[0], c.own[3], c.own_pack[1]][n]) || !c.lacks(i) {
+        return None;
+    }
+    let lack = match c.progs[i].as_str() {
+        "" => tr(de, "Kein Programm eingetragen.", "No program is set.").to_string(),
+        p => format!("{p} {}", tr(de, "wurde nicht gefunden.", "was not found.")),
+    };
+    let Some(maker) = maker(i) else {
+        let (german, english) = match i {
+            pack::UNZIP => ("Twin Panel entpackt selbst", "Twin Panel unpacks by itself"),
+            _ => ("Twin Panel packt selbst", "Twin Panel packs by itself"),
+        };
+        let text = tr(de, "Ein anderes Programm wählen oder ankreuzen:", "Choose another program, or tick:");
+        return Some(format!("{lack} {text} {}", tr(de, german, english)));
+    };
+    let name = ["ARJ", "LHA", "RAR", "UC2", "ACE"][i];
+    let opens = c.own.get(i).is_some_and(|on| *on) && i <= pack::RAR;
+    let rest = match (opens, de) {
+        (true, true) => format!("{name}-Archive lassen sich öffnen, aber nur mit {maker} erstellen"),
+        (true, false) => format!("{name} archives can be opened, but only {maker} makes them"),
+        (false, true) => format!("{name}-Archive brauchen {maker}"),
+        (false, false) => format!("{name} archives need {maker}"),
+    };
+    let not = match i {
+        pack::RAR => tr(de, ", nicht 7-Zip oder NanaZip", ", not 7-Zip or NanaZip"),
+        _ => "",
+    };
+    Some(format!("{lack} {rest}{not}."))
+}
+
 /// What to install for a format whose program is missing.
 fn package(kind: Option<Kind>) -> &'static str {
     match kind {
@@ -215,20 +275,28 @@ fn package(kind: Option<Kind>) -> &'static str {
     }
 }
 
-fn no_prog(de: bool, kind: Option<Kind>, e: &io::Error) -> String {
+fn no_prog(de: bool, packages: &str, e: &io::Error) -> String {
     let text = tr(
         de,
         "Für dieses Format fehlt ein Packprogramm. Eines davon installieren, oder ein anderes unter Einstellungen, Seite \"Archive\", eintragen:",
         "A packer program is missing for this format. Install one of these, or name another one in the settings, page \"Archives\":",
     );
-    format!("{text}\n{}\n({e})", package(kind))
+    format!("{text}\n{packages}\n({e})")
 }
 
 fn pack_err(de: bool, req: &pack::Req, e: &io::Error) -> String {
     let text = match e.kind() {
         io::ErrorKind::ResourceBusy => return arcwin::change_err(de, &req.arc, e),
         io::ErrorKind::NotFound if !req.kind.is_own() || req.volume > 0 || req.sfx => {
-            return no_prog(de, Some(req.kind), e)
+            let i = match req.kind {
+                Kind::Arj => pack::ARJ,
+                Kind::Lha => pack::LHA,
+                Kind::Rar => pack::RAR,
+                Kind::Uc2 => pack::UC2,
+                Kind::Ace => pack::ACE,
+                _ => pack::SEVEN,
+            };
+            return no_prog(de, maker(i).unwrap_or(package(Some(req.kind))), e);
         }
         io::ErrorKind::Unsupported => tr(
             de,
@@ -491,7 +559,7 @@ fn unlisted(de: bool, conf: &pack::Conf, arc: PathBuf, typed: bool, e: io::Error
     match e {
         e if pack::wants_pass(&e) => ask_pass(arc, if typed { wrong } else { "" }, f),
         e if e.kind() == io::ErrorKind::Interrupted => extra::fail(e),
-        e if e.kind() == io::ErrorKind::NotFound => Out::Err(no_prog(de, conf.kind_at(&arc), &e)),
+        e if e.kind() == io::ErrorKind::NotFound => Out::Err(no_prog(de, package(conf.kind_at(&arc)), &e)),
         // a packer program does not say why it failed: with a password typed, that is the first guess
         e if typed => ask_pass(arc, &format!("{wrong}\n{e}"), f),
         e => Out::Err(format!("{}\n{e}", arc.display())),
@@ -910,7 +978,7 @@ impl App {
                     return ask_pass(again, "", Box::new(go));
                 }
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                    format!("{name}: {}\n", no_prog(de, conf.kind_at(&z), &e))
+                    format!("{name}: {}\n", no_prog(de, package(conf.kind_at(&z)), &e))
                 }
                 Err(e) => format!("{name}: {e}\n"),
             };
@@ -1098,5 +1166,29 @@ mod tests {
             (vec![["xyz", "c:\\p.exe", "x %A %D", ""].map(String::from)], Some(Kind::Row(0)))
         );
         assert!(c.rig && c.temp.is_none() && !c.own_pack[1] && c.own == [true; 4] && c.seven_how == 2);
+    }
+
+    #[test]
+    fn a_missing_program_says_what_does_not_work() {
+        let mut s = conf::Settings::default();
+        let dir = tempfile::tempdir().unwrap();
+        let prog = dir.path().join("rar.exe");
+        s.set("packer.rar", prog.display().to_string());
+        let asked = prog_asked(&s, "packer.rar");
+        let t = prog_hint(&s, "packer.rar", true).unwrap();
+        assert!(t.starts_with(&prog.display().to_string()) && t.contains("öffnen, aber nur mit"), "{t}");
+        // without the own way to read them they cannot be opened either
+        s.set("packer.benutze_wenn_moeglich_2", "0");
+        assert!(
+            prog_hint(&s, "packer.rar", false).unwrap().contains("RAR archives need")
+                && asked != prog_asked(&s, "packer.rar")
+        );
+        std::fs::write(&prog, "").unwrap();
+        assert_eq!(prog_hint(&s, "packer.rar", true), None);
+        // ZIP needs none while the program packs by itself
+        s.set("zip.packer", "");
+        assert!(prog_hint(&s, "zip.packer", true).is_none() && prog_hint(&s, "zip.temp", true).is_none());
+        s.set("zip.benutze_internen_zip", "0");
+        assert!(prog_asked(&s, "zip.temp").is_none());
     }
 }

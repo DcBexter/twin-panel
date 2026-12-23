@@ -30,6 +30,7 @@ mod extra;
 mod favs;
 mod filter;
 mod find;
+mod folder;
 mod form;
 mod fsops;
 mod ftp;
@@ -1022,19 +1023,7 @@ struct App {
 }
 
 fn conf_path() -> Option<PathBuf> {
-    if let Some(p) = startargs::SETTINGS.get() {
-        return Some(p.clone());
-    }
-    match std::env::var_os("APPDATA") {
-        Some(a) => Some(PathBuf::from(a).join("twin-panel.conf")),
-        None => {
-            let own = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).filter(|p| p.is_absolute());
-            let old = fsops::home().map(|h| h.join(".config"));
-            // settings of a version that did not look there yet stay in use
-            let used = old.clone().filter(|p| own.is_none() || p.join("twin-panel.conf").exists());
-            used.or(own).or(old).map(|p| p.join("twin-panel.conf"))
-        }
-    }
+    startargs::SETTINGS.get().cloned().or_else(folder::usual)
 }
 
 /// Keys besides letters and digits that type a character.
@@ -1243,7 +1232,7 @@ impl App {
                 self.kept_dir(0).display(),
                 self.kept_dir(1).display()
             ) + &self.conf_extra();
-            std::fs::write(p, s)?;
+            folder::save(&p, &s)?;
             if let Some(p) = startargs::SERVERS.get() {
                 std::fs::write(p, self.servers_text())?;
             }
@@ -4255,6 +4244,9 @@ fn main() -> eframe::Result {
         .with_icon(app_icon())
         // Wayland: the taskbar matches the window with twin-panel.desktop by this id
         .with_app_id("twin-panel");
+    if shot.is_none() {
+        folder::arrive();
+    }
     // "save position": the window comes back where and as big as it was
     let conf = conf_path().filter(|_| shot.is_none()).and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
     // only one copy at a time, when the settings say so: the running one comes to the front
@@ -4359,7 +4351,12 @@ fn apply_args(app: &mut App, args: &[String], page: Option<String>, search: Opti
     }
     app.opts_changed();
     if let Some(n) = page {
-        app.conf_open(&n);
+        // "packer?rar": the page, and what is searched for
+        let (page, find) = n.split_once('?').unwrap_or((&n, ""));
+        app.conf_open(page);
+        if let Dlg::Options(w) = &mut app.dlg {
+            w.find_set(find.into());
+        }
     }
     // for pictures of the other windows: "--run cm_PackFiles" starts a command by its name, one after the other
     for w in args.windows(2).filter(|w| w[0] == "--run") {

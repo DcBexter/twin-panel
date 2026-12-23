@@ -1,7 +1,7 @@
 //! Arguments the program takes when it starts: what the panels show, how, in which copy, and other settings files.
 //! The switches are those people know from Total Commander, with `/` or `--` in front, in any letter case.
 //! A copy that runs already gets them over a small file beside the settings.
-use super::{cmds, cmpdlg, conf_path, egui, syncdlg, wire, App, Cmd, Dlg, Path, PathBuf};
+use super::{cmds, cmpdlg, conf_path, egui, folder, syncdlg, wire, App, Cmd, Dlg, Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
@@ -87,8 +87,8 @@ fn whole(v: &str, cwd: &Path) -> String {
 fn conf_file(v: &str, cwd: &Path) -> PathBuf {
     let v = v.trim().trim_matches('"');
     let p = cwd.join(v);
-    match conf_path() {
-        Some(usual) if !p.exists() && !v.contains(['/', '\\']) => usual.with_file_name(v),
+    match folder::beside(v) {
+        Some(b) if !p.exists() && !v.contains(['/', '\\']) => b,
         _ => p,
     }
 }

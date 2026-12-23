@@ -1,6 +1,6 @@
 //! Updates from the GitHub releases: look for one, check it, swap the program file and start the new one. Any older
 //! version is put back the same way. The window about the program is here too.
-use super::{egui, form, tr, vec2, App, Cmd, Color32, Out};
+use super::{egui, folder, form, tr, vec2, App, Cmd, Color32, Out};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::io::{self, Read};
@@ -35,6 +35,8 @@ struct Release {
     /// "sha256:…", which GitHub works out when a file is uploaded
     digest: String,
     size: u64,
+    /// what is new in it
+    notes: String,
 }
 
 /// The state kept while the program runs.
@@ -103,6 +105,7 @@ fn release(v: &Value, name: &str) -> Option<Release> {
         url: text(file, "browser_download_url"),
         digest: text(file, "digest"),
         size: file["size"].as_u64().unwrap_or(0),
+        notes: written(&text(v, "body")),
     })
 }
 
@@ -384,7 +387,7 @@ impl App {
     fn update_answer(&mut self, found: Option<String>) {
         self.update_note(found.clone());
         match found {
-            Some(v) => self.tool(Fresh(v)),
+            Some(v) => self.tool(Fresh(v, News::Unasked)),
             None => {
                 let text = tr(self.de, "ist die neueste.", "is the newest one.");
                 self.info(tr(self.de, "Alles aktuell", "Up to date"), format!("Version {VERSION} {text}"));
@@ -394,7 +397,7 @@ impl App {
 
     pub fn update_open(&mut self) {
         if let Some(v) = self.update_found().map(str::to_string) {
-            self.tool(Fresh(v));
+            self.tool(Fresh(v, News::Unasked));
         }
     }
 
@@ -407,15 +410,21 @@ impl App {
         }
         let title = format!("{} {version}", tr(de, "Installiere Version", "Installing version"));
         self.spawn(&title, move |stop, note| match install(de, &version, &Watch { stop, note }) {
-            Ok(exe) => Out::Then(Box::new(move |app| app.update_start(exe))),
+            Ok(exe) => Out::Then(Box::new(move |app| app.update_start(exe, &version))),
             Err(e) => Out::Msg(tr(de, "Nicht installiert", "Not installed").into(), e, false),
         });
     }
 
-    fn update_start(&mut self, exe: PathBuf) {
+    fn update_start(&mut self, exe: PathBuf, version: &str) {
         let de = self.de;
         // saved before the start, so that the new version reads the latest state
         self.save_conf();
+        if newer(folder::SINCE, version) && self.shot.is_none() {
+            if let Err(e) = folder::leave() {
+                let text = "Die frühere Version findet die Einstellungen nicht:";
+                self.error(format!("{} {e}", tr(de, text, "The earlier version does not find the settings:")));
+            }
+        }
         self.spawn(tr(de, "Das Programm startet neu", "The program starts again"), move |_, _| match start(de, &exe) {
             Ok(()) => Out::Then(Box::new(|app| app.todo.push(Cmd::Exit))),
             Err(e) => Out::Msg(tr(de, "Nicht gestartet", "Not started").into(), e, false),
@@ -466,24 +475,159 @@ fn window(ctx: &egui::Context, width: f32, add: impl FnOnce(&mut egui::Ui)) -> b
     !r.should_close()
 }
 
+/// The part of a release text a person wrote; the list of changes GitHub adds below it is for developers.
+fn written(body: &str) -> String {
+    let own = |l: &&str| !l.starts_with("## What's Changed") && !l.starts_with("**Full Changelog**");
+    body.lines().map(str::trim_end).take_while(own).collect::<Vec<_>>().join("\n").trim().to_string()
+}
+
+/// A line of such a text as it is read: `**` turns bold on and off, and of a link only its words stay.
+fn spans(line: &str) -> Vec<(String, bool)> {
+    let mut plain = String::new();
+    let mut rest = line;
+    while let Some((before, tail)) = rest.split_once('[') {
+        plain += before;
+        match tail.split_once("](").and_then(|(words, t)| Some((words, t.split_once(')')?.1))) {
+            Some((words, after)) => (plain, rest) = (plain + words, after),
+            None => (plain, rest) = (plain + "[", tail),
+        }
+    }
+    plain += rest;
+    let parts = plain.split("**").enumerate().map(|(n, s)| (s.replace('`', ""), n % 2 == 1));
+    parts.filter(|p| !p.0.is_empty()).collect()
+}
+
+fn text_line(ui: &mut egui::Ui, line: &str) {
+    // there is no bold font; the colour of the headings in the settings stands for it
+    let strong = if ui.visuals().dark_mode { ui.visuals().hyperlink_color } else { super::more::BLUE };
+    let plain = ui.visuals().text_color();
+    let mut job = egui::text::LayoutJob::default();
+    for (s, bold) in spans(line) {
+        let font = egui::TextStyle::Body.resolve(ui.style());
+        job.append(&s, 0.0, egui::TextFormat::simple(font, if bold { strong } else { plain }));
+    }
+    ui.add(egui::Label::new(job).wrap());
+}
+
+/// The text of a release: headings, points and paragraphs.
+fn notes_ui(ui: &mut egui::Ui, text: &str) {
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            ui.add_space(4.0);
+        } else if line.starts_with('#') {
+            ui.label(egui::RichText::new(line.trim_start_matches('#').trim()).size(15.0).strong());
+        } else if let Some(point) = line.strip_prefix("- ").or_else(|| line.strip_prefix("* ")) {
+            ui.horizontal_top(|ui| {
+                ui.label("•");
+                text_line(ui, point);
+            });
+        } else {
+            text_line(ui, line);
+        }
+    }
+}
+
+/// What the versions after this one brought.
+enum News {
+    Unasked,
+    Loading(mpsc::Receiver<Result<Vec<Release>, String>>),
+    There(Vec<Release>),
+    None(String),
+}
+
 /// A newer version is there.
-struct Fresh(String);
+struct Fresh(String, News);
+
+impl Fresh {
+    /// Loads the texts beside the window, so that it is there at once.
+    fn load(&mut self, de: bool, ctx: &egui::Context) {
+        match &self.1 {
+            News::Unasked => {
+                let ((tx, rx), ctx) = (mpsc::channel(), ctx.clone());
+                self.1 = News::Loading(rx);
+                std::thread::spawn(move || {
+                    let _ = tx.send(versions(de));
+                    ctx.request_repaint();
+                });
+            }
+            News::Loading(rx) => match rx.try_recv() {
+                Ok(Ok(all)) => self.1 = News::of(all, de),
+                Ok(Err(e)) => self.1 = News::None(e),
+                Err(_) => {}
+            },
+            _ => {}
+        }
+    }
+
+    fn news_ui(&self, ui: &mut egui::Ui, de: bool) {
+        let frame = egui::Frame::new()
+            .fill(super::more::pal().paper)
+            .stroke(egui::Stroke::new(1.0, super::more::pal().soft))
+            .corner_radius(4.0)
+            .inner_margin(12.0);
+        frame.show(ui, |ui| {
+            egui::ScrollArea::vertical().max_height(230.0).auto_shrink([false, true]).show(ui, |ui| match &self.1 {
+                News::There(all) => {
+                    for (n, r) in all.iter().enumerate() {
+                        if n > 0 {
+                            ui.add_space(12.0);
+                        }
+                        if !r.notes.starts_with('#') {
+                            notes_ui(ui, &format!("## {} {}", tr(de, "Neu in", "New in"), r.version));
+                        }
+                        notes_ui(ui, &r.notes);
+                    }
+                }
+                News::None(why) => {
+                    ui.weak(why);
+                }
+                _ => {
+                    ui.weak(tr(de, "Neuerungen werden geladen …", "Loading what is new …"));
+                }
+            });
+        });
+    }
+}
+
+impl News {
+    /// Someone who left out some versions sees the news of all of them.
+    fn of(all: Vec<Release>, de: bool) -> News {
+        let v: Vec<_> = all.into_iter().filter(|r| newer(&r.version, VERSION) && !r.notes.is_empty()).collect();
+        if v.is_empty() {
+            return News::None(
+                tr(de, "Zu dieser Version gibt es keine Beschreibung.", "This version has no description.").into(),
+            );
+        }
+        News::There(v)
+    }
+}
 
 impl form::Tool for Fresh {
     fn show(&mut self, app: &mut App, ctx: &egui::Context, enter: bool) -> bool {
+        // the tests never go to the internet
+        if app.shot.is_none() {
+            self.load(app.de, ctx);
+        }
         let (de, mut go, mut later, mut news) = (app.de, enter, false, false);
-        let open = window(ctx, 420.0, |ui| {
+        let open = window(ctx, 480.0, |ui| {
             ui.label(heading(&format!("Version {} {}", self.0, tr(de, "ist da", "is here"))));
+            ui.label(format!("{} {VERSION}.", tr(de, "Installiert ist Version", "Installed is version")));
+            ui.add_space(2.0);
+            self.news_ui(ui, de);
+            ui.add_space(2.0);
             let text = tr(
                 de,
                 "Das Programm lädt die neue Version und startet dann von selbst neu. Alle Einstellungen bleiben erhalten.",
                 "The program loads the new version and then starts again by itself. All settings are kept.",
             );
-            ui.label(format!("{} {VERSION}. {text}", tr(de, "Installiert ist Version", "Installed is version")));
+            ui.label(text);
             super::more::buttons(ui, |ui| {
                 go |= main_button(ui, tr(de, "Jetzt installieren", "Install now"));
                 later = button(ui, tr(de, "Später", "Later"));
-                news = button(ui, tr(de, "Was ist neu?", "What is new?"));
+                if matches!(self.1, News::None(_)) {
+                    news = button(ui, tr(de, "Auf GitHub ansehen", "Look on GitHub"));
+                }
             });
         });
         if news {
@@ -656,6 +800,15 @@ mod tests {
     }
 
     #[test]
+    fn the_text_of_a_release_is_read_without_its_signs() {
+        let body = "## Neu\r\n\r\n- **A:** b\r\n\r\n## What's Changed\r\n* x by @y";
+        assert_eq!(written(body), "## Neu\n\n- **A:** b");
+        assert_eq!(written("**Full Changelog**: https://x"), "");
+        let s = |t: &str, bold| (t.to_string(), bold);
+        assert_eq!(spans("**A:** `b` [c](https://x), [d"), [s("A:", true), s(" b c, [d", false)]);
+    }
+
+    #[test]
     fn only_with_the_right_sum() {
         let want = "sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
         assert!(sum_ok(b"abc", want));
@@ -751,7 +904,21 @@ mod tests {
             url: String::new(),
             digest: String::new(),
             size: 0,
+            notes: String::new(),
         };
+        // the window says what is new, in all the versions between
+        let new = |v: &str, notes: &str| Release { notes: notes.into(), ..old(v) };
+        let all =
+            vec![new("99.0.0", "## Neu in 99\n- **Suche:** schneller"), new("98.0.0", "Text"), new("0.0.1", "alt")];
+        r.app.tool(Fresh("99.0.0".into(), News::of(all, true)));
+        r.settle();
+        for t in ["Neu in 99", "Suche: schneller", "Neu in 98.0.0", "Text"] {
+            assert!(r.sees(Role::Label, t), "{t}");
+        }
+        assert!(!r.sees(Role::Label, "alt"));
+        r.key(Key::Escape, NONE);
+        assert!(matches!(News::of(vec![new("99.0.0", "")], true), News::None(_)));
+
         r.app.tool(Versions(vec![old(VERSION), old("0.0.1")]));
         r.settle();
         // the one that runs offers no button

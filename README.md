@@ -35,12 +35,7 @@ Kopieren, vergleichen, synchronisieren, packen, umbenennen und FTP, alles auch �
 
 - **Updates:** Gibt es eine neue Version, erscheint oben rechts ein blauer Knopf. Macht sie Probleme, führt **Hilfe → Andere Version installieren** zu jeder früheren zurück.
 - **Datenschutz:** Alle Einstellungen und Listen bleiben auf dem eigenen Computer. Ins Internet geht das Programm nur für FTP-Verbindungen und um bei GitHub nach Updates zu suchen. Die Suche lässt sich unter **Hilfe → Über Twin Panel** abschalten.
-- **Entfernen:** in Windows unter **Einstellungen → Apps**, in Ubuntu und Debian mit `sudo apt remove twin-panel`, in Fedora mit `sudo dnf remove twin-panel`, sonst die Programmdatei löschen. Die eigenen Daten bleiben erhalten:
-  - **Einstellungen, Verlauf und FTP-Verbindungen:** `%APPDATA%\twin-panel.conf`, unter Linux `~/.config/twin-panel.conf`. Passwörter stehen dort nur auf Wunsch und verschlüsselt, unter Linux im Schlüsselbund des Systems.
-  - **Rückgängig-Liste von „Mehrere umbenennen“:** `renames-undo.txt` im selben Ordner.
-  - **Oft besuchte Ordner:** `%LOCALAPPDATA%\TwinPanel`, unter Linux `~/.local/share/twin-panel`.
-  - **Vorschaubilder:** `%LOCALAPPDATA%\TwinPanel`, unter Linux `~/.cache/TwinPanel`.
-  - **Kopien von Dateien, die man direkt aus Archiven oder von FTP-Servern öffnet:** `%TEMP%`, unter Linux `/tmp`.
+- **Entfernen:** in Windows unter **Einstellungen → Apps**, in Ubuntu und Debian mit `sudo apt remove twin-panel`, in Fedora mit `sudo dnf remove twin-panel`, sonst die Programmdatei löschen. Einstellungen und Listen bleiben erhalten, sie liegen in `%APPDATA%\TwinPanel`, unter Linux in `~/.config/twin-panel`.
 
 ---
 

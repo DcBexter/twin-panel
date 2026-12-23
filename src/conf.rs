@@ -1,5 +1,5 @@
 //! The settings: the store behind them, and the window that lays out the tables of conf_data.rs.
-use super::conf_data::{Ctl, Kind, Place, COLORS_DE, DEFAULTS, PAGES};
+use super::conf_data::{Ctl, Kind, Page, Place, COLORS_DE, DEFAULTS, PAGES};
 use super::{
     arch, chevron, confx, ctl, egui, icon, mech, modes, more, rgb, thumbs, tools, tr, vec2, wire, wired, Align2, App,
     Arc, Cmd, Color32, Dlg, FontId, HashMap, Key, ListOpts, Opts, Ordering, Panel, Rect, Sense, Stroke, StrokeKind,
@@ -329,7 +329,8 @@ pub fn opts(s: &Settings) -> Opts {
 /// thumbnails out of the person's own store.
 pub fn opts_of(s: &Settings, rig: bool) -> Opts {
     let mut o = opts(s);
-    if rig && o.th.store.as_ref().is_some_and(|s| !s.0.starts_with(std::env::temp_dir())) {
+    if rig && !std::path::Path::new(&wire::expand(s.get("miniatur.datenbank").trim())).starts_with(std::env::temp_dir())
+    {
         o.th.store = None;
     }
     o
@@ -494,6 +495,76 @@ pub struct Win {
     pub sel: [usize; 3],
     /// a small window in front of this one
     pub front: Option<confx::Front>,
+    /// what is searched for; empty = the list shows the pages
+    find: String,
+    /// the hit shown: its place among the hits, and the control its row on the page begins with
+    hit: Option<(usize, usize)>,
+    /// the page goes to that row in this frame
+    jump: bool,
+    /// what the archive pages say below the field of a program: for which name, and the text
+    progs: HashMap<&'static str, (String, Option<String>)>,
+}
+
+/// One hit of the search: the page, the control its row begins with (None = the page itself), and what the list shows.
+struct Hit {
+    page: usize,
+    row: Option<usize>,
+    text: String,
+}
+
+/// The rows of a page: the number of the first control, and the controls. Those that mean nothing on this system are
+/// left out.
+fn rows(pg: &'static Page) -> impl Iterator<Item = (usize, &'static [Ctl])> {
+    let mut j = 0;
+    pg.ctls.chunk_by(|_, c| c.place == Place::Next).filter_map(move |row| {
+        let first = j;
+        j += row.len();
+        (!row.iter().any(|c| wired::elsewhere(c.key))).then_some((first, row))
+    })
+}
+
+/// Everything in the settings with all the words of `find`. At least one of them stands in the row itself, the others
+/// may stand in its heading or in the name of its page.
+fn hits(find: &str, de: bool) -> Vec<Hit> {
+    let find = find.to_lowercase();
+    let words: Vec<&str> = find.split_whitespace().collect();
+    let has = |text: &str| !words.is_empty() && words.iter().all(|w| text.contains(w));
+    let (mut out, mut heads) = (Vec::<Hit>::new(), Vec::new());
+    for (page, pg) in PAGES.iter().enumerate() {
+        let name = tr(de, pg.de, pg.en);
+        if has(&name.to_lowercase()) {
+            heads.push("");
+            out.push(Hit { page, row: None, text: name.into() });
+        }
+        let mut head = "";
+        for (j, row) in rows(pg) {
+            // "Browse …" stands behind every file and folder
+            let own = || row.iter().filter(|c| !c.key.contains("pick_"));
+            let texts: Vec<&str> = own().map(|c| tr(de, c.de, c.en)).filter(|t| !t.is_empty()).collect();
+            if row[0].kind == Kind::Head {
+                head = texts[0];
+            }
+            let lists: Vec<&str> = own().filter(|c| !is_color(c)).map(|c| tr(de, c.items_de, c.items_en)).collect();
+            let inside = format!("{}\n{}", texts.join("\n"), lists.join("\n")).to_lowercase();
+            let around = format!("{inside}\n{head}\n{name}").to_lowercase();
+            if words.iter().any(|w| inside.contains(w)) && has(&around) {
+                let text = texts.first().map_or(head, |t| t.trim_end_matches(':')).to_string();
+                heads.push(head);
+                out.push(Hit { page, row: Some(j), text });
+            }
+        }
+    }
+    // the same words twice on a page: the heading tells them apart
+    let twin = |h: &Hit| out.iter().filter(|o| (o.page, &o.text) == (h.page, &h.text)).count() > 1;
+    let twins: Vec<bool> = out.iter().map(|h| h.row.is_some() && twin(h)).collect();
+    for ((h, head), _) in out.iter_mut().zip(heads).zip(twins).filter(|t| t.1) {
+        h.text = format!("{} – {head}", h.text);
+    }
+    out
+}
+
+pub fn find_id() -> egui::Id {
+    egui::Id::unique("settings.find")
 }
 
 /// The heading above page `n`, where a section of the list begins.
@@ -521,13 +592,33 @@ fn page_row(ui: &mut egui::Ui, n: usize, name: &str, here: bool) -> bool {
         let fill = if here { ui.visuals().selection.bg_fill } else { more::pal().hot };
         ui.painter().rect_filled(row, 4.0, fill);
     }
-    ui.painter().text(row.left_center() + vec2(10.0, 0.0), Align2::LEFT_CENTER, name, small(), ink);
-    resp.clicked()
+    let text = egui::WidgetText::from(egui::RichText::new(name).font(small()).color(ink));
+    let cut = Some(egui::TextWrapMode::Truncate);
+    let text = text.into_galley(ui, cut, row.width() - 16.0, egui::FontSelection::Default);
+    let elided = text.elided;
+    ui.painter().galley(row.left_center() + vec2(10.0, -text.size().y / 2.0), text, ink);
+    let clicked = resp.clicked();
+    if elided {
+        more::hint(resp, name);
+    }
+    clicked
 }
 
 impl Win {
     pub fn new(set: Settings, page: usize) -> Win {
-        Win { base: set.clone(), set, page, note: String::new(), mix: None, sel: [0; 3], front: None }
+        Win {
+            base: set.clone(),
+            set,
+            page,
+            note: String::new(),
+            mix: None,
+            sel: [0; 3],
+            front: None,
+            find: String::new(),
+            hit: None,
+            jump: false,
+            progs: HashMap::new(),
+        }
     }
 
     /// The copy went into the program.
@@ -583,6 +674,7 @@ impl Win {
 
     pub fn show(&mut self, ctx: &egui::Context, de: bool) -> Option<Act> {
         let mut act = None;
+        let esc = ctx.input(|i| i.key_pressed(Key::Escape));
         let k = more::conf_scale().0;
         let screen = ctx.content_rect().size() / k - vec2(24.0, 24.0);
         let size = vec2(860.0, 660.0).min(screen).max(vec2(480.0, 320.0));
@@ -599,7 +691,11 @@ impl Win {
         // bigger dialogs: the whole window grows around its middle
         let mid = modal.response.rect.center().to_vec2();
         ctx.set_transform_layer(modal.response.layer_id, egui::emath::TSTransform::new(mid * (1.0 - k), k));
-        if modal.should_close() && self.mix.is_none() && self.front.is_none() {
+        let close = modal.should_close() && self.mix.is_none() && self.front.is_none();
+        if close && esc && !self.find.is_empty() {
+            // the first Escape ends the search, the next one closes the window
+            self.find_set(String::new());
+        } else if close {
             act = Some(Act::Cancel);
         }
         self.mixer(ctx, de);
@@ -640,9 +736,86 @@ impl Win {
         toolkit_look(ui, cv.white);
         let (top, foot) = win.split_top_bottom_at_y(win.bottom() - 38.0);
         let (left, right) = top.split_left_right_at_x(top.left() + 190.0);
-        self.draw_pages(&mut area(ui, left, "left"), de);
+        let (find, list) = left.split_top_bottom_at_y(left.top() + 34.0);
+        self.draw_find(&mut area(ui, find, "find"), de);
+        let mut side = area(ui, list, "left");
+        match self.find.trim() {
+            "" => self.draw_pages(&mut side, de),
+            find => self.draw_hits(&mut side, &hits(find, de), de),
+        }
         self.draw_controls(&mut area(ui, right.with_min_x(right.left() + 18.0), "right"), &cv, de, act);
         self.draw_buttons(&mut area(ui, foot.with_min_y(foot.top() + 10.0), "foot"), de, act);
+    }
+
+    pub fn find_set(&mut self, find: String) {
+        (self.find, self.hit, self.jump) = (find, None, false);
+    }
+
+    /// The field above the list of pages; Ctrl+F goes there.
+    fn draw_find(&mut self, ui: &mut egui::Ui, de: bool) {
+        let mut find = self.find.clone();
+        let hint = tr(de, "Einstellung suchen", "Find a setting");
+        let field = egui::TextEdit::singleline(&mut find)
+            .id(find_id())
+            .char_limit(100)
+            .hint_text(hint)
+            .align(egui::Align2::LEFT_CENTER);
+        let te = ui.add_sized(vec2(ui.available_width(), 24.0), field);
+        if self.mix.is_none() && self.front.is_none() && ui.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, Key::F))
+        {
+            te.request_focus();
+        }
+        if find != self.find {
+            self.find_set(find);
+        }
+    }
+
+    /// What was found, below the names of the pages. Enter and the arrow keys go from hit to hit.
+    fn draw_hits(&mut self, ui: &mut egui::Ui, hits: &[Hit], de: bool) {
+        if hits.is_empty() {
+            ui.weak(tr(de, "Nichts gefunden.", "Nothing found."));
+            return;
+        }
+        let busy = self.mix.is_some() || self.front.is_some() || egui::Popup::is_any_open(ui.ctx());
+        let (down, up) =
+            ui.input(|i| (i.key_pressed(Key::ArrowDown) || i.key_pressed(Key::Enter), i.key_pressed(Key::ArrowUp)));
+        let typing = ui.memory(|m| m.focused().is_none_or(|f| f == find_id()));
+        let now = self.hit.map(|h| h.0);
+        let mut go = match (down && !busy && typing, up && !busy && typing) {
+            (true, _) => Some(now.map_or(0, |n| (n + 1).min(hits.len() - 1))),
+            (_, true) => Some(now.map_or(0, |n| n.saturating_sub(1))),
+            _ => None,
+        };
+        let by_key = go.is_some();
+        egui::ScrollArea::vertical().id_salt("hits").auto_shrink(false).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            let mut page = None;
+            for (n, h) in hits.iter().enumerate() {
+                if page != Some(h.page) {
+                    page = Some(h.page);
+                    let pg = &PAGES[h.page];
+                    section_head(ui, n, (pg.de, pg.en), de);
+                }
+                let text = if h.row.is_none() { tr(de, "Ganze Seite", "Whole page") } else { h.text.as_str() };
+                let here = go.or(now) == Some(n);
+                let top = ui.cursor().top();
+                if page_row(ui, n, text, here) {
+                    go = Some(n);
+                }
+                if by_key && here {
+                    let row = Rect::from_min_max(egui::pos2(ui.min_rect().left(), top), ui.min_rect().right_bottom());
+                    ui.scroll_to_rect(row, None);
+                }
+            }
+        });
+        if let Some(n) = go {
+            let h = &hits[n];
+            (self.hit, self.jump) = (Some((n, h.row.unwrap_or(usize::MAX))), true);
+            if self.page != h.page {
+                self.page = h.page;
+                self.note.clear();
+            }
+        }
     }
 
     /// The list of pages, in sections; the arrow keys move through it.
@@ -681,20 +854,49 @@ impl Win {
         ui.add_space(4.0);
         egui::ScrollArea::vertical().id_salt(pg.id).auto_shrink(false).show(ui, |ui| {
             ui.spacing_mut().item_spacing = vec2(8.0, 3.0);
-            let mut j = 0;
-            for row in pg.ctls.chunk_by(|_, c| c.place == Place::Next) {
-                if row.iter().any(|c| wired::elsewhere(c.key)) {
-                    j += row.len();
-                    continue;
-                }
+            for (j, row) in rows(pg) {
+                let back = ui.painter().add(egui::Shape::Noop);
+                let from = ui.cursor().min;
                 if row[0].kind == Kind::Head {
                     head_row(ui, &row[0], j == 0, de);
                 } else {
                     ui.horizontal(|ui| self.draw_row(ui, cv, row, j, de, act));
+                    self.draw_lack(ui, row, de);
                 }
-                j += row.len();
+                if self.hit.is_some_and(|h| h.1 == j) {
+                    let r = Rect::from_min_max(from, egui::pos2(ui.max_rect().right(), ui.min_rect().bottom()));
+                    let fill = ui.visuals().selection.bg_fill.gamma_multiply(0.25);
+                    ui.painter().set(back, egui::Shape::rect_filled(r, 4.0, fill));
+                    if std::mem::take(&mut self.jump) {
+                        ui.scroll_to_rect(r, Some(egui::Align::Center));
+                    }
+                }
             }
+            self.jump = false;
         });
+    }
+
+    /// Below the field of a packing program that is not installed: what that means.
+    fn draw_lack(&mut self, ui: &mut egui::Ui, row: &[Ctl], de: bool) {
+        let Some(c) = row.iter().find(|c| c.kind == Kind::Field) else { return };
+        // looked for on the disk only when something the answer hangs on has changed
+        let Some(asked) = arch::prog_asked(&self.set, c.key).map(|a| format!("{de}{a}")) else { return };
+        let known = self.progs.get(c.key).filter(|p| p.0 == asked);
+        let text = match known {
+            Some(p) => p.1.clone(),
+            None => {
+                let t = arch::prog_hint(&self.set, c.key, de);
+                self.progs.insert(c.key, (asked, t.clone()));
+                t
+            }
+        };
+        if let Some(t) = text {
+            ui.horizontal(|ui| {
+                ui.add_space(COLUMN + ui.spacing().item_spacing.x);
+                ui.add(egui::Label::new(egui::RichText::new(t).font(small()).weak()).wrap());
+            });
+            ui.add_space(4.0);
+        }
     }
 
     /// One row, each control greyed and explained when it cannot work here; `j` is the number of its first control.

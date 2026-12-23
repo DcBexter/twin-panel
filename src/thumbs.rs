@@ -1,8 +1,8 @@
 //! Thumbnails: who makes the small picture of a file, the store that keeps the pictures, the
 //! lines below them, and the buttons of their settings pages.
 use super::{
-    cmds, conf, confx, egui, fsops, hash, mech, modes, sys, tr, viewer, views, wire, Duration, Instant, Opts, Path,
-    PathBuf,
+    cmds, conf, conf_path, confx, egui, fsops, hash, mech, modes, sys, tr, viewer, views, wire, Duration, Instant,
+    Opts, Path, PathBuf,
 };
 use image::DynamicImage;
 use std::fs;
@@ -71,7 +71,8 @@ pub fn conf(s: &conf::Settings) -> Conf {
     }
 }
 
-/// The folder of the store; "%$LOCAL_APPDATA%" is where the system keeps what programs can make anew.
+/// The folder of the store: beside the settings when its name is no whole path; "%$LOCAL_APPDATA%" is where the system
+/// keeps what programs can make anew.
 fn db_of(s: &conf::Settings) -> Option<PathBuf> {
     let text = s.get("miniatur.datenbank").trim();
     let local = || {
@@ -86,10 +87,24 @@ fn db_of(s: &conf::Settings) -> Option<PathBuf> {
         }
     };
     let dir = match text.strip_prefix("%$LOCAL_APPDATA%") {
+        // the usual folder of the versions before 0.4.0
+        Some("\\TwinPanel") if cfg!(windows) => conf_path()?.with_file_name("Thumbnails"),
+        Some("\\TwinPanel") => local().join("twin-panel"),
         Some(rest) => local().join(rest.trim_start_matches(['\\', '/'])),
-        None => PathBuf::from(wire::expand(text)),
+        None => conf_path()?.with_file_name(wire::expand(text)),
     };
     (!text.is_empty() && dir.is_absolute()).then_some(dir)
+}
+
+/// Takes the store out of a folder it is no longer kept in: only what the store made, and the folder once it is empty.
+pub fn clear_store(dir: &Path) {
+    for e in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = e.file_name();
+        if own_name(&name.to_string_lossy()) || name == INDEX {
+            let _ = fs::remove_file(e.path());
+        }
+    }
+    let _ = fs::remove_dir(dir);
 }
 
 /// "pdf ps" or "*.pdf": the endings of a table row against a file name.
@@ -627,7 +642,7 @@ mod tests {
         );
         let s = conf::Settings::default();
         assert!(
-            db_of(&s).is_some_and(|d| d.ends_with("TwinPanel"))
+            db_of(&s).is_some_and(|d| d.ends_with(if cfg!(windows) { "TwinPanel/Thumbnails" } else { "twin-panel" }))
                 && viewer_line(&s, "a.pdf", Path::new("a.pdf")).is_none()
         );
     }
