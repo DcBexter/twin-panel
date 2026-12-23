@@ -193,6 +193,12 @@ impl Panel {
         self.listed.iter().filter(|i| names.contains(&i.name)).cloned().collect()
     }
 
+    /// What is marked, as the server listed it.
+    pub fn marked_far(&self) -> impl Iterator<Item = Item> + '_ {
+        let on = |i: &&Item| self.entries.iter().any(|e| e.selected && e.name == i.name);
+        self.listed.iter().filter(on).cloned()
+    }
+
     /// Lets go of the server; the panel shows its folder of this computer again.
     fn leave(&mut self) {
         (self.link, self.remote) = (None, None);

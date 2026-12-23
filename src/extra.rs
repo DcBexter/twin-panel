@@ -782,6 +782,10 @@ impl App {
             }
             Out::Err(e) => {
                 self.reload();
+                // the window the work was started from comes back once the message is closed
+                if matches!(self.dlg, Dlg::Tool(_)) {
+                    self.x.back.push(std::mem::replace(&mut self.dlg, Dlg::None));
+                }
                 self.error(e);
             }
             Out::Then(f) => f(self),

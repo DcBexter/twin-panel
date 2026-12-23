@@ -3,13 +3,17 @@ use super::{
     conf, copydlg, egui, extra, form, fsops, hash, mech, more, ops, pack, place, preselect, props, sys, tools, tr,
     vec2, viewer, App, Arc, AtomicU8, Dlg, Entry, HashMap, Key, Mutex, Ordering, Path, PathBuf,
 };
+use crate::ftpcopy::Kit;
 use crate::place::Place;
 use chrono::Datelike;
 use regex::{Regex, RegexBuilder};
 use std::collections::BTreeSet;
 use std::io::Read as _;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicUsize};
 use std::{fs, io};
+
+#[path = "find_ftp.rs"]
+mod far;
 
 /// Files are read whole for the text search, up to this size.
 const TEXT_MAX: u64 = 64 << 20;
@@ -564,6 +568,19 @@ pub struct Hit {
     pub is_dir: bool,
     /// the archive the hit is in, and its name in there ("a/b.txt")
     pub arch: Option<(PathBuf, String)>,
+    /// the server it is on, the folder there, and what the server says about it; `path` is only its address then
+    pub far: Option<far::Spot>,
+}
+
+impl Hit {
+    fn at(path: PathBuf) -> Hit {
+        Hit { path, ..Default::default() }
+    }
+
+    /// `path` names a file or folder of this computer.
+    fn on_disk(&self) -> bool {
+        self.arch.is_none() && self.far.is_none() && !self.path.as_os_str().is_empty()
+    }
 }
 
 #[derive(Default)]
@@ -571,6 +588,8 @@ struct Shared {
     hits: Mutex<Vec<Hit>>,
     /// the folder the search is in
     at: Mutex<String>,
+    /// folders and files of a server that could not be read
+    failed: AtomicUsize,
     stop: tools::Stop,
     done: AtomicBool,
 }
@@ -580,9 +599,12 @@ pub struct Run(Arc<Shared>);
 
 impl Run {
     /// `flat`: `roots` are tested one by one, folders are not gone into.
-    pub fn start(q: &Query, roots: Vec<PathBuf>, flat: bool, de: bool) -> Result<Run, String> {
+    pub fn start(q: &Query, roots: Vec<Hit>, flat: bool, kit: Kit) -> Result<Run, String> {
         let sh = Arc::new(Shared::default());
-        let mut w = Walk { job: Job::new(q, de)?, sh: sh.clone(), cand: Vec::new() };
+        let mut w = Walk { job: Job::new(q, kit.de)?, sh: sh.clone(), cand: Vec::new(), kit };
+        if roots.iter().any(|r| r.far.is_some()) {
+            w.job.far_ok(w.kit.de)?;
+        }
         w.job.stop = sh.stop.clone();
         std::thread::spawn(move || {
             w.go(roots, flat);
@@ -610,6 +632,10 @@ impl Run {
     fn at(&self) -> String {
         self.0.at.lock().unwrap().clone()
     }
+
+    fn failed(&self) -> usize {
+        self.0.failed.load(Ordering::Relaxed)
+    }
 }
 
 impl Drop for Run {
@@ -623,6 +649,8 @@ struct Walk {
     sh: Arc<Shared>,
     /// the search for doubles collects first: file and size
     cand: Vec<(PathBuf, u64)>,
+    /// how files come from a server
+    kit: Kit,
 }
 
 impl Walk {
@@ -642,7 +670,7 @@ impl Walk {
     fn one(&mut self, path: &Path, md: &fs::Metadata) {
         // a search that was stopped within the file has no answer for it
         if self.job.fits(path, md) && !self.stopped() {
-            self.hit(Hit { path: path.to_path_buf(), is_dir: md.is_dir(), arch: None }, md.len());
+            self.hit(Hit { path: path.to_path_buf(), is_dir: md.is_dir(), ..Default::default() }, md.len());
         }
         if self.job.q.archives && md.is_file() && pack::kind(&path.to_string_lossy()).is_some() {
             self.archive(path, String::new(), -1);
@@ -704,7 +732,7 @@ impl Walk {
             return;
         }
         let path = inner.split('/').fold(zip.to_path_buf(), |p, c| p.join(c));
-        self.hit(Hit { path, is_dir: e.is_dir, arch: Some((zip.to_path_buf(), inner)) }, e.size);
+        self.hit(Hit { path, is_dir: e.is_dir, arch: Some((zip.to_path_buf(), inner)), far: None }, e.size);
     }
 
     /// A root of the search that lies in an archive: a folder is gone through, a file (or with `flat`
@@ -774,10 +802,14 @@ impl Walk {
         }
     }
 
-    fn go(&mut self, roots: Vec<PathBuf>, flat: bool) {
+    fn go(&mut self, roots: Vec<Hit>, flat: bool) {
         let es = if self.job.q.everything { ops::es_exe() } else { None };
         let loc = if self.job.q.everything && es.is_none() { locate_exe() } else { None };
-        for r in roots {
+        for Hit { path: r, far, .. } in roots {
+            if let Some(spot) = far {
+                self.on_server(spot, flat);
+                continue;
+            }
             let Ok(md) = fs::metadata(&r) else {
                 if let Some((zip, inner)) = archive_of(&r) {
                     self.in_archive(&zip, &inner, flat);
@@ -810,7 +842,7 @@ impl Walk {
                 if !std::mem::take(&mut first) {
                     h.push(Hit::default());
                 }
-                h.extend(part.into_iter().map(|path| Hit { path, is_dir: false, arch: None }));
+                h.extend(part.into_iter().map(Hit::at));
             }
         }
     }
@@ -967,7 +999,7 @@ pub struct Find {
     /// the next search asks only what is in the list
     pub within: bool,
     /// the marked files and folders of the panel the window was opened on
-    marked: Vec<PathBuf>,
+    marked: Vec<Hit>,
     /// the other search program is installed
     es: bool,
     pick: form::Pick,
@@ -1044,7 +1076,10 @@ impl Find {
         let (p, at) = (&app.panels[app.active], Place::of(app, app.active));
         Find {
             q: Query { dirs: Place::shown(app, app.active), ..Default::default() },
-            marked: p.entries.iter().filter(|e| e.selected).map(|e| at.text(&e.name).into()).collect(),
+            marked: match p.server() {
+                Some((link, dir)) => p.marked_far().map(|it| far::hit(&link, &dir, it)).collect(),
+                None => p.entries.iter().filter(|e| e.selected).map(|e| Hit::at(at.text(&e.name).into())).collect(),
+            },
             es: ops::es_exe().is_some() || locate_exe().is_some(),
             fresh: true,
             ..Default::default()
@@ -1170,26 +1205,27 @@ impl Find {
     }
 
     fn start(&mut self, app: &mut App) {
-        let de = app.de;
         let here = app.panels[app.active].dir.clone();
-        let roots = self.roots(&here);
+        let roots = self.roots(app, &here);
         if !self.within && !roots_ok(app, &roots) {
             return;
         }
-        match Run::start(&self.q, roots, self.within, de) {
+        match Run::start(&self.q, roots, self.within, app.ftp_kit(1, "")) {
             Ok(run) => self.begin(app, run),
             Err(e) => app.error(e),
         }
     }
 
     /// The folders to search: the hits found so far, the marked entries, or the typed folders.
-    fn roots(&self, here: &Path) -> Vec<PathBuf> {
+    fn roots(&self, app: &App, here: &Path) -> Vec<Hit> {
         if self.within {
-            self.list.iter().filter(|h| !h.path.as_os_str().is_empty()).map(|h| h.path.clone()).collect()
+            self.list.iter().filter(|h| !h.path.as_os_str().is_empty()).cloned().collect()
         } else if self.q.only_marked && !self.marked.is_empty() {
             self.marked.clone()
         } else {
-            self.q.dirs.split(';').map(str::trim).filter(|s| !s.is_empty()).map(|s| here.join(s)).collect()
+            let dirs = self.q.dirs.split(';').map(str::trim).filter(|s| !s.is_empty());
+            let near = |s: &str| if far::is_address(s) { s.into() } else { here.join(s) };
+            dirs.map(|s| far::root(app, s).unwrap_or_else(|| Hit::at(near(s)))).collect()
         }
     }
 
@@ -1215,9 +1251,12 @@ impl Find {
 
     /// F3: the viewer over all files found, opened at the chosen one.
     fn view(&self, app: &mut App) {
+        if let Some(spot) = self.hit().and_then(|h| h.far.clone()) {
+            return far::view(app, spot);
+        }
         let files: Vec<(usize, viewer::Src)> = (1..)
             .zip(&self.list)
-            .filter(|(_, h)| !h.is_dir && !h.path.as_os_str().is_empty())
+            .filter(|(_, h)| !h.is_dir && h.far.is_none() && !h.path.as_os_str().is_empty())
             .map(|(i, h)| match &h.arch {
                 Some((z, inner)) => (i, viewer::Src::Zip(z.clone(), inner.clone())),
                 None => (i, viewer::Src::File(h.path.clone())),
@@ -1238,6 +1277,10 @@ impl Find {
     fn goto(&self, app: &mut App) -> bool {
         let Some(h) = self.hit() else { return false };
         let a = app.active;
+        if let Some((link, dir, it)) = &h.far {
+            app.ftp_show(a, link.clone(), dir, Some(it.name.clone()));
+            return true;
+        }
         match &h.arch {
             Some((z, inner)) => {
                 let (pre, leaf) = match inner.rsplit_once('/') {
@@ -1318,6 +1361,13 @@ impl Find {
                 }
             });
         });
+        if q.text_on && q.dirs.split(';').any(far::is_address) {
+            ui.label(tr(
+                de,
+                "Auf einem Server wird dafür jede Datei, zu der alles andere passt, heruntergeladen.",
+                "On a server every file that fits otherwise is downloaded for this.",
+            ));
+        }
         ui.add_enabled_ui(q.text_on, |ui| {
             ui.columns(2, |c| {
                 c[0].checkbox(&mut q.words, tr(de, "Als ganzes Wort", "As a whole word"));
@@ -1678,38 +1728,49 @@ fn hit_menu(ui: &mut egui::Ui, de: bool, act: &mut Act) {
     }
 }
 
-/// Runs `then` with the paths of the hits. Files that lie in archives are unpacked to a folder of their own
-/// first, which stays until the program ends; folders in archives are left out.
+/// Runs `then` with the paths of the hits. Files that lie in archives or on a server are copied to a folder of their
+/// own first, which stays until the program ends; folders there are left out.
 fn with_files(app: &mut App, hits: Vec<Hit>, then: impl FnOnce(&mut App, Vec<PathBuf>) + Send + 'static) {
-    let mut packed: Vec<(PathBuf, Vec<String>)> = Vec::new();
+    let mut packed: Vec<(Place, Vec<String>)> = Vec::new();
     let mut paths = Vec::new();
     for h in hits {
-        match h.arch {
-            None => paths.push(h.path),
-            Some(_) if h.is_dir => {}
-            Some((zip, inner)) => match packed.iter_mut().find(|p| p.0 == zip) {
-                Some(p) => p.1.push(inner),
-                None => packed.push((zip, vec![inner])),
-            },
+        let (place, name) = match (h.arch, h.far) {
+            (None, None) => {
+                paths.push(h.path);
+                continue;
+            }
+            _ if h.is_dir => continue,
+            (Some((zip, inner)), _) => (Place::Arc(zip, String::new()), inner),
+            (_, Some((link, dir, it))) => (Place::Ftp(link, dir), it.name),
+        };
+        match packed.iter_mut().find(|p| p.0 == place) {
+            Some(p) => p.1.push(name),
+            None => packed.push((place, vec![name])),
         }
     }
     if packed.is_empty() {
         return then(app, paths);
     }
-    let places: Vec<Place> = packed.iter().map(|p| Place::Arc(p.0.clone(), String::new())).collect();
+    let places: Vec<Place> = packed.iter().map(|p| p.0.clone()).collect();
+    let title = match places.iter().any(|p| matches!(p, Place::Arc(..))) {
+        true => tr(app.de, "Entpacken", "Unpack"),
+        false => tr(app.de, "Herunterladen", "Download"),
+    };
     let unpack = move |desk: &mut place::Desk| -> io::Result<_> {
         let dir = crate::ftptemp::private_dir("twin-panel-", None)?;
-        for (n, (zip, names)) in packed.iter().enumerate() {
-            // two archives can have the same name
-            let to = dir.path().join((n + 1).to_string()).join(zip.file_stem().unwrap_or_default());
+        for (n, (place, names)) in packed.iter().enumerate() {
+            // two archives can have the same name, and two folders files of the same name
+            let mut to = dir.path().join((n + 1).to_string());
+            if let Place::Arc(zip, _) = place {
+                to.push(zip.file_stem().unwrap_or_default());
+            }
             let names: Vec<&str> = names.iter().map(String::as_str).collect();
-            Place::Arc(zip.clone(), String::new()).local(&names, &to, desk)?;
+            place.local(&names, &to, desk)?;
             paths.extend(names.iter().map(|n| place::at(&to, n)));
         }
         Ok((dir, paths))
     };
     app.with_places(&places, move |app: &mut App| {
-        let title = tr(app.de, "Entpacken", "Unpack");
         app.at_desk(title, unpack, move |app, res| match res {
             Ok((dir, paths)) => {
                 app.x.unpacked.push(dir);
@@ -1740,9 +1801,16 @@ fn free_names(paths: Vec<PathBuf>, dir: &Path) -> Vec<(PathBuf, PathBuf)> {
 }
 
 /// The folders of a search exist and are named; otherwise the error names the first one missing.
-fn roots_ok(app: &mut App, roots: &[PathBuf]) -> bool {
+fn roots_ok(app: &mut App, roots: &[Hit]) -> bool {
     let de = app.de;
-    if let Some(gone) = roots.iter().find(|r| !r.exists() && archive_of(r).is_none()) {
+    let typed = |r: &&Hit| r.far.is_none() && far::is_address(&r.path.to_string_lossy());
+    if let Some(r) = roots.iter().find(typed) {
+        let text = tr(de, "Mit diesem Server besteht keine Verbindung.", "There is no connection to this server.");
+        app.error(format!("{}\n{text}", r.path.display()));
+        return false;
+    }
+    let missing = |r: &&PathBuf| !r.exists() && archive_of(r).is_none();
+    if let Some(gone) = roots.iter().filter(|r| r.far.is_none()).map(|r| &r.path).find(missing) {
         app.error(format!("{}\n{}", gone.display(), tr(de, "Verzeichnis nicht gefunden.", "Directory not found.")));
         return false;
     }
@@ -1954,6 +2022,9 @@ impl Find {
 
     fn edit(&self, app: &mut App) {
         let Some(h) = self.hit().filter(|h| !h.is_dir).cloned() else { return };
+        if let Some((link, dir, it)) = h.far {
+            return app.ftp_edit(link, &dir, it);
+        }
         let packed = h.arch.is_some();
         with_files(app, vec![h], move |app, paths| {
             for p in paths {
@@ -1979,12 +2050,16 @@ impl Find {
 
     /// The chosen files on disk go to the question whether to delete them. The window waits behind it.
     fn delete_chosen(&mut self, app: &mut App) {
-        let paths: Vec<PathBuf> = self
-            .chosen()
-            .into_iter()
-            .filter(|&k| self.list[k].arch.is_none())
-            .map(|k| self.list[k].path.clone())
-            .collect();
+        let hits: Vec<&Hit> = self.chosen().into_iter().map(|k| &self.list[k]).collect();
+        if hits.iter().any(|h| h.far.is_some()) {
+            let text = tr(
+                app.de,
+                "Was auf einem Server liegt, bitte dort im Dateifenster löschen (\"gehe zu\").",
+                "Please delete what is on a server there in the panel (\"Go to file\").",
+            );
+            return app.info("FTP", text);
+        }
+        let paths: Vec<PathBuf> = hits.into_iter().filter(|h| h.on_disk()).map(|h| h.path.clone()).collect();
         if !paths.is_empty() {
             self.prune = true;
             copydlg::open_delete(app, paths, app.opts.trash);
@@ -1993,7 +2068,7 @@ impl Find {
 
     /// After a deletion: hits that are no longer there leave the list.
     fn drop_gone(&mut self) {
-        let there = |h: &Hit| h.arch.is_some() || h.path.as_os_str().is_empty() || h.path.symlink_metadata().is_ok();
+        let there = |h: &Hit| !h.on_disk() || h.path.symlink_metadata().is_ok();
         let old = self.list.len();
         self.list.retain(there);
         if self.list.len() < old {
@@ -2029,6 +2104,14 @@ impl Find {
             app.error(format!("{}\n{}", dir.display(), tr(de, "Dorthin geht es nicht.", "This is no place for them.")));
             return;
         }
+        if hits.iter().any(|h| h.is_dir && h.far.is_some()) {
+            let text = tr(
+                de,
+                "Ordner auf einem Server bitte dort im Dateifenster kopieren (\"gehe zu\").",
+                "Please copy folders on a server there in the panel (\"Go to file\").",
+            );
+            return app.info("FTP", text);
+        }
         with_files(app, hits, move |app, paths| {
             let items = free_names(paths, &dir);
             app.start(fsops::Job::copy(tr(app.de, "Kopieren", "Copy"), items, false));
@@ -2042,10 +2125,17 @@ impl Find {
         let at = if self.picks.is_empty() { all } else { self.chosen() };
         let hits: Vec<Hit> =
             at.into_iter().map(|k| self.list[k].clone()).filter(|h| !h.path.as_os_str().is_empty()).collect();
-        if hits.iter().all(|h| h.is_dir && h.arch.is_some()) {
+        if hits.iter().all(|h| h.is_dir && !h.on_disk()) {
             return false;
         }
         let a = app.active;
+        let far: Vec<u64> = hits.iter().filter(|h| !h.is_dir).filter_map(|h| Some(h.far.as_ref()?.2.size)).collect();
+        if !far.is_empty() {
+            let text = far::feed_text(app, far.len(), far.iter().fold(0, |n, s| n.saturating_add(*s)));
+            let go = move |app: &mut App| with_files(app, hits, move |app, paths| app.feed(a, paths));
+            app.dlg = Dlg::Confirm { title: "FTP".into(), text, yes: Some(Box::new(go)) };
+            return true;
+        }
         with_files(app, hits, move |app, paths| app.feed(a, paths));
         true
     }
@@ -2213,8 +2303,12 @@ impl form::Tool for Find {
         let own_enter = enter && !sub;
         let hist = ["find.pat", "find.dirs", "find.text"].map(|n| form::history(&app.set, n));
         let names = self.saved_names(&app.set);
+        let failed = match self.run.as_ref().map_or(0, Run::failed) {
+            0 => String::new(),
+            n => format!(", {n} {}", tr(de, "nicht lesbar", "not readable")),
+        };
         let counts = format!(
-            "[{} {} {} {}]",
+            "[{} {} {} {}{failed}]",
             self.counts.0,
             tr(de, "Dateien und", "files and"),
             self.counts.1,
@@ -2440,9 +2534,15 @@ mod tests {
         Query::default()
     }
 
+    fn kit() -> Kit {
+        let mut k = Kit::default();
+        k.de = true;
+        k
+    }
+
     /// The search run to its end: what it found below `root`, "/" between the parts, sorted.
     fn found(q: &Query, root: &Path) -> Vec<String> {
-        let run = Run::start(q, vec![root.to_path_buf()], false, true).unwrap();
+        let run = Run::start(q, vec![Hit::at(root.to_path_buf())], false, kit()).unwrap();
         while !run.done() {
             std::thread::sleep(Duration::from_millis(2));
         }
@@ -2529,7 +2629,7 @@ mod tests {
         assert_eq!(found(&Query { depth: 0, ..pat("*.txt") }, &root), ["a.txt"]);
         assert_eq!(found(&Query { depth: 1, ..pat("*.txt") }, &root), ["a.txt", "sub/c.txt"]);
         assert_eq!(found(&Query { regex: true, ..pat(r"^[AB]\.") }, &root), ["a.txt", "b.doc"]);
-        assert!(Run::start(&Query { regex: true, ..pat("(") }, vec![], false, true)
+        assert!(Run::start(&Query { regex: true, ..pat("(") }, vec![], false, kit())
             .is_err_and(|e| e.starts_with("Fehler im regulären Ausdruck:")));
 
         // the size: folders have none
@@ -2552,7 +2652,7 @@ mod tests {
         assert_eq!(found(&Query { date_on: true, to: today, ..pat("*.doc") }, &root), ["b.doc"]);
         assert!(found(&Query { date_on: true, from: "01.01.2000".into(), to: "02.01.2000".into(), ..q() }, &root)
             .is_empty());
-        assert!(Run::start(&Query { date_on: true, from: "gestern".into(), ..q() }, vec![], false, true).is_err());
+        assert!(Run::start(&Query { date_on: true, from: "gestern".into(), ..q() }, vec![], false, kit()).is_err());
 
         // attributes: grey boxes ask nothing
         let attr = |i: usize, v| {
@@ -2663,7 +2763,7 @@ mod tests {
         assert_eq!(found(&Query { words: true, ..text("a needle") }, &root), ["ansi.txt"]);
         assert!(found(&text("ne+dle"), &root).is_empty());
         assert_eq!(found(&Query { text_regex: true, ..text("ne+dle|nothing$") }, &root), ["ansi.txt", "none.txt"]);
-        assert!(Run::start(&Query { text_regex: true, ..text("(") }, vec![], false, true).is_err());
+        assert!(Run::start(&Query { text_regex: true, ..text("(") }, vec![], false, kit()).is_err());
         // the box is off: the text is not asked for
         assert_eq!(found(&Query { text_on: false, ..text("needle") }, &root).len(), 7);
         // files without the text; folders are never among them
@@ -2673,7 +2773,7 @@ mod tests {
         );
 
         assert_eq!(found(&Query { hex: true, ..text("4d 5A90") }, &root), ["bin.dat"]);
-        assert!(Run::start(&Query { hex: true, ..text("4D5") }, vec![], false, true).is_err());
+        assert!(Run::start(&Query { hex: true, ..text("4D5") }, vec![], false, kit()).is_err());
 
         let enc = |i: usize, t: &str| {
             let mut e = Query { enc: [false; 6], ..text(t) };
@@ -2749,7 +2849,7 @@ mod tests {
         );
         assert_eq!(found(&Query { text_on: true, text: "needle".into(), ..pat.clone() }, &root), ["pack.zip/in/n.txt"]);
         assert!(found(&Query { archives: false, pat: "n.txt".into(), ..q() }, &root).is_empty());
-        let run = Run::start(&Query { pat: "n.txt".into(), ..pat }, vec![root.clone()], false, true).unwrap();
+        let run = Run::start(&Query { pat: "n.txt".into(), ..pat }, vec![Hit::at(root.clone())], false, kit()).unwrap();
         while !run.done() {
             std::thread::sleep(Duration::from_millis(2));
         }

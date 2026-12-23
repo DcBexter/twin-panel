@@ -124,8 +124,9 @@ impl App {
             }
             Cmd::Move if any => self.ftp_move_ask(a, &link, &path),
             Cmd::Edit => {
-                if let Some(e) = file {
-                    self.ftp_edit(link, &path, &e.name);
+                let it = file.and_then(|e| self.panels[a].listed.iter().find(|i| i.name == e.name).cloned());
+                if let Some(it) = it {
+                    self.ftp_edit(link, &path, it);
                 }
             }
             Cmd::MkDir => self.input(
@@ -635,10 +636,9 @@ impl App {
 
     /// F4 on a file of the server: a copy in the temp folder goes to the editor; `ftp_frame` sees when it
     /// changes, and `ftptemp` clears up behind it.
-    fn ftp_edit(&mut self, link: Arc<Link>, path: &str, name: &str) {
-        let from = rjoin(path, name);
-        let Some(it) = self.panels[self.active].listed.iter().find(|i| i.name == name).cloned() else { return };
-        let mut kept = match ftptemp::Kept::new(name) {
+    pub fn ftp_edit(&mut self, link: Arc<Link>, path: &str, it: Item) {
+        let from = rjoin(path, &it.name);
+        let mut kept = match ftptemp::Kept::new(&it.name) {
             Ok(k) => k,
             Err(e) => return self.error(e),
         };
@@ -775,6 +775,7 @@ fn same_on_a_server(c: Cmd) -> bool {
     matches!(
         c,
         Cmd::Reread
+            | Cmd::Search
             | Cmd::Back
             | Cmd::Forward
             | Cmd::SelGroup

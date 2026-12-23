@@ -1732,7 +1732,7 @@ impl App {
                 Ok(())
             }
             "LOADSEARCH" => {
-                if !self.in_zip() {
+                if self.panels[self.active].remote.is_some() || !self.in_zip() {
                     let f = find::Find::load(self, t.arg);
                     self.tool(f);
                 }

@@ -135,7 +135,8 @@ impl Place {
     /// server that is connected ("ftp://host/folder"). None = there is no such place.
     pub fn parse(app: &App, text: &str) -> Option<Place> {
         let text = text.trim();
-        for link in app.links() {
+        // with two logins to one server the active panel's comes first
+        for link in app.panels[app.active].link.clone().into_iter().chain(app.links()) {
             // "ftp://host2" is another server than "ftp://host"
             let Some(path) = text.strip_prefix(&address(&link.end)).filter(|p| p.is_empty() || p.starts_with('/'))
             else {

@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
 
 /// Folders nested deeper than this on a server are not followed (a server may answer anything).
-const DEPTH: usize = 64;
+pub const DEPTH: usize = 64;
 /// Before a copy goes on, this many bytes at the joint are compared.
 const TAIL: u64 = 4096;
 /// More messages than this do not fit a window.

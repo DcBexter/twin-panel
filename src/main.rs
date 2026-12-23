@@ -2100,10 +2100,8 @@ impl App {
     }
 
     fn search(&mut self) {
-        if self.panels[self.active].remote.is_none() || !self.in_zip() {
-            let f = find::Find::new(self);
-            self.tool(f);
-        }
+        let f = find::Find::new(self);
+        self.tool(f);
     }
 
     fn select_group(&mut self, on: bool) {

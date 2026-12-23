@@ -1,6 +1,6 @@
 //! Servers played through the whole program: questions about existing files, two servers at once, moving on a
 //! server, links, certificates, downloads by address. Every server is one of the tests' own on 127.0.0.1.
-use super::e2e::{Rig, CTRL, NONE};
+use super::e2e::{Rig, ALT, CTRL, NONE};
 use super::*;
 use egui::Role;
 use std::collections::BTreeMap;
@@ -468,6 +468,114 @@ fn files_go_from_server_to_server_when_that_is_wanted() {
     let said = send(&mut r, "z.bin");
     assert_eq!(said[1].matches("STOR /in/z.bin").count(), 2);
     assert_eq!(on_server(&b, "/in/z.bin").unwrap(), "z");
+}
+
+/// The search window with its search run to the end: what it lists.
+fn found(r: &mut Rig) -> Vec<String> {
+    let t = Instant::now();
+    while !r.app.window::<find::Find>().expect("the search window").complete {
+        assert!(t.elapsed() < Duration::from_secs(20), "the search did not finish");
+        std::thread::sleep(Duration::from_millis(2));
+        r.settle();
+    }
+    r.settle();
+    r.app.window::<find::Find>().unwrap().list.iter().map(|h| h.path.display().to_string()).collect()
+}
+
+#[test]
+fn searching_goes_on_a_server_too() {
+    let (port, fs) = ftp::fake_server(&[
+        ("/pub/a.txt", b"one needle"),
+        ("/pub/b.txt", b"two"),
+        ("/pub/s/c.txt", b"a needle again"),
+        ("/pub/s/d.doc", b"needle"),
+        ("/else/e.txt", b"needle"),
+    ]);
+    let mut r = Rig::plain("ftpfind", &[("here/x", "")]);
+    r.go(1, "here");
+    connect(&mut r, port);
+    enter(&mut r, "pub");
+    let at = |p: &str| format!("ftp://127.0.0.1:{port}/pub/{p}");
+    let find = |r: &mut Rig| r.app.window::<find::Find>().unwrap().q.clone();
+    let retr = |fs: &ftp::FakeFs| on_server(fs, "/.seen").unwrap().matches("RETR").count();
+
+    // only below what is marked
+    r.mark(&["s"]);
+    r.key(Key::F7, ALT);
+    r.click(Role::CheckBox, "Nur im Markierten", 0);
+    r.click(Role::Button, "Suche starten", 0);
+    assert_eq!(found(&mut r), [at("s/c.txt"), at("s/d.doc")]);
+    r.key(Key::Escape, NONE);
+    assert!(r.calm());
+    r.mark(&[]);
+
+    r.key(Key::F7, ALT);
+    assert_eq!(find(&mut r).dirs, at("").trim_end_matches('/'));
+    r.text("*.txt");
+    r.key(Key::Enter, NONE);
+    assert_eq!(found(&mut r), [at("a.txt"), at("b.txt"), at("s/c.txt")]);
+    assert_eq!(retr(&fs), 0, "a search by name fetches nothing");
+
+    // for a text the files that fit are fetched, and only those
+    r.click(Role::CheckBox, "Text suchen:", 0);
+    r.fill(2, "needle");
+    r.click(Role::Button, "Suche starten", 0);
+    assert_eq!(found(&mut r), [at("a.txt"), at("s/c.txt")]);
+    assert_eq!(retr(&fs), 3);
+    // once more within the finds
+    r.key(Key::F2, NONE);
+    r.fill(2, "again");
+    r.click(Role::Button, "Suche starten", 0);
+    assert_eq!(found(&mut r), [at("s/c.txt")]);
+    assert_eq!(retr(&fs), 5);
+    r.key(Key::F2, NONE);
+
+    // what no server tells is said before the search
+    r.app.window::<find::Find>().unwrap().q.attr_on = true;
+    r.click(Role::Button, "Suche starten", 0);
+    assert!(r.info().1.starts_with("Auf einem Server geht die Suche nach"));
+    r.key(Key::Enter, NONE);
+    r.app.window::<find::Find>().unwrap().q.attr_on = false;
+
+    // the viewer comes in front of the window
+    r.key(Key::End, NONE);
+    r.key(Key::F3, NONE);
+    r.wait();
+    assert!(matches!(r.app.dlg, Dlg::View(_)));
+    r.key(Key::Escape, NONE);
+    r.settle();
+    assert!(r.app.window::<find::Find>().is_some());
+    // nothing of this computer is deleted for a find up there
+    r.key(Key::Delete, NONE);
+    assert!(r.info().1.contains("im Dateifenster löschen"));
+    r.key(Key::Enter, NONE);
+    r.key(Key::Enter, NONE);
+    r.wait();
+    assert!(r.calm());
+    assert_eq!((r.app.panels[0].remote.clone().unwrap().1.as_str(), r.cur(0)), ("/pub/s", "c.txt"));
+
+    // another folder by its address; copies of the finds in the panel, after a question
+    r.key(Key::F7, ALT);
+    r.fill(1, &format!("ftp://127.0.0.1:{port}/else;ftp://127.0.0.1:{port}/none"));
+    r.click(Role::Button, "Suche starten", 0);
+    assert_eq!(found(&mut r), [format!("ftp://127.0.0.1:{port}/else/e.txt")]);
+    assert!(r.sees(Role::Button, "[1 Dateien und 0 Verzeichnisse gefunden, 1 nicht lesbar]"));
+    r.click(Role::Button, "anwenden", 0);
+    assert!(matches!(&r.app.dlg, Dlg::Confirm { text, .. } if text.contains("bleibt auf dem Server")));
+    r.key(Key::Enter, NONE);
+    r.wait();
+    assert!(r.calm() && r.app.panels[0].remote.is_none());
+    let copy = r.app.panels[0].dir.join(r.names(0)[1]);
+    assert_eq!(std::fs::read(copy).unwrap(), b"needle");
+
+    // a server nobody is connected to
+    r.key(Key::F7, ALT);
+    r.fill(1, "ftp://nowhere.example/x");
+    r.click(Role::Button, "Suche starten", 0);
+    assert!(r.info().1.ends_with("Mit diesem Server besteht keine Verbindung."));
+    r.key(Key::Enter, NONE);
+    r.key(Key::Escape, NONE);
+    assert!(r.calm());
 }
 
 /// A web server for a few files (path -> content). It knows ranges unless the path has "whole" in it.
