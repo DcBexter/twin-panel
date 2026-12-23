@@ -867,7 +867,7 @@ impl App {
                 if more > 0 {
                     text += &format!("\n... (+{more})");
                 }
-                self.error(text);
+                super::admin::report(self, text, job.denied);
             }
         }
     }

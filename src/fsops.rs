@@ -1224,6 +1224,10 @@ pub struct Job {
     once: Option<bool>,
     skipped: bool,
     pub errors: Vec<String>,
+    /// the part of the errors that only lacked the rights, as work for the administrator
+    pub denied: Vec<crate::admin::Op>,
+    /// the target of the running task the person agreed to, and whether something was there
+    cleared: Option<(PathBuf, bool)>,
     copy: Option<Copying>,
     zipr: Option<zip::ZipArchive<fs::File>>,
     zipw: Option<zip::ZipWriter<fs::File>>,
@@ -1260,6 +1264,11 @@ impl Job {
         self.title = title.into();
         self.total = self.tasks.len();
         self
+    }
+
+    /// A single task, for the administrator's helper.
+    pub fn one(task: Task) -> Job {
+        Job { tasks: [task].into(), ..Default::default() }.start("")
     }
 
     /// `items`: (source, full destination path).
@@ -1659,6 +1668,7 @@ impl Job {
                 self.carry_notes();
                 return true;
             };
+            self.cleared = None;
             let res = self.run(&task);
             let skipped = std::mem::take(&mut self.skipped);
             self.settle(task, res, skipped);
@@ -1697,8 +1707,16 @@ impl Job {
         crate::wire::log(0, end.is_err() as usize, &copy_line(&src, &dst, mv));
         if let Err(e) = end {
             self.errors.push(format!("{}: {e}", src.display()));
+            self.refused(&Task::Copy { src, dst, mv }, &e);
         } else if let Some(t) = &self.thumbs {
             crate::thumbs::follow(t, &src, Some(&dst), mv);
+        }
+    }
+
+    /// Keeps a task that failed for want of rights, so that the administrator can be asked.
+    fn refused(&mut self, task: &Task, e: &io::Error) {
+        if crate::admin::denied(task, e) {
+            self.denied.extend(crate::admin::op_for(task, self.cleared.take()));
         }
     }
 
@@ -1723,6 +1741,7 @@ impl Job {
                 }
                 if let Err(e) = res {
                     self.errors.push(format!("{}: {e}", self.current));
+                    self.refused(&task, &e);
                 }
             }
         }
@@ -1736,6 +1755,9 @@ impl Job {
             Task::Space(dir) => self.run_space(dir),
             Task::RmDir(p) => {
                 self.skipped = fs::remove_dir(p).is_err(); // stays when files in it were skipped
+                if self.skipped && !self.denied.is_empty() {
+                    self.denied.push(crate::admin::Op::RmDir(p.clone()));
+                }
                 Ok(true)
             }
             Task::DirLike { src, dst } => {
@@ -1800,6 +1822,7 @@ impl Job {
             }
             Some(true) => {}
         }
+        self.cleared = Some((target.clone(), replace));
         if mv && fs::rename(src, dst).is_ok() {
             if let (Some(s), Ok(m)) = (&mut self.size, fs::metadata(dst)) {
                 s.0 += m.len();

@@ -1,7 +1,9 @@
 //! The windows around single files: attributes, comment, new folder, new file, split, combine, encode, decode, checksums.
 #[cfg(all(unix, not(target_os = "macos")))]
 use super::rights;
-use super::{codec, egui, extra, form, fsops, mech, preselect, props, sys, tools, tr, App, Dlg, Out, Path, PathBuf};
+use super::{
+    admin, codec, egui, extra, form, fsops, mech, preselect, props, sys, tools, tr, App, Dlg, Out, Path, PathBuf,
+};
 use std::{fs, io};
 
 /// The "±" button: keeps the text in the drop-down of the field `name`, or takes it out when it is there.
@@ -104,11 +106,14 @@ impl form::Tool for FolderWin {
         };
         let a = app.active;
         let dir = app.panels[a].dir.clone();
-        let mut errs = Vec::new();
+        let (mut errs, mut denied) = (Vec::new(), Vec::new());
         for s in &steps {
             let p = s.iter().fold(dir.clone(), |p, st| p.join(st));
             if let Err(e) = fs::create_dir_all(&p) {
                 errs.push(format!("{}: {e}", p.display()));
+                if e.kind() == io::ErrorKind::PermissionDenied {
+                    denied.push(admin::Op::MkDir(p));
+                }
             }
         }
         let first = steps[0][0].to_string();
@@ -117,7 +122,7 @@ impl form::Tool for FolderWin {
         if errs.is_empty() {
             return false;
         }
-        app.error(errs.join("\n"));
+        admin::report(app, errs.join("\n"), denied);
         true
     }
 }
@@ -1348,7 +1353,17 @@ impl AttrWin {
             let all = all_targets(&paths, sub);
             let errs = write_attrs(&all, when, flags, &rows, stop, note);
             #[cfg(all(unix, not(target_os = "macos")))]
-            let errs = [errs, write_rights(&all, rights, stop)].concat();
+            let (refused, bad) = write_rights(&all, rights, stop);
+            #[cfg(all(unix, not(target_os = "macos")))]
+            let errs = [errs, bad].concat();
+            #[cfg(all(unix, not(target_os = "macos")))]
+            if !refused.is_empty() {
+                let text = summarize_errors(errs);
+                return Out::Then(Box::new(move |app: &mut App| {
+                    app.reload_keep();
+                    admin::report(app, text, refused);
+                }));
+            }
             Out::Msg(title.into(), summarize_errors(errs), true)
         });
         false
@@ -1373,13 +1388,21 @@ fn all_targets(paths: &[PathBuf], sub: bool) -> Vec<PathBuf> {
 }
 
 /// Changes the rights and the owner. What lies in a folder goes before it: the folder may be closed afterwards.
+/// Returns what the administrator could still do, and all errors.
 #[cfg(all(unix, not(target_os = "macos")))]
-fn write_rights(all: &[PathBuf], c: rights::Change, stop: &tools::Stop) -> Vec<String> {
+fn write_rights(all: &[PathBuf], c: rights::Change, stop: &tools::Stop) -> (Vec<admin::Op>, Vec<String>) {
+    let (mut refused, mut bad) = (vec![], vec![]);
     if c.is_none() {
-        return vec![];
+        return (refused, bad);
     }
-    let go = all.iter().rev().take_while(|_| !stop.load(std::sync::atomic::Ordering::Relaxed));
-    go.filter_map(|p| c.apply(p).err().map(|e| format!("{}: {e}", p.display()))).collect()
+    for p in all.iter().rev().take_while(|_| !stop.load(std::sync::atomic::Ordering::Relaxed)) {
+        let Err(e) = c.apply(p) else { continue };
+        bad.push(format!("{}: {e}", p.display()));
+        if e.kind() == io::ErrorKind::PermissionDenied {
+            refused.push(admin::Op::Rights(p.clone(), c));
+        }
+    }
+    (refused, bad)
 }
 
 /// Sets the time, the flags and the plugin values of each file in turn. Returns the errors.

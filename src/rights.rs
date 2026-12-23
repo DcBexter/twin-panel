@@ -79,6 +79,21 @@ impl Change {
         *self == Change { enter_only: self.enter_only, ..Default::default() }
     }
 
+    /// The change as one word for the administrator's helper.
+    pub fn encode(&self) -> String {
+        let id = |i: Option<u32>| i.map(|i| i.to_string()).unwrap_or_default();
+        format!("{:o}:{:o}:{}:{}:{}", self.set, self.clear, self.enter_only as u8, id(self.owner), id(self.group))
+    }
+
+    pub fn decode(s: &str) -> Option<Change> {
+        let p: Vec<&str> = s.split(':').collect();
+        let [set, clear, enter, owner, group] = p[..] else { return None };
+        let bits = |s: &str| u32::from_str_radix(s, 8).ok().filter(|b| *b <= 0o7777);
+        let id = |s: &str| if s.is_empty() { Some(None) } else { s.parse().ok().map(Some) };
+        let (set, clear) = (bits(set)?, bits(clear)?);
+        Some(Change { set, clear, enter_only: enter == "1", owner: id(owner)?, group: id(group)? })
+    }
+
     fn mode(&self, old: u32, dir: bool) -> u32 {
         let set = if self.enter_only && !dir { self.set & !0o111 } else { self.set };
         (old & 0o7777 & !self.clear) | set
@@ -220,6 +235,7 @@ mod tests {
         assert_eq!(f.octal, "");
         let c = f.change().unwrap();
         assert_eq!((c.owner, c.group), (Some(0), Some(0)));
+        assert_eq!((Change::decode(&c.encode()), Change::decode("1:2:3")), (Some(c), None));
         // grey stays, "run" goes to folders only
         assert_eq!((c.mode(0o100001, false), c.mode(0o40000, true)), (0o645, 0o744));
         let mut g = Fields::default();

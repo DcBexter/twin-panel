@@ -1,5 +1,6 @@
 #![windows_subsystem = "windows"]
 //! Twin Panel: a two-panel file manager. Window, keys, menus and dialogs live here.
+mod admin;
 #[cfg(all(unix, not(target_os = "macos")))]
 mod apps;
 mod arch;
@@ -2134,12 +2135,15 @@ impl App {
         let res = if taken {
             Err(std::io::Error::other(tr(self.de, "Name existiert bereits", "Name already exists")))
         } else {
-            std::fs::rename(from, to)
+            std::fs::rename(&from, &to)
         };
         match res {
             Ok(()) => {
                 self.reload();
                 self.panels[a].resort(Some(&land));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+                admin::report(self, e.to_string(), vec![admin::Op::Rename(from, to)])
             }
             Err(e) => self.error(e),
         }
@@ -2208,7 +2212,7 @@ impl App {
                 self.panels[self.active].resort(Some(&name));
             }
             if !job.errors.is_empty() {
-                self.show_job_errors(&job.errors);
+                self.show_job_errors(&job);
             }
             self.job_after(job.errors.is_empty());
         }
@@ -2216,7 +2220,8 @@ impl App {
     }
 
     /// The last errors of a run (at most twelve, the rest is counted).
-    fn show_job_errors(&mut self, errors: &[String]) {
+    fn show_job_errors(&mut self, job: &Job) {
+        let errors = &job.errors;
         let more = errors.len().saturating_sub(12);
         let mut text = errors[..errors.len() - more].join("\n");
         if more > 0 {
@@ -2226,7 +2231,7 @@ impl App {
         if matches!(self.dlg, Dlg::Tool(_)) {
             self.x.back.push(std::mem::replace(&mut self.dlg, Dlg::None));
         }
-        self.error(text);
+        admin::report(self, text, job.denied.clone());
     }
 
     fn screenshot(&mut self, ctx: &egui::Context) {
@@ -4214,6 +4219,9 @@ fn app_icon() -> egui::IconData {
 }
 
 fn main() -> eframe::Result {
+    if let Some(code) = admin::helper() {
+        std::process::exit(code);
+    }
     let args: Vec<String> = std::env::args().collect();
     // a window of its own that starts with the search in this folder
     let search = args
