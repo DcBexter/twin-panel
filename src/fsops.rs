@@ -94,6 +94,24 @@ pub fn mode_text(mode: u32) -> String {
     s.into_iter().collect()
 }
 
+/// A link shows the data of its target, and the target is marked in the list; "" = no link.
+fn follow_link(de: &fs::DirEntry, name: &str, md: &mut fs::Metadata, attr: &mut String) -> String {
+    let link = match de.file_type() {
+        Ok(t) if t.is_symlink() => fs::read_link(de.path()).map(|p| p.display().to_string()).unwrap_or_default(),
+        _ => String::new(),
+    };
+    if !link.is_empty() {
+        if let Ok(m) = fs::metadata(de.path()) {
+            *md = m;
+            if cfg!(not(windows)) {
+                // a link itself allows everything, which says nothing
+                *attr = attrs(name, md).2;
+            }
+        }
+    }
+    link
+}
+
 pub fn list_dir(dir: &Path, show_hidden: bool) -> io::Result<Vec<Entry>> {
     let mut out = Vec::new();
     for de in fs::read_dir(dir)?.flatten() {
@@ -103,20 +121,7 @@ pub fn list_dir(dir: &Path, show_hidden: bool) -> io::Result<Vec<Entry>> {
         if hidden && !show_hidden {
             continue;
         }
-        // a link shows the data of its target, and the target is marked in the list
-        let link = match de.file_type() {
-            Ok(t) if t.is_symlink() => fs::read_link(de.path()).map(|p| p.display().to_string()).unwrap_or_default(),
-            _ => String::new(),
-        };
-        if !link.is_empty() {
-            if let Ok(m) = fs::metadata(de.path()) {
-                md = m;
-                if cfg!(not(windows)) {
-                    // a link itself allows everything, which says nothing
-                    attr = attrs(&name, &md).2;
-                }
-            }
-        }
+        let link = follow_link(&de, &name, &mut md, &mut attr);
         let (mtime, date) = md.modified().map(stamp).unwrap_or_default();
         let size = if md.is_dir() { 0 } else { md.len() };
         out.push(Entry {
@@ -151,6 +156,38 @@ pub fn zname<R: Read>(f: &zip::read::ZipFile<'_, R>, cp: Option<u32>) -> Option<
         ),
         _ => f.name().ok().map(|n| n.into_owned()),
     }
+}
+
+/// Where the entry `name` goes below the target; none = it is not among the chosen ones, or it stays behind.
+/// Without the folder names every file lands in the target folder itself.
+fn unpack_path(
+    name: &str,
+    prefix: &str,
+    names: Option<&[String]>,
+    is_dir: bool,
+    paths: bool,
+    errors: &mut Vec<String>,
+) -> Option<PathBuf> {
+    let rest = name.strip_prefix(prefix)?;
+    let first = rest.split('/').next().unwrap_or("");
+    if names.is_some_and(|n| !n.iter().any(|s| s == first)) {
+        return None;
+    }
+    let Some(rel) = safe_rel(rest) else {
+        if !rest.is_empty() {
+            errors.push(format!("{name}: the name leaves the target folder, left out"));
+        }
+        return None;
+    };
+    if paths {
+        return Some(rel);
+    }
+    rel.file_name().filter(|_| !is_dir).map(PathBuf::from)
+}
+
+/// Whether the wildcard filter `only` holds back this file.
+fn filtered(only: &str, rel: &Path, is_dir: bool) -> bool {
+    !only.is_empty() && !is_dir && !rel.file_name().is_some_and(|n| mech::wild(only, &n.to_string_lossy()))
 }
 
 fn open_zip(zip: &Path) -> io::Result<zip::ZipArchive<fs::File>> {
@@ -1120,6 +1157,21 @@ enum Over {
     Aside,
 }
 
+/// The question a file calls for (its number for `Job::why`), and whether it is put. `over`: it is about
+/// overwriting, where nothing else is the matter.
+fn question(c: &JobConf, path: &Path, is_dir: bool, del: bool, [ro, hid, sys]: [bool; 3], over: bool) -> (u8, bool) {
+    if del && is_dir {
+        // what lies in it is asked about on its own where it is protected
+        (3, c.ask_nonempty && fs::read_dir(path).is_ok_and(|mut d| d.next().is_some()))
+    } else if ro && c.ask_readonly {
+        (1 + 3 * del as u8, true)
+    } else if (hid || sys) && c.ask_hidden {
+        (2 + 3 * del as u8, true)
+    } else {
+        (0, over)
+    }
+}
+
 /// The first name next to `p` that is free: "a.txt" -> "a (2).txt".
 pub fn free_name(p: &Path) -> PathBuf {
     let stem = p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
@@ -1561,32 +1613,10 @@ impl Job {
                 continue;
             };
             let name = name.replace('\\', "/");
-            let Some(rest) = name.strip_prefix(prefix) else {
+            let Some(rel) = unpack_path(&name, prefix, names, f.is_dir(), paths, &mut job.errors) else {
                 continue;
             };
-            let first = rest.split('/').next().unwrap_or("");
-            if names.is_some_and(|n| !n.iter().any(|s| s == first)) {
-                continue;
-            }
-            let Some(rel) = safe_rel(rest) else {
-                if !rest.is_empty() {
-                    job.errors.push(format!("{name}: the name leaves the target folder, left out"));
-                }
-                continue;
-            };
-            // without the folder names every file lands in the target folder itself
-            let rel = if paths {
-                rel
-            } else {
-                match rel.file_name() {
-                    Some(n) if !f.is_dir() => PathBuf::from(n),
-                    _ => continue,
-                }
-            };
-            if !only.is_empty()
-                && !f.is_dir()
-                && !rel.file_name().is_some_and(|n| mech::wild(&only, &n.to_string_lossy()))
-            {
+            if filtered(&only, &rel, f.is_dir()) {
                 left += 1;
                 continue;
             }
@@ -1595,13 +1625,13 @@ impl Job {
             if !f.is_dir() && !seen.insert(crate::arcedit::fold(&dst.to_string_lossy())) {
                 left += 1;
             }
-            if f.is_dir() {
-                job.tasks.push_back(Task::Folder { index: i, dst });
-            } else if f.is_symlink() {
-                links.push(Task::Link { index: i, dst });
-            } else {
-                bytes += f.size();
-                job.tasks.push_back(Task::Extract { index: i, dst });
+            match (f.is_dir(), f.is_symlink()) {
+                (true, _) => job.tasks.push_back(Task::Folder { index: i, dst }),
+                (false, true) => links.push(Task::Link { index: i, dst }),
+                (false, false) => {
+                    bytes += f.size();
+                    job.tasks.push_back(Task::Extract { index: i, dst });
+                }
             }
         }
         job.tasks.extend(links);
@@ -1710,16 +1740,8 @@ impl Job {
             (c.ask_readonly, c.ask_hidden) = (false, false);
         }
         let again = !del && !self.twice.is_empty() && self.twice.get(&filejob::key(path)) == Some(&true);
-        let (why, ask) = if del && md.is_dir() {
-            // what lies in it is asked about on its own where it is protected
-            (3, c.ask_nonempty && fs::read_dir(path).is_ok_and(|mut d| d.next().is_some()))
-        } else if ro && c.ask_readonly {
-            (1 + 3 * del as u8, true)
-        } else if (hid || sys) && c.ask_hidden {
-            (2 + 3 * del as u8, true)
-        } else {
-            (0, again || (!del && !free && c.ask_overwrite && set.is_none()))
-        };
+        let over = again || (!del && !free && c.ask_overwrite && set.is_none());
+        let (why, ask) = question(&c, path, md.is_dir(), del, [ro, hid, sys], over);
         let all = self.all[why as usize].filter(|yes| !(again && *yes));
         let yes = match set {
             Some(false) => Some(false),
@@ -2016,14 +2038,7 @@ impl Job {
             self.skipped = true;
             return Ok(true);
         }
-        // a link that leads nowhere is no other file's twin
-        let lost = md.is_symlink() && fs::metadata(src).is_err();
-        let same = src == dst || (!lost && dst.try_exists()? && filejob::same_id(src, dst)?);
-        // a second one of itself, under another name, is all a file can become in its own place
-        if same && (mv || self.plan.over != 4) {
-            return Err(oe(filejob::SAME));
-        }
-        let info = if lost { (0, None) } else { fs::metadata(src).map(|m| (m.len(), m.modified().ok()))? };
+        let info = self.source_info(src, dst, &md, mv)?;
         let (to, aside, set) = match self.over(info, dst) {
             Over::Leave => (dst.to_path_buf(), false, Some(false)),
             Over::Name(p) => (p, false, None),
@@ -2040,24 +2055,50 @@ impl Job {
             }
             Some(true) => {}
         }
+        let order = self.order(src, &to, mv, aside, md.len());
+        self.cleared = Some((to.clone(), order.replace));
+        self.work.start(Task::Copy { src: src.to_path_buf(), dst: to, mv }, move |ctl| filejob::make(&order, ctl));
+        Ok(true)
+    }
+
+    /// Size and time of the source. An error where source and target are one and no copy can go beside it.
+    fn source_info(
+        &self,
+        src: &Path,
+        dst: &Path,
+        md: &fs::Metadata,
+        mv: bool,
+    ) -> io::Result<(u64, Option<SystemTime>)> {
+        // a link that leads nowhere is no other file's twin
+        let lost = md.is_symlink() && fs::metadata(src).is_err();
+        let same = src == dst || (!lost && dst.try_exists()? && filejob::same_id(src, dst)?);
+        // a second one of itself, under another name, is all a file can become in its own place
+        if same && (mv || self.plan.over != 4) {
+            return Err(oe(filejob::SAME));
+        }
+        if lost {
+            return Ok((0, None));
+        }
+        fs::metadata(src).map(|m| (m.len(), m.modified().ok()))
+    }
+
+    /// What the thread is to do with the file of `len` bytes, now that all questions are answered.
+    fn order(&mut self, src: &Path, to: &Path, mv: bool, aside: bool, len: u64) -> Order {
         let shell = self.conf.method == 2 && cfg!(windows);
-        let (block, sync) = self.conf.block(md.len(), src, &to);
-        let order = Order {
+        let (block, sync) = self.conf.block(len, src, to);
+        Order {
             src: src.to_path_buf(),
-            dst: to.clone(),
+            dst: to.to_path_buf(),
             mv,
-            replace: !aside && fs::symlink_metadata(&to).is_ok(),
+            replace: !aside && fs::symlink_metadata(to).is_ok(),
             aside,
             add: std::mem::take(&mut self.add),
             verify: self.conf.verify || self.plan.verify,
             rights: self.plan.ntfs,
-            whole: (shell || (self.conf.method != 2 && self.conf.whole(src, &to))).then_some(shell),
+            whole: (shell || (self.conf.method != 2 && self.conf.whole(src, to))).then_some(shell),
             block,
             sync,
-        };
-        self.cleared = Some((to.clone(), order.replace));
-        self.work.start(Task::Copy { src: src.to_path_buf(), dst: to, mv }, move |ctl| filejob::make(&order, ctl));
-        Ok(true)
+        }
     }
 
     /// Removes a folder a move or a deletion has emptied. One that still holds what was left out stays.
