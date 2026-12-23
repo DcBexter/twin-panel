@@ -58,6 +58,14 @@ fn landing(link: &Link, stop: &tools::Stop, path: &str, one: bool) -> io::Result
     Ok((path.to_string(), into))
 }
 
+fn verb(de: bool, mv: bool) -> &'static str {
+    if mv {
+        tr(de, "Bewegen", "Move")
+    } else {
+        tr(de, "Kopieren", "Copy")
+    }
+}
+
 impl App {
     /// The FTP commands: 0 hidden files on/off, 1 stop what runs, 2 take a download up again, 3 transfer mode,
     /// 4 add to the download list, 5 the download list, 6 rights, 7 a command to the server, 8 download by address
@@ -110,6 +118,10 @@ impl App {
                 }
             }
             Cmd::Copy => copydlg::open_copy(self, copydlg::Kind::Copy),
+            // to this computer it is the move window; without one beside it, a move on the server
+            Cmd::Move if any && self.panels[1 - a].remote.is_none() && self.panels[1 - a].zip.is_none() => {
+                copydlg::open_copy(self, copydlg::Kind::Move)
+            }
             Cmd::Move if any => self.ftp_move_ask(a, &link, &path),
             Cmd::Edit => {
                 if let Some(e) = file {
@@ -233,16 +245,20 @@ impl App {
         });
     }
 
-    /// F5 from or to a server, with the choices of the copy window. False = no server takes part, the normal
-    /// copy goes on.
-    pub fn ftp_copy(&mut self, t: &str, over: usize, only: &str) -> bool {
+    /// F5 or F6 (`mv`) from or to a server, with the choices of the copy window. False = no server takes part, the
+    /// normal copy goes on.
+    pub fn ftp_copy(&mut self, t: &str, over: usize, only: &str, mv: bool) -> bool {
         let (a, de) = (self.active, self.de);
         let from = self.panels[a].server();
         let to = server_address(t);
         if from.is_none() && to.is_none() {
             return false;
         }
-        let kit = self.ftp_kit(over, only);
+        if mv && self.moved_there(t, from.as_ref().map(|f| f.0.end.as_str()), to.as_ref().map(|t| t.0.as_str())) {
+            return true;
+        }
+        let mut kit = self.ftp_kit(over, only);
+        kit.mv = mv;
         let Some((end, path)) = to else {
             let Some((link, dir)) = from else { return false };
             self.ftp_download(link, &dir, t, kit);
@@ -268,6 +284,28 @@ impl App {
         true
     }
 
+    /// The moves that no copy can do: on one server it is a new name, and what stays a copy only is refused.
+    /// True = nothing is left to do.
+    fn moved_there(&mut self, t: &str, from: Option<&str>, to: Option<&str>) -> bool {
+        let a = self.active;
+        let same = from.zip(to).is_some_and(|(f, t)| f.eq_ignore_ascii_case(t));
+        // a name alone is one for the server's folder: there is no folder here it could be meant for
+        if from.is_some() && (same || (to.is_none() && ok_name(t))) {
+            self.ftp_move(a, t);
+            return true;
+        }
+        let only_copy = (from.is_some() && to.is_some()) || self.panels[a].zip.is_some();
+        if only_copy {
+            let text = tr(
+                self.de,
+                "Zwischen zwei Servern und aus einem Archiv auf einen Server geht nur Kopieren (F5).",
+                "Between two servers and from an archive to a server, only copying (F5) works.",
+            );
+            self.info("FTP", text);
+        }
+        only_copy
+    }
+
     /// Copies what is marked on the server to `t` on this computer.
     fn ftp_download(&mut self, link: Arc<Link>, from: &str, t: &str, kit: Kit) {
         let p = &self.panels[self.active];
@@ -275,14 +313,14 @@ impl App {
         let into = picked.len() > 1 || t.is_empty() || t.ends_with(['/', '\\']) || dst.is_dir();
         let place = |it: &Item| if into { dst.join(&it.name) } else { dst.clone() };
         let items = picked.into_iter().map(|it| (rjoin(from, &it.name), it.clone(), place(&it))).collect();
-        self.ftp_transfer(tr(self.de, "Kopieren", "Copy"), kit, vec![link], move |f, l| f.down(&l[0], items));
+        self.ftp_transfer(verb(self.de, kit.mv), kit, vec![link], move |f, l| f.down(&l[0], items));
     }
 
     /// Copies `names` in the folder `dir` of this computer to `path` on the server.
     fn ftp_upload(&mut self, link: Arc<Link>, path: String, dir: PathBuf, names: Vec<String>, kit: Kit) {
         // the branch view lists files with their folder: they arrive side by side
         let items: Vec<(PathBuf, String)> = names.iter().map(|n| (dir.join(n), extra::leaf(n).to_string())).collect();
-        self.ftp_transfer(tr(self.de, "Kopieren", "Copy"), kit, vec![link], move |f, l| {
+        self.ftp_transfer(verb(self.de, kit.mv), kit, vec![link], move |f, l| {
             let (path, into) = landing(&l[0], f.stop, &path, items.len() == 1)?;
             let to = |n: String| if into { rjoin(&path, &n) } else { path.clone() };
             f.up(&l[0], items.into_iter().map(|(from, n)| (from, to(n))).collect())
@@ -610,7 +648,7 @@ impl App {
             match flow.down_file(&link, &from, it, local.clone()) {
                 Err(_) if stop.load(Relaxed) => extra::fail(cancelled()),
                 Err(e) => Out::Err(e.to_string()),
-                Ok(()) => Out::Then(Box::new(move |app| {
+                Ok(_) => Out::Then(Box::new(move |app| {
                     let stamp = extra::stamp(&local);
                     app.x.ftp_edits.push((local.clone(), link, from, stamp));
                     // the test rig starts no programs

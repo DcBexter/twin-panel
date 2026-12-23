@@ -179,6 +179,121 @@ fn two_servers_at_once_copy_move_and_links() {
     assert_eq!(on_server(&a, "/pub/x.txt").unwrap(), "from one");
 }
 
+/// F6 with the window as it comes up, or to `target`.
+fn move_to(r: &mut Rig, target: &str) {
+    r.key(Key::F6, NONE);
+    if !target.is_empty() {
+        r.fill(0, target);
+    }
+    r.key(Key::Enter, NONE);
+}
+
+fn mark_on(fs: &ftp::FakeFs, name: &str) {
+    fs.lock().unwrap().insert(name.into(), Some(vec![]));
+}
+
+#[test]
+fn moving_to_a_server_deletes_only_what_arrived_whole() {
+    let (port, fs) = ftp::fake_server(&[("/in/b.txt", b"theirs")]);
+    let files =
+        [("up/a.txt", "a"), ("up/b.txt", "mine"), ("up/d/e/c.txt", "c"), ("up/d/skip.txt", "s"), ("up/n.txt", "n")];
+    let mut r = Rig::plain("ftpmvup", &files);
+    connect(&mut r, port);
+    enter(&mut r, "in");
+    r.key(Key::Tab, NONE);
+    r.go(1, "up");
+
+    // the server lost a byte on the way: that is told, and the source stays
+    mark_on(&fs, "/.lose");
+    r.mark(&["n.txt"]);
+    move_to(&mut r, "");
+    r.wait();
+    assert!(r.said().1.contains("!="));
+    assert_eq!(r.read("up/n.txt"), "n");
+    // nobody can say how much arrived
+    fs.lock().unwrap().remove("/in/n.txt");
+    mark_on(&fs, "/.nosize");
+    r.app.ftp_reread();
+    r.wait();
+    r.mark(&["n.txt"]);
+    move_to(&mut r, "");
+    r.wait();
+    assert!(r.said().1.contains("Die Quelle bleibt"));
+    assert_eq!((r.read("up/n.txt"), on_server(&fs, "/in/n.txt").unwrap()), ("n".into(), "n".into()));
+    fs.lock().unwrap().remove("/.nosize");
+
+    // files and folders go once they are there; what is left out stays, and its folder with it
+    fs.lock().unwrap().insert("/in/d".into(), None);
+    fs.lock().unwrap().insert("/in/d/skip.txt".into(), Some(b"old".to_vec()));
+    r.app.ftp_reread();
+    r.wait();
+    r.mark(&["a.txt", "b.txt", "d"]);
+    move_to(&mut r, "");
+    r.asked();
+    assert!(r.greyed("Fortsetzen"));
+    r.click(Role::Button, "Alle überspringen", 0);
+    r.wait();
+    assert!(r.calm());
+    assert_eq!(
+        (on_server(&fs, "/in/a.txt").unwrap(), on_server(&fs, "/in/d/e/c.txt").unwrap()),
+        ("a".into(), "c".into())
+    );
+    assert_eq!((r.has("up/a.txt"), r.has("up/d/e"), r.has("up/d/skip.txt")), (false, false, true));
+    assert_eq!((r.read("up/b.txt"), on_server(&fs, "/in/b.txt").unwrap()), ("mine".into(), "theirs".into()));
+
+    // with a yes the file there is replaced, then the source goes
+    r.mark(&["b.txt"]);
+    move_to(&mut r, "");
+    r.asked();
+    r.click(Role::Button, "Überschreiben", 0);
+    r.wait();
+    assert!(r.calm());
+    assert_eq!((r.has("up/b.txt"), on_server(&fs, "/in/b.txt").unwrap()), (false, "mine".into()));
+}
+
+#[test]
+fn moving_from_a_server_deletes_there_what_arrived_whole() {
+    let (port, fs) = ftp::fake_server(&[
+        ("/pub/a.txt", b"a"),
+        ("/pub/d/e/c.txt", b"c"),
+        ("/pub/d/skip.txt", b"s"),
+        ("/pub/one.txt", b"1"),
+        ("/far/x.txt", b"x"),
+    ]);
+    fs.lock().unwrap().insert("/pub/link".into(), Some(b"->/far".to_vec()));
+    let mut r = Rig::plain("ftpmvdown", &[("here/d/skip.txt", "old")]);
+    r.go(1, "here");
+    connect(&mut r, port);
+    enter(&mut r, "pub");
+
+    r.mark(&["a.txt", "d", "link"]);
+    move_to(&mut r, "");
+    r.asked();
+    r.click(Role::Button, "Überspringen", 0);
+    r.wait();
+    let said = r.said().1;
+    assert!(said.contains("Verweis auf einen Ordner ausgelassen") && said.lines().count() == 1, "{said}");
+    assert_eq!(
+        (r.read("here/a.txt"), r.read("here/d/e/c.txt"), r.read("here/d/skip.txt")),
+        ("a".into(), "c".into(), "old".into())
+    );
+    let there = |p: &str| fs.lock().unwrap().contains_key(p);
+    assert!(
+        !there("/pub/a.txt")
+            && !there("/pub/d/e")
+            && there("/pub/d/skip.txt")
+            && there("/far/x.txt")
+            && there("/pub/link")
+    );
+
+    // a name alone is a new name on the server, not a file somewhere here
+    r.mark(&["one.txt"]);
+    move_to(&mut r, "two.txt");
+    r.wait();
+    assert!(r.calm());
+    assert!(there("/pub/two.txt") && !there("/pub/one.txt") && !r.has("two.txt"));
+}
+
 /// A web server for a few files (path -> content). It knows ranges unless the path has "whole" in it.
 /// The second value collects the head of every request.
 fn web(files: &[(&str, &str)]) -> (u16, Arc<Mutex<String>>) {

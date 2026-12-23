@@ -1893,8 +1893,8 @@ impl App {
                 "FTP",
                 tr(
                     de,
-                    "Das andere Fenster zeigt einen FTP-Server. Dorthin geht nur Kopieren (F5).",
-                    "The other panel shows an FTP server. Only copying (F5) goes there.",
+                    "Das andere Fenster zeigt einen FTP-Server. Dorthin geht nur Kopieren und Verschieben (F5, F6).",
+                    "The other panel shows an FTP server. Only copying and moving (F5, F6) go there.",
                 ),
             );
         }
@@ -2322,7 +2322,7 @@ impl App {
             Ask::Copy => {
                 let title = tr(de, "Kopieren", "Copy");
                 let t = text.strip_suffix("*.*").unwrap_or(text);
-                if self.ftp_copy(t, 0, "") {
+                if self.ftp_copy(t, 0, "", false) {
                     return;
                 }
                 let dst = full(t);
@@ -4005,8 +4005,7 @@ fn paint_menu_cell(
 fn refused_by_ftp(c: Cmd) -> bool {
     matches!(
         c,
-        Cmd::Move
-            | Cmd::Pack
+        Cmd::Pack
             | Cmd::Unpack
             | Cmd::Split
             | Cmd::Combine

@@ -2787,9 +2787,6 @@ fn ftp_server_in_a_panel() {
     r.click(Role::Button, "Überschreiben", 0);
     r.wait();
     assert_eq!(on_server("/pub/up.txt"), file("second"));
-    r.key(Key::F6, NONE); // only copying goes to a server
-    assert_eq!(r.said().0, "FTP");
-    assert!(r.has("local/up.txt"));
 
     // on the server: new folder, rename, delete
     r.key(Key::Tab, NONE);

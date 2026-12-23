@@ -1640,6 +1640,9 @@ impl FakeSession {
     }
 
     fn size(&self, p: &str) -> String {
+        if self.fs.lock().unwrap().contains_key("/.nosize") {
+            return "502 not implemented".into();
+        }
         match self.fs.lock().unwrap().get(p) {
             Some(Some(b)) => format!("213 {}", b.len()),
             _ => "550 no such file".into(),
@@ -1739,6 +1742,10 @@ impl FakeSession {
             (&mut from).take(1000).read_to_end(&mut buf)?;
         } else {
             from.read_to_end(&mut buf)?;
+        }
+        // "/.lose": the last byte is lost, and nobody says so
+        if fake_once(&self.fs, "/.lose") {
+            buf.pop();
         }
         let mut g = self.fs.lock().unwrap();
         match g.get_mut(p) {
