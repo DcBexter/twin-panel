@@ -10,8 +10,8 @@ AppVersion={#Version}
 AppPublisher=DcBexter
 AppPublisherURL=https://github.com/DcBexter/twin-panel
 DefaultDirName={autopf}\Twin Panel
-; keine Fragen: starten, "Installieren", fertig
-DisableDirPage=yes
+; nur beim ersten Mal fragen, danach bleibt der gewählte Ordner
+DisableDirPage=auto
 DisableProgramGroupPage=yes
 ; ohne Administratorrechte in das eigene Konto, dort kann sich das Programm selbst aktualisieren
 PrivilegesRequired=lowest
