@@ -85,6 +85,8 @@ mod watch;
 mod wire;
 mod wired;
 #[cfg(all(unix, not(target_os = "macos")))]
+mod wldrag;
+#[cfg(all(unix, not(target_os = "macos")))]
 mod xdnd;
 
 use eframe::egui::{
@@ -4293,8 +4295,7 @@ fn main() -> eframe::Result {
         (viewport, options) = picture_mode(viewport, options);
     }
     options.viewport = viewport;
-    let done = eframe::run_native(
-        "Twin Panel",
+    let done = run_window(
         options,
         Box::new(move |cc| {
             setup(&cc.egui_ctx);
@@ -4316,6 +4317,14 @@ fn main() -> eframe::Result {
     arcwin::cleanup();
     pack::cleanup();
     done
+}
+
+fn run_window(options: eframe::NativeOptions, app: eframe::AppCreator<'_>) -> eframe::Result {
+    #[cfg(all(unix, not(target_os = "macos")))]
+    if wldrag::must_be_first() {
+        return wldrag::run_first("Twin Panel", options, app);
+    }
+    eframe::run_native("Twin Panel", options, app)
 }
 
 /// The window comes back at the size and place it had when the settings were saved (a place is not known everywhere).

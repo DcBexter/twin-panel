@@ -4153,6 +4153,7 @@ dependencies = [
  "tempfile",
  "trash",
  "ureq",
+ "wayland-client",
  "webpki-roots",
  "winit",
  "wl-clipboard-rs",

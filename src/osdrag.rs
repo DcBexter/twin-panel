@@ -1,4 +1,5 @@
-//! Drags that cross the edge of the window: the window system carries the files to other programs.
+//! Drags that cross the edge of the window: the window system carries the files to other programs. Under Wayland,
+//! where the window library knows no drags at all, also those that come in (`wldrag`).
 //!
 //! What the other program does with the files is its own affair: nothing here ever deletes a source. A program that
 //! says "moved" may have moved the files itself, or may only have picked the word.
@@ -25,6 +26,8 @@ pub enum Sys {
     Shell,
     #[cfg(all(unix, not(target_os = "macos")))]
     X11,
+    #[cfg(all(unix, not(target_os = "macos")))]
+    Wayland(super::wldrag::Wl),
     /// the drags of the tests: what was handed over
     #[cfg(test)]
     Fake(std::rc::Rc<std::cell::RefCell<Vec<Vec<PathBuf>>>>),
@@ -41,9 +44,13 @@ impl Sys {
         }
         #[cfg(all(unix, not(target_os = "macos")))]
         {
-            use winit::raw_window_handle::{HasDisplayHandle, RawDisplayHandle};
-            match cc.display_handle().ok()?.as_raw() {
-                RawDisplayHandle::Xlib(_) | RawDisplayHandle::Xcb(_) => Some(Sys::X11),
+            use winit::raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
+            match (cc.display_handle().ok()?.as_raw(), cc.window_handle().ok()?.as_raw()) {
+                (RawDisplayHandle::Wayland(d), RawWindowHandle::Wayland(w)) => {
+                    // SAFETY: both belong to the window; `Wl` ends with the program's window, before they do
+                    unsafe { super::wldrag::Wl::of(d.display, w.surface, cc.egui_ctx.clone()) }.map(Sys::Wayland)
+                }
+                (RawDisplayHandle::Xlib(_) | RawDisplayHandle::Xcb(_), _) => Some(Sys::X11),
                 _ => None,
             }
         }
@@ -77,6 +84,8 @@ impl Sys {
                 });
                 Some(f)
             }
+            #[cfg(all(unix, not(target_os = "macos")))]
+            Sys::Wayland(w) => w.start(paths),
             #[cfg(test)]
             Sys::Fake(seen) => {
                 seen.borrow_mut().push(paths.to_vec());
@@ -91,12 +100,20 @@ impl Sys {
     /// Escape was pressed; most window systems see to that themselves.
     pub fn cancel(&self, f: &Flight) {
         f.cancel.store(true, Relaxed);
+        #[cfg(all(unix, not(target_os = "macos")))]
+        if let Sys::Wayland(w) = self {
+            w.cancel();
+        }
     }
 
     /// Before each frame: what a drag did over the window that the window library does not tell. Returns the files
     /// that were let go over it.
     pub fn input(&self, ctx: &egui::Context, raw: &mut egui::RawInput) -> Vec<PathBuf> {
         let _ = (ctx, &raw);
+        #[cfg(all(unix, not(target_os = "macos")))]
+        if let Sys::Wayland(w) = self {
+            return w.input(ctx, raw);
+        }
         Vec::new()
     }
 }
