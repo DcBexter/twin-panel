@@ -50,12 +50,36 @@ pub fn ok_step(s: &str) -> bool {
     }
 }
 
+/// The names of a text, split at "|". On Linux a "|" inside a name is written "\|" (there "\" is a letter like others).
+fn split_bar(spec: &str) -> Vec<String> {
+    let mut out = vec![String::new()];
+    let mut chars = spec.chars().peekable();
+    while let Some(c) = chars.next() {
+        let escaped = c == '\\' && !cfg!(windows) && chars.peek() == Some(&'|');
+        let c = if escaped { chars.next().unwrap_or(c) } else { c };
+        match c {
+            '|' if !escaped => out.push(String::new()),
+            c => out.last_mut().into_iter().for_each(|cur| cur.push(c)),
+        }
+    }
+    out
+}
+
+/// The names joined for `folder_steps`; a "|" inside a name is escaped on Linux.
+// ponytail: a name that ends in "\" on Linux still runs into the next name; escaping that too would change typed names
+pub fn join_names(v: &[String]) -> String {
+    let esc = |n: &String| if cfg!(windows) { n.clone() } else { n.replace('|', "\\|") };
+    v.iter().map(esc).collect::<Vec<_>>().join("|")
+}
+
 /// The folder steps of each name in "a\b|c/d": None when a name is empty or has a step that is not allowed.
 /// On Linux "\" is a letter like others.
-fn folder_steps(spec: &str) -> Option<Vec<Vec<&str>>> {
-    spec.split('|')
+fn folder_steps(spec: &str) -> Option<Vec<Vec<String>>> {
+    split_bar(spec)
+        .iter()
         .map(|p| {
-            let steps: Vec<&str> = p.split(std::path::is_separator).map(str::trim).filter(|s| !s.is_empty()).collect();
+            let steps: Vec<String> =
+                p.split(std::path::is_separator).map(str::trim).filter(|s| !s.is_empty()).map(String::from).collect();
             (!steps.is_empty() && steps.iter().all(|s| ok_step(s))).then_some(steps)
         })
         .collect()
@@ -1889,12 +1913,21 @@ mod tests {
         r.app.opts.editor = "twin-panel-no-editor-for-tests".into();
     }
 
+    fn s(v: &[&str]) -> Vec<String> {
+        v.iter().map(|x| x.to_string()).collect()
+    }
+
     #[test]
     fn folders_nested_several_and_refused() {
         #[cfg(windows)]
-        assert_eq!(folder_steps("a\\b/c|d").unwrap(), vec![vec!["a", "b", "c"], vec!["d"]]);
+        assert_eq!(folder_steps("a\\b/c|d").unwrap(), vec![s(&["a", "b", "c"]), s(&["d"])]);
         #[cfg(not(windows))]
-        assert_eq!(folder_steps("a\\b/c|d").unwrap(), vec![vec!["a\\b", "c"], vec!["d"]]);
+        assert_eq!(folder_steps("a\\b/c|d").unwrap(), vec![s(&["a\\b", "c"]), s(&["d"])]);
+        // on Linux a "|" in a name is written "\|" and does not split; names from a list are joined escaped
+        #[cfg(not(windows))]
+        assert_eq!(folder_steps("x\\|y|z").unwrap(), vec![s(&["x|y"]), s(&["z"])]);
+        #[cfg(not(windows))]
+        assert_eq!(folder_steps(&join_names(&["x|y".into(), "z".into()])).unwrap(), vec![s(&["x|y"]), s(&["z"])]);
         assert!(folder_steps("a||b").is_none());
         assert!(folder_steps("a/../b").is_none());
         assert_eq!(folder_steps("x:y").is_none(), cfg!(windows));

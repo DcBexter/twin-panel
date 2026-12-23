@@ -422,7 +422,7 @@ impl App {
         let s = switches(arg, "NGLSsW").unwrap_or_else(|| vec![('N', arg.into())]);
         let list = names(sw(&s, 'N').unwrap_or_default());
         if sw(&s, 'G').is_none() || list.is_empty() {
-            return attrdlg::open_folder_named(self, list.join("|"));
+            return attrdlg::open_folder_named(self, attrdlg::join_names(&list));
         }
         let a = self.active;
         let dir = self.panels[a].dir.clone();
