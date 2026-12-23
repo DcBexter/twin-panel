@@ -35,11 +35,29 @@ pub fn uri(p: &Path) -> String {
     })
 }
 
-/// The path a file:// address names; None for other addresses.
+/// The name of this computer.
+fn host() -> String {
+    #[cfg(windows)]
+    return std::env::var("COMPUTERNAME").unwrap_or_default();
+    #[cfg(not(windows))]
+    {
+        let name = std::fs::read_to_string("/proc/sys/kernel/hostname").ok();
+        name.or_else(|| super::sys::output(&mut std::process::Command::new("hostname")).ok())
+            .unwrap_or_default()
+            .trim()
+            .to_string()
+    }
+}
+
+/// The path a file:// address names; None for other addresses and for files of another computer.
 pub fn from_uri(s: &str) -> Option<PathBuf> {
     let rest = s.trim().strip_prefix("file://")?;
     // the name of this computer may stand in front
-    let b = &rest.as_bytes()[rest.find('/')?..];
+    let (at, b) = rest.split_at(rest.find('/')?);
+    if !at.is_empty() && !at.eq_ignore_ascii_case("localhost") && !at.eq_ignore_ascii_case(&host()) {
+        return None;
+    }
+    let b = b.as_bytes();
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;
     while i < b.len() {
@@ -54,6 +72,10 @@ pub fn from_uri(s: &str) -> Option<PathBuf> {
                 i += 1;
             }
         }
+    }
+    // no file has such a name
+    if out.contains(&0) {
+        return None;
     }
     #[cfg(unix)]
     return Some(std::os::unix::ffi::OsStringExt::from_vec(out)).map(|s: std::ffi::OsString| s.into());
@@ -520,7 +542,14 @@ pub mod real {
         assert_eq!(v[0].1, b"cut\nfile:///a%20b\nfile:///c%25");
         assert_eq!(parse(Some(v[0].1.clone()), || None, || false), Some(f.clone()));
         assert_eq!(
-            parse(None, || Some(b"# note\r\nfile:///a%20b\r\nhttp://x/\r\nfile://host/c%25\r\n".to_vec()), || true),
+            parse(
+                None,
+                || Some(
+                    b"# note\r\nfile:///a%20b\r\nhttp://x/\r\nfile://localhost/c%25\r\nfile://no.such.host/x\r\n"
+                        .to_vec()
+                ),
+                || true
+            ),
             Some(f)
         );
         assert_eq!(parse(None, || None, || true), None);
@@ -619,6 +648,9 @@ mod tests {
             assert_eq!(from_uri("file://localhost/x%zz%2"), Some("/x%zz%2".into()));
         }
         assert_eq!((from_uri("http://x/y"), from_uri("file://")), (None, None));
+        // files of another computer, and names that end early for the system
+        assert_eq!((from_uri("file://no.such.host/x"), from_uri("file:///a%00b")), (None, None));
+        assert!(from_uri(&format!("file://{}/x", host())).is_some());
         assert_eq!(from_list("# x\r\nfile:///c:/a\r\n\r\n").len(), 1);
     }
 
