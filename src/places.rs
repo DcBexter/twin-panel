@@ -1,6 +1,6 @@
 //! What a person may type as a place: folders with variables, "~" or a file pattern, archives and folders in them,
 //! network and server addresses.
-use super::{fsops, ftpdlg, wire, App, Path, PathBuf};
+use super::{fsops, ftpdlg, wire, App, Panel, Path, PathBuf};
 
 /// A typed folder: variables and a leading ~ (the home folder) are expanded; a relative one is taken from `dir`.
 pub fn typed_path(dir: &Path, text: &str) -> PathBuf {
@@ -25,7 +25,27 @@ pub fn is_address(t: &str) -> bool {
     t.starts_with("ftp://") || t.starts_with("ftps://")
 }
 
+impl Panel {
+    /// The place as the history keeps it: the folder, or the archive with the folder in it. None on a server.
+    pub fn spot(&self) -> Option<PathBuf> {
+        match (&self.remote, &self.zip) {
+            (Some(_), _) => None,
+            (None, Some((zip, inner))) => Some(zip.join(inner)),
+            (None, None) => Some(self.dir.clone()),
+        }
+    }
+}
+
 impl App {
+    /// Side `i` goes to a place of the history.
+    pub fn go_spot(&mut self, i: usize, spot: &Path) {
+        if spot.is_dir() {
+            self.goto(i, spot.to_path_buf(), None, None);
+        } else {
+            self.open_place(i, &spot.display().to_string());
+        }
+    }
+
     /// Side `i` shows what was typed: a folder, an archive or a folder in it, the folder of a file with the cursor on
     /// it, only the files of a pattern (`d:\x\*.jpg`), or a server.
     pub fn open_place(&mut self, i: usize, text: &str) {

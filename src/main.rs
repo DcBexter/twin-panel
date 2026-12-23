@@ -1224,9 +1224,9 @@ impl App {
                 p.top = 0;
                 p.reveal();
                 let local = p.zip.is_none() && p.remote.is_none();
-                if local && p.hist.get(p.hist_pos) != Some(&p.dir) {
+                if let Some(spot) = p.spot().filter(|s| p.hist.get(p.hist_pos) != Some(s)) {
                     p.hist.truncate(p.hist_pos + 1);
-                    p.hist.push(p.dir.clone());
+                    p.hist.push(spot);
                     if p.hist.len() > self.opts.hist_max {
                         p.hist.remove(0);
                     }
@@ -1847,8 +1847,9 @@ impl App {
             let previous = p.hist_pos;
             p.hist_pos = pos;
             let d = p.hist[pos].clone();
-            self.goto(a, d.clone(), None, None);
-            if self.panels[a].dir != d {
+            self.go_spot(a, &d);
+            // an archive may still be read, or ask for its password
+            if self.busy.is_none() && self.panels[a].spot() != Some(d) {
                 self.panels[a].hist_pos = previous;
             }
         }
@@ -3913,7 +3914,7 @@ impl eframe::App for App {
             egui::Popup::open_id(&ctx, egui::Id::unique(("drives", i)));
         }
         if let Some((i, dir)) = self.go.take() {
-            self.goto(i, dir, None, None);
+            self.go_spot(i, &dir);
         }
         // only the command line may hold the keyboard while the panels are in front (Tab switches panels)
         if self.idle(&ctx) && self.rename.is_none() {

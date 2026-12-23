@@ -159,10 +159,11 @@ impl ListWin {
         let n = self.cur;
         match &self.of {
             Of::Folders(a, dirs) if new_tab => {
-                let p = app.tab_for(*a, dirs[n].clone());
+                let p = app.tab_for(*a, app.panels[*a].dir.clone());
                 app.tab_add(*a, p, true);
+                app.go_spot(*a, &dirs[n]);
             }
-            Of::Folders(a, dirs) => app.goto(*a, dirs[n].clone(), None, None),
+            Of::Folders(a, dirs) => app.go_spot(*a, &dirs[n]),
             Of::Tabs(a) if n < app.tabs[*a].len() && n != app.tab[*a] => app.tab_switch(*a, n),
             Of::Tabs(_) => {}
             Of::Lines => app.cmdline = self.rows[n].clone(),

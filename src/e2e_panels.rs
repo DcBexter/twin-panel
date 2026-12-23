@@ -367,6 +367,13 @@ fn typed_places_and_names_completed_by_the_keyboard() {
     r.app.run_typed("cd ..");
     r.settle();
     assert!(r.app.panels[0].zip.is_none());
+    // the history knows the archive
+    r.app.run_typed("cm_GotoPreviousDir");
+    r.wait();
+    assert_eq!(r.app.panels[0].spot(), Some(r.p("z.zip")));
+    r.app.run_typed("cm_GotoNextDir");
+    r.settle();
+    assert_eq!(r.app.panels[0].spot(), Some(r.p("")));
     // the arrows walk through the list of names, Tab takes one, and the quote comes by itself
     r.set("operation.namen_automatisch_anhaengen", "0");
     r.text("view ./su");
@@ -535,19 +542,19 @@ fn the_quick_filter_works_while_typing() {
     r.on("pear.txt");
     r.key(Key::S, CTRL);
     r.text("app");
-    assert_eq!(r.names(0), ["..", "sub", "z.zip", "apple.txt", "pineapple.png"]);
+    assert_eq!(r.names(0), ["..", "apple.txt", "pineapple.png"]);
     assert_eq!(r.app.panels[0].cursor, 1, "the cursor's file is gone");
     // the cursor moves in the short list, marks stay when the list grows again
     r.on("apple.txt");
     r.key(Key::Insert, NONE);
     r.key(Key::ArrowUp, NONE);
     r.text("*.p");
-    assert_eq!(r.names(0), ["..", "sub", "z.zip", "pineapple.png"]);
+    assert_eq!(r.names(0), ["..", "pineapple.png"]);
     r.app.reload_keep(); // as the watcher does
     r.settle();
     r.key(Key::Backspace, NONE);
     r.key(Key::Backspace, NONE);
-    assert_eq!((r.names(0).len(), r.app.panels[0].find.as_deref()), (5, Some("app*")));
+    assert_eq!((r.names(0).len(), r.app.panels[0].find.as_deref()), (3, Some("app*")));
     // a click elsewhere ends the typing, not the filter; the box takes it up again, the cross ends it
     r.app.panels[0].find = None;
     r.settle();
@@ -556,8 +563,8 @@ fn the_quick_filter_works_while_typing() {
     r.click(Role::Button, "Filter aus", 0);
     assert_eq!((r.names(0).len(), r.app.panels[0].find.as_deref()), (6, None));
     r.key(Key::S, CTRL);
-    r.text("pear");
-    assert_eq!(r.names(0).len(), 4);
+    r.text("zip");
+    assert_eq!(r.names(0), ["..", "z.zip"], "folders too");
     r.key(Key::Escape, NONE);
     assert_eq!((r.names(0).len(), r.calm()), (6, true));
     // the quick search knows the wildcards too

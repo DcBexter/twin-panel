@@ -213,7 +213,10 @@ impl PanelX {
             if here && self.only.as_ref().is_some_and(|o| !o.contains(&e.name)) {
                 return false;
             }
-            e.is_dir || self.file_fits(dir, &e.name, &quick)
+            if e.is_dir {
+                return quick.is_empty() || mech::quick_match(&e.name, &quick, false, false);
+            }
+            self.file_fits(dir, &e.name, &quick)
         }
     }
 
