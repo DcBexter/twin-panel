@@ -1,5 +1,6 @@
 //! What the tool windows share: the window type every tool implements, input fields that
 //! remember what was typed, three-state boxes, tabs and a folder chooser on top of a window.
+use super::more;
 use super::{conf, egui, App, Dlg, Path, PathBuf, Tree};
 
 /// How many entries an input field keeps (the drop-down list of the field).
@@ -50,7 +51,7 @@ pub fn remember(set: &mut conf::Settings, name: &str, v: &str) {
 
 /// A window in front of everything with its title; true = the person closed it (Esc, click beside it).
 pub fn window(ctx: &egui::Context, id: &str, title: &str, width: f32, body: impl FnOnce(&mut egui::Ui)) -> bool {
-    egui::Modal::new(egui::Id::unique(id))
+    more::modal(ctx, id)
         .show(ctx, |ui| {
             ui.set_width(width);
             ui.strong(title);
