@@ -84,7 +84,7 @@ impl App {
         let old = (watcher && at_end).then(|| names(p, false));
         let totals = (watcher && !foot).then(|| p.x.totals.unwrap_or_else(|| p.entries.counts().0));
         let vol = p.vol.clone();
-        if p.load(hidden, None, None).is_err() {
+        if p.load(hidden, None).is_err() {
             // the folder is gone: the usual way up
             return self.reload();
         }

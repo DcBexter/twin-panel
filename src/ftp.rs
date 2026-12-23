@@ -2,7 +2,7 @@
 //! transfers that are taken up again when the data stops.
 #[path = "ftp_transport.rs"]
 mod transport;
-pub use transport::crypto;
+pub use transport::{crypto, BadCert, Trust, Why};
 use transport::{Channel, Security};
 
 use crate::sys;
@@ -60,17 +60,24 @@ pub struct Conf {
     pub cache: bool,
     /// the firewall server the connection goes through (the control and the passive data connections)
     pub proxy: Option<Proxy>,
-    /// minutes the server's MLSD times are ahead of UTC, for servers that do not send UTC (0 = they do)
+    /// minutes the server's clock is ahead: of UTC for the exact times, of this computer for plain lists
     pub time_shift: i64,
+    /// TLS from the first byte: None = only on port 990
+    pub implicit: Option<bool>,
+    pub trust: Trust,
 }
 
-/// The kinds of firewall server. The record in the settings says "http", "socks" (SOCKS5) or "socks4".
+/// The kinds of firewall server. The last three speak FTP themselves and are told the server in the login:
+/// USER name@server, SITE server, OPEN server.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ProxyKind {
     #[default]
     Http,
     Socks4,
     Socks5,
+    User,
+    Site,
+    Open,
 }
 
 impl ProxyKind {
@@ -78,6 +85,9 @@ impl ProxyKind {
         match s {
             "socks" => ProxyKind::Socks5,
             "socks4" => ProxyKind::Socks4,
+            "user" => ProxyKind::User,
+            "site" => ProxyKind::Site,
+            "open" => ProxyKind::Open,
             _ => ProxyKind::Http,
         }
     }
@@ -87,11 +97,28 @@ impl ProxyKind {
             ProxyKind::Http => "http",
             ProxyKind::Socks4 => "socks4",
             ProxyKind::Socks5 => "socks",
+            ProxyKind::User => "user",
+            ProxyKind::Site => "site",
+            ProxyKind::Open => "open",
         }
+    }
+
+    /// The port when the address names none.
+    pub fn usual_port(self) -> u16 {
+        match self {
+            ProxyKind::Http => 3128,
+            ProxyKind::Socks4 | ProxyKind::Socks5 => 1080,
+            _ => 21,
+        }
+    }
+
+    /// The server is named in the login, not in a tunnel.
+    pub fn by_login(self) -> bool {
+        matches!(self, ProxyKind::User | ProxyKind::Site | ProxyKind::Open)
     }
 }
 
-/// A firewall server: HTTP CONNECT, SOCKS4a or SOCKS5 (with a login when `user` is set).
+/// A firewall server (with a login when `user` is set).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Proxy {
     pub kind: ProxyKind,
@@ -122,7 +149,41 @@ impl Default for Conf {
             cache: false,
             proxy: None,
             time_shift: 0,
+            implicit: None,
+            trust: Trust::default(),
         }
+    }
+}
+
+/// All a further connection to the same server needs.
+#[derive(Clone)]
+pub struct Login {
+    pub host: String,
+    pub port: u16,
+    pub user: String,
+    pub pass: String,
+    pub conf: Conf,
+}
+
+impl Login {
+    pub fn connect(&self, stop: &AtomicBool) -> io::Result<Ftp> {
+        Ftp::connect(&self.host, self.port, &self.user, &self.pass, self.conf.clone(), stop)
+    }
+
+    /// The server as addresses in this program name it: "host", "host:port", "ftps://host".
+    pub fn endpoint(&self) -> String {
+        let scheme = if self.conf.tls { "ftps://" } else { "" };
+        format!("{scheme}{}", host_port(&self.host, self.port))
+    }
+}
+
+/// "host", with ":port" unless that is the usual one; an IPv6 address in brackets.
+pub fn host_port(host: &str, port: u16) -> String {
+    let host = if host.contains(':') { format!("[{host}]") } else { host.to_string() };
+    if port == 21 {
+        host
+    } else {
+        format!("{host}:{port}")
     }
 }
 
@@ -166,6 +227,10 @@ pub struct Ftp {
     cache: BTreeMap<String, Vec<Item>>,
     /// the automatic choice found MLSD refused once: LIST from now on (no wasted data connection)
     no_mlsd: bool,
+    /// the server does not take these: (MDTM, MFMT)
+    no_time: (bool, bool),
+    /// all lines of the last answer
+    said: String,
 }
 
 /// The data connection: made already, or one the server still has to come to.
@@ -194,6 +259,11 @@ fn reply_code(l: &str) -> Option<u16> {
         return None;
     }
     Some(b[..3].iter().fold(0, |n, d| n * 10 + (d - b'0') as u16))
+}
+
+/// The server does not know the command at all (as opposed to: it did not work for this file).
+fn unknown_command(e: &io::Error) -> bool {
+    reply_code(&e.to_string()).is_some_and(|c| (500..505).contains(&c))
 }
 
 /// Port from `227 ... (h1,h2,h3,h4,p1,p2)` (the IP is ignored on purpose).
@@ -325,18 +395,6 @@ fn convert_lines(src: &[u8], lines: u8, cr: &mut bool, out: &mut Vec<u8>) {
 }
 
 impl Ftp {
-    pub fn endpoint(&self) -> String {
-        if !self.conf.tls {
-            return self.host.clone();
-        }
-        let host = if self.host.contains(':') { format!("[{}]", self.host) } else { self.host.clone() };
-        if self.port == 21 {
-            format!("ftps://{host}")
-        } else {
-            format!("ftps://{host}:{}", self.port)
-        }
-    }
-
     /// Asks again while the server says it is busy (a 4xx answer): `conf.tries` times with
     /// `conf.delay` seconds between; `stop` ends the waiting.
     pub fn connect(host: &str, port: u16, user: &str, pass: &str, conf: Conf, stop: &AtomicBool) -> io::Result<Ftp> {
@@ -359,13 +417,6 @@ impl Ftp {
         }
     }
 
-    /// What makes a second connection to the same server, for a transfer beside this one.
-    pub fn again(&self) -> impl FnOnce(&AtomicBool) -> io::Result<Ftp> + Send + 'static {
-        let (host, port, user, pass, conf) =
-            (self.host.clone(), self.port, self.user.clone(), self.pass.clone(), self.conf.clone());
-        move |stop| Ftp::connect(&host, port, &user, &pass, conf, stop)
-    }
-
     /// A new connection in place of this one, after the old one went quiet.
     fn revive(&mut self) -> io::Result<()> {
         *self = Ftp::open(&self.host, self.port, &self.user, &self.pass, self.conf.clone())?;
@@ -375,7 +426,7 @@ impl Ftp {
     /// 10 s connect timeout, 20 s read/write timeouts on the control connection.
     /// Reads the 220 greeting, sends USER (230 = done, 331 = send PASS), then tries "OPTS UTF8 ON" (result ignored), "TYPE I" and, when asked for, "MODE Z".
     fn open(host: &str, port: u16, user: &str, pass: &str, conf: Conf) -> io::Result<Ftp> {
-        let security = conf.tls.then(|| Security::new(host)).transpose()?;
+        let security = conf.tls.then(|| Security::new(host, &conf.trust)).transpose()?;
         Self::open_channel(host, port, user, pass, conf, security)
     }
 
@@ -390,7 +441,16 @@ impl Ftp {
         if conf.tls != security.is_some() {
             return Err(invalid("Missing FTPS configuration"));
         }
-        let (s, peer) = dial(&conf, host, port)?;
+        let implicit = conf.implicit.unwrap_or(port == 990);
+        let (s, peer) = match &conf.proxy {
+            Some(p) if p.kind.by_login() => {
+                if conf.tls {
+                    return Err(invalid("FTPS does not work through a firewall server of this type"));
+                }
+                straight(&p.host, p.port)?
+            }
+            _ => dial(&conf, host, port)?,
+        };
         s.set_read_timeout(Some(IO_TIMEOUT))?;
         s.set_write_timeout(Some(IO_TIMEOUT))?;
         log(&conf, &format!("* {host}:{port} ({peer})"));
@@ -413,15 +473,17 @@ impl Ftp {
             last: Instant::now(),
             cache: BTreeMap::new(),
             no_mlsd: false,
+            no_time: (false, false),
+            said: String::new(),
         };
-        if port == 990 {
+        if implicit {
             if let Some(tls) = &f.security {
                 f.ctl.get_mut().secure(tls)?;
             }
         }
         let greeting = f.reply()?;
         expect(greeting, 2)?;
-        if f.security.is_some() && port != 990 {
+        if f.security.is_some() && !implicit {
             f.auth_tls()?;
         }
         f.login()?;
@@ -440,22 +502,39 @@ impl Ftp {
         Ok(())
     }
 
-    /// USER, then PASS if asked for; FTPS also protects the data channel.
+    /// The login, through the firewall server where that wants its own first; FTPS also protects the data channel.
     fn login(&mut self) -> io::Result<()> {
-        let (code, line) = self.cmd(&format!("USER {}", self.user))?;
-        match code {
-            230 => {}
-            331 => {
-                let r = self.cmd(&format!("PASS {}", self.pass))?;
-                expect(r, 2)?;
+        let (mut user, pass) = (self.user.clone(), self.pass.clone());
+        if let Some(p) = self.conf.proxy.clone().filter(|p| p.kind.by_login()) {
+            if !p.user.is_empty() {
+                self.sign_in(&p.user, &p.pass)?;
             }
-            _ => return Err(io::Error::other(format!("unexpected reply: {line}"))),
+            let target = host_port(&self.host, self.port);
+            match p.kind {
+                ProxyKind::User => user = format!("{user}@{target}"),
+                ProxyKind::Site => drop(self.cmd(&format!("SITE {target}"))?),
+                _ => drop(self.cmd(&format!("OPEN {target}"))?),
+            }
         }
+        self.sign_in(&user, &pass)?;
         if self.security.is_some() {
             self.ok("PBSZ 0", 2)?;
             self.ok("PROT P", 2)?;
         }
         Ok(())
+    }
+
+    /// USER, then PASS if asked for.
+    fn sign_in(&mut self, user: &str, pass: &str) -> io::Result<()> {
+        let (code, line) = self.cmd(&format!("USER {user}"))?;
+        match code {
+            230 => Ok(()),
+            331 => {
+                let r = self.cmd(&format!("PASS {pass}"))?;
+                expect(r, 2).map(|_| ())
+            }
+            _ => Err(io::Error::other(format!("unexpected reply: {line}"))),
+        }
     }
 
     /// Codepage, binary transfer type and packing (MODE Z) for this connection.
@@ -494,12 +573,14 @@ impl Ftp {
     /// Reads a (possibly multi-line) reply; 4xx/5xx become an error carrying the server's line.
     fn reply(&mut self) -> io::Result<(u16, String)> {
         let mut l = self.line()?;
+        self.said = l.clone();
         let code = reply_code(&l).ok_or_else(|| invalid(format!("bad FTP reply: {l}")))?;
         if l.as_bytes().get(3) == Some(&b'-') {
             let pre = l[..3].to_string();
             let mut done = false;
             for _ in 0..10_000 {
                 l = self.line()?;
+                self.said += &format!("\n{l}");
                 if l.starts_with(&pre) && l.as_bytes().get(3).is_none_or(|&b| b == b' ') {
                     done = true;
                     break;
@@ -509,7 +590,10 @@ impl Ftp {
                 return Err(invalid("FTP reply too long"));
             }
         }
-        let safe = if !self.pass.is_empty() && l.contains(&self.pass) { format!("{code} ***") } else { l.clone() };
+        // no password reaches the log or a message, also not in an answer that repeats it
+        let secret = |p: &str| !p.is_empty() && l.contains(p);
+        let known = secret(&self.pass) || self.conf.proxy.as_ref().is_some_and(|p| secret(&p.pass));
+        let safe = if known { format!("{code} ***") } else { l.clone() };
         log(&self.conf, &format!("< {safe}"));
         if code >= 400 {
             return Err(io::Error::other(safe));
@@ -629,7 +713,8 @@ impl Ftp {
             }
         };
         // to the server's address, through the firewall server when the settings name one
-        dial(&self.conf, &self.peer.to_string(), port).map(|(s, _)| Data::Ready(s))
+        let host = if self.peer.is_unspecified() { self.host.clone() } else { self.peer.to_string() };
+        dial(&self.conf, &host, port).map(|(s, _)| Data::Ready(s))
     }
 
     /// The data connection once the server said that it starts.
@@ -674,12 +759,7 @@ impl Ftp {
 
     /// Sets the server to text or binary for this file; true = text.
     fn kind(&mut self, path: &str) -> io::Result<bool> {
-        let name = path.rsplit('/').next().unwrap_or(path);
-        let ext = name.rsplit_once('.').map_or(String::new(), |x| x.1.to_ascii_lowercase());
-        let text = match self.conf.mode {
-            0 => TEXT.split(' ').any(|t| t == ext),
-            m => m == 2,
-        };
+        let text = self.as_text(path);
         if text != self.text {
             self.ok(if text { "TYPE A" } else { "TYPE I" }, 2)?;
             self.text = text;
@@ -753,17 +833,18 @@ impl Ftp {
         self.listing(if self.conf.hidden { "LIST -a" } else { "LIST" })
     }
 
-    /// A link is a folder when the server takes a CWD to its target. Only the links cost a command.
+    /// A link is a folder when the server takes a CWD to it. Only the links cost a command.
+    // ponytail: beyond the first 200 links of a folder they all count as files, so that a huge one still opens
     fn resolve_links(&mut self, dir: &str, items: &mut [Item]) -> io::Result<()> {
-        if !items.iter().any(|i| i.link.is_some()) {
-            return Ok(());
+        let mut any = false;
+        for i in items.iter_mut().filter(|i| i.link.is_some()).take(200) {
+            any = true;
+            i.is_dir = self.cwd(&format!("{}/{}", dir.trim_end_matches('/'), i.name)).is_ok();
         }
-        for i in items.iter_mut() {
-            let Some(t) = i.link.as_deref().filter(|t| !t.is_empty()) else { continue };
-            let path = if t.starts_with('/') { t.to_string() } else { format!("{}/{t}", dir.trim_end_matches('/')) };
-            i.is_dir = self.cwd(&path).is_ok();
+        if any {
+            self.cwd(dir)?;
         }
-        self.cwd(dir)
+        Ok(())
     }
 
     /// One listing command over a data connection, read in the names' code page.
@@ -783,7 +864,7 @@ impl Ftp {
         let shift = self.conf.time_shift;
         let items = match cmd {
             "MLSD" => text.lines().filter_map(|l| parse_mlsd(l, shift)).collect::<Vec<_>>(),
-            _ => text.lines().filter_map(|l| parse_line(l, y, m)).collect(),
+            _ => text.lines().filter_map(|l| parse_line(l, y, m)).map(|i| shifted(i, shift)).collect(),
         };
         Ok(items.into_iter().filter(|i| i.name != "." && i.name != "..").collect())
     }
@@ -852,12 +933,17 @@ impl Ftp {
         Ok(())
     }
 
-    /// STOR from `r`. Returns the bytes sent. A binary transfer that breaks goes on behind what the server has.
-    pub fn put<R: Read + Seek>(&mut self, path: &str, r: &mut R) -> io::Result<u64> {
+    /// STOR from `r`, which has the first `from` bytes in common with the server. Returns the size it comes to.
+    /// A binary transfer that breaks goes on behind what the server has.
+    pub fn put_at<R: Read + Seek>(&mut self, path: &str, r: &mut R, from: u64) -> io::Result<u64> {
         self.cache.clear();
-        let (mut total, mut again) = (0u64, 0);
+        let (mut total, mut again) = (from, 0);
+        r.seek(SeekFrom::Start(from))?;
         loop {
             let text = self.kind(path)?;
+            if text && from > 0 {
+                return Err(invalid("a text transfer cannot be resumed"));
+            }
             match self.put_part(path, r, &mut total, text) {
                 Err((e, true)) if !text && again < self.conf.tries && self.conf.resume.is_some() => {
                     again += 1;
@@ -927,16 +1013,66 @@ impl Ftp {
         self.ok(&format!("SITE CHMOD {mode:o} {path}"), 2).map(|_| ())
     }
 
-    /// Any command line for the raw command window; the reply's last line comes back. Commands that
-    /// need a data connection are refused: nothing would read or write it.
-    pub fn raw(&mut self, line: &str) -> io::Result<String> {
-        const DATA: [&str; 9] = ["PORT", "PASV", "EPSV", "LIST", "NLST", "MLSD", "RETR", "STOR", "APPE"];
-        let verb = line.split_whitespace().next().unwrap_or("").to_ascii_uppercase();
-        if DATA.contains(&verb.as_str()) || verb == "STOU" {
-            return Err(invalid("this command needs a data connection; use the list or transfer commands"));
+    /// Whether the server has something of this name, also what its listing hides (names with a leading dot).
+    pub fn exists(&mut self, path: &str) -> io::Result<bool> {
+        let (dir, name) = split_path(path);
+        self.cache.clear();
+        Ok(self.list(dir)?.iter().any(|i| i.name == name) || self.size(path).is_ok() || self.cwd(path).is_ok())
+    }
+
+    /// The exact time of a file: MLSD gave it already, else MDTM is asked; the listing's rough one is the last resort.
+    pub fn time(&mut self, path: &str, it: &Item) -> i64 {
+        let exact = it.mtime != 0 && !self.no_mlsd && self.conf.mlsd != Some(false);
+        if exact || self.no_time.0 {
+            return it.mtime;
+        }
+        match self.cmd(&format!("MDTM {path}")) {
+            Ok((213, l)) => {
+                stamp14(l.get(4..).unwrap_or("").trim()).map_or(it.mtime, |t| t - self.conf.time_shift * 60)
+            }
+            Err(e) => {
+                self.no_time.0 = unknown_command(&e);
+                it.mtime
+            }
+            Ok(_) => it.mtime,
+        }
+    }
+
+    /// Gives a file on the server its time, where the server can: MFMT, or the older form of MDTM.
+    pub fn set_time(&mut self, path: &str, secs: i64) {
+        let Some(t) = chrono::DateTime::from_timestamp(secs + self.conf.time_shift * 60, 0) else { return };
+        let t = t.format("%Y%m%d%H%M%S");
+        if self.no_time.1 {
+            return;
         }
         self.cache.clear();
-        self.cmd(line).map(|(_, text)| text)
+        if let Err(e) = self.cmd(&format!("MFMT {t} {path}")) {
+            let older = self.cmd(&format!("MDTM {t} {path}"));
+            self.no_time.1 = unknown_command(&e) && older.is_err();
+        }
+    }
+
+    /// Whether this file travels as text: then its size changes on the way and it cannot be resumed.
+    pub fn as_text(&self, path: &str) -> bool {
+        let ext = split_path(path).1.rsplit_once('.').map_or(String::new(), |x| x.1.to_ascii_lowercase());
+        match self.conf.mode {
+            0 => TEXT.split(' ').any(|t| t == ext),
+            m => m == 2,
+        }
+    }
+
+    /// Any command line for the raw command window; the whole answer comes back. Refused are commands that need a
+    /// data connection and those whose state this program keeps: a REST or TYPE behind its back would spoil the next transfer.
+    pub fn raw(&mut self, line: &str) -> io::Result<String> {
+        const OWN: &str = "PORT EPRT PASV EPSV LIST NLST MLSD RETR STOR STOU APPE REST TYPE MODE STRU USER PASS ACCT REIN AUTH PBSZ PROT CCC";
+        let verb = line.split_whitespace().next().unwrap_or("").to_ascii_uppercase();
+        if OWN.split(' ').any(|o| o == verb) {
+            return Err(invalid(format!("{verb}: this program sends that itself")));
+        }
+        self.cache.clear();
+        self.cmd(line)?;
+        let said = std::mem::take(&mut self.said);
+        Ok(if self.pass.is_empty() { said } else { said.replace(&self.pass, "***") })
     }
 
     /// Forgets the listings kept (the person asked for a reread).
@@ -1099,41 +1235,57 @@ pub fn parse_mlsd(line: &str, shift: i64) -> Option<Item> {
         }
     }
     let lower = kind.to_ascii_lowercase();
-    const SLINK: &str = "os.unix=slink:";
+    const SLINK: &str = "os.unix=slink";
     let (is_dir, link) = match lower.as_str() {
         "dir" => (true, None),
         "file" => (false, None),
         // "cdir" and "pdir" are the folder itself and its parent; devices are left out
-        _ if lower.starts_with(SLINK) => (false, Some(kind[SLINK.len()..].to_string())),
+        _ if lower.starts_with(SLINK) => (false, Some(kind[SLINK.len()..].trim_start_matches(':').to_string())),
         _ => return None,
     };
     if name.is_empty() {
         return None;
     }
-    // YYYYMMDDhhmmss, maybe with fractions of a second
-    let t = |a: usize, b: usize| modify.get(a..b).and_then(|x| x.parse::<i64>().ok());
-    let when = match (t(0, 4), t(4, 6), t(6, 8), t(8, 10), t(10, 12), t(12, 14)) {
-        (Some(y), Some(mo), Some(d), Some(h), Some(mi), Some(s)) => (y, mo, d, h, mi, s),
-        _ => (1970, 1, 1, 0, 0, 0),
-    };
-    let mut it = at(name, is_dir, size, utc_secs(when)? - shift * 60);
+    let secs = stamp14(modify).map_or(0, |t| t - shift * 60);
+    let mut it = at(name, is_dir, size, secs);
     it.mode = mode;
     it.link = link;
     Some(it)
 }
 
-/// The Unix seconds of a UTC date and time; None when there is no such moment.
-fn utc_secs((y, mo, d, h, mi, s): (i64, i64, i64, i64, i64, i64)) -> Option<i64> {
-    let date = chrono::NaiveDate::from_ymd_opt(y as i32, mo as u32, d as u32)?;
-    Some(date.and_hms_opt(h as u32, mi as u32, s as u32)?.and_utc().timestamp())
+/// The Unix seconds of "YYYYMMDDhhmmss" (UTC), maybe with fractions of a second behind it.
+fn stamp14(s: &str) -> Option<i64> {
+    let t = chrono::NaiveDateTime::parse_from_str(s.get(..14)?, "%Y%m%d%H%M%S").ok()?;
+    Some(t.and_utc().timestamp())
 }
 
-/// An entry with its Unix time; the date text is in this computer's zone.
+/// An entry with its Unix time (0 = not known); the date text is in this computer's zone.
 fn at(name: &str, is_dir: bool, size: u64, secs: i64) -> Item {
-    let date = chrono::DateTime::from_timestamp(secs, 0)
-        .map(|t| t.with_timezone(&chrono::Local).format("%d.%m.%Y %H:%M").to_string())
-        .unwrap_or_default();
-    Item { name: name.to_string(), is_dir, size, mtime: secs, date, ..Default::default() }
+    Item { name: name.to_string(), is_dir, size, mtime: secs, date: date_text(secs), ..Default::default() }
+}
+
+pub fn date_text(secs: i64) -> String {
+    let t = chrono::DateTime::from_timestamp(secs, 0).filter(|_| secs != 0);
+    t.map_or(String::new(), |t| t.with_timezone(&chrono::Local).format("%d.%m.%Y %H:%M").to_string())
+}
+
+/// A LIST entry with the server's clock put right.
+// ponytail: old files have only a day in such a list, which reads as 00:00; those stay on their day
+fn shifted(mut i: Item, shift: i64) -> Item {
+    if shift != 0 && !i.date.ends_with("00:00") {
+        i.mtime -= shift * 60;
+        i.date = date_text(i.mtime);
+    }
+    i
+}
+
+/// The folder and the name of a path on the server.
+pub fn split_path(path: &str) -> (&str, &str) {
+    match path.trim_end_matches('/').rsplit_once('/') {
+        Some(("", n)) => ("/", n),
+        Some(x) => x,
+        None => ("/", path.trim_end_matches('/')),
+    }
 }
 
 /// The names of a listing in the code page `cp` (65001 = UTF-8); a code page the system cannot read falls back to UTF-8.
@@ -1144,50 +1296,43 @@ pub fn names_text(cp: u32, b: &[u8]) -> String {
     }
 }
 
-/// A connection to host:port, straight or through the firewall server of the settings.
-/// Returns the stream and the address of the server itself (a proxy's address is not that).
-fn dial(conf: &Conf, host: &str, port: u16) -> io::Result<(TcpStream, IpAddr)> {
-    let no_address = || io::Error::new(io::ErrorKind::NotFound, "host has no address");
-    let Some(p) = &conf.proxy else {
-        let mut last = no_address();
-        for a in (host, port).to_socket_addrs()? {
-            match TcpStream::connect_timeout(&a, CONNECT_TIMEOUT) {
-                Ok(s) => {
-                    let ip = s.peer_addr()?.ip();
-                    return Ok((s, ip));
-                }
-                Err(e) => last = e,
-            }
-        }
-        return Err(last);
-    };
-    let ip = (host, port).to_socket_addrs()?.next().ok_or_else(no_address)?.ip();
-    let mut s = None;
-    let mut last = no_address();
-    for a in (p.host.as_str(), p.port).to_socket_addrs()? {
+/// A connection to host:port and the address it went to.
+fn straight(host: &str, port: u16) -> io::Result<(TcpStream, IpAddr)> {
+    let mut last = io::Error::new(io::ErrorKind::NotFound, "host has no address");
+    for a in (host, port).to_socket_addrs()? {
         match TcpStream::connect_timeout(&a, CONNECT_TIMEOUT) {
-            Ok(c) => {
-                s = Some(c);
-                break;
-            }
+            Ok(s) => return Ok((s, a.ip())),
             Err(e) => last = e,
         }
     }
-    let mut s = s.ok_or(last)?;
+    Err(last)
+}
+
+/// A connection to host:port, straight or through the tunnel of the firewall server of the settings.
+/// Returns the stream and the address of the server itself (a proxy's address is not that).
+fn dial(conf: &Conf, host: &str, port: u16) -> io::Result<(TcpStream, IpAddr)> {
+    let Some(p) = conf.proxy.as_ref().filter(|p| !p.kind.by_login()) else {
+        return straight(host, port);
+    };
+    // behind a firewall the name may only be known to the firewall server: then it gets the name instead of an address
+    let known = (host, port).to_socket_addrs().ok().and_then(|mut a| a.next());
+    let ip = known.map_or(IpAddr::from([0, 0, 0, 0]), |a| a.ip());
+    let target = known.map_or(host.to_string(), |a| a.ip().to_string());
+    let (mut s, _) = straight(&p.host, p.port)?;
     s.set_read_timeout(Some(CONNECT_TIMEOUT))?;
     s.set_write_timeout(Some(CONNECT_TIMEOUT))?;
     match p.kind {
-        ProxyKind::Http => http_connect(&mut s, p, &ip.to_string(), port)?,
-        ProxyKind::Socks5 => socks5(&mut s, p, &ip.to_string(), port)?,
+        ProxyKind::Http => http_connect(&mut s, p, &target, port)?,
+        ProxyKind::Socks5 => socks5(&mut s, p, &target, port)?,
         // SOCKS4a gives the name to the firewall server, which looks it up itself
-        ProxyKind::Socks4 => socks4(&mut s, p, host, port)?,
+        _ => socks4(&mut s, p, host, port)?,
     }
     Ok((s, ip))
 }
 
 /// Asks an HTTP firewall server for a tunnel to host:port (the CONNECT method, Basic login when set).
 fn http_connect(s: &mut TcpStream, p: &Proxy, host: &str, port: u16) -> io::Result<()> {
-    let target = format!("{host}:{port}");
+    let target = if host.contains(':') { format!("[{host}]:{port}") } else { format!("{host}:{port}") };
     let mut req = format!("CONNECT {target} HTTP/1.1\r\nHost: {target}\r\n");
     if !p.user.is_empty() {
         req += &format!("Proxy-Authorization: Basic {}\r\n", base64(format!("{}:{}", p.user, p.pass).as_bytes()));
@@ -1290,7 +1435,7 @@ fn socks4(s: &mut TcpStream, p: &Proxy, host: &str, port: u16) -> io::Result<()>
 }
 
 /// Standard base64 with padding (the Basic login of an HTTP firewall server).
-fn base64(b: &[u8]) -> String {
+pub fn base64(b: &[u8]) -> String {
     const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     b.chunks(3)
         .flat_map(|c| {
@@ -1451,6 +1596,17 @@ impl FakeSession {
                 "350 restarting".into()
             }
             "SIZE" => self.size(p),
+            // the times set are kept beside the files, as "/.time<path>"
+            "MFMT" => {
+                let (t, path) = arg.split_once(' ').unwrap_or((arg, ""));
+                let key = format!("/.time{}", fake_path(&self.cwd, path));
+                self.fs.lock().unwrap().insert(key, Some(t.as_bytes().to_vec()));
+                format!("213 Modify={t}; {path}")
+            }
+            "MDTM" => match self.fs.lock().unwrap().get(&format!("/.time{p}")) {
+                Some(Some(t)) => format!("213 {}", String::from_utf8_lossy(t)),
+                _ => "213 20200112100000".into(),
+            },
             "PWD" => format!("257 \"{}\" is current", self.cwd),
             "CWD" | "CDUP" => self.change_dir(c, p),
             "PASV" => self.pasv()?,
@@ -1723,7 +1879,7 @@ mod tests {
         assert_eq!(out, &big[..3]);
         assert_eq!(ftp.list("/pub").unwrap().len(), 3, "connection still usable after a cut transfer");
 
-        assert_eq!(ftp.put("/pub/new.txt", &mut io::Cursor::new(b"uploaded".to_vec())).unwrap(), 8);
+        assert_eq!(ftp.put_at("/pub/new.txt", &mut io::Cursor::new(b"uploaded".to_vec()), 0).unwrap(), 8);
         assert_eq!(fs.lock().unwrap().get("/pub/new.txt"), Some(&Some(b"uploaded".to_vec())));
 
         ftp.mkdir("/pub/d").unwrap();
@@ -1828,7 +1984,7 @@ mod tests {
         let mut out = Vec::new();
         ftp.get("/big.bin", &mut out, None).unwrap();
         assert_eq!(out, big);
-        ftp.put("/packed.bin", &mut io::Cursor::new(big.clone())).unwrap();
+        ftp.put_at("/packed.bin", &mut io::Cursor::new(big.clone()), 0).unwrap();
         assert_eq!(has("/packed.bin"), Some(big.clone()));
         ftp.quit();
         let ip = |s: &str| s.parse::<IpAddr>().unwrap();
@@ -1837,7 +1993,7 @@ mod tests {
 
         // text travels with the net's line ends; "automatic" goes by the ending
         let mut ftp = open(conf(&|c| c.mode = 2)).unwrap();
-        assert_eq!(ftp.put("/t.bin", &mut io::Cursor::new(b"x\ny\r\nz".to_vec())).unwrap(), 6);
+        assert_eq!(ftp.put_at("/t.bin", &mut io::Cursor::new(b"x\ny\r\nz".to_vec()), 0).unwrap(), 6);
         assert_eq!(has("/t.bin"), Some(b"x\r\ny\r\nz".to_vec()));
         let mut out = Vec::new();
         ftp.get("/a.txt", &mut out, None).unwrap();
@@ -1846,7 +2002,7 @@ mod tests {
         let n = said().matches("> TYPE A").count();
         let mut ftp = open(conf(&|c| c.mode = 0)).unwrap();
         for name in ["/u.txt", "/u.bin", "/v.HTML"] {
-            ftp.put(name, &mut io::Cursor::new(b"1\n2".to_vec())).unwrap();
+            ftp.put_at(name, &mut io::Cursor::new(b"1\n2".to_vec()), 0).unwrap();
         }
         assert_eq!(
             (has("/u.txt"), has("/u.bin"), has("/v.HTML")),
@@ -1901,16 +2057,12 @@ mod tests {
 
         // an upload that breaks goes on behind what the server has
         mark("/.cut", 0);
-        assert_eq!(ftp.put("/up.bin", &mut io::Cursor::new(big.clone())).unwrap(), 300_000);
+        assert_eq!(ftp.put_at("/up.bin", &mut io::Cursor::new(big.clone()), 0).unwrap(), 300_000);
         assert_eq!(has("/up.bin"), Some(big.clone()));
         assert!(said().contains("> SIZE /up.bin") && said().contains("> APPE /up.bin"), "{}", said());
 
         // a second connection to the same server, for a transfer beside this one
-        let second = ftp.again();
         ftp.quit();
-        let mut two = second(&go).unwrap();
-        assert_eq!(two.pwd().unwrap(), "/");
-        two.quit();
         let _ = std::fs::remove_dir_all(&dir);
     }
 

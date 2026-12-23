@@ -1,9 +1,9 @@
 //! Every built-in command under its name (command line, start menu, buttons), the commands that have
 //! no menu entry of their own, and their keys.
 use super::{
-    bars, cmd_id, conf_path, copydlg, drive_index, drive_name, egui, find, fsops, mech, more, ops, pack, picks, sys,
-    thumbs, tools, tr, watch, wired, App, Arc, Ask, Busy, Cmd, Dlg, Duration, Entry, HashMap, Instant, Job, Key, Out,
-    Panel, Path, PathBuf, Rect, Tree, KEYS_DE, KEYS_EN,
+    bars, cmd_id, conf_path, copydlg, drive_index, drive_name, egui, find, fsops, ftpcopy, ftplink, mech, more, ops,
+    pack, picks, sys, thumbs, tools, tr, watch, wired, App, Arc, Ask, Busy, Cmd, Dlg, Duration, Entry, HashMap,
+    Instant, Job, Key, Out, Panel, Path, PathBuf, Rect, Tree, KEYS_DE, KEYS_EN,
 };
 use std::collections::HashSet;
 use std::sync::atomic::Ordering::Relaxed;
@@ -205,8 +205,8 @@ impl PanelX {
     }
 }
 
-/// A server file open in an editor: the local copy, the server, the path there, the copy's time and size.
-pub type FtpEdit = (PathBuf, String, String, Option<(std::time::SystemTime, u64)>);
+/// A server file open in an editor: the local copy, the connection, the path there, the copy's time and size.
+pub type FtpEdit = (PathBuf, Arc<ftplink::Link>, String, Option<(std::time::SystemTime, u64)>);
 
 /// What the program remembers for these commands.
 #[derive(Default)]
@@ -220,6 +220,12 @@ pub struct AppX {
     pub ftp_edits: Vec<FtpEdit>,
     pub ftp_n: usize,
     pub ftp_look: Option<Instant>,
+    /// when the work in `busy` began, if it is work on a server
+    pub ftp_since: Option<Instant>,
+    /// what copies from and to servers want to know
+    pub ftp_asks: ftpcopy::Asks,
+    /// their speed limit in kB/s (0 = none), as the settings have it now
+    pub ftp_rate: Arc<std::sync::atomic::AtomicU32>,
     pub watch: watch::Watch,
     pub side_back: Option<usize>,
     /// pack and move: the archive and the files to delete once it is written
@@ -539,6 +545,7 @@ const BASE: &[(&str, u8, Cmd, u8)] = &[
     ("cm_FtpDownloadList", 0, C(X::FtpDo(5)), J),
     ("cm_FtpChmod", 0, C(X::FtpDo(6)), J),
     ("cm_FtpRawCommand", 0, C(X::FtpDo(7)), J),
+    ("cm_FtpDownloadUrl", 0, C(X::FtpDo(8)), J),
     // navigation
     ("cm_GoToPreviousDir", 0, Cmd::Back, J),
     ("cm_GoToNextDir", 0, Cmd::Forward, J),
@@ -748,6 +755,22 @@ pub const CONTEXT: &[(&str, &str, Cmd)] = &[
     ("Einfügen", "Paste", C(X::Clip(2))),
     ("Verknüpfung erstellen", "Create shortcut", C(X::Shortcut)),
     ("Öffnen mit...", "Open with...", Cmd::OpenWith),
+    ("Eigenschaften", "Properties", Cmd::Props),
+];
+
+/// `CONTEXT` for the files of a server.
+pub const CONTEXT_FTP: &[(&str, &str, Cmd)] = &[
+    ("Öffnen", "Open", Cmd::Open),
+    ("Anzeigen", "View", Cmd::View),
+    ("Bearbeiten", "Edit", Cmd::Edit),
+    ("Kopieren...", "Copy...", Cmd::Copy),
+    ("Download fortsetzen", "Resume download", C(X::FtpDo(2))),
+    ("In die Download-Liste", "Add to download list", C(X::FtpDo(4))),
+    ("Auf dem Server bewegen...", "Move on the server...", Cmd::Move),
+    ("Umbenennen", "Rename", Cmd::Rename),
+    ("Löschen", "Delete", Cmd::Delete),
+    ("Rechte ändern...", "Change rights...", C(X::FtpDo(6))),
+    ("Speicherbedarf", "Occupied space", Cmd::CalcSpace),
     ("Eigenschaften", "Properties", Cmd::Props),
 ];
 
@@ -1522,11 +1545,11 @@ impl App {
         let sub = sub.trim().trim_start_matches('*');
         match self.ftps.iter().find(|e| !e.dir && e.name.eq_ignore_ascii_case(name.trim())).cloned() {
             // the connection is open already: only the folder changes
-            Some(e) if !sub.is_empty() && self.ftp.as_ref().is_some_and(|c| c.host.eq_ignore_ascii_case(&e.host)) => {
-                let i = self.ftp_panel();
-                self.goto_remote(i, sub, None);
-            }
             Some(mut e) => {
+                let open = self.link_to(&e.endpoint()).filter(|_| !sub.is_empty());
+                if let Some(link) = open {
+                    return self.ftp_show(self.ftp_panel(), link, sub, None);
+                }
                 if !sub.is_empty() {
                     e.remote = sub.into();
                 }

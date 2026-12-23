@@ -259,6 +259,17 @@ impl Rig {
         self.settle();
     }
 
+    /// Lets a copy from or to a server run until it asks about a file that exists.
+    pub fn asked(&mut self) {
+        let t = Instant::now();
+        while !self.app.ftp_asks() {
+            assert!(t.elapsed() < Duration::from_secs(20), "the copy did not ask: {:?}", self.labels(Role::Label));
+            std::thread::sleep(Duration::from_millis(5));
+            self.run(vec![], NONE);
+        }
+        self.settle();
+    }
+
     /// Marks exactly these names in the active panel (a set-up shortcut; Insert has its own check).
     pub fn mark(&mut self, names: &[&str]) {
         for e in &mut self.app.panels[self.app.active].entries {
@@ -2638,6 +2649,8 @@ fn ftp_server_in_a_panel() {
     r.go(1, "down");
     let at = |r: &Rig| r.app.panels[0].remote.clone().map(|x| x.1);
     let host = "127.0.0.1";
+    // a server that is not on the usual port shows it
+    let at_port = format!("{host}:{port}");
 
     r.menu("Netz", "FTP Verbindung trennen");
     assert_eq!(r.said(), pair("FTP", "Keine Verbindung."));
@@ -2671,16 +2684,18 @@ fn ftp_server_in_a_panel() {
     r.wait();
     assert!(r.calm());
     assert_eq!(at(&r).as_deref(), Some("/"));
-    assert_eq!(r.app.panels[0].shown(), format!("ftp://{host}/"));
+    assert_eq!(r.app.panels[0].shown(), format!("ftp://{at_port}/"));
     assert!(r.names(0).contains(&"pub") && r.names(0).contains(&"top.txt"), "{:?}", r.names(0));
 
     // moving about, looking into a file
     r.on("pub");
     r.key(Key::Enter, NONE);
+    r.wait();
     assert_eq!(at(&r).as_deref(), Some("/pub"));
     assert_eq!(r.names(0), ["..", "docs", "readme.txt"]);
     r.on("readme.txt");
     r.key(Key::F3, NONE);
+    r.wait();
     assert!(matches!(&r.app.dlg, Dlg::View(v) if v.lines() == ["from the server"]));
     r.key(Key::Escape, NONE);
     assert!(r.calm());
@@ -2697,13 +2712,15 @@ fn ftp_server_in_a_panel() {
     fs.lock().unwrap().insert("/pub/readme.txt".into(), Some(b"v2".to_vec()));
     r.key(Key::F5, NONE);
     r.key(Key::Enter, NONE);
-    assert!(matches!(&r.app.dlg, Dlg::Confirm { title, .. } if title == "Überschreiben"));
-    r.click(Role::Button, "Nein", 0);
+    r.asked();
+    r.click(Role::Button, "Überspringen", 0);
+    r.wait();
     assert!(r.calm());
     assert_eq!(r.read("down/readme.txt"), "from the server");
     r.key(Key::F5, NONE);
     r.key(Key::Enter, NONE);
-    r.click(Role::Button, "Ja", 0);
+    r.asked();
+    r.click(Role::Button, "Überschreiben", 0);
     r.wait();
     assert_eq!(r.read("down/readme.txt"), "v2");
     r.on("docs");
@@ -2718,7 +2735,7 @@ fn ftp_server_in_a_panel() {
     r.go(1, "local");
     r.on("up.txt");
     r.key(Key::F5, NONE);
-    assert_eq!(r.input(), format!("ftp://{host}/pub/"));
+    assert_eq!(r.input(), format!("ftp://{at_port}/pub/"));
     r.key(Key::Enter, NONE);
     r.wait();
     assert!(r.calm());
@@ -2734,12 +2751,14 @@ fn ftp_server_in_a_panel() {
     r.on("up.txt");
     r.key(Key::F5, NONE);
     r.key(Key::Enter, NONE);
-    assert!(matches!(&r.app.dlg, Dlg::Confirm { title, .. } if title == "Überschreiben"));
-    r.click(Role::Button, "Nein", 0);
+    r.asked();
+    r.click(Role::Button, "Überspringen", 0);
+    r.wait();
     assert_eq!(on_server("/pub/up.txt"), file("upload me"));
     r.key(Key::F5, NONE);
     r.key(Key::Enter, NONE);
-    r.click(Role::Button, "Ja", 0);
+    r.asked();
+    r.click(Role::Button, "Überschreiben", 0);
     r.wait();
     assert_eq!(on_server("/pub/up.txt"), file("second"));
     r.key(Key::F6, NONE); // only copying goes to a server
@@ -2752,11 +2771,13 @@ fn ftp_server_in_a_panel() {
     assert!(matches!(r.app.dlg, Dlg::Input { ask: Ask::FtpMkDir, .. }));
     r.text("made");
     r.key(Key::Enter, NONE);
+    r.wait();
     assert!(r.calm());
     assert_eq!((on_server("/pub/made"), r.cur(0)), (Some(None), "made"));
     r.key(Key::F6, SHIFT);
     r.fill(0, "renamed");
     r.key(Key::Enter, NONE);
+    r.wait();
     assert!(r.calm());
     assert_eq!((on_server("/pub/made"), on_server("/pub/renamed")), (None, Some(None)));
     assert_eq!(r.cur(0), "renamed");
@@ -2775,13 +2796,14 @@ fn ftp_server_in_a_panel() {
     assert_eq!(r.said(), pair("FTP", "Das geht auf einem FTP-Server nicht."));
     r.on("..");
     r.key(Key::Enter, NONE);
+    r.wait();
     assert_eq!((at(&r).as_deref(), r.cur(0)), (Some("/"), "pub"));
     r.key(Key::Backspace, NONE);
     assert_eq!(at(&r).as_deref(), Some("/"));
 
     // leaving, and back through the list of remembered connections
     r.key(Key::F, CTRL | SHIFT);
-    assert!(at(&r).is_none() && r.app.ftp.is_none());
+    assert!(at(&r).is_none() && r.app.link().is_none());
     assert_eq!(r.dir(0), r.base);
     assert!(r.names(0).contains(&"local"));
     r.key(Key::F, CTRL);
@@ -3781,14 +3803,16 @@ fn ftp_page_settings() {
     r.app.set.set("ftp.alle_transfers_im", "1");
     r.on("pub");
     r.key(Key::Enter, NONE);
+    r.wait();
     r.on("readme.txt");
     let logins = talk().matches("> USER").count();
     r.key(Key::F5, NONE);
     r.key(Key::Enter, NONE);
-    assert!(r.app.busy.is_none() && r.app.bg_open);
+    assert!(r.app.bg_open);
     until(&mut r, |r| r.app.x.ftp_bg.is_empty() && r.has("down/readme.txt"));
+    r.wait();
     assert_eq!(r.read("down/readme.txt"), "from the server");
-    assert!(r.names(1).contains(&"readme.txt") && r.app.ftp.is_some());
+    assert!(r.names(1).contains(&"readme.txt") && r.app.link().is_some());
     assert_eq!(talk().matches("> USER").count(), logins + 1);
     r.app.bg_open = false;
     r.app.set.set("ftp.alle_transfers_im", "0");
@@ -3799,7 +3823,7 @@ fn ftp_page_settings() {
     r.key(Key::Tab, NONE);
     r.on("up.txt");
     r.key(Key::F5, NONE);
-    assert_eq!(r.input(), format!("ftp://{host}/pub/"));
+    assert_eq!(r.input(), format!("ftp://{host}:{port}/pub/"));
     r.key(Key::Enter, NONE);
     r.wait();
     assert!(r.calm());
@@ -3812,6 +3836,7 @@ fn ftp_page_settings() {
     // F4 on a file of the server: a copy for the editor; once it changes, the question - or no question
     r.on("readme.txt");
     r.key(Key::F4, NONE);
+    r.wait();
     assert!(r.calm());
     let copy = r.app.x.ftp_edits[0].0.clone();
     assert_eq!(std::fs::read_to_string(&copy).unwrap(), "from the server");
@@ -4591,7 +4616,9 @@ fn ftp_further_commands() {
     cmd(&mut r, "cm_FtpAbort");
     assert_eq!(r.said(), pair("FTP", "Es läuft kein FTP-Befehl."));
     cmd(&mut r, "cm_FtpDownloadList");
-    assert_eq!(r.said(), pair("Download-Liste", "Die Download-Liste ist leer."));
+    r.click(Role::Button, "Alle herunterladen", 0);
+    assert!(r.labels(Role::Label).contains(&"Die Download-Liste ist leer."));
+    r.click(Role::Button, "Abbrechen", 0);
     cmd(&mut r, "cm_FtpAddToList");
     assert_eq!(r.said(), pair("FTP", "Bitte zuerst im Fenster des Servers Dateien markieren."));
     cmd(&mut r, "cm_FtpResumeDownload");
@@ -4605,10 +4632,12 @@ fn ftp_further_commands() {
     assert!(r.calm(), "{}", talk());
     r.on("pub");
     r.key(Key::Enter, NONE);
+    r.wait();
     assert_eq!(r.names(0), ["..", "docs", "big.bin", "readme.txt"]);
 
     // names with a leading dot, on and off
     cmd(&mut r, "cm_FtpHiddenFiles");
+    r.wait();
     assert!(
         r.names(0).contains(&".secret") && talk().contains("> LIST -a"),
         "{:?} {:?} {}",
@@ -4617,6 +4646,7 @@ fn ftp_further_commands() {
         talk()
     );
     cmd(&mut r, "cm_FtpHiddenFiles");
+    r.wait();
     assert_eq!(r.names(0), ["..", "docs", "big.bin", "readme.txt"]);
 
     // the transfer mode, for the open connection too; text cannot go on in the middle of a file
@@ -4625,16 +4655,20 @@ fn ftp_further_commands() {
         matches!(&r.app.dlg, Dlg::Choice { options, .. } if options[1].ends_with("(aktiv)") && !options[2].ends_with("(aktiv)"))
     );
     r.click(Role::Button, "Text (reiner Text, HTML)", 0);
-    assert!(r.calm() && r.app.set.get("ftp.modus") == "2" && r.app.ftp.as_ref().unwrap().conf.mode == 2);
+    assert!(
+        r.calm() && r.app.set.get("ftp.modus") == "2" && r.app.link().unwrap().login.lock().unwrap().conf.mode == 2
+    );
     std::fs::write(r.p("down/readme.txt.part"), "from").unwrap();
     r.on("readme.txt");
     cmd(&mut r, "cm_FtpResumeDownload");
+    r.asked();
+    assert!(r.greyed("Fortsetzen"));
+    r.click(Role::Button, "Abbrechen", 0);
     r.wait();
-    assert!(r.said().1.contains("text transfer"));
     assert_eq!(r.read("down/readme.txt.part"), "from");
     cmd(&mut r, "cm_FtpSelectTransferMode");
     r.click(Role::Button, "Binär (Archive, Programme, Bilder)", 0);
-    assert_eq!(r.app.ftp.as_ref().unwrap().conf.mode, 1);
+    assert_eq!(r.app.link().unwrap().login.lock().unwrap().conf.mode, 1);
 
     // a started download goes on behind what is there
     cmd(&mut r, "cm_FtpResumeDownload");
@@ -4643,7 +4677,7 @@ fn ftp_further_commands() {
     assert_eq!(r.read("down/readme.txt"), "from the server");
     assert!(!r.has("down/readme.txt.part"));
     cmd(&mut r, "cm_FtpResumeDownload");
-    assert_eq!(r.said(), pair("FTP", "Die Datei im Zielfenster ist nicht kleiner als die auf dem Server."));
+    assert_eq!(r.said(), pair("FTP", "Im Zielfenster liegt kein angefangener Download dieser Datei."));
     r.on("big.bin");
     cmd(&mut r, "cm_FtpResumeDownload");
     assert_eq!(r.said(), pair("FTP", "Im Zielfenster liegt kein angefangener Download dieser Datei."));
@@ -4661,7 +4695,7 @@ fn ftp_further_commands() {
     }
     cmd(&mut r, "cm_FtpAbort");
     r.wait();
-    assert!(r.calm() && !r.has("down/big.bin") && r.app.ftp.is_some());
+    assert!(r.calm() && !r.has("down/big.bin") && r.app.link().is_some());
     let have = len(&r, "down/big.bin.part");
     assert!(have > 0 && have <= 30_000, "{have}");
     cmd(&mut r, "cm_FtpResumeDownload");
@@ -4676,30 +4710,29 @@ fn ftp_further_commands() {
     assert_eq!(r.said(), pair("FTP", "2 neu, 2 insgesamt in der Download-Liste."));
     cmd(&mut r, "cm_FtpAddToList");
     assert_eq!(r.said(), pair("FTP", "0 neu, 2 insgesamt in der Download-Liste."));
-    assert_eq!(recs(&r)[0][..3], ["127.0.0.1", "/pub/docs", "d"].map(String::from));
+    let docs = format!("ftp://127.0.0.1:{port}/pub/docs/ -> {}", r.p("down/docs").display());
+    assert_eq!(recs(&r)[0], [docs]);
     cmd(&mut r, "cm_FtpDownloadList");
-    r.click(Role::Button, "Liste anzeigen", 0);
-    assert!(r.said().1.contains("127.0.0.1/pub/readme.txt  ->  "));
-    cmd(&mut r, "cm_FtpDownloadList");
-    r.click(Role::Button, "Alle herunterladen (2)", 0);
+    r.click(Role::Button, "Alle herunterladen", 0);
     r.wait();
-    assert!(r.calm() && recs(&r).is_empty() && r.app.ftp.is_some());
+    assert!(r.calm() && recs(&r).is_empty() && r.app.link().is_some());
     assert_eq!(
         (r.read("down/readme.txt"), r.read("down/docs/a.txt")),
         ("from the server".to_string(), "A".to_string())
     );
     assert!(r.names(1).contains(&"docs"));
 
-    // what belongs to another server or fails stays in the list; the list can be emptied
-    let rec = |host: &str, path: &str, to: &str| [host, path, "f", to].map(String::from).to_vec();
+    // a list of an earlier version is read; what fails stays in it; the list can be emptied
     let to = r.p("down/x.txt").display().to_string();
-    r.app.set.set_recs("ftplist", &[rec("elsewhere", "/x.txt", &to), rec("127.0.0.1", "/pub/gone.txt", &to)]);
+    let old = [format!("127.0.0.1:{port}"), "/pub/gone.txt".into(), "f".into(), to];
+    r.app.set.set_recs("ftplist", &[old.to_vec()]);
     cmd(&mut r, "cm_FtpDownloadList");
-    r.click(Role::Button, "Alle herunterladen (2)", 0);
+    r.click(Role::Button, "Alle herunterladen", 0);
     r.wait();
-    assert!(r.said().1.starts_with("/pub/gone.txt: "));
-    assert!(recs(&r).len() == 2 && r.app.ftp.is_some() && !r.has("down/x.txt"));
+    assert!(r.said().1.contains("/pub/gone.txt: "));
+    assert!(recs(&r).len() == 1 && r.app.link().is_some() && !r.has("down/x.txt"));
     cmd(&mut r, "cm_FtpDownloadList");
-    r.click(Role::Button, "Liste leeren", 0);
+    r.click(Role::Button, "Leeren", 0);
+    r.click(Role::Button, "OK", 0);
     assert!(r.calm() && recs(&r).is_empty());
 }

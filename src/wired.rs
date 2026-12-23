@@ -718,12 +718,7 @@ impl App {
         self.x.alias = lines_of(&self.set, "alias");
         self.ops_changed();
         // the page "FTP" counts for the connection that is open, too
-        if let Some(passive) = self.ftp.as_ref().map(|c| c.conf.passive) {
-            let conf = self.ftp_conf(passive);
-            if let Some(c) = &mut self.ftp {
-                c.conf = conf;
-            }
-        }
+        self.each_conf(|c| *c = self.ftp_conf(c.clone()));
         let max = self.set.num("verlauf.oft_max", 1, 10000);
         if self.x.often.len() > max {
             self.x.often.sort_by_key(|o| std::cmp::Reverse(o.1));

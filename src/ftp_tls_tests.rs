@@ -117,13 +117,13 @@ fn ftps_verifies_certificate_and_encrypts_login_download_and_upload() {
     let conf = Conf { tls: true, ..Conf::default() };
     let host = "127.0.0.1";
     assert!(Ftp::open(host, port, "example", "test", conf.clone()).is_err());
-    let wrong = Security::with_roots("wrong.example", roots.clone()).unwrap();
+    let wrong = Security::with_roots("wrong.example", roots.clone(), &Trust::default()).unwrap();
     assert!(Ftp::open_channel(host, port, "example", "test", conf.clone(), Some(wrong)).is_err());
-    let security = Security::with_roots(host, roots).unwrap();
+    let security = Security::with_roots(host, roots, &Trust::default()).unwrap();
     let mut ftp = Ftp::open_channel(host, port, "example", "test", conf, Some(security)).unwrap();
     let mut bytes = vec![];
     ftp.get("/file", &mut bytes, None).unwrap();
     assert_eq!(bytes, b"test bytes");
-    ftp.put("/copy", &mut Cursor::new(bytes)).unwrap();
+    ftp.put_at("/copy", &mut Cursor::new(bytes), 0).unwrap();
     server.join().unwrap();
 }
