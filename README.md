@@ -32,13 +32,20 @@ Kopieren, vergleichen, synchronisieren, packen, umbenennen und FTP, alles auch �
 
 ## Gut zu wissen
 
-- **Umstieg von Total Commander:** Findet Twin Panel dessen Einstellungen, bietet es beim ersten Start an, sie zu übernehmen. Später geht das unter **Konfigurieren → Aus Total Commander übernehmen**, unter Linux auch mit einer mitgebrachten `wincmd.ini`. Die Dateien von Total Commander werden nur gelesen. Plugins und FTP-Passwörter kommen nicht mit.
-- **Linux:** Dateien öffnen sich in den Standardprogrammen des Systems. Welches Programm das ist, lässt sich in Twin Panel ansehen und ändern.
-- **Archive:** ZIP, 7z und TAR lassen sich öffnen und ändern, RAR, ARJ, LHA, CAB und ISO nur öffnen und entpacken.
-- **FTP:** Für eine verschlüsselte Verbindung **FTPS (TLS)** wählen, normales FTP überträgt das Passwort offen. Ein vergessenes Hauptpasswort lässt sich nicht wiederherstellen.
 - **Updates:** Gibt es eine neue Version, erscheint oben rechts ein blauer Knopf. Macht sie Probleme, führt **Hilfe → Andere Version installieren** zu jeder früheren zurück.
-- **Datenschutz:** Ins Internet geht das Programm nur für FTP-Verbindungen und um bei GitHub nach Updates zu suchen. Das lässt sich unter **Hilfe → Über Twin Panel** abschalten.
-- **Entfernen:** in Windows unter **Einstellungen → Apps**, in Ubuntu und Debian mit `sudo apt remove twin-panel`. Die eigenen Einstellungen bleiben erhalten.
+- **Datenschutz:** Ins Internet geht das Programm nur für FTP-Verbindungen und um bei GitHub nach Updates zu suchen. Die Suche lässt sich unter **Hilfe → Über Twin Panel** abschalten. Alles, was es sich merkt, bleibt auf dem eigenen Rechner:
+
+  | Was | Windows | Linux |
+  |---|---|---|
+  | Einstellungen, zuletzt besuchte Ordner, eingegebene Befehle, FTP-Server mit Benutzernamen | `%APPDATA%\twin-panel.conf` | `~/.config/twin-panel.conf` |
+  | Passwörter für FTP und Netzwerk, nur auf Wunsch und verschlüsselt | in derselben Datei | im Schlüsselbund des Systems, mit Hauptpasswort in derselben Datei |
+  | Liste zum Rückgängigmachen von „Mehrere umbenennen“ | `%APPDATA%\renames-undo.txt` | `~/.config/renames-undo.txt` |
+  | Oft besuchte Ordner | `%LOCALAPPDATA%\TwinPanel\twin-panel.often` | `~/.local/share/twin-panel/twin-panel.often` |
+  | Vorschaubilder und die Pfade der Dateien dazu | `%LOCALAPPDATA%\TwinPanel` | `~/.cache/TwinPanel` |
+  | Kopien von Dateien, die man direkt aus Archiven oder von FTP-Servern öffnet | `%TEMP%` | `/tmp` |
+
+  Protokolle schreibt Twin Panel nur, wenn man sie einschaltet.
+- **Entfernen:** in Windows unter **Einstellungen → Apps**, in Ubuntu und Debian mit `sudo apt remove twin-panel`. Die Dateien aus der Tabelle bleiben dabei erhalten und lassen sich von Hand löschen.
 
 ---
 
