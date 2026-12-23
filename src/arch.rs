@@ -243,7 +243,7 @@ fn pack_err(de: bool, req: &pack::Req, e: &io::Error) -> String {
 /// The window asks for the archive's password and tries again with it.
 pub fn ask_pass(arc: PathBuf, bad: &str, f: Then) -> Out {
     let bad = bad.to_string();
-    Out::Then(Box::new(move |app: &mut App| app.dlg = Dlg::Pass { arc, text: String::new(), bad, then: Some(f) }))
+    Out::Then(Box::new(move |app: &mut App| app.pass_window(arc, bad, f)))
 }
 
 /// The button of the two pages that opens the table of further packers.
@@ -371,7 +371,7 @@ fn conf_page_of(kind: usize) -> &'static str {
 }
 
 /// The left column of the pack window: the target, the options and the encryption.
-fn pack_left(ui: &mut egui::Ui, d: &mut Draft, de: bool) {
+fn pack_left(ui: &mut egui::Ui, d: &mut Draft, de: bool, packer: &pack::Conf) {
     ui.set_width(400.0);
     ui.label(format!(
         "{} {} {}",
@@ -429,7 +429,23 @@ fn pack_left(ui: &mut egui::Ui, d: &mut Draft, de: bool) {
             Kind::Seven => ui.checkbox(&mut d.hide, tr(de, "Auch die Namen verschlüsseln", "Encrypt the names too")),
             _ => ui.label(""),
         };
+        let kind = pack_target(de, Path::new(""), d, packer).map_or(KINDS[d.kind].3, |t| t.kind);
+        if pack::pack_shows(kind, pack_volume(de, d, false).unwrap_or(1), d.sfx, packer) {
+            pass_open(ui, de);
+        }
     }
+}
+
+/// Said before a password goes to a program that takes it in its command line only.
+fn pass_open(ui: &mut egui::Ui, de: bool) {
+    let text = tr(
+        de,
+        "Der Packer nimmt das Passwort nur in seiner Befehlszeile an. Solange er läuft, können andere Programme auf \
+         diesem Computer es lesen.",
+        "The packer takes the password in its command line only. While it runs, other programs on this computer can \
+         read it.",
+    );
+    ui.colored_label(RED, text);
 }
 
 /// The right column of the pack window: the compression level and the packer choice.
@@ -549,6 +565,12 @@ impl App {
         conf_of(&self.set, self.shot.is_some())
     }
 
+    /// Asks for the password of `arc`; `bad` is what was wrong with the last one.
+    fn pass_window(&mut self, arc: PathBuf, bad: String, f: Then) {
+        let open = pack::unpack_shows(&arc, &self.pack_conf());
+        self.dlg = Dlg::Pass { arc, text: String::new(), bad, open, then: Some(f) };
+    }
+
     /// Runs `f` once `arc` can be listed: an archive of another format is converted first, a
     /// locked one asks for its password.
     pub fn arc_then(&mut self, arc: PathBuf, f: impl FnOnce(&mut App) + Send + 'static) {
@@ -579,7 +601,7 @@ impl App {
     /// Runs `f` for an archive that can be listed as it is; a locked one asks for its password first.
     fn arc_listed(&mut self, arc: PathBuf, f: Then) {
         match fsops::zip_locked(&arc) {
-            true => self.dlg = Dlg::Pass { arc, text: String::new(), bad: String::new(), then: Some(f) },
+            true => self.pass_window(arc, String::new(), f),
             false => f(self),
         }
     }
@@ -682,7 +704,8 @@ impl App {
                 "The archive lies in what is to be deleted afterwards.",
             );
         }
-        let plain = kind.is_tar() || kind.is_single() || matches!(kind, Kind::Lha | Kind::Uc2);
+        // the table of further packers has no place for one either
+        let plain = kind.is_tar() || kind.is_single() || matches!(kind, Kind::Lha | Kind::Uc2 | Kind::Row(_));
         let pass = pack_pass(de, d, plain)?;
         let volume = pack_volume(de, d, plain)?;
         pack_kind_ok(de, d, kind, &srcs)?;
@@ -827,7 +850,7 @@ impl App {
             Err(e) if pack::wants_pass(&e) => {
                 let arc = req.arc.clone();
                 let again = move |app: &mut App| app.pack_run(req, conf, own);
-                self.dlg = Dlg::Pass { arc, text: String::new(), bad: String::new(), then: Some(Box::new(again)) };
+                self.pass_window(arc, String::new(), Box::new(again));
             }
             Err(e) => {
                 self.x.packq.clear();
@@ -935,11 +958,12 @@ impl App {
             d.kind = k; // a prefix typed by hand picks the packer too
         }
         let (mut go, mut picked, mut tree, mut conf) = (enter, None, false, false);
+        let packer = self.pack_conf();
         let r = more::modal(ctx, "pack").show(ctx, |ui| {
             ui.set_width(575.0);
             more::title(ui, tr(de, "Dateien packen", "Pack files"));
             ui.horizontal_top(|ui| {
-                ui.vertical(|ui| pack_left(ui, d, de));
+                ui.vertical(|ui| pack_left(ui, d, de, &packer));
                 ui.vertical(|ui| pack_right(ui, d, de, &mut picked, &mut conf));
             });
             if !d.note.is_empty() {
@@ -1003,7 +1027,7 @@ impl App {
         let cancel_text = tr(de, "Abbrechen", "Cancel");
         let mut conf_page = None;
         match dlg {
-            Dlg::Pass { arc, text, bad, then } => {
+            Dlg::Pass { arc, text, bad, open, then } => {
                 let mut go = enter;
                 let r = more::modal(ctx, "arcpass").show(ctx, |ui| {
                     ui.set_width(420.0);
@@ -1016,6 +1040,9 @@ impl App {
                     let te = ui.add(egui::TextEdit::singleline(text).password(true).desired_width(f32::INFINITY));
                     if ui.memory(|m| m.focused().is_none()) {
                         te.request_focus();
+                    }
+                    if *open {
+                        pass_open(ui, de);
                     }
                     more::buttons(ui, |ui| {
                         go |= more::push(ui, "OK");

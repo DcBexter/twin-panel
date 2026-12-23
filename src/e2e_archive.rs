@@ -357,6 +357,12 @@ fn locked_archives_and_new_formats_in_the_pack_window() {
         r.click(Role::RadioButton, label, 0);
         r.click(Role::CheckBox, "Verschlüsseln", 0);
         r.click(Role::CheckBox, box_label, 0);
+        // a program that would show the password to others is named before it runs
+        let told = |r: &Rig| r.labels(Role::Label).iter().any(|l| l.contains("Befehlszeile"));
+        r.click(Role::RadioButton, "RAR*", 0);
+        assert!(told(&r));
+        r.click(Role::RadioButton, label, 0);
+        assert!(!told(&r));
         r.fill(1, "geheim");
         r.fill(2, "geheim");
         push(&mut r, "OK");

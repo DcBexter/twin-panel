@@ -953,6 +953,8 @@ enum Dlg {
         arc: PathBuf,
         text: String,
         bad: String,
+        /// the program for it will show the password to others
+        open: bool,
         then: Option<OnDone>,
     },
     Pack(Box<arch::Draft>),

@@ -1369,17 +1369,110 @@ fn tail<R: Read + Send + 'static>(r: Option<R>) -> std::thread::JoinHandle<Vec<u
     })
 }
 
+/// A packer program ready to run.
+#[derive(Default)]
+pub struct Line {
+    pub prog: PathBuf,
+    pub args: Vec<String>,
+    /// the folder it is started in
+    pub cwd: Option<PathBuf>,
+    /// what it reads from its standard input: the password, or the names
+    pub input: Vec<u8>,
+    /// the password stands among the arguments, where other programs can see it
+    pub open: bool,
+    /// the file with the names, for as long as the program needs it
+    list: Option<tempfile::TempPath>,
+}
+
+impl Line {
+    /// The names go to the program in a file, one in each line, after `sign`.
+    fn list(&mut self, conf: &Conf, sign: &str, text: &[u8]) -> io::Result<()> {
+        let base = conf.temp.clone().unwrap_or_else(std::env::temp_dir);
+        fs::create_dir_all(&base)?;
+        let mut f = tempfile::Builder::new().prefix("twin-panel-names-").suffix(".lst").tempfile_in(base)?;
+        f.write_all(text)?;
+        let f = f.into_temp_path();
+        self.args.push(format!("{sign}{}", f.display()));
+        self.list = Some(f);
+        Ok(())
+    }
+
+    /// The names, by the way their program knows: a file, the standard input, or the line itself.
+    // ponytail: only 7-Zip could be tried here; the others get a list where the line would be too long to start at all
+    fn names(&mut self, conf: &Conf, kind: Kind, seven: bool, names: Vec<String>) -> io::Result<()> {
+        // more than the system takes in one line; Linux takes megabytes, but no single argument beyond 128 KB
+        const MOST: usize = if cfg!(windows) { 30_000 } else { 1_000_000 };
+        let long = self.args.iter().chain(&names).map(|a| a.len() + 3).sum::<usize>() > MOST;
+        // one line for each name is all a list knows
+        let fit = !names.iter().any(|n| n.contains(['\n', '\r']));
+        match kind {
+            // the quotes keep a blank at the end of a name
+            _ if seven && fit => {
+                self.args.push("-scsUTF-8".into());
+                let text: String = names.iter().map(|n| format!("\"{n}\"\n")).collect();
+                self.list(conf, "@", text.as_bytes())
+            }
+            // UTF-16 with its mark in front is what RAR tells apart by itself
+            Kind::Rar if long && fit => {
+                let text: String =
+                    std::iter::once("\u{feff}".into()).chain(names.iter().map(|n| format!("{n}\r\n"))).collect();
+                let text: Vec<u8> = text.encode_utf16().flat_map(u16::to_le_bytes).collect();
+                self.list(conf, "@", &text)
+            }
+            Kind::Arj if long && fit => {
+                let text: String = names.iter().map(|n| format!("{n}\r\n")).collect();
+                self.list(conf, "!", &crate::sys::encode(1, &text).unwrap_or(text.into_bytes()))
+            }
+            Kind::Zip if conf.zip_nt && long && fit => {
+                self.args.push("-@".into());
+                self.input = names.join("\n").into_bytes();
+                Ok(())
+            }
+            _ => {
+                self.args.extend(names);
+                Ok(())
+            }
+        }
+    }
+}
+
 /// Runs a program to its end; "cancel" ends it. An error carries what the program said last.
 fn run(prog: &Path, args: &[String], cwd: Option<&Path>, stop: &AtomicBool) -> io::Result<()> {
+    let line = Line { prog: prog.into(), args: args.into(), cwd: cwd.map(Path::to_path_buf), ..Default::default() };
+    run_line(&line, stop)
+}
+
+fn run_line(line: &Line, stop: &AtomicBool) -> io::Result<()> {
+    let (prog, given) = (&line.prog, !line.input.is_empty());
     let mut c = Command::new(prog);
-    c.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    if let Some(d) = cwd {
+    c.args(&line.args).stdout(Stdio::piped()).stderr(Stdio::piped());
+    c.stdin(if given { Stdio::piped() } else { Stdio::null() });
+    if let Some(d) = &line.cwd {
         c.current_dir(d);
+    }
+    #[cfg(unix)]
+    if given {
+        extern "C" {
+            fn setsid() -> i32;
+        }
+        // away from the terminal this program may have been started in: a password is asked for there first
+        // SAFETY: setsid is allowed between fork and exec, and touches nothing of this process
+        unsafe {
+            std::os::unix::process::CommandExt::pre_exec(&mut c, || {
+                setsid();
+                Ok(())
+            });
+        }
     }
     let mut child = crate::sys::quiet(&mut c).spawn().map_err(|e| match e.kind() {
         io::ErrorKind::NotFound => io::Error::new(io::ErrorKind::NotFound, prog.display().to_string()),
         _ => e,
     })?;
+    if let Some(mut to) = child.stdin.take() {
+        let input = line.input.clone();
+        // a program that does not read it to the end says itself what is wrong
+        std::thread::spawn(move || drop(to.write_all(&input)));
+    }
     // what the program says is read beside it: a full pipe would hold it up
     let (o, e) = (tail(child.stdout.take()), tail(child.stderr.take()));
     let status = loop {
@@ -1435,15 +1528,23 @@ fn fill_args(line: &str, one: &[(&str, String)], many: (&str, &[String])) -> Vec
     out
 }
 
+/// 7-Zip for a run with a password: its window asks on the screen, its console program takes it from the standard
+/// input. None = only the window is there.
+fn seven_console(prog: &Path) -> Option<PathBuf> {
+    match prog.file_stem()?.eq_ignore_ascii_case("7zg") {
+        true => Some(prog.with_file_name("7z.exe")).filter(|p| p.is_file()),
+        false => Some(prog.to_path_buf()),
+    }
+}
+
+/// The password as 7-Zip reads it; twice, for the versions that want it repeated.
+fn seven_pass(pw: &str) -> Vec<u8> {
+    format!("{pw}\n{pw}\n").into_bytes()
+}
+
 /// The program and its arguments that unpack all of `arc` into the folder `dir`: the one for the format,
 /// or 7-Zip, which reads nearly all of them.
-pub fn unpack_line(
-    kind: Kind,
-    conf: &Conf,
-    arc: &Path,
-    dir: &Path,
-    pw: Option<&str>,
-) -> io::Result<(PathBuf, Vec<String>)> {
+pub fn unpack_line(kind: Kind, conf: &Conf, arc: &Path, dir: &Path, pw: Option<&str>) -> io::Result<Line> {
     match unpack_with(kind, conf, arc, dir, pw) {
         Err(e) if e.kind() == io::ErrorKind::NotFound && !matches!(kind, Kind::Row(_) | Kind::Seven) => {
             unpack_with(Kind::Seven, conf, arc, dir, pw).map_err(|_| e)
@@ -1452,26 +1553,23 @@ pub fn unpack_line(
     }
 }
 
-fn unpack_with(
-    kind: Kind,
-    conf: &Conf,
-    arc: &Path,
-    dir: &Path,
-    pw: Option<&str>,
-) -> io::Result<(PathBuf, Vec<String>)> {
+fn unpack_with(kind: Kind, conf: &Conf, arc: &Path, dir: &Path, pw: Option<&str>) -> io::Result<Line> {
     let a = Some(arc.display().to_string());
     let d = Some(format!("{}{MAIN_SEPARATOR}", dir.display()));
     // the Linux programs for these two know no target folder: they are started in it
     let here = d.clone().filter(|_| cfg!(windows));
     let s = |t: &str| Some(t.to_string());
     let p = |sw: &str| pw.map(|p| format!("{sw}{p}"));
+    let talk = if kind == Kind::Seven && pw.is_some() { seven_console(&conf.prog(SEVEN)?) } else { None };
     let (i, args) = match kind {
         Kind::Arj => (ARJ, vec![s("x"), s("-y"), p("-g"), a, d]),
         Kind::Lha => (LHA, vec![s("x"), a, here]),
         Kind::Rar => (RAR, vec![s("x"), s("-y"), p("-p").or(s("-p-")), a, d]),
         Kind::Uc2 => (UC2, vec![s("x"), a, d.map(|d| format!("#{d}"))]),
         Kind::Ace => (ACE, vec![s("x"), s("-y"), p("-p"), a, here]),
-        Kind::Seven => (SEVEN, vec![s("x"), s("-y"), Some(format!("-o{}", dir.display())), p("-p"), a]),
+        Kind::Seven => {
+            (SEVEN, vec![s("x"), s("-y"), Some(format!("-o{}", dir.display())), p("-p").filter(|_| talk.is_none()), a])
+        }
         Kind::Zip if conf.zip_nt => (
             UNZIP,
             vec![s("-o"), pw.map(|_| "-P".into()), pw.map(String::from), a, s("-d"), Some(dir.display().to_string())],
@@ -1484,11 +1582,18 @@ fn unpack_with(
                 .filter(|r| !r[2].trim().is_empty())
                 .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, ""))?;
             let one = [("%A", arc.display().to_string()), ("%D", dir.display().to_string())];
-            return Ok((conf.find(&row[1])?, fill_args(&row[2], &one, ("", &[]))));
+            let args = fill_args(&row[2], &one, ("", &[]));
+            return Ok(Line { prog: conf.find(&row[1])?, args, ..Default::default() });
         }
         _ => return Err(io::Error::new(io::ErrorKind::NotFound, "")),
     };
-    Ok((conf.prog(i)?, args.into_iter().flatten().collect()))
+    let args = args.into_iter().flatten().collect();
+    if let (Some(prog), Some(pw)) = (talk, pw) {
+        let args = [args, vec!["-sccUTF-8".to_string()]].concat();
+        return Ok(Line { prog, args, input: seven_pass(pw), ..Default::default() });
+    }
+    let open = pw.is_some() && !matches!(kind, Kind::Lha | Kind::Uc2);
+    Ok(Line { prog: conf.prog(i)?, args, open, ..Default::default() })
 }
 
 // ----- reading: the copy in the temp folder -----
@@ -1675,10 +1780,10 @@ fn convert_one(
         other => other.and_then(|r| r.err()),
     };
     // what the own code cannot read goes to the program for it, when there is one
-    let res = unpack_line(kind, conf, arc, tmp, pw).and_then(|(prog, args)| {
+    let res = unpack_line(kind, conf, arc, tmp, pw).and_then(|line| {
         let _ = fs::remove_dir_all(tmp);
         fs::create_dir_all(tmp)?;
-        run(&prog, &args, Some(tmp), stop)?;
+        run_line(&Line { cwd: Some(tmp.into()), ..line }, stop)?;
         let mut out = Out::new(zip, stop)?;
         dir_to_zip(tmp, "", &mut out)?;
         out.finish()
@@ -1710,10 +1815,8 @@ fn own_read(
     };
     let sys = || {
         let s = |p: &Path| p.display().to_string();
-        let mut args = vec!["-xf".to_string(), s(arc), "-C".into(), s(tmp)];
-        if let Some(pw) = pw {
-            args.extend(["--passphrase".to_string(), pw.to_string()]);
-        }
+        // no password: of what comes here the tool opens nothing that is locked, and it would stand there for all to see
+        let args = ["-xf".to_string(), s(arc), "-C".into(), s(tmp)];
         fs::create_dir_all(tmp)?;
         run_sys(kind, &args, stop)?;
         with(&mut |o| dir_to_zip(tmp, "", o))
@@ -1813,13 +1916,39 @@ pub fn items(srcs: &[PathBuf], paths: bool, recurse: bool, nobase: bool, short: 
 
 /// Whether the own code does the packing; else a packer program.
 pub fn own_way(req: &Req, conf: &Conf) -> bool {
-    let plain = req.volume == 0 && !req.sfx;
-    match req.kind {
+    own_kind(req.kind, req.volume == 0 && !req.sfx, conf)
+}
+
+/// `plain`: one archive that does not unpack itself.
+fn own_kind(kind: Kind, plain: bool, conf: &Conf) -> bool {
+    match kind {
         Kind::Zip => conf.own_pack[0] && !conf.zip_7z && plain,
         // parts and self-extracting files are made by the program
         Kind::Seven => conf.own_pack[1] && plain,
         k => k.is_own(),
     }
+}
+
+/// Whether packing with a password shows it to the other programs of this computer (`plain` as above).
+pub fn pack_shows(kind: Kind, volume: u64, sfx: bool, conf: &Conf) -> bool {
+    let seven = kind == Kind::Seven || kind == Kind::Zip && !conf.zip_nt && (conf.zip_7z || volume > 0);
+    match kind {
+        k if own_kind(k, volume == 0 && !sfx, conf) => false,
+        _ if seven => conf.prog(SEVEN).is_ok_and(|p| seven_console(&p).is_none()),
+        Kind::Zip | Kind::Rar | Kind::Arj | Kind::Ace => true,
+        _ => false,
+    }
+}
+
+/// The same for unpacking the archive `arc`.
+pub fn unpack_shows(arc: &Path, conf: &Conf) -> bool {
+    let kind = match conf.kind_at(arc) {
+        Some(Kind::Zip) if conf.own[3] => return false,
+        // the own reader comes first, and it opens them
+        Some(Kind::Seven) | None => return false,
+        Some(k) => k,
+    };
+    unpack_line(kind, conf, arc, Path::new(""), Some("-")).is_ok_and(|l| l.open)
 }
 
 /// The names of a packing run as its program takes them, seen from the folder `cwd`.
@@ -1844,8 +1973,7 @@ fn line_names(req: &Req, cwd: &Path, short: bool) -> Vec<String> {
 }
 
 /// The program and its arguments for a packing run, and the folder to start it in.
-// ponytail: all names travel on the command line; a list file per packer would lift its length limit
-pub fn pack_line(req: &Req, conf: &Conf) -> io::Result<(PathBuf, Vec<String>, PathBuf)> {
+pub fn pack_line(req: &Req, conf: &Conf) -> io::Result<Line> {
     let cwd = req.srcs.first().and_then(|s| s.parent()).unwrap_or(Path::new(".")).to_path_buf();
     let short = match req.kind {
         Kind::Arj => !conf.long_arj,
@@ -1859,6 +1987,8 @@ pub fn pack_line(req: &Req, conf: &Conf) -> io::Result<(PathBuf, Vec<String>, Pa
     let with = |c: bool, t: String| c.then_some(t);
     let verb = |add: &str, mv: &str| Some(if req.mv { mv } else { add }.to_string());
     let has_pw = !pw.is_empty();
+    let by_seven = req.kind == Kind::Seven || req.kind == Kind::Zip && !conf.zip_nt && (conf.zip_7z || vol > 0);
+    let talk = if by_seven && has_pw { seven_console(&conf.prog(SEVEN)?) } else { None };
     let seven = |zip: bool| {
         let mut v =
             vec![on(true, "a"), on(true, if zip { "-tzip" } else { "-t7z" }), on(true, "-y"), Some(format!("-mx={l}"))];
@@ -1866,7 +1996,11 @@ pub fn pack_line(req: &Req, conf: &Conf) -> io::Result<(PathBuf, Vec<String>, Pa
             v.extend(conf.seven_sw.iter().cloned().map(Some));
             v.extend([on(has_pw && req.how.hide, "-mhe=on"), on(req.sfx, "-sfx")]);
         }
-        v.extend([with(has_pw, format!("-p{pw}")), with(vol > 0, format!("-v{vol}m")), on(req.mv, "-sdel")]);
+        v.extend(match &talk {
+            Some(_) => [on(true, "-p"), on(true, "-sccUTF-8")],
+            None => [with(has_pw, format!("-p{pw}")), None],
+        });
+        v.extend([with(vol > 0, format!("-v{vol}m")), on(req.mv, "-sdel")]);
         // a "*" in a name is no wildcard
         v.push(on(names.iter().any(|n| n.contains(['*', '?'])), "-spd"));
         (SEVEN, v)
@@ -1929,7 +2063,7 @@ pub fn pack_line(req: &Req, conf: &Conf) -> io::Result<(PathBuf, Vec<String>, Pa
             ],
         ),
         // parts, and the 7-Zip tick box: the 7-Zip program writes the ZIP file
-        Kind::Zip if conf.zip_7z || vol > 0 => seven(true),
+        Kind::Zip if by_seven => seven(true),
         Kind::Zip => (
             ZIP,
             vec![
@@ -1946,14 +2080,19 @@ pub fn pack_line(req: &Req, conf: &Conf) -> io::Result<(PathBuf, Vec<String>, Pa
                 .get(n)
                 .filter(|r| !r[3].trim().is_empty())
                 .ok_or_else(|| cannot("no arguments to pack with"))?;
-            return Ok((conf.find(&row[1])?, fill_args(&row[3], &[("%A", s(&req.arc))], ("%F", &names)), cwd));
+            let args = fill_args(&row[3], &[("%A", s(&req.arc))], ("%F", &names));
+            return Ok(Line { prog: conf.find(&row[1])?, args, cwd: Some(cwd), ..Default::default() });
         }
         _ => return Err(cannot("this format can only be read")),
     };
     let mut args: Vec<String> = sw.into_iter().flatten().collect();
     args.push(s(&req.arc));
-    args.extend(names);
-    Ok((conf.prog(i)?, args, cwd))
+    let open = has_pw && talk.is_none() && !matches!(req.kind, Kind::Lha | Kind::Uc2);
+    let input = if talk.is_some() { seven_pass(pw) } else { vec![] };
+    let prog = talk.map_or_else(|| conf.prog(i), Ok)?;
+    let mut line = Line { prog, args, cwd: Some(cwd), input, open, list: None };
+    line.names(conf, req.kind, by_seven, names)?;
+    Ok(line)
 }
 
 /// Packs, by the own code or a program. The packed files stay: a program that moves removes them
@@ -1975,8 +2114,7 @@ pub fn pack(req: &Req, conf: &Conf, stop: &AtomicBool, note: &Mutex<String>) -> 
             .max(),
         false => None,
     };
-    let (prog, args, cwd) = pack_line(req, conf)?;
-    run(&prog, &args, Some(&cwd), stop)?;
+    run_line(&pack_line(req, conf)?, stop)?;
     forget(&req.arc);
     if let Some(t) = newest {
         // an archive in parts, or one that unpacks itself, got another name: it keeps its time
@@ -2466,9 +2604,15 @@ mod tests {
             ..req(kind, arc.into(), vec!["C:/data/a.txt".into()])
         };
         let line = |r: &Req, c: &Conf| {
-            let (p, a, cwd) = pack_line(r, c).unwrap();
-            assert_eq!(cwd, Path::new("C:/data"));
-            format!("{} {}", p.file_name().unwrap().to_string_lossy(), a.join(" "))
+            let mut l = pack_line(r, c).unwrap();
+            assert_eq!(l.cwd.as_deref(), Some(Path::new("C:/data")));
+            // the names of 7-Zip lie in a file, which goes with the line
+            if let Some(f) = &l.list {
+                assert_eq!(l.args.pop().unwrap(), format!("@{}", f.display()));
+                l.args.push(format!("[{}]", fs::read_to_string(f).unwrap().trim_end()));
+            }
+            assert_eq!(l.open, l.args.iter().any(|a| a.contains("pw")), "{:?}", l.args);
+            format!("{} {}", l.prog.file_name().unwrap().to_string_lossy(), l.args.join(" "))
         };
         assert_eq!(line(&r(Kind::Rar, "x.rar"), &c), "rar.exe a -y -r -m5 -ppw -v10m -df x.rar a.txt");
         assert_eq!(line(&r(Kind::Arj, "x.arj"), &c), "arj32.exe m -y -r -m1 -gpw -v10240K x.arj a.txt");
@@ -2477,10 +2621,13 @@ mod tests {
         assert_eq!(line(&r(Kind::Uc2, "x.uc2"), &c), "uc.exe m -s x.uc2 a.txt");
         assert_eq!(
             line(&r(Kind::Seven, "x.7z"), &c),
-            "7zg.exe a -t7z -y -mx=9 -m0=LZMA2:d=64m -mhe=on -ppw -v10m -sdel x.7z a.txt"
+            "7zg.exe a -t7z -y -mx=9 -m0=LZMA2:d=64m -mhe=on -ppw -v10m -sdel x.7z -scsUTF-8 [\"a.txt\"]"
         );
         // ZIP: in parts through the 7-Zip program; else the ZIP program, with one of two sets of switches
-        assert_eq!(line(&r(Kind::Zip, "x.zip"), &c), "7zg.exe a -tzip -y -mx=9 -ppw -v10m -sdel x.zip a.txt");
+        assert_eq!(
+            line(&r(Kind::Zip, "x.zip"), &c),
+            "7zg.exe a -tzip -y -mx=9 -ppw -v10m -sdel x.zip -scsUTF-8 [\"a.txt\"]"
+        );
         let plain = Req {
             volume: 0,
             paths: false,
@@ -2498,7 +2645,7 @@ mod tests {
         );
         assert_eq!(
             line(&Req { sfx: true, ..plain.clone() }, &Conf { zip_7z: true, ..c.clone() }),
-            "7zg.exe a -tzip -y -mx=0 x.zip C:/data/a.txt"
+            "7zg.exe a -tzip -y -mx=0 x.zip -scsUTF-8 [\"C:/data/a.txt\"]"
         );
         assert!(pack_line(&r(Kind::Tar, "x.tar"), &c).is_err());
 
@@ -2515,8 +2662,10 @@ mod tests {
 
         // unpacking: everything into one folder
         let un = |kind, c: &Conf, pw| {
-            let (p, a) = unpack_line(kind, c, Path::new("x.arc"), Path::new("out"), pw).unwrap();
-            format!("{} {}", p.file_name().unwrap().to_string_lossy(), a.join(" ")).replace(MAIN_SEPARATOR, "/")
+            let l = unpack_line(kind, c, Path::new("x.arc"), Path::new("out"), pw).unwrap();
+            assert_eq!(l.open, l.args.iter().any(|a| a.contains("pw")), "{:?}", l.args);
+            format!("{} {}", l.prog.file_name().unwrap().to_string_lossy(), l.args.join(" "))
+                .replace(MAIN_SEPARATOR, "/")
         };
         assert_eq!(un(Kind::Rar, &c, None), "rar.exe x -y -p- x.arc out/");
         assert_eq!(un(Kind::Rar, &c, Some("pw")), "rar.exe x -y -ppw x.arc out/");
@@ -2534,16 +2683,80 @@ mod tests {
         let c = Conf { rows, ..c };
         assert_eq!(un(Kind::Row(0), &c, None), "xyz.exe x x.arc -oout");
         assert_eq!(line(&r(Kind::Row(0), "x.xyz"), &c), "xyz.exe a x.xyz -- a.txt");
-        assert_eq!(pack_line(&r(Kind::Row(1), "x.ro"), &c).unwrap_err().kind(), io::ErrorKind::Unsupported);
+        assert_eq!(pack_line(&r(Kind::Row(1), "x.ro"), &c).err().unwrap().kind(), io::ErrorKind::Unsupported);
         assert_eq!(
-            unpack_line(Kind::Row(1), &c, Path::new("a"), Path::new("b"), None).unwrap_err().kind(),
+            unpack_line(Kind::Row(1), &c, Path::new("a"), Path::new("b"), None).err().unwrap().kind(),
             io::ErrorKind::NotFound
         );
+        // the console program of 7-Zip is told the password; so many names go in a list where the line would burst
+        let c7 = Conf { progs: Conf::default().progs.map(|n| far(&n.replace("7zg", "7zz"))), ..c.clone() };
+        let l = pack_line(&r(Kind::Seven, "x.7z"), &c7).unwrap();
+        assert!(!l.open && l.input == b"pw\npw\n" && l.args.contains(&"-p".into()), "{:?}", l.args);
+        let l = unpack_line(Kind::Seven, &c7, Path::new("a"), Path::new("b"), Some("pw")).unwrap();
+        assert!(!l.open && l.input == b"pw\npw\n" && !l.args.iter().any(|a| a.starts_with("-p")), "{:?}", l.args);
+        assert!(pack_shows(Kind::Rar, 0, false, &c7) && pack_shows(Kind::Seven, 5, false, &c));
+        assert!(!pack_shows(Kind::Seven, 5, false, &c7) && !pack_shows(Kind::Zip, 0, false, &c7));
+        let many: Vec<PathBuf> = (0..60_000).map(|i| format!("C:/data/a long name {i}.txt").into()).collect();
+        for (kind, sign) in [(Kind::Rar, "@"), (Kind::Arj, "!"), (Kind::Zip, "-@")] {
+            let conf = Conf { zip_nt: true, ..c.clone() };
+            let l = pack_line(&Req { srcs: many.clone(), ..r(kind, "x") }, &conf).unwrap();
+            assert!(l.args.len() < 20 && l.args.last().unwrap().starts_with(sign), "{:?}", l.args);
+            let all = l.list.as_ref().map_or(l.input.clone(), |f| fs::read(f).unwrap());
+            assert!(all.len() > 60_000 * 20, "{}", all.len());
+        }
         // the test rig starts nothing that is not named with its whole path
         assert_eq!(
-            pack_line(&r(Kind::Rar, "x.rar"), &Conf { rig: true, ..Default::default() }).unwrap_err().kind(),
+            pack_line(&r(Kind::Rar, "x.rar"), &Conf { rig: true, ..Default::default() }).err().unwrap().kind(),
             io::ErrorKind::NotFound
         );
+    }
+
+    /// 7-Zip itself, where it is installed: it takes the names from a list and the password from its input.
+    #[test]
+    fn seven_zip_takes_names_and_password_unseen() {
+        let near = Path::new("C:/Program Files/7-Zip/7zG.exe");
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let mut found = std::env::split_paths(&path).flat_map(|d| ["7zz", "7z"].map(|n| d.join(n)));
+        let Some(prog) =
+            (if cfg!(windows) { Some(near.into()) } else { found.next() }).filter(|p: &PathBuf| p.is_file())
+        else {
+            eprintln!("no 7-Zip here: skipped");
+            return;
+        };
+        let d = scratch("7zip");
+        let mut names = vec!["a b.txt", "-x.txt", "@l.txt", "\u{e4}\u{416}.txt"];
+        names.extend(cfg!(unix).then_some(" *\"q\" "));
+        for n in &names {
+            fs::write(d.join(n), n).unwrap();
+        }
+        let mut c = conf(&d);
+        c.progs[SEVEN] = prog.display().to_string();
+        c.own_pack = [false; 2];
+        (c.zip_7z, c.own[3]) = (true, false);
+        let srcs: Vec<PathBuf> = names.iter().map(|n| d.join(n)).collect();
+        // 7-Zip takes only plain letters for a ZIP file
+        for (kind, name, pw) in [(Kind::Seven, "x.7z", "ge \"\u{fc}\u{416} "), (Kind::Zip, "x.zip", "ge \"heim ")] {
+            let how = ZipOpt { pass: pw.into(), hide: true, ..Default::default() };
+            let q = Req { how, ..req(kind, d.join(name), srcs.clone()) };
+            assert!(!pack_shows(kind, 0, false, &c) && !own_way(&q, &c));
+            pack(&q, &c, &AtomicBool::new(false), &Mutex::new(String::new())).unwrap();
+            // the program unpacks it the same way
+            let out = d.join(format!("{name}.out"));
+            let get =
+                |pw| run_line(&unpack_line(Kind::Seven, &c, &q.arc, &out, Some(pw)).unwrap(), &AtomicBool::new(false));
+            assert!(get("wrong").is_err());
+            let _ = fs::remove_dir_all(&out);
+            get(pw).unwrap();
+            for n in &names {
+                assert_eq!(fs::read_to_string(out.join(n)).unwrap(), *n, "{name}");
+            }
+        }
+        assert!(!fs::read_dir(d.join("tmp")).unwrap().any(|e| e
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .ends_with(".lst")));
+        done(&d);
     }
 
     /// What only the system's own tool reads: further formats, and files with holes. Skipped where the tool
