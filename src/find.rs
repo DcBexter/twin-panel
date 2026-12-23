@@ -5,11 +5,17 @@ use super::{
 };
 use chrono::Datelike;
 use regex::{Regex, RegexBuilder};
+use std::io::Read as _;
 use std::sync::atomic::AtomicBool;
 use std::{fs, io};
 
 /// Files are read whole for the text search, up to this size.
 const TEXT_MAX: u64 = 64 << 20;
+/// Bigger files are searched block by block. Each block starts OVERLAP bytes before the end of the last one,
+/// so a match that crosses a border is found.
+// ponytail: a match longer than OVERLAP that crosses a border is missed
+const BLOCK: usize = 16 << 20;
+const OVERLAP: usize = 1 << 20;
 /// The bytes of a file that are summed first when duplicates by content are looked for.
 const HEAD_MAX: u64 = 64 << 10;
 /// How many earlier result lists "<" goes back through.
@@ -472,8 +478,36 @@ impl Job {
                 return true;
             }
         }
-        // ponytail: the file is read whole and once more per ticked character set, so files over 64 MB are passed by; search block by block if they matter
-        md.len() <= TEXT_MAX && fs::read(path).is_ok_and(|b| self.in_bytes(&b))
+        if md.len() <= TEXT_MAX {
+            fs::read(path).is_ok_and(|b| self.in_bytes(&b))
+        } else {
+            self.in_blocks(path)
+        }
+    }
+
+    /// The text search in a file read block by block (every block is `BLOCK` bytes after the carried
+    /// `OVERLAP`). The block starts stay even, so UTF-16 text keeps its alignment.
+    fn in_blocks(&self, path: &Path) -> bool {
+        let Ok(mut f) = fs::File::open(path) else {
+            return false;
+        };
+        let mut carry: Vec<u8> = Vec::new();
+        loop {
+            let mut block = std::mem::take(&mut carry);
+            let Ok(got) = io::Read::take(&mut f, BLOCK as u64).read_to_end(&mut block) else {
+                return false;
+            };
+            if got == 0 {
+                return false;
+            }
+            if self.in_bytes(&block) {
+                return true;
+            }
+            if got < BLOCK {
+                return false;
+            }
+            carry = block[block.len() - OVERLAP..].to_vec();
+        }
     }
 
     fn has(&self, hay: &str) -> bool {
@@ -2093,6 +2127,24 @@ mod tests {
         assert_eq!(found(&rule(false, &[(name, 0, "c.t")]), &root), ["sub/c.txt"]);
         assert!(found(&rule(false, &[(name, 0, "c.t"), (name, 0, "b.d")]), &root).is_empty());
         assert_eq!(found(&rule(true, &[(name, 0, "c.t"), (name, 0, "b.d")]), &root), ["b.doc", "sub/c.txt"]);
+    }
+
+    #[test]
+    fn text_in_a_file_over_the_block_size() {
+        let r = Rig::new("find-blocks", &[]);
+        // the word sits across the border of the first block; a second word lies in the last block
+        let mut body = vec![b'.'; BLOCK - 3];
+        body.extend_from_slice(b"needle");
+        body.extend(vec![b'.'; BLOCK]);
+        body.extend_from_slice(b"needle2");
+        let big = r.p("big.txt");
+        fs::write(&big, &body).unwrap();
+        let job = |text: &str| super::Job::new(&Query { text_on: true, text: text.into(), ..q() }, false).unwrap();
+        let md = big.metadata().unwrap();
+        assert!(job("needle").in_blocks(&big));
+        assert!(job("needle2").in_blocks(&big));
+        assert!(!job("absent").in_blocks(&big));
+        assert!(job("needle").text_in(&big, &md));
     }
 
     #[test]
