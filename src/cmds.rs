@@ -1371,6 +1371,14 @@ impl App {
     /// A command by its name, or one of the commands with text after the name. False: not one of ours.
     pub fn command(&mut self, line: &str) -> bool {
         let line = line.trim();
+        // "cm_A,cm_B": the commands run one after the other
+        let parts: Vec<&str> = line.split(',').map(str::trim).collect();
+        if parts.len() > 1 && parts.iter().all(|p| p.get(..3).is_some_and(|w| w.eq_ignore_ascii_case("cm_"))) {
+            for part in parts {
+                self.command(part);
+            }
+            return true;
+        }
         let (word, arg) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
         let arg = arg.trim();
         let up = word.to_ascii_uppercase();

@@ -2,7 +2,7 @@
 //!
 //! An entry is `[title, command, folder]`. The title alone says what it is: `-` a line, `-Name` opens a
 //! submenu, `--` closes it. A `&` marks the letter that picks the entry.
-use super::{egui, fsops, tr, wire, wired, App, Dlg, Path, PathBuf};
+use super::{egui, runas, tr, wire, wired, App, Dlg, Path, PathBuf};
 use wired::MenuItem;
 
 pub type Fav = [String; 3];
@@ -129,7 +129,7 @@ impl App {
             _ if line.is_empty() || self.command(&line) => {}
             _ => {
                 let at = if hot || dir.is_empty() { self.panels[a].dir.clone() } else { PathBuf::from(dir) };
-                if let Err(e) = fsops::run_cmd(&at, &line) {
+                if let Err(e) = runas::start(&at, &line, self.de) {
                     self.error(e);
                 }
             }

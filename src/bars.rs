@@ -1,6 +1,6 @@
 //! The two button bars: buttons of the user's own, bar files, and the window that changes them.
 use super::{
-    cmds, conf, conf_path, ctl, egui, extra, favs, fsops, icon_at, mech, more, picks, pos2, rgb, sys, text, tr, vec2,
+    cmds, conf, conf_path, ctl, egui, extra, favs, icon_at, mech, more, picks, pos2, rgb, runas, sys, text, tr, vec2,
     wire, wired, Align2, App, Ask, Cmd, Color32, Dlg, FontId, HashMap, Path, PathBuf, Pos2, Rect, Sense, Stroke,
     StrokeKind, Tool, GAP, SIDE, TOOLS,
 };
@@ -489,22 +489,27 @@ impl App {
         {
             return self.run_line(&line);
         }
+        // a leading `*` starts the program as administrator; a window size cannot go with that
+        let admin = cmd.starts_with('*');
         // a program whose path has blanks in it goes between quotes
-        let prog = wire::expand(cmd);
+        let prog = wire::expand(cmd.trim_start_matches('*'));
         let prog = if prog.contains(' ') && !prog.contains('"') && Path::new(&prog).exists() {
             format!("\"{prog}\"")
         } else {
             prog
         };
         let mut line = format!("{prog} {par}").trim().to_string();
-        if cfg!(windows) && b.show > 0 {
+        if cfg!(windows) && b.show > 0 && !admin {
             line = format!("{} {line}", ["/min", "/max"][b.show as usize - 1]);
+        }
+        if admin {
+            line.insert(0, '*');
         }
         let dir = match b.dir.trim() {
             "" => self.panels[self.active].dir.clone(),
             d => PathBuf::from(wire::expand(d)),
         };
-        if let Err(e) = fsops::run_cmd(&dir, &line) {
+        if let Err(e) = runas::start(&dir, &line, self.de) {
             self.error(e);
         }
     }

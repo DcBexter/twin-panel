@@ -35,6 +35,7 @@ mod picks;
 mod picks_data;
 mod props;
 mod renamer;
+mod runas;
 mod syncdlg;
 mod sys;
 mod thumbs;
@@ -1299,12 +1300,19 @@ impl App {
     }
 
     fn step(&mut self, d: isize, select: bool) {
-        if select {
+        // a long jump (page, Home, End) with Shift marks everything it passes; a step marks the cursor's row as before
+        let jump = d.abs() > 1;
+        if select && !jump {
             self.toggle(false);
         }
         let p = &mut self.panels[self.active];
         let last = p.entries.len().saturating_sub(1) as isize;
+        let from = p.cursor;
         p.cursor = (p.cursor as isize).saturating_add(d).clamp(0, last) as usize;
+        if select && jump {
+            self.mark_span(self.active, from, self.panels[self.active].cursor);
+        }
+        let p = &mut self.panels[self.active];
         p.reveal();
         let m = p.list.margin;
         if m > 0 && p.grid.2 <= 1 && 2 * m <= p.rows {
@@ -1313,6 +1321,14 @@ impl App {
             } else if d == 1 && p.cursor + m >= p.top + p.rows {
                 p.top = (p.cursor + m + 1 - p.rows).min(p.entries.len().saturating_sub(p.rows));
             }
+        }
+    }
+
+    /// Marks the rows from `a` to `b` (both included) in the active panel; the parent entry stays unmarked.
+    fn mark_span(&mut self, i: usize, a: usize, b: usize) {
+        let p = &mut self.panels[i];
+        for e in p.entries.iter_mut().take(a.max(b) + 1).skip(a.min(b)).filter(|e| e.name != "..") {
+            e.selected = true;
         }
     }
 
@@ -1326,7 +1342,7 @@ impl App {
         self.cmd_hist.truncate(mech::CMD_HISTORY);
         self.save_conf();
         let line = self.alias(&line).unwrap_or(line);
-        self.run_line(&line);
+        self.run_typed(&line);
     }
 
     fn clip_set(&mut self, ctx: &egui::Context, cut: bool) {
@@ -1481,10 +1497,10 @@ impl App {
             Key::ArrowDown => self.step_none(down, m.shift),
             Key::PageUp if c => Some(Cmd::Parent),
             Key::PageDown if c => Some(Cmd::Open),
-            Key::PageUp => self.step_none(-page, false),
-            Key::PageDown => self.step_none(page, false),
-            Key::Home => self.step_none(isize::MIN / 2, false),
-            Key::End => self.step_none(isize::MAX / 2, false),
+            Key::PageUp => self.step_none(-page, m.shift),
+            Key::PageDown => self.step_none(page, m.shift),
+            Key::Home => self.step_none(isize::MIN / 2, m.shift),
+            Key::End => self.step_none(isize::MAX / 2, m.shift),
             _ => None,
         }
     }
@@ -2230,7 +2246,7 @@ impl App {
                 let mut run = None;
                 self.x.menu = wired::menu_bar(ui, &own, &mut run);
                 if let Some(line) = run {
-                    self.run_line(&line);
+                    self.run_typed(&line);
                 }
                 return;
             }
@@ -2527,8 +2543,14 @@ impl App {
         }
         let geo = list_geometry(r, bands.frame_top, &pass.o);
         more::list_font(true);
-        let (hit, name_rect) = self.list_body(ui, &pass, &geo, &mut todo);
+        let (mut hit, name_rect) = self.list_body(ui, &pass, &geo, &mut todo);
         more::list_font(false);
+        // Shift+click marks the rows from the cursor to the clicked row
+        if let Some((row, _, _)) = hit.as_mut().filter(|_| ui.input(|inp| inp.modifiers.shift)) {
+            let (from, to) = (self.panels[i].cursor, *row);
+            self.mark_span(i, from, to);
+            *row = to;
+        }
         self.x.rows[i] = (self.panels[i].top, views::rows_take());
         self.x.rects[i] = Some(geo.list);
         let (right, right_down, at) =
@@ -4255,6 +4277,8 @@ fn apply_args(app: &mut App, args: &[String], page: Option<String>, search: Opti
 
 #[cfg(test)]
 mod e2e;
+#[cfg(test)]
+mod e2e_panels;
 
 #[cfg(test)]
 mod tests {

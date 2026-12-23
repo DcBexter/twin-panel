@@ -1,7 +1,7 @@
 //! Settings wired last: the user's own menu, redefined keys and aliases, sounds after file operations,
 //! the history list with the often used folders, and dragging files with the mouse.
 use super::{
-    arch, cmds, conf, conf_data, conf_path, confx, copydlg, egui, fsops, icon_at, mech, more, picks, text, thumbs, tr,
+    arch, cmds, conf, conf_data, conf_path, confx, copydlg, egui, fsops, icon_at, mech, more, picks, runas, text, thumbs, tr,
     vec2, viewer, views, wire, Align2, App, Arc, Ask, Cmd, Dlg, Key, Path, PathBuf, Rect, Stroke, StrokeKind, MENUS,
 };
 use conf::Win;
@@ -683,8 +683,16 @@ impl App {
         if let Some(arg) = line.strip_prefix("cd ") {
             return self.goto(a, dir.join(arg.trim().trim_matches('"')), None, None);
         }
-        if let Err(e) = fsops::run_cmd(&dir, line) {
+        if let Err(e) = runas::start(&dir, line, self.de) {
             self.error(e);
+        }
+    }
+
+    /// A line from the command line, a key, an alias or the menu file: its %-marks take the panels' names first.
+    pub fn run_typed(&mut self, line: &str) {
+        match self.fill(line) {
+            Ok(l) => self.run_line(&l),
+            Err(e) => self.error(e),
         }
     }
 
@@ -707,7 +715,7 @@ impl App {
         let Some(line) = self.x.keys.iter().find(|k| k.0 == combo).map(|k| k.1.clone()) else {
             return false;
         };
-        self.run_line(&line);
+        self.run_typed(&line);
         true
     }
 
