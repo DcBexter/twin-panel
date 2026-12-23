@@ -50,7 +50,7 @@ impl Btn {
         self.cmd.trim().is_empty()
     }
 
-    fn fix(mut self) -> Btn {
+    pub fn fix(mut self) -> Btn {
         self.hit = if self.par.trim().is_empty() { cmds::cmd_of(self.cmd.trim()) } else { None };
         self
     }

@@ -21,7 +21,7 @@ const NAMED: [u32; 16] = [
     0xFFFF00, 0x0000FF, 0xFF00FF, 0x00FFFF, 0xFFFFFF,
 ];
 
-fn slot(k: &str) -> Option<usize> {
+pub fn slot(k: &str) -> Option<usize> {
     DEFAULTS.binary_search_by(|d| d.0.cmp(k)).ok()
 }
 

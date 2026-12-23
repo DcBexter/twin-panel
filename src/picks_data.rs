@@ -273,6 +273,7 @@ pub const GROUPS: &[(&str, &str, &[Row])] = &[
         ("cm_CheckForUpdates", "Nach Updates suchen", "look for updates"),
         ("cm_HelpIndex", "Hilfe", "help"),
         ("cm_Keyboard", "Tastenübersicht", "keyboard overview"),
+        ("cm_ImportSettings", "Einstellungen aus Total Commander übernehmen", "take over the settings of Total Commander"),
         ("cm_OwnCommands", "Eigene Befehle (em_...) bearbeiten", "edit commands of your own (em_...)"),
         ("cm_OtherVersion", "Andere Version installieren", "install another version"),
         ("cm_VisitHomepage", "Was ist neu? (Internet)", "what is new? (web)"),

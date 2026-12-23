@@ -186,13 +186,13 @@ const FORM: [&str; 8] = [
 const NO_CMD: (&str, &str) = ("Wie bisher (kein eigener Befehl)", "As before (no command of your own)");
 
 /// The names of the keys that can be redefined, as the settings file and the key table write them.
-fn key_names() -> Vec<&'static str> {
+pub fn key_names() -> Vec<&'static str> {
     let c = conf_data::PAGES.iter().flat_map(|p| p.ctls).find(|c| c.key == "diverses.taste");
     // "EINF (INS)" is INS
     c.map_or(vec![], |c| c.items_en.split('|').collect())
 }
 
-fn combo(ctrl: bool, alt: bool, shift: bool, win: bool, key: &str) -> String {
+pub fn combo(ctrl: bool, alt: bool, shift: bool, win: bool, key: &str) -> String {
     let m = [(ctrl, "CTRL+"), (alt, "ALT+"), (shift, "SHIFT+"), (win, "WIN+")];
     m.iter().filter(|m| m.0).map(|m| m.1).collect::<String>() + key
 }

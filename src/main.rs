@@ -23,6 +23,7 @@ mod ftpdlg;
 mod ftpx;
 mod hash;
 mod icons;
+mod import;
 mod listing;
 mod mech;
 mod menus;
@@ -305,6 +306,12 @@ const MENUS: &[(&str, &str, &[Item])] = &[
             ("Einstellungen...", "Options...", "", Some(Cmd::Options)),
             ("Symbolleiste bearbeiten...", "Edit the toolbar...", "", Some(Cmd::EditBar)),
             ("Eigene Befehle bearbeiten...", "Edit your own commands...", "", Some(Cmd::X(cmds::X::Own))),
+            (
+                "Aus Total Commander übernehmen...",
+                "Take over from Total Commander...",
+                "",
+                Some(Cmd::X(cmds::X::Import)),
+            ),
             ("Sprache: English", "Language: Deutsch", "", Some(Cmd::Lang)),
             ("Position speichern", "Save position", "", Some(Cmd::SavePos)),
         ],
@@ -3749,6 +3756,7 @@ impl eframe::App for App {
         self.work(&ctx);
         self.watch_frame(&ctx, ctx.input(|i| i.focused));
         self.update_frame(&ctx);
+        self.import_frame();
         self.ftp_frame(&ctx);
         self.ftp_keep(&ctx);
         self.layout(ui);

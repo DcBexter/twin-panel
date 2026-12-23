@@ -80,6 +80,8 @@ pub enum X {
     Bar2,
     /// the window that changes the commands of the user's own
     Own,
+    /// takes over the settings of Total Commander
+    Import,
     BranchSel,
     /// the menu of the files: 0 the program's own, 1 the system's, 2 the system's for the folder
     Context(u8),
@@ -212,6 +214,7 @@ pub type FtpEdit = (PathBuf, String, String, Option<(std::time::SystemTime, u64)
 #[derive(Default)]
 pub struct AppX {
     pub update: crate::update::State,
+    pub import_asked: bool,
     /// transfers from and to a server that run beside the window's work
     pub ftp_bg: Vec<Busy>,
     /// Independent checksum workers keep their result until no dialog is active.
@@ -582,6 +585,7 @@ const BASE: &[(&str, u8, Cmd, u8)] = &[
     ("cm_VisitHomepage", 0, C(X::Update(2)), J),
     ("cm_CheckForUpdates", 0, C(X::Update(0)), J),
     ("cm_OwnCommands", 0, C(X::Own), J),
+    ("cm_ImportSettings", 0, C(X::Import), J),
     ("cm_OtherVersion", 0, C(X::Update(1)), J),
     ("cm_About", 0, Cmd::About, J),
     // window
@@ -816,6 +820,11 @@ pub fn cmd_of(name: &str) -> Option<Cmd> {
     find(name).filter(|r| r.side == 0).map(|r| r.cmd)
 }
 
+/// Is there a command of this name, for whichever side?
+pub fn known(name: &str) -> bool {
+    find(name).is_some()
+}
+
 /// Keys of the commands in this file: the side they are for and the command.
 pub fn key(key: Key, m: egui::Modifiers) -> Option<(u8, Cmd)> {
     let (c, s, alt) = (m.ctrl || m.command, m.shift, m.alt);
@@ -903,6 +912,7 @@ pub fn remote_ok(c: Cmd) -> bool {
             | X::Dark(_)
             | X::Note(_)
             | X::Update(_)
+            | X::Import
             | X::TabN(_)
             | X::TabList
     )
@@ -1751,6 +1761,7 @@ impl App {
             X::Keep => self.exec_keep(),
             X::Bar2 => self.bar_edit(1),
             X::Own => self.bar_edit(2),
+            X::Import => self.import_open(),
             X::Update(k) => self.update_cmd(k),
             X::Note(k) => self.info(tr(de, "Hinweis", "Note"), note_text(k, de)),
             X::View(_) | X::VMode(_) | X::SortCol(_) | X::Fields(_) => self.view_cmd(x),
