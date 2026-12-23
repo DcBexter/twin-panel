@@ -635,37 +635,50 @@ fn column_row(ui: &mut egui::Ui, de: bool, n: usize, c: &mut ColRow, gone: &mut 
     ui.add(egui::TextEdit::singleline(&mut c.0).char_limit(40).desired_width(130.0));
     ui.add(egui::TextEdit::singleline(&mut c.1).char_limit(4).desired_width(40.0));
     ui.checkbox(&mut c.2, "");
-    let name = |f: usize| tr(de, modes::FIELDS[f].0, modes::FIELDS[f].1);
-    let field = c.3.parse::<usize>().ok().map(|f| f.min(modes::FIELDS.len() - 1));
-    let own = tr(de, "Eigener Text ...", "Text of your own ...");
-    let shown = field.map_or(own, name);
-    ui.horizontal(|ui| {
-        let combo = egui::ComboBox::from_id_salt(("field", n)).width(170.0).selected_text(shown).show_ui(ui, |ui| {
-            for f in 0..modes::FIELDS.len() {
-                if ui.selectable_label(Some(f) == field, name(f)).clicked() {
-                    // a caption nobody typed follows the content
-                    if c.0.is_empty() || modes::FIELDS.iter().any(|x| x.0 == c.0 || x.1 == c.0) {
-                        c.0 = name(f).into();
-                    }
-                    c.3 = f.to_string();
-                }
-            }
-            if ui.selectable_label(field.is_none(), own).clicked() {
-                // begins with the field that was chosen
-                c.3 = field.map_or(c.3.clone(), |f| format!("[{}]", name(f)));
-            }
-        });
-        combo.response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, shown));
-        if field.is_none() {
-            let hint = tr(
-                de,
-                "Angaben in eckigen Klammern, z. B. [Größe] vom [Datum]",
-                "Fields in brackets, for example [Size] of [Date]",
-            );
-            ui.add(egui::TextEdit::singleline(&mut c.3).char_limit(200).desired_width(200.0)).on_hover_text(hint);
-        }
-    });
+    ui.horizontal(|ui| column_content(ui, de, n, c));
     if ui.button(tr(de, "Entfernen", "Remove")).clicked() {
         *gone = Some(n);
+    }
+}
+
+/// The name of the field with number `f`.
+fn field_name(de: bool, f: usize) -> &'static str {
+    tr(de, modes::FIELDS[f].0, modes::FIELDS[f].1)
+}
+
+/// What column `n` shows: a field chosen from the list, or a text of one's own.
+fn column_content(ui: &mut egui::Ui, de: bool, n: usize, c: &mut ColRow) {
+    let field = c.3.parse::<usize>().ok().map(|f| f.min(modes::FIELDS.len() - 1));
+    let own = tr(de, "Eigener Text ...", "Text of your own ...");
+    let shown = field.map_or(own, |f| field_name(de, f));
+    let combo = egui::ComboBox::from_id_salt(("field", n))
+        .width(170.0)
+        .selected_text(shown)
+        .show_ui(ui, |ui| field_choices(ui, de, c, field, own));
+    combo.response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, shown));
+    if field.is_none() {
+        let hint = tr(
+            de,
+            "Angaben in eckigen Klammern, z. B. [Größe] vom [Datum]",
+            "Fields in brackets, for example [Size] of [Date]",
+        );
+        ui.add(egui::TextEdit::singleline(&mut c.3).char_limit(200).desired_width(200.0)).on_hover_text(hint);
+    }
+}
+
+/// The list of the fields that drops down, with the entry for a text of one's own.
+fn field_choices(ui: &mut egui::Ui, de: bool, c: &mut ColRow, field: Option<usize>, own: &str) {
+    for f in 0..modes::FIELDS.len() {
+        if ui.selectable_label(Some(f) == field, field_name(de, f)).clicked() {
+            // a caption nobody typed follows the content
+            if c.0.is_empty() || modes::FIELDS.iter().any(|x| x.0 == c.0 || x.1 == c.0) {
+                c.0 = field_name(de, f).into();
+            }
+            c.3 = f.to_string();
+        }
+    }
+    if ui.selectable_label(field.is_none(), own).clicked() {
+        // begins with the field that was chosen
+        c.3 = field.map_or(c.3.clone(), |f| format!("[{}]", field_name(de, f)));
     }
 }
