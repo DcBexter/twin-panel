@@ -40,7 +40,7 @@ struct Release {
 /// The state kept while the program runs.
 #[derive(Default)]
 pub struct State {
-    begun: bool,
+    pub begun: bool,
     rx: Option<mpsc::Receiver<Result<Option<String>, String>>>,
 }
 
