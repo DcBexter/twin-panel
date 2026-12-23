@@ -1,0 +1,4366 @@
+#![windows_subsystem = "windows"]
+//! Twin Panel: a two-panel file manager. Window, keys, menus and dialogs live here.
+mod arch;
+mod assoc;
+mod attrdlg;
+mod bars;
+mod cmds;
+mod cmpdlg;
+mod codec;
+mod conf;
+#[rustfmt::skip]
+mod conf_data;
+mod confx;
+mod copydlg;
+mod dialogs;
+mod extra;
+mod find;
+mod form;
+mod fsops;
+mod ftp;
+mod ftpdlg;
+mod ftpx;
+mod hash;
+mod listing;
+mod mech;
+mod menus;
+mod modes;
+mod more;
+mod ops;
+mod pack;
+mod panes;
+mod picks;
+#[rustfmt::skip]
+mod picks_data;
+mod props;
+mod renamer;
+mod syncdlg;
+mod sys;
+mod thumbs;
+mod tools;
+mod viewer;
+mod views;
+mod watch;
+mod wire;
+mod wired;
+
+use eframe::egui::{
+    self, pos2, vec2, Align2, Color32, FontId, Key, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, UiBuilder,
+};
+use fsops::{Entry, Job};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::{mpsc, Arc, Mutex};
+use std::time::{Duration, Instant};
+
+const fn rgb(r: u8, g: u8, b: u8) -> Color32 {
+    Color32::from_rgb(r, g, b)
+}
+const RED: Color32 = rgb(255, 0, 0);
+const ROW: f32 = 17.0;
+const DIGIT_GAP: f32 = -0.45;
+const VIEW_MAX: u64 = 16 << 20;
+
+fn tr<'a>(de: bool, a: &'a str, b: &'a str) -> &'a str {
+    if de {
+        a
+    } else {
+        b
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Cmd {
+    Reread,
+    Open,
+    Parent,
+    Root,
+    Back,
+    Forward,
+    View,
+    Edit,
+    Copy,
+    Move,
+    MkDir,
+    Delete,
+    DeleteHard,
+    Pack,
+    Unpack,
+    Search,
+    SelGroup,
+    UnselGroup,
+    SelAll,
+    UnselAll,
+    Invert,
+    SelExt,
+    Sort(u8),
+    Reverse,
+    Swap,
+    Match,
+    Hidden,
+    CopyNames,
+    CopyPaths,
+    CalcSpace,
+    NewFile,
+    Rename,
+    Props,
+    Shell,
+    Desktop,
+    Cd,
+    Exit,
+    About,
+    Keys,
+    Lang,
+    Attr,
+    TestZip,
+    Diff,
+    Assoc,
+    InternalAssoc,
+    OpenWith,
+    MultiRename,
+    Note,
+    Print,
+    Split,
+    Combine,
+    Encode,
+    Decode,
+    SumMake,
+    SumCheck,
+    SelSave,
+    SelRestore,
+    SelToFile,
+    SelFromFile,
+    CopyDetails,
+    CmpDirs,
+    CmpHide,
+    CdTree,
+    VolLabel,
+    SysInfo,
+    Sync,
+    Hotlist,
+    Branch,
+    Transfers,
+    NetMap,
+    NetUnmap,
+    Share,
+    Unshare,
+    FtpList,
+    FtpNew,
+    FtpOff,
+    /// list style: 0 full, 1 brief, 2 comments, 3 thumbnails
+    Mode(u8),
+    Tree,
+    Quick,
+    Vertical,
+    NewTab,
+    CloseTab,
+    /// closes every tab of the side but the open one
+    CloseTabs,
+    /// internal viewer with the file under the cursor
+    ViewCur,
+    /// the external viewer of the settings
+    ViewExt,
+    /// next (1) or previous (-1) folder tab
+    Tab(i8),
+    Options,
+    EditBar,
+    SavePos,
+    EditStart,
+    /// entry of the start menu
+    Start(usize),
+    /// the commands of cmds.rs
+    X(cmds::X),
+}
+
+/// (German, English, shortcut, command). No command = shown greyed out, not built.
+type Item = (&'static str, &'static str, &'static str, Option<Cmd>);
+const SEP: Item = ("-", "", "", None);
+const MENUS: &[(&str, &str, &[Item])] = &[
+    (
+        "Dateien",
+        "Files",
+        &[
+            ("Dateiattribute ändern...", "Change attributes...", "", Some(Cmd::Attr)),
+            ("Packen...", "Pack...", "Alt+F5", Some(Cmd::Pack)),
+            ("Entpacken...", "Unpack...", "Alt+F9", Some(Cmd::Unpack)),
+            ("Teste Archiv(e)...", "Test archive(s)...", "Alt+Umschalt+F9", Some(Cmd::TestZip)),
+            ("Vergleich nach Inhalt...", "Compare by content...", "", Some(Cmd::Diff)),
+            ("Verknüpfen...", "Associate with...", "", Some(Cmd::Assoc)),
+            ("Eigenschaften...", "Properties...", "Alt+Enter", Some(Cmd::Props)),
+            ("Speicherbedarf ermitteln...", "Calculate occupied space...", "Strg+L", Some(Cmd::CalcSpace)),
+            ("Mehrere umbenennen...", "Rename several files...", "Strg+M", Some(Cmd::MultiRename)),
+            ("Kommentar bearbeiten...", "Edit comment...", "Strg+Z", Some(Cmd::Note)),
+            ("Drucken", "Print", "", Some(Cmd::Print)),
+            SEP,
+            ("Datei aufspalten...", "Split file...", "", Some(Cmd::Split)),
+            ("Dateien zusammenfügen...", "Combine files...", "", Some(Cmd::Combine)),
+            ("Datei codieren...", "Encode file...", "", Some(Cmd::Encode)),
+            ("Datei decodieren...", "Decode file...", "", Some(Cmd::Decode)),
+            ("Erzeuge Prüfsummen...", "Create checksums...", "", Some(Cmd::SumMake)),
+            ("Verifiziere Prüfsummen", "Verify checksums", "", Some(Cmd::SumCheck)),
+            SEP,
+            ("Exit", "Exit", "Alt+F4", Some(Cmd::Exit)),
+        ],
+    ),
+    (
+        "Markieren",
+        "Mark",
+        &[
+            ("Gruppe markieren...", "Select group...", "Num +", Some(Cmd::SelGroup)),
+            ("Gruppenauswahl rückgängig...", "Unselect group...", "Num -", Some(Cmd::UnselGroup)),
+            ("Alle Dateien markieren", "Select all", "Strg Num +", Some(Cmd::SelAll)),
+            ("Keine Datei markieren", "Unselect all", "Strg Num -", Some(Cmd::UnselAll)),
+            ("Auswahl umkehren", "Invert selection", "Num *", Some(Cmd::Invert)),
+            (
+                "Alle Dateien mit gleicher Erweiterung markieren",
+                "Select all with same extension",
+                "Alt Num +",
+                Some(Cmd::SelExt),
+            ),
+            SEP,
+            ("Auswahl merken", "Save selection", "", Some(Cmd::SelSave)),
+            ("Auswahl wiederherstellen", "Restore selection", "Num /", Some(Cmd::SelRestore)),
+            ("Auswahl in Datei speichern", "Save selection to file", "", Some(Cmd::SelToFile)),
+            ("Auswahl aus Datei laden", "Load selection from file", "", Some(Cmd::SelFromFile)),
+            SEP,
+            ("Kopiere markierte Namen in Zwischenablage", "Copy selected names to clipboard", "", Some(Cmd::CopyNames)),
+            ("Kopiere Namen mit Pfad in Zwischenablage", "Copy names with path to clipboard", "", Some(Cmd::CopyPaths)),
+            ("Kopiere Namen mit allen Details", "Copy names with all details", "", Some(Cmd::CopyDetails)),
+            SEP,
+            ("Verzeichnisse vergleichen", "Compare directories", "Umschalt+F2", Some(Cmd::CmpDirs)),
+            ("Neue markieren, gleiche verstecken", "Mark newer, hide same", "", Some(Cmd::CmpHide)),
+        ],
+    ),
+    (
+        "Befehle",
+        "Commands",
+        &[
+            ("CD-Verzeichnisbaum...", "CD tree...", "Alt+F10", Some(Cmd::CdTree)),
+            ("Suchen...", "Search...", "Alt+F7", Some(Cmd::Search)),
+            ("Name des Datenträgers...", "Name of the drive...", "", Some(Cmd::VolLabel)),
+            ("System-Information...", "System information...", "", Some(Cmd::SysInfo)),
+            ("Ordner abgleichen...", "Match folders...", "", Some(Cmd::Sync)),
+            ("Verzeichnisliste", "Directory hotlist", "Strg+D", Some(Cmd::Hotlist)),
+            ("Zurück", "Go back", "Alt+Pfeil links", Some(Cmd::Back)),
+            SEP,
+            ("Kommandozeilenfenster öffnen", "Open command prompt window", "", Some(Cmd::Shell)),
+            SEP,
+            ("Zweigansicht (mit Unterverzeichnissen)", "Branch view (with subdirs)", "Strg+B", Some(Cmd::Branch)),
+            ("Öffne Desktop-Verzeichnis", "Open Desktop folder", "", Some(Cmd::Desktop)),
+            ("Hintergrund-Transfermanager...", "Background transfer manager...", "", Some(Cmd::Transfers)),
+            SEP,
+            ("Fenster tauschen", "Exchange panels", "Strg+U", Some(Cmd::Swap)),
+            ("Fenster angleichen", "Target = Source", "", Some(Cmd::Match)),
+        ],
+    ),
+    (
+        "Netz",
+        "Net",
+        &[
+            ("Netzlaufwerke verbinden...", "Map network drive...", "", Some(Cmd::NetMap)),
+            ("Netzlaufwerke trennen...", "Disconnect network drive...", "", Some(Cmd::NetUnmap)),
+            ("Freigeben als...", "Share as...", "", Some(Cmd::Share)),
+            ("Freigabe beenden...", "Stop sharing...", "", Some(Cmd::Unshare)),
+            SEP,
+            ("FTP Verbinden...", "FTP connect...", "Strg+F", Some(Cmd::FtpList)),
+            ("FTP Neue Verbindung...", "FTP new connection...", "Strg+N", Some(Cmd::FtpNew)),
+            ("FTP Verbindung trennen", "FTP disconnect", "Strg+Umschalt+F", Some(Cmd::FtpOff)),
+        ],
+    ),
+    (
+        "Ansicht",
+        "Show",
+        &[
+            ("Kurz", "Brief", "Strg+F1", Some(Cmd::Mode(1))),
+            ("Lang", "Full", "Strg+F2", Some(Cmd::Mode(0))),
+            ("Kommentare", "Comments", "Strg+Umschalt+F2", Some(Cmd::Mode(2))),
+            ("Verzeichnisbaum", "Tree", "Strg+F8", Some(Cmd::Tree)),
+            ("Vorschaubilder", "Thumbnails", "Strg+Umschalt+F1", Some(Cmd::Mode(3))),
+            ("Schnellansicht", "Quick view", "Strg+Q", Some(Cmd::Quick)),
+            ("Vertikale Anordnung", "Vertical arrangement", "", Some(Cmd::Vertical)),
+            ("Neuer Ordner-Tab", "New folder tab", "Strg+T", Some(Cmd::NewTab)),
+            SEP,
+            ("Verstecktes zeigen", "Show what is hidden", "", Some(Cmd::Hidden)),
+            SEP,
+            ("Nach Namen", "By name", "Strg+F3", Some(Cmd::Sort(0))),
+            ("Nach Erweiterung", "By extension", "Strg+F4", Some(Cmd::Sort(1))),
+            ("Nach Datum/Zeit", "By date/time", "Strg+F5", Some(Cmd::Sort(3))),
+            ("Nach Größe", "By size", "Strg+F6", Some(Cmd::Sort(2))),
+            ("Unsortiert", "Unsorted", "Strg+F7", Some(Cmd::Sort(4))),
+            SEP,
+            ("Absteigend sortiert", "Reversed order", "", Some(Cmd::Reverse)),
+            SEP,
+            ("Quelle neu einlesen", "Reread source", "Strg+R", Some(Cmd::Reread)),
+        ],
+    ),
+    (
+        "Konfigurieren",
+        "Configuration",
+        &[
+            ("Einstellungen...", "Options...", "", Some(Cmd::Options)),
+            ("Symbolleiste bearbeiten...", "Edit the toolbar...", "", Some(Cmd::EditBar)),
+            ("Sprache: English", "Language: Deutsch", "", Some(Cmd::Lang)),
+            ("Position speichern", "Save position", "", Some(Cmd::SavePos)),
+        ],
+    ),
+    ("Starter", "Start", &[("Starter-Menü ändern...", "Change start menu...", "", Some(Cmd::EditStart))]),
+    (
+        "Hilfe",
+        "Help",
+        &[
+            ("Tastatur", "Keyboard", "F1", Some(Cmd::Keys)),
+            SEP,
+            ("Über Twin Panel...", "About Twin Panel...", "", Some(Cmd::About)),
+        ],
+    ),
+];
+
+/// (icon, command, German tip, English tip); icon 255 = gap.
+type Tool = (u8, Option<Cmd>, &'static str, &'static str);
+const GAP: Tool = (255, None, "", "");
+const TOOLS: &[Tool] = &[
+    (0, Some(Cmd::Reread), "Quelle neu einlesen", "Reread source"),
+    GAP,
+    (1, Some(Cmd::Mode(1)), "Kurz", "Brief"),
+    (2, Some(Cmd::Mode(0)), "Lang", "Full"),
+    (3, Some(Cmd::Mode(3)), "Vorschaubilder", "Thumbnails"),
+    (4, Some(Cmd::Tree), "Verzeichnisbaum", "Tree"),
+    GAP,
+    (5, Some(Cmd::Branch), "Zweigansicht", "Branch view"),
+    GAP,
+    (6, Some(Cmd::Invert), "Auswahl umkehren", "Invert selection"),
+    GAP,
+    (7, Some(Cmd::Back), "Zurück", "Back"),
+    (8, Some(Cmd::Forward), "Vorwärts", "Forward"),
+    GAP,
+    (9, Some(Cmd::Pack), "Packen", "Pack"),
+    (10, Some(Cmd::Unpack), "Entpacken", "Unpack"),
+    GAP,
+    (11, Some(Cmd::FtpList), "FTP Verbinden", "FTP connect"),
+    (12, Some(Cmd::FtpNew), "FTP Neue Verbindung", "FTP new connection"),
+    GAP,
+    (13, Some(Cmd::Search), "Suchen", "Search"),
+    (14, Some(Cmd::MultiRename), "Mehrere umbenennen", "Rename several files"),
+    (15, Some(Cmd::Sync), "Ordner abgleichen", "Match folders"),
+    (16, Some(Cmd::CopyPaths), "Namen mit Pfad kopieren", "Copy names with path"),
+    GAP,
+    (17, Some(Cmd::Edit), "Editor", "Editor"),
+];
+/// Middle strip, one slot of 32 px each.
+const SIDE: &[Tool] = &[
+    GAP,
+    GAP,
+    (18, Some(Cmd::View), "Anzeigen", "View"),
+    (19, Some(Cmd::Edit), "Bearbeiten", "Edit"),
+    (20, Some(Cmd::Copy), "Kopieren", "Copy"),
+    (21, Some(Cmd::Move), "Bewegen", "Move"),
+    GAP,
+    (9, Some(Cmd::Pack), "Packen", "Pack"),
+    (22, Some(Cmd::MkDir), "Neuer Ordner", "New folder"),
+];
+const FKEYS: &[(&str, &str, Cmd)] = &[
+    ("F3 Anzeigen", "F3 View", Cmd::View),
+    ("F4 Bearbeiten", "F4 Edit", Cmd::Edit),
+    ("F5 Kopieren", "F5 Copy", Cmd::Copy),
+    ("F6 Bewegen", "F6 Move", Cmd::Move),
+    ("F7 Neuer Ordner", "F7 New Folder", Cmd::MkDir),
+    ("F8 Löschen", "F8 Delete", Cmd::Delete),
+    ("Alt+F4 Exit", "Alt+F4 Exit", Cmd::Exit),
+];
+
+const KEYS_DE: &str = include_str!("keys_de.txt");
+const KEYS_EN: &str = include_str!("keys_en.txt");
+
+/// The folder tree: the rows on screen, top-down (folder, depth, opened).
+#[derive(Clone)]
+struct Tree {
+    rows: Vec<(PathBuf, usize, bool)>,
+    cur: usize,
+    top: usize,
+    /// rows that fit on screen, known after the first drawing
+    vis: usize,
+    scroll: f32,
+}
+
+/// What the settings window changes.
+#[derive(Clone, PartialEq)]
+struct Opts {
+    /// F8 moves to the recycle bin instead of deleting for good
+    trash: bool,
+    /// the right mouse button marks (otherwise Ctrl+click does)
+    rmb: bool,
+    brackets: bool,
+    /// 0 bytes, 1 kilobytes, 2..=9 the unit that fits (see `mech::size_text`)
+    size_fmt: u8,
+    /// program for F4; empty = the system's text editor
+    editor: String,
+    show_bar: bool,
+    show_cmd: bool,
+    show_fkeys: bool,
+    // page "Bereiche"
+    side_bar: bool,
+    /// drive buttons: 0 none, 1 one row for the active panel, 2 a row above each panel
+    drive_bar: u8,
+    flat: bool,
+    drive_list: bool,
+    tabs: bool,
+    path: bool,
+    crumbs: bool,
+    path_buttons: bool,
+    header: bool,
+    status: bool,
+    /// Enter starts the command line only while the cursor is in it
+    cmd_focus: bool,
+    // page "Dateiliste"
+    slash: bool,
+    /// widest column of the brief list, in points
+    brief_max: Option<f32>,
+    tips: bool,
+    vol_names: bool,
+    full_tip: bool,
+    /// tree: the other panel follows on Enter only, not with the cursor
+    tree_enter: bool,
+    // pages "Symbole" and "Farben"
+    icons: bool,
+    dim_hidden: bool,
+    bang_hidden: bool,
+    look: conf::Look,
+    // page "Formate"
+    ext_tab: bool,
+    fmt: mech::Fmt,
+    count_dirs: bool,
+    size_foot: u8,
+    // page "Tabs"
+    tab_always: bool,
+    tab_same: bool,
+    /// longest tab title in characters; 0 = no limit
+    tab_max: usize,
+    tab_dbl: bool,
+    tab_next: bool,
+    tab_activate: bool,
+    tab_drive: bool,
+    tab_confirm: bool,
+    tab_star: bool,
+    /// a padlock on locked tabs
+    tab_icons: bool,
+    /// tabs that do not fit go on a further row
+    tab_rows: bool,
+    // page "Bedienung"
+    root_on_drive: bool,
+    single_click: bool,
+    rename_no_ext: bool,
+    icon_marks: bool,
+    touch_only: bool,
+    num_dirs: bool,
+    space_sizes: bool,
+    save_dirs: bool,
+    save_mode: bool,
+    save_cmds: bool,
+    hour_diff: bool,
+    // pages "Anzeigen und Bearbeiten" and "Kopieren und Löschen"
+    /// program for the external viewer; empty = none
+    viewer: String,
+    /// which key shows the file under the cursor: 0 F3, 1 Shift+F3, 2 Alt+F3
+    viewer_key: u8,
+    verify: bool,
+    dir_dates: bool,
+    // pages "Verlauf", "Archive", "ZIP", "Tasten und Rückfragen", "Vorschaubilder", "Schnellsuche"
+    hist_max: usize,
+    hist_save: bool,
+    zip_dirs: bool,
+    zip_level: i64,
+    ask_nonempty: bool,
+    ask_overwrite: bool,
+    ask_readonly: bool,
+    ask_hidden: bool,
+    thumb: (f32, f32),
+    /// thumbnails: who makes them, what stands below them, where they are kept
+    th: thumbs::Conf,
+    /// quick search: 0 Ctrl+Alt+letter, 1 Alt+letter, 2 letter only, 3 letter with the search box, 4 off
+    quick: u8,
+    quick_begin: bool,
+    quick_end: bool,
+    /// operation log: file, what to write (copy, delete, folders, archives; done, failed, skipped), rotation
+    log: Option<wire::LogConf>,
+    /// the settings wired last
+    m: more::More,
+}
+
+impl Default for Opts {
+    fn default() -> Opts {
+        conf::opts(&conf::Settings::default())
+    }
+}
+
+/// The settings a panel needs while it reads and sorts its folder.
+#[derive(Clone, Default, PartialEq)]
+struct ListOpts {
+    system: bool,
+    /// the list shows the short 8.3 names ("long file names" switched off)
+    short: bool,
+    /// old 8.3 names in small letters
+    low83: bool,
+    /// ".." in a drive's root too
+    root_parent: bool,
+    /// see `mech::ci`
+    method: u8,
+    dirs_like: bool,
+    /// names and paths that are never listed
+    ignore: Vec<String>,
+    /// rows kept in view beyond the cursor
+    margin: usize,
+    /// columns of the user's own, view modes and their rules
+    views: modes::Views,
+}
+
+#[derive(Clone, Default)]
+struct Panel {
+    dir: PathBuf,
+    /// archive file and the folder inside it ("" or "a/b/") while browsing a ZIP
+    zip: Option<(PathBuf, String)>,
+    entries: listing::Entries,
+    cursor: usize,
+    top: usize,
+    rows: usize,
+    sort: (u8, bool),
+    hist: Vec<PathBuf>,
+    hist_pos: usize,
+    vol: (String, u64, u64),
+    scroll: f32,
+    /// list style: 0 full, 1 brief, 2 comments, 3 thumbnails
+    mode: u8,
+    /// cursor steps of the list style on screen: up/down, left/right, scroll unit (0 counts as 1)
+    grid: (usize, usize, usize),
+    /// the panel shows the folder tree instead of a list
+    tree: Option<Tree>,
+    /// branch view: all files below `dir` in one list
+    branch: bool,
+    /// FTP server and the folder on it; `dir` stays the local folder to come back to
+    remote: Option<(String, String)>,
+    /// names kept by "save selection"
+    saved: Vec<String>,
+    /// file comments, read for the comments style
+    notes: HashMap<String, String>,
+    list: Arc<ListOpts>,
+    /// what the quick search has typed so far
+    find: Option<String>,
+    x: cmds::PanelX,
+}
+
+impl Panel {
+    // conf_done loads both folders after applying the saved view and filters.
+    fn unloaded(dir: PathBuf) -> Panel {
+        Panel { dir: dir.clone(), hist: vec![dir], ..Default::default() }
+    }
+
+    fn load(&mut self, hidden: bool, focus: Option<&str>, ftp: Option<&mut ftp::Ftp>) -> std::io::Result<()> {
+        if self.tree.is_some() {
+            // ponytail: the tree is rebuilt down to the folder; other opened branches close on a reread
+            self.tree = Some(Tree::new(&self.dir, hidden));
+            self.entries.clear();
+            self.cursor = 0;
+            self.vol = fsops::vol_info(&self.dir);
+            return Ok(());
+        }
+        let mut v = self.read_source(hidden, ftp)?;
+        let plain = self.remote.is_none() && self.zip.is_none();
+        let (list, dir) = (self.list.clone(), self.dir.clone());
+        self.filter_visible(&mut v, &list, &dir, plain);
+        if plain && (list.short || list.low83) {
+            Self::short_names(&mut v, &dir, &list);
+        }
+        self.find = None;
+        if !self.at_root() {
+            v.push(Entry { name: "..".into(), is_dir: true, ..Default::default() });
+        }
+        let keep = focus.map(str::to_string).or_else(|| self.cur().map(|e| e.name.clone()));
+        self.entries = v.into();
+        self.x.times.clear();
+        self.x.totals = None;
+        self.notes = self.read_notes(plain);
+        self.sort_keep(keep.as_deref());
+        self.vol = self.volume();
+        Ok(())
+    }
+
+    /// The files of the folder: from the FTP server, from a ZIP, a branch view or the disk.
+    fn read_source(&self, hidden: bool, ftp: Option<&mut ftp::Ftp>) -> std::io::Result<Vec<Entry>> {
+        match (&self.remote, &self.zip) {
+            (Some((_, path)), _) => {
+                let ftp = ftp.ok_or_else(|| std::io::Error::other("FTP: not connected"))?;
+                extra::remote_list(ftp, path)
+            }
+            (None, Some((z, pre))) => fsops::list_zip(z, pre),
+            (None, None) if self.branch && !self.x.feed.is_empty() => Ok(fsops::list_paths(&self.dir, &self.x.feed)),
+            (None, None) if self.branch => fsops::list_branch(&self.dir, hidden),
+            (None, None) => fsops::list_dir(&self.dir, hidden),
+        }
+    }
+
+    /// Drops what the settings hide: system files, ignored names, and what the view of the folder leaves out.
+    fn filter_visible(&self, v: &mut Vec<Entry>, list: &ListOpts, dir: &Path, plain: bool) {
+        let visible = self.x.visibility(dir, self.branch);
+        let use_ignore = plain && !list.ignore.is_empty();
+        v.retain(|e| {
+            (!e.sys || list.system)
+                && !(use_ignore && wire::ignored(&list.ignore, dir, &e.name))
+                && (e.name == ".." || visible(e))
+        });
+    }
+
+    /// The names as the list shows them: the short 8.3 names, or old names in small letters. Names with a path in front stay.
+    fn short_names(v: &mut [Entry], dir: &Path, list: &ListOpts) {
+        for e in v.iter_mut().filter(|e| !e.name.contains(['/', '\\'])) {
+            let mut s = match sys::short_path(&dir.join(&e.name)).file_name() {
+                Some(n) if list.short => n.to_string_lossy().into_owned(),
+                _ => e.name.clone(),
+            };
+            if list.low83 && mech::old83(&s) {
+                s = s.to_lowercase();
+            }
+            if s != e.name {
+                e.short = s;
+            }
+        }
+    }
+
+    /// A drive's root has no ".." row (ShowParentDirInRoot = 0) unless the settings ask for one.
+    fn at_root(&self) -> bool {
+        match &self.remote {
+            Some((_, path)) => path == "/",
+            None => self.zip.is_none() && self.dir.parent().is_none() && !self.list.root_parent,
+        }
+    }
+
+    /// The comments of the files, read for the comments views only; their line breaks show as blanks.
+    fn read_notes(&self, plain: bool) -> HashMap<String, String> {
+        if matches!(self.mode, 2 | 4) && plain {
+            // one row per file: the line breaks of a comment show as blanks
+            tools::notes(&self.dir).into_iter().map(|(n, c)| (n, c.replace('\n', " "))).collect()
+        } else {
+            HashMap::new()
+        }
+    }
+
+    /// Name, free space and total space of the drive, or the server's host for an FTP folder.
+    fn volume(&self) -> (String, u64, u64) {
+        match &self.remote {
+            Some((host, _)) => (host.clone(), 0, 0),
+            None => fsops::vol_info(&self.dir),
+        }
+    }
+
+    fn resort(&mut self, focus: Option<&str>) {
+        let keep = focus.map(str::to_string).or_else(|| self.cur().map(|e| e.name.clone()));
+        self.sort_keep(keep.as_deref());
+    }
+
+    /// Sorts; the cursor goes to `keep`, without one it stays on its row.
+    fn sort_keep(&mut self, keep: Option<&str>) {
+        modes::sort(self);
+        let last = self.entries.len().saturating_sub(1);
+        self.cursor = keep.and_then(|k| self.entries.iter().position(|e| e.name == k)).unwrap_or(self.cursor.min(last));
+        self.reveal();
+    }
+
+    fn reveal(&mut self) {
+        // lists with several columns scroll by whole columns or lines
+        let g = self.grid.2.max(1);
+        if self.cursor < self.top {
+            self.top = self.cursor / g * g;
+        } else if self.rows > 0 && self.cursor >= self.top + self.rows {
+            self.top = (self.cursor + 1 - self.rows).div_ceil(g) * g;
+        }
+    }
+
+    fn cur(&self) -> Option<&Entry> {
+        self.entries.get(self.cursor)
+    }
+
+    /// Marked names, or the one under the cursor.
+    fn targets(&self) -> Vec<String> {
+        let sel: Vec<String> = self.entries.iter().filter(|e| e.selected).map(|e| e.name.clone()).collect();
+        if !sel.is_empty() {
+            return sel;
+        }
+        self.cur().filter(|e| e.name != "..").map(|e| vec![e.name.clone()]).unwrap_or_default()
+    }
+
+    /// Path as shown in the path line and the prompt.
+    fn shown(&self) -> String {
+        if let Some((host, path)) = &self.remote {
+            if host.starts_with("ftps://") {
+                return format!("{host}{path}");
+            }
+            return format!("ftp://{host}{path}");
+        }
+        let mut s = self.dir.display().to_string();
+        if cfg!(windows) && s.as_bytes().get(1) == Some(&b':') {
+            s = s[..1].to_lowercase() + &s[1..];
+        }
+        if let Some((z, pre)) = &self.zip {
+            let sep = std::path::MAIN_SEPARATOR;
+            if !s.ends_with(sep) {
+                s.push(sep);
+            }
+            s += &z.file_name().unwrap_or_default().to_string_lossy();
+            s.push(sep);
+            s += pre.trim_end_matches('/').replace('/', &sep.to_string()).as_str();
+        }
+        s
+    }
+}
+
+/// Match path components so /mnt/data2 does not belong to /mnt/data.
+/// On Unix, / is always a match. More specific mount points take precedence.
+fn drive_index(dir: &Path, drives: &[PathBuf]) -> Option<usize> {
+    drives
+        .iter()
+        .enumerate()
+        .filter(|(_, d)| dir.starts_with(d))
+        .max_by_key(|(_, d)| d.components().count())
+        .map(|(i, _)| i)
+}
+
+fn current_drive(dir: &Path, drives: &[PathBuf]) -> String {
+    drive_index(dir, drives).map_or_else(|| drive_name(dir), |i| drive_name(&drives[i]))
+}
+
+fn drive_caption(path: &str) -> String {
+    if cfg!(windows) || path == "/" || path == "ftp" {
+        return path.to_owned();
+    }
+    if fsops::home().as_deref() == Some(Path::new(path)) {
+        return "~".into();
+    }
+    let leaf = Path::new(path).file_name().unwrap_or_default().to_string_lossy();
+    if leaf.chars().count() > 10 {
+        format!("{}…", leaf.chars().take(9).collect::<String>())
+    } else {
+        leaf.into_owned()
+    }
+}
+
+fn drive_name(p: &Path) -> String {
+    let s = p.display().to_string();
+    if cfg!(windows) {
+        s.chars().take(1).collect::<String>().to_lowercase()
+    } else {
+        s
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Ask {
+    Copy,
+    Cd,
+    SelToFile,
+    SelFromFile,
+    /// network drive: connect (true) or disconnect, where the system has no window of its own
+    Net(bool),
+    FtpMkDir,
+    X(cmds::Q),
+}
+
+/// A long-running tool in its own thread; the window shows `note` and offers to stop it.
+struct Busy {
+    can_background: bool,
+    title: String,
+    note: Arc<Mutex<String>>,
+    stop: tools::Stop,
+    rx: mpsc::Receiver<Out>,
+}
+
+/// What such a thread hands back.
+enum Out {
+    /// title, text (empty = say nothing), reread the panels
+    Msg(String, String, bool),
+    Err(String),
+    /// the connection coming back from its thread, the folder to show after a connect, the outcome
+    Ftp(Option<Box<ftp::Ftp>>, Option<String>, Result<String, String>),
+    /// work for the window once the thread is done
+    Then(Box<dyn FnOnce(&mut App) + Send>),
+}
+
+/// Quick view: what it was made for, title, text lines, picture (file, time stamp).
+type Quick = (String, String, Vec<String>, Option<(PathBuf, i64)>);
+
+/// Work run on the window once a dialog answer comes in.
+type OnYes = Box<dyn FnOnce(&mut App)>;
+/// Work run on the window with the picked option.
+type OnPick = Box<dyn FnOnce(&mut App, usize)>;
+/// Work run on the window once a background thread is done.
+type OnDone = Box<dyn FnOnce(&mut App) + Send>;
+
+enum Dlg {
+    None,
+    Input {
+        ask: Ask,
+        title: String,
+        label: String,
+        text: String,
+        fresh: bool,
+    },
+    Info {
+        title: String,
+        text: String,
+    },
+    View(Box<viewer::Viewer>),
+    Confirm {
+        title: String,
+        text: String,
+        yes: Option<OnYes>,
+    },
+    /// one button per option
+    Choice {
+        title: String,
+        options: Vec<String>,
+        then: Option<OnPick>,
+    },
+    Hot,
+    Options(Box<conf::Win>),
+    Bar(Box<bars::Edit>),
+    /// start menu editor: (title, command), chosen row, the two text fields
+    Start {
+        list: Vec<(String, String)>,
+        pick: Option<usize>,
+        f: [String; 2],
+    },
+    /// the password of an archive, and what goes on once it opens
+    Pass {
+        arc: PathBuf,
+        text: String,
+        bad: String,
+        then: Option<OnDone>,
+    },
+    Pack(Box<arch::Draft>),
+    Tool(Box<dyn form::Tool>),
+}
+
+struct App {
+    panels: [Panel; 2],
+    active: usize,
+    cmdline: String,
+    cmd_hist: Vec<String>,
+    de: bool,
+    hidden: bool,
+    dlg: Dlg,
+    job: Option<Job>,
+    todo: Vec<Cmd>,
+    go: Option<(usize, PathBuf)>,
+    /// in-place rename: text and "needs focus"
+    rename: Option<(String, bool)>,
+    /// name the cursor goes to when the running job is done (a file renamed with F6)
+    land: Option<String>,
+    last_pat: String,
+    clip: Option<(Vec<PathBuf>, bool)>,
+    shot: Option<PathBuf>,
+    frames: u32,
+    shot_state: Arc<AtomicU8>,
+    started: Instant,
+    /// drives offered in the drive boxes, refreshed with the panels
+    drives: Vec<PathBuf>,
+    /// folder tabs per side (empty = one tab); the open one lives in `panels`, its slot here is a stand-in
+    tabs: [Vec<Panel>; 2],
+    tab: [usize; 2],
+    /// panel that shows the quick view of the other panel's cursor file
+    quick: Option<usize>,
+    qcache: Option<Quick>,
+    vertical: bool,
+    /// every setting of the settings window; `opts` is what the program reads of it
+    set: conf::Settings,
+    opts: Opts,
+    /// the buttons below the menu and those between the panels
+    bars: [Vec<bars::Btn>; 2],
+    /// start menu: (title, command)
+    starts: Vec<(String, String)>,
+    hot: Vec<PathBuf>,
+    /// saved window position and size: x, y, width, height
+    pos: Option<[f32; 4]>,
+    busy: Option<Busy>,
+    ftp: Option<ftp::Ftp>,
+    /// saved FTP connections: name, host, port, user (never the password)
+    ftps: Vec<ftpdlg::Entry>,
+    /// copies running in the background, the first one is worked on
+    bg: Vec<Job>,
+    bg_open: bool,
+    bg_pause: bool,
+    /// the next copy goes to the background queue
+    queue: bool,
+    pics: views::Pics,
+    /// a drive was chosen for a panel; where on it the panel lands is decided in `ui`
+    drive_to: Option<(usize, PathBuf)>,
+    /// the folder each drive showed last
+    last_dir: HashMap<String, PathBuf>,
+    /// panel whose list of drives opens in this frame
+    pop_drives: Option<usize>,
+    /// folders and list styles at program start; they are saved again when the settings say not to keep new ones
+    start_state: ([PathBuf; 2], [u8; 2]),
+    x: cmds::AppX,
+}
+
+fn conf_path() -> Option<PathBuf> {
+    match std::env::var_os("APPDATA") {
+        Some(a) => Some(PathBuf::from(a).join("twin-panel.conf")),
+        None => fsops::home().map(|h| h.join(".config").join("twin-panel.conf")),
+    }
+}
+
+/// Keys besides letters and digits that type a character.
+const TYPING: [Key; 12] = [
+    Key::Space,
+    Key::Minus,
+    Key::Plus,
+    Key::Equals,
+    Key::Period,
+    Key::Comma,
+    Key::Semicolon,
+    Key::Quote,
+    Key::Slash,
+    Key::Backslash,
+    Key::OpenBracket,
+    Key::CloseBracket,
+];
+
+fn cmd_id() -> egui::Id {
+    egui::Id::unique("cmdline")
+}
+
+impl App {
+    fn new(shot: Option<PathBuf>) -> App {
+        let rig = shot.is_some();
+        let root = if cfg!(windows) {
+            PathBuf::from(format!("{}\\", std::env::var("SystemDrive").unwrap_or("C:".into())))
+        } else {
+            PathBuf::from("/")
+        };
+        let (mut de, mut hidden, mut dirs) = (true, false, [root.clone(), root]);
+        let mut more: Vec<(String, String)> = Vec::new();
+        // the picture mode always shows the same thing: German, drive root, no saved settings
+        if shot.is_none() {
+            for line in conf_path().and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default().lines() {
+                match line.split_once('=') {
+                    Some(("lang", v)) => de = v != "en",
+                    Some(("hidden", v)) => hidden = v == "1",
+                    Some(("left", v)) if Path::new(v).is_dir() => dirs[0] = v.into(),
+                    Some(("right", v)) if Path::new(v).is_dir() => dirs[1] = v.into(),
+                    Some((k, v)) => more.push((k.into(), v.into())),
+                    None => {}
+                }
+            }
+        }
+        let [l, r] = dirs;
+        let mut app = App {
+            panels: [Panel::unloaded(l), Panel::unloaded(r)],
+            active: 0,
+            cmdline: String::new(),
+            cmd_hist: vec![],
+            de,
+            hidden,
+            dlg: Dlg::None,
+            job: None,
+            todo: vec![],
+            go: None,
+            rename: None,
+            land: None,
+            last_pat: "*.*".into(),
+            clip: None,
+            shot,
+            frames: 0,
+            shot_state: Arc::new(AtomicU8::new(0)),
+            started: Instant::now(),
+            drives: Vec::new(), // populated by the first reload in conf_done
+            tabs: Default::default(),
+            tab: [0; 2],
+            quick: None,
+            qcache: None,
+            vertical: false,
+            set: Default::default(),
+            opts: conf::opts_of(&Default::default(), rig),
+            bars: [bars::standard(0), bars::standard(1)],
+            starts: vec![],
+            hot: vec![],
+            pos: None,
+            busy: None,
+            ftp: None,
+            ftps: vec![],
+            bg: vec![],
+            bg_open: false,
+            bg_pause: false,
+            queue: false,
+            pics: Default::default(),
+            drive_to: None,
+            last_dir: HashMap::new(),
+            pop_drives: None,
+            start_state: Default::default(),
+            x: Default::default(),
+        };
+        for (k, v) in &more {
+            app.conf_line(k, v);
+        }
+        app.conf_done();
+        app.start_state = ([0, 1].map(|i| app.panels[i].dir.clone()), [0, 1].map(|i| app.panels[i].mode));
+        for p in &app.panels {
+            app.last_dir.insert(current_drive(&p.dir, &app.drives), p.dir.clone());
+        }
+        app
+    }
+
+    /// The tick in a menu and the pressed look of a button.
+    fn checked(&self, c: Cmd) -> bool {
+        let p = &self.panels[self.active];
+        match c {
+            Cmd::Sort(m) => p.sort.0 == m,
+            Cmd::Reverse => p.sort.1,
+            Cmd::Hidden => self.hidden,
+            Cmd::Mode(m) => p.mode == m && p.tree.is_none(),
+            Cmd::Tree => p.tree.is_some(),
+            Cmd::Quick => self.quick.is_some(),
+            Cmd::Vertical => self.vertical,
+            Cmd::Branch => p.branch,
+            Cmd::X(x) => self.x_checked(x),
+            _ => false,
+        }
+    }
+
+    /// The folder of side `i` that is saved: the one it shows, or the one from program start.
+    fn kept_dir(&self, i: usize) -> &Path {
+        // a folder on a drive the page "Aktualisieren" names is not kept
+        if self.opts.save_dirs && !watch::listed(self.set.get("refresh.nicht_speichern"), &self.panels[i].dir) {
+            &self.panels[i].dir
+        } else {
+            &self.start_state.0[i]
+        }
+    }
+
+    fn save_conf(&self) {
+        let _ = self.try_save_conf();
+    }
+
+    fn try_save_conf(&self) -> std::io::Result<()> {
+        if self.shot.is_some() {
+            return Ok(());
+        }
+        if let Some(p) = conf_path() {
+            std::fs::create_dir_all(p.parent().unwrap_or(Path::new(".")))?;
+            let s = format!(
+                "lang={}\nhidden={}\nleft={}\nright={}\n",
+                if self.de { "de" } else { "en" },
+                self.hidden as u8,
+                self.kept_dir(0).display(),
+                self.kept_dir(1).display()
+            ) + &self.conf_extra();
+            std::fs::write(p, s)?;
+        } else {
+            return Err(std::io::Error::other("No settings directory"));
+        }
+        self.often_save();
+        Ok(())
+    }
+
+    fn info(&mut self, title: &str, text: impl ToString) {
+        self.dlg = Dlg::Info { title: title.into(), text: text.to_string() };
+    }
+
+    fn error(&mut self, e: impl ToString) {
+        let title = tr(self.de, "Fehler", "Error");
+        self.info(title, e);
+    }
+
+    fn input(&mut self, ask: Ask, title: &str, label: String, text: String) {
+        self.dlg = Dlg::Input { ask, title: title.into(), label, text, fresh: true };
+    }
+
+    /// Nothing is in front of the panels: keys and clicks belong to them.
+    fn idle(&self, ctx: &egui::Context) -> bool {
+        matches!(self.dlg, Dlg::None) && self.job.is_none() && self.busy.is_none() && !egui::Popup::is_any_open(ctx)
+    }
+
+    fn reload(&mut self) {
+        self.drives = fsops::drives();
+        self.qcache = None;
+        let hidden = self.hidden;
+        // a transfer in its thread holds the FTP connection: the server's panels wait for it
+        let away = self.ftp.is_none() && self.busy.is_some();
+        for p in &mut self.panels {
+            if away && p.remote.is_some() {
+                continue;
+            }
+            while p.load(hidden, None, self.ftp.as_mut()).is_err() {
+                // the connection is gone: back to the local folder
+                if p.remote.take().is_some() {
+                    continue;
+                }
+                // the folder is gone: climb up until one can be read
+                p.zip = None;
+                p.branch = false;
+                match p.dir.parent() {
+                    Some(up) => p.dir = up.to_path_buf(),
+                    None => break,
+                }
+            }
+        }
+    }
+
+    fn goto(&mut self, i: usize, dir: PathBuf, zip: Option<(PathBuf, String)>, focus: Option<&str>) {
+        self.goto_to(i, dir, zip, None, focus)
+    }
+
+    /// `remote`: the folder on the FTP server to show (then `dir` is the local folder to come back to).
+    fn goto_to(
+        &mut self,
+        i: usize,
+        dir: PathBuf,
+        zip: Option<(PathBuf, String)>,
+        remote: Option<(String, String)>,
+        focus: Option<&str>,
+    ) {
+        self.goto_hook(i, &dir);
+        let hidden = self.hidden;
+        let p = &mut self.panels[i];
+        let old = (
+            std::mem::replace(&mut p.dir, dir),
+            std::mem::replace(&mut p.zip, zip),
+            p.cursor,
+            std::mem::take(&mut p.entries),
+        );
+        let old_more = (std::mem::replace(&mut p.remote, remote), std::mem::replace(&mut p.branch, false));
+        p.cursor = 0;
+        match p.load(hidden, focus, self.ftp.as_mut()) {
+            Ok(()) => {
+                p.top = 0;
+                p.reveal();
+                let local = p.zip.is_none() && p.remote.is_none();
+                if local && p.hist.get(p.hist_pos) != Some(&p.dir) {
+                    p.hist.truncate(p.hist_pos + 1);
+                    p.hist.push(p.dir.clone());
+                    if p.hist.len() > self.opts.hist_max {
+                        p.hist.remove(0);
+                    }
+                    p.hist_pos = p.hist.len() - 1;
+                }
+                if local {
+                    self.last_dir.insert(current_drive(&p.dir, &self.drives), p.dir.clone());
+                }
+                self.save_conf();
+                self.went(i, &old.0);
+            }
+            Err(e) => {
+                let shown = p.shown();
+                (p.dir, p.zip, p.cursor, p.entries) = old;
+                (p.remote, p.branch) = old_more;
+                self.error(format!("{shown}\n{e}"));
+            }
+        }
+    }
+
+    fn open(&mut self) {
+        let a = self.active;
+        let p = &self.panels[a];
+        let Some(e) = p.cur().cloned() else { return };
+        let (dir, zip) = (p.dir.clone(), p.zip.clone());
+        if e.name == ".." {
+            // estimated: in a drive's root the row leads to the list of drives
+            if dir.parent().is_none() && zip.is_none() && p.remote.is_none() && self.opts.drive_list {
+                self.pop_drives = Some(a);
+                return;
+            }
+            return self.parent();
+        }
+        match (zip, e.is_dir) {
+            (Some((z, pre)), true) => self.goto(a, dir, Some((z, format!("{pre}{}/", e.name))), None),
+            (Some(_), false) => self.view(true),
+            (None, true) => self.goto(a, dir.join(&e.name), None, None),
+            (None, false) if self.opts.zip_dirs && self.pack_conf().kind(&e.name).is_some() => {
+                let z = dir.join(&e.name);
+                self.arc_then(z.clone(), move |app: &mut App| app.goto(a, dir, Some((z, String::new())), None))
+            }
+            (None, false) => {
+                // an entry of the program's own list opens the file first (Enter, double click)
+                if assoc::open_internal(self, &dir, &e.name) {
+                    return;
+                }
+                if let Err(err) = open::that_detached(dir.join(&e.name)) {
+                    self.error(err);
+                }
+            }
+        }
+    }
+
+    fn parent(&mut self) {
+        let a = self.active;
+        let dir = self.panels[a].dir.clone();
+        match self.panels[a].zip.clone() {
+            Some((z, pre)) if pre.is_empty() => {
+                let name = z.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                self.goto(a, dir, None, Some(&name));
+            }
+            Some((z, pre)) => {
+                let cut = pre.trim_end_matches('/');
+                let (up, name) = match cut.rsplit_once('/') {
+                    Some((u, n)) => (format!("{u}/"), n),
+                    None => (String::new(), cut),
+                };
+                self.goto(a, dir, Some((z, up)), Some(name));
+            }
+            None => {
+                if let Some(up) = dir.parent() {
+                    let name = dir.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                    self.goto(a, up.to_path_buf(), None, Some(&name));
+                }
+            }
+        }
+    }
+
+    /// The internal viewer: with the marked files, or with the file under the cursor and its
+    /// neighbours to step through.
+    fn view(&mut self, cur_only: bool) {
+        let p = &self.panels[self.active];
+        let files = |marked: bool| {
+            p.entries.iter().filter(move |e| !e.is_dir && (!marked || e.selected)).map(|e| e.name.clone())
+        };
+        let (names, at): (Vec<String>, usize) = match p.cur().filter(|e| !e.is_dir) {
+            _ if !cur_only && files(true).next().is_some() => (files(true).collect(), 0),
+            Some(c) => (files(false).collect(), files(false).position(|n| n == c.name).unwrap_or(0)),
+            None => return,
+        };
+        let (ext, path) = (mech::split_name(&names[at]).1.to_lowercase(), p.dir.join(&names[at]));
+        let on = |k: &str| viewer::val(&self.set, k) == "1";
+        let other = viewer::val(&self.set, "view.ext");
+        let own = if p.remote.is_none() { thumbs::viewer_line(&self.set, &names[at], &path) } else { None };
+        // a program listed for the file type goes first; films and sounds go to the system's program,
+        // pictures the viewer cannot read to the program named for them
+        let handed = match &p.zip {
+            None if own.is_some() => Some(fsops::run_cmd(&p.dir, own.as_deref().unwrap_or_default())),
+            None if on("view.media") && viewer::MEDIA.contains(&ext.as_str()) => Some(open::that_detached(&path)),
+            None if on("view.ext_on") && !other.trim().is_empty() && viewer::OTHER_PICS.contains(&ext.as_str()) => {
+                Some(fsops::edit(&path, other.trim()))
+            }
+            _ => None,
+        };
+        let list = names
+            .into_iter()
+            .map(|n| match &p.zip {
+                Some((z, pre)) => viewer::Src::Zip(z.clone(), format!("{pre}{n}")),
+                None => viewer::Src::File(p.dir.join(n)),
+            })
+            .collect();
+        match handed {
+            Some(Ok(())) => {}
+            Some(Err(e)) => self.error(e),
+            None => match viewer::Viewer::open(&self.set, list, at) {
+                Ok(v) => self.dlg = Dlg::View(Box::new(v)),
+                Err(e) => self.error(e),
+            },
+        }
+    }
+
+    /// True (with a message) when the active panel shows an archive, which is read-only here.
+    fn in_zip(&mut self) -> bool {
+        if self.panels[self.active].remote.is_some() {
+            let text = tr(self.de, "Das geht auf einem FTP-Server nicht.", "This does not work on an FTP server.");
+            self.info("FTP", text);
+            return true;
+        }
+        let z = self.panels[self.active].zip.is_some();
+        if z {
+            let text = tr(self.de, "Das geht innerhalb eines Archivs nicht.", "This does not work inside an archive.");
+            self.info("ZIP", text);
+        }
+        z
+    }
+
+    fn toggle(&mut self, count_dir: bool) {
+        let p = &mut self.panels[self.active];
+        let dir = p.dir.clone();
+        let in_zip = p.zip.is_some() || p.remote.is_some();
+        let cursor = p.cursor;
+        let Some(e) = p.entries.get_mut(cursor).filter(|e| e.name != "..") else {
+            return;
+        };
+        e.selected ^= true;
+        if count_dir && e.selected && e.is_dir && !e.sized && !in_zip {
+            // ponytail: counted on the spot; a huge folder pauses the window
+            e.size = fsops::count(&dir.join(&e.name)).2;
+            e.sized = true;
+        }
+    }
+
+    fn step(&mut self, d: isize, select: bool) {
+        if select {
+            self.toggle(false);
+        }
+        let p = &mut self.panels[self.active];
+        let last = p.entries.len().saturating_sub(1) as isize;
+        p.cursor = (p.cursor as isize).saturating_add(d).clamp(0, last) as usize;
+        p.reveal();
+        let m = p.list.margin;
+        if m > 0 && p.grid.2 <= 1 && 2 * m <= p.rows {
+            if d == -1 && p.cursor < p.top + m {
+                p.top = p.cursor.saturating_sub(m);
+            } else if d == 1 && p.cursor + m >= p.top + p.rows {
+                p.top = (p.cursor + m + 1 - p.rows).min(p.entries.len().saturating_sub(p.rows));
+            }
+        }
+    }
+
+    fn exec(&mut self) {
+        let line = std::mem::take(&mut self.cmdline).trim().to_string();
+        if line.is_empty() {
+            return;
+        }
+        self.cmd_hist.retain(|h| *h != line);
+        self.cmd_hist.insert(0, line.clone());
+        self.cmd_hist.truncate(mech::CMD_HISTORY);
+        self.save_conf();
+        let line = self.alias(&line).unwrap_or(line);
+        self.run_line(&line);
+    }
+
+    fn clip_set(&mut self, ctx: &egui::Context, cut: bool) {
+        let p = &self.panels[self.active];
+        if p.zip.is_some() || p.remote.is_some() {
+            return;
+        }
+        let paths: Vec<PathBuf> = p.targets().iter().map(|n| p.dir.join(n)).collect();
+        if !paths.is_empty() {
+            ctx.copy_text(Self::clip_paths(&paths));
+            self.clip = Some((paths, cut));
+        }
+    }
+
+    fn clip_paths(paths: &[PathBuf]) -> String {
+        paths.iter().map(|q| q.display().to_string()).collect::<Vec<_>>().join("\n")
+    }
+
+    fn paste(&mut self, clipboard: &str) {
+        if self.in_zip() {
+            return;
+        }
+        let dir = self.panels[self.active].dir.clone();
+        if let Some((paths, cut)) = self.clip.clone() {
+            // Another copy operation invalidates the previously queued cut.
+            if Self::clip_paths(&paths) != clipboard {
+                self.clip = None;
+                return;
+            }
+            let items =
+                paths.into_iter().filter_map(|s| Some((dir.join(s.file_name()?), s))).map(|(d, s)| (s, d)).collect();
+            self.job = Some(Job::copy(tr(self.de, "Einfügen", "Paste"), items, cut));
+            if cut {
+                self.clip = None;
+            }
+        }
+    }
+
+    fn keys(&mut self, ctx: &egui::Context) {
+        if !self.idle(ctx) || self.rename.is_some() || ctx.egui_wants_keyboard_input() {
+            return;
+        }
+        let events: Vec<egui::Event> = ctx.input_mut(|i| {
+            let (mine, rest) = std::mem::take(&mut i.events).into_iter().partition(|e| {
+                matches!(
+                    e,
+                    egui::Event::Key { .. }
+                        | egui::Event::Text(_)
+                        | egui::Event::Copy
+                        | egui::Event::Cut
+                        | egui::Event::Paste(_)
+                )
+            });
+            i.events = rest;
+            mine
+        });
+        for e in events {
+            match e {
+                // Alt with a key arrives as text too on Windows; the key itself is handled below
+                egui::Event::Text(_) if ctx.input(|i| i.modifiers.alt && !i.modifiers.ctrl) => {}
+                // ponytail: + - * arrive as text, so they are redefined without Ctrl and Alt only, Shift not told apart
+                egui::Event::Text(s)
+                    if matches!(s.as_str(), "+" | "-" | "*")
+                        && self.cmdline.is_empty()
+                        && self.own_key(Some(s.as_str()), Key::Plus, Default::default()) => {}
+                egui::Event::Text(s) => self.text_key(ctx, &s),
+                egui::Event::Copy => self.clip_set(ctx, false),
+                egui::Event::Cut => self.clip_set(ctx, true),
+                egui::Event::Paste(s) => {
+                    if !self.paste_text(&s) {
+                        self.paste(&s);
+                    }
+                }
+                egui::Event::Key { key, pressed: true, modifiers, .. } => self.key(ctx, key, modifiers),
+                _ => {}
+            }
+        }
+    }
+
+    /// Typed text: into the find box, the command line, or as the list's own sign (+ - * and space act on the list while the command line is empty).
+    fn text_key(&mut self, ctx: &egui::Context, s: &str) {
+        let finding = self.panels[self.active].find.is_some();
+        let shift = ctx.input(|i| i.modifiers.shift);
+        let cmd = text_cmd(s, shift);
+        if finding {
+            self.find_add(s);
+        } else if !self.cmdline.is_empty() {
+            self.comp_cut();
+            self.cmdline.push_str(s);
+        } else if let Some(c) = cmd {
+            self.todo.push(c);
+        } else if s == " " {
+            self.toggle(self.opts.space_sizes);
+        } else if matches!(self.opts.quick, 2 | 3) {
+            // letters alone search; the kind with a search window works the same here
+            self.find_add(s);
+        } else if self.opts.show_cmd {
+            self.cmdline.push_str(s);
+        }
+    }
+
+    fn key(&mut self, ctx: &egui::Context, key: Key, m: egui::Modifiers) {
+        let c = m.ctrl || m.command;
+        if self.own_key(None, key, m) {
+            return;
+        }
+        if self.find_key(key, m) || (!c && !m.alt && (self.sep_key(key) || self.tree_key(key))) {
+            return;
+        }
+        if let Some((side, cmd)) = cmds::key(key, m) {
+            return self.fire(side, cmd);
+        }
+        // the key groups do not overlap; a group that does not take the key gives nothing
+        let cmd = self
+            .move_key(key, m, c)
+            .or_else(|| self.edit_key(key, m, c))
+            .or_else(|| self.view_key(ctx, key, m, c))
+            .or_else(|| self.file_key(key, m, c))
+            .or_else(|| self.letter_key(key, m, c));
+        if let Some(cmd) = cmd {
+            self.todo.push(cmd);
+        }
+    }
+
+    /// Tab, arrows, page keys, Home and End: the cursor and the active panel move.
+    fn move_key(&mut self, key: Key, m: egui::Modifiers, c: bool) -> Option<Cmd> {
+        let page = self.panels[self.active].rows.max(2) as isize - 1;
+        let grid = self.panels[self.active].grid;
+        let (down, right) = (grid.0.max(1) as isize, grid.1 as isize);
+        match key {
+            // the settings can turn Ctrl+Tab into the list of tabs or the way back to the tab before
+            Key::Tab if c && !m.shift && self.set.on("tabs.strg_tab_oeffnet") => Some(Cmd::X(cmds::X::TabList)),
+            Key::Tab if c && !m.shift && self.set.on("tabs.strg_tab_zum") => {
+                Some(Cmd::X(cmds::X::TabN(self.x.last_tab[self.active] as u8 + 1)))
+            }
+            Key::Tab if c => Some(Cmd::Tab(if m.shift { -1 } else { 1 })),
+            // to the tree beside the lists; from there Tab comes back
+            Key::Tab if m.shift && self.sep() > 0 => {
+                self.tree_focus(self.active);
+                None
+            }
+            Key::Tab => {
+                self.active ^= 1;
+                None
+            }
+            Key::ArrowLeft if m.alt => Some(Cmd::Back),
+            Key::ArrowRight if m.alt => Some(Cmd::Forward),
+            // only lists with several columns have a sideways step
+            Key::ArrowLeft => self.step_none(-right, false),
+            Key::ArrowRight => self.step_none(right, false),
+            Key::ArrowUp => self.step_none(-down, m.shift),
+            Key::ArrowDown => self.step_none(down, m.shift),
+            Key::PageUp if c => Some(Cmd::Parent),
+            Key::PageDown if c => Some(Cmd::Open),
+            Key::PageUp => self.step_none(-page, false),
+            Key::PageDown => self.step_none(page, false),
+            Key::Home => self.step_none(isize::MIN / 2, false),
+            Key::End => self.step_none(isize::MAX / 2, false),
+            _ => None,
+        }
+    }
+
+    /// A cursor step that leaves nothing else to do.
+    fn step_none(&mut self, d: isize, select: bool) -> Option<Cmd> {
+        self.step(d, select);
+        None
+    }
+
+    /// Enter, Backspace, Escape and Insert: the command line, and Enter starts the list or the typed command.
+    fn edit_key(&mut self, key: Key, m: egui::Modifiers, c: bool) -> Option<Cmd> {
+        match key {
+            Key::Enter if m.alt => Some(Cmd::Props),
+            Key::Enter if c => {
+                // name (with Shift: full path) into the command line
+                let p = &self.panels[self.active];
+                if let Some(e) = p.cur() {
+                    let s = if m.shift { p.dir.join(&e.name).display().to_string() } else { e.name.clone() };
+                    self.cmdline += &if s.contains(' ') { format!("\"{s}\" ") } else { format!("{s} ") };
+                }
+                None
+            }
+            // typed text starts with Enter, unless the settings want the cursor in the command line for that
+            Key::Enter if !self.opts.cmd_focus && !self.cmdline.trim().is_empty() => {
+                self.exec();
+                None
+            }
+            Key::Enter => Some(Cmd::Open),
+            Key::Backspace if !self.cmdline.is_empty() => {
+                // the first press only takes away what was appended by itself
+                if !self.comp_cut() {
+                    self.cmdline.pop();
+                }
+                None
+            }
+            Key::Backspace => Some(Cmd::Parent),
+            Key::Escape => {
+                self.cmdline.clear();
+                None
+            }
+            Key::Insert => {
+                self.toggle(false);
+                self.step(1, false);
+                None
+            }
+            _ => None,
+        }
+    }
+
+    /// F1 to F3, F8 and Delete: help, the view modes, sorting, viewing and the trash.
+    fn view_key(&mut self, ctx: &egui::Context, key: Key, m: egui::Modifiers, c: bool) -> Option<Cmd> {
+        match key {
+            Key::F8 if c => Some(Cmd::Tree),
+            Key::Delete | Key::F8 if m.shift => Some(Cmd::DeleteHard),
+            Key::Delete | Key::F8 => Some(Cmd::Delete),
+            Key::F1 if c && m.shift => Some(Cmd::Mode(3)),
+            Key::F1 if c => Some(Cmd::Mode(1)),
+            Key::F2 if c && m.shift => Some(Cmd::Mode(2)),
+            Key::F2 if c => Some(Cmd::Mode(0)),
+            Key::F2 if m.shift => Some(Cmd::CmpDirs),
+            Key::F1 | Key::F2 if m.alt => {
+                egui::Popup::open_id(ctx, egui::Id::unique(("drives", (key == Key::F2) as usize)));
+                None
+            }
+            Key::F1 => Some(Cmd::Keys),
+            Key::F2 => Some(Cmd::Reread),
+            Key::F3 if c => Some(Cmd::Sort(0)),
+            Key::F3 => {
+                // the settings give one of the three keys to "the file under the cursor"; estimated: the other
+                // two keep their order, marked files first, then the external viewer
+                let (k, cur) = (if m.alt { 2 } else { m.shift as usize }, self.opts.viewer_key as usize);
+                Some(if k == cur {
+                    Cmd::ViewCur
+                } else if k == [1, 0, 0][cur.min(2)] {
+                    Cmd::View
+                } else {
+                    Cmd::ViewExt
+                })
+            }
+            _ => None,
+        }
+    }
+
+    /// F4 to F7, F9 and F10: editing, copying, moving, searching and the archives.
+    fn file_key(&mut self, key: Key, m: egui::Modifiers, c: bool) -> Option<Cmd> {
+        match key {
+            Key::F4 if c => Some(Cmd::Sort(1)),
+            Key::F4 if m.alt => Some(Cmd::Exit),
+            Key::F4 if m.shift => Some(Cmd::NewFile),
+            Key::F4 => Some(Cmd::Edit),
+            Key::F5 if c => Some(Cmd::Sort(3)),
+            Key::F5 if m.alt => Some(Cmd::Pack),
+            Key::F5 => Some(Cmd::Copy),
+            Key::F6 if c => Some(Cmd::Sort(2)),
+            Key::F6 if m.shift => Some(Cmd::Rename),
+            Key::F6 if m.alt => Some(Cmd::Unpack),
+            Key::F6 => Some(Cmd::Move),
+            Key::F7 if c => Some(Cmd::Sort(4)),
+            Key::F7 if m.alt => Some(Cmd::Search),
+            Key::F7 => Some(Cmd::MkDir),
+            Key::F9 if m.alt && m.shift => Some(Cmd::TestZip),
+            Key::F9 if m.alt => Some(Cmd::Unpack),
+            Key::F10 if m.alt => Some(Cmd::CdTree),
+            _ => None,
+        }
+    }
+
+    /// The letter keys with Ctrl: tabs, hot list, sorting-free shortcuts, FTP, and the command line's own keys.
+    fn letter_key(&mut self, key: Key, m: egui::Modifiers, c: bool) -> Option<Cmd> {
+        match key {
+            Key::Q if c => Some(Cmd::Quick),
+            Key::T if c => Some(Cmd::NewTab),
+            Key::W if c && m.shift => Some(Cmd::CloseTabs),
+            Key::W if c => Some(Cmd::CloseTab),
+            Key::B if c => Some(Cmd::Branch),
+            Key::D if c => Some(Cmd::Hotlist),
+            Key::M if c => Some(Cmd::MultiRename),
+            Key::Z if c => Some(Cmd::Note),
+            Key::F if c && m.shift => Some(Cmd::FtpOff),
+            Key::F if c => Some(Cmd::FtpList),
+            Key::N if c => Some(Cmd::FtpNew),
+            Key::Plus if c => Some(Cmd::SelAll),
+            Key::Minus if c => Some(Cmd::UnselAll),
+            Key::Plus if m.alt => Some(Cmd::SelExt),
+            Key::A if c => Some(Cmd::SelAll),
+            Key::R if c => Some(Cmd::Reread),
+            Key::U if c => Some(Cmd::Swap),
+            Key::L if c => Some(Cmd::CalcSpace),
+            Key::Backslash if c => Some(Cmd::Root),
+            Key::P if c => {
+                self.cmdline += &self.panels[self.active].shown();
+                None
+            }
+            Key::E if c => {
+                if let Some(h) = self.cmd_hist.first() {
+                    self.cmdline = h.clone();
+                }
+                None
+            }
+            Key::Y if c => {
+                self.cmdline.clear();
+                None
+            }
+            _ => None,
+        }
+    }
+
+    fn run(&mut self, c: Cmd, ctx: &egui::Context) {
+        let (a, o) = (self.active, 1 - self.active);
+        let de = self.de;
+        let dir = self.panels[a].dir.clone();
+        let names = self.panels[a].targets();
+        let other = self.panels[o].dir.clone();
+        if self.panels[a].remote.is_some() && self.run_remote(c) {
+            return;
+        }
+        if self.panels[o].remote.is_some() && refused_by_ftp(c) {
+            return self.info(
+                "FTP",
+                tr(
+                    de,
+                    "Das andere Fenster zeigt einen FTP-Server. Dorthin geht nur Kopieren (F5).",
+                    "The other panel shows an FTP server. Only copying (F5) goes there.",
+                ),
+            );
+        }
+        match c {
+            Cmd::Reread => self.reread_forgetting(),
+            Cmd::Open => self.open(),
+            Cmd::Parent => self.parent(),
+            Cmd::Root => self.goto_root(a, &dir),
+            Cmd::Back => self.history_step(a, true),
+            Cmd::Forward => self.history_step(a, false),
+            Cmd::View => self.view(false),
+            Cmd::ViewCur => self.view(true),
+            Cmd::ViewExt => self.view_ext(a, &dir),
+            Cmd::Edit => self.edit_cur(a, &dir),
+            Cmd::Copy => self.copy_move(false, &names, o),
+            Cmd::Move => self.copy_move(true, &names, o),
+            Cmd::MkDir => self.make_folder(),
+            Cmd::Delete => self.delete(true, a, &dir, names),
+            Cmd::DeleteHard => self.delete(false, a, &dir, names),
+            Cmd::Pack => self.pack_open(false),
+            Cmd::Unpack => self.unpack(a, &dir, &other, de),
+            Cmd::Search => self.search(),
+            Cmd::SelGroup => self.select_group(true),
+            Cmd::UnselGroup => self.select_group(false),
+            // files and folders (MarkDirectories = 1), never the parent row; the settings can keep folders out of marking
+            Cmd::SelAll | Cmd::UnselAll | Cmd::Invert => self.mark_all(a, c),
+            Cmd::SelExt => self.select_ext(a),
+            Cmd::Sort(m) => {
+                let p = &mut self.panels[a];
+                p.sort = mech::next_sort(p.sort, m);
+                p.resort(None);
+            }
+            Cmd::Reverse => {
+                let p = &mut self.panels[a];
+                p.sort.1 ^= true;
+                p.resort(None);
+            }
+            Cmd::Swap => {
+                self.panels.swap(0, 1);
+                self.tabs.swap(0, 1);
+                self.tab.swap(0, 1);
+                self.quick = self.quick.map(|q| 1 - q);
+                self.active = o;
+                self.save_conf();
+            }
+            Cmd::Match => {
+                let zip = self.panels[a].zip.clone();
+                self.goto(o, dir, zip, None);
+            }
+            Cmd::Hidden => {
+                self.hidden ^= true;
+                self.reload();
+                self.save_conf();
+            }
+            Cmd::CopyNames => ctx.copy_text(names.join("\n")),
+            Cmd::CopyPaths => ctx.copy_text(
+                names.iter().map(|n| dir.join(n).display().to_string()).collect::<Vec<_>>().join("\n"),
+            ),
+            Cmd::CalcSpace => self.calc_space(&names, &dir),
+            Cmd::NewFile => self.new_file(),
+            Cmd::Rename => self.rename_one(&names),
+            Cmd::Props => self.props(a, &dir),
+            Cmd::Shell => self.shell(&dir),
+            Cmd::Desktop => self.desktop(a),
+            Cmd::Cd => self.input(
+                Ask::Cd,
+                tr(de, "Verzeichnis wechseln", "Change directory"),
+                tr(de, "Pfad:", "Path:").into(),
+                dir.display().to_string(),
+            ),
+            Cmd::Exit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            Cmd::About => self.info(
+                "Twin Panel",
+                tr(
+                    de,
+                    "Twin Panel 0.1\nZwei-Fenster-Dateimanager.\nKeine Registrierung, keine Erinnerungsfenster, keine Einschränkungen.",
+                    "Twin Panel 0.1\nTwo-panel file manager.\nNo registration, no reminder windows, no restrictions.",
+                ),
+            ),
+            Cmd::Keys => self.info(tr(de, "Tastatur", "Keyboard"), tr(de, KEYS_DE, KEYS_EN)),
+            Cmd::Lang => {
+                self.de ^= true;
+                self.save_conf();
+            }
+            _ => self.run_more(c, ctx),
+        }
+    }
+
+    /// Rereads the folders; the FTP connection forgets what it knows first.
+    fn reread_forgetting(&mut self) {
+        if let Some(c) = &mut self.ftp {
+            c.forget();
+        }
+        self.reload()
+    }
+
+    /// The root of the folder's drive, as a folder of the panel.
+    fn goto_root(&mut self, a: usize, dir: &Path) {
+        let root = dir.ancestors().last().unwrap_or(dir).to_path_buf();
+        self.goto(a, root, None, None);
+    }
+
+    /// Back or forward in the folder history of a panel; a folder that does not open leaves the history where it was.
+    fn history_step(&mut self, a: usize, back: bool) {
+        let p = &mut self.panels[a];
+        let pos = if back { p.hist_pos.checked_sub(1) } else { Some(p.hist_pos + 1).filter(|n| *n < p.hist.len()) };
+        if let Some(pos) = pos {
+            let previous = p.hist_pos;
+            p.hist_pos = pos;
+            let d = p.hist[pos].clone();
+            self.goto(a, d.clone(), None, None);
+            if self.panels[a].dir != d {
+                self.panels[a].hist_pos = previous;
+            }
+        }
+    }
+
+    /// F4-style viewing with the external viewer; without one, or inside an archive, the internal viewer shows it.
+    fn view_ext(&mut self, a: usize, dir: &Path) {
+        let cur = self.panels[a].cur().filter(|e| !e.is_dir).map(|e| dir.join(&e.name));
+        match cur {
+            // no external viewer, or nothing on disk to hand it: the internal one shows the file
+            _ if self.opts.viewer.is_empty() || self.panels[a].zip.is_some() => self.view(true),
+            Some(p) => {
+                if let Err(e) = fsops::edit(&p, &self.opts.viewer) {
+                    self.error(e);
+                }
+            }
+            None => {}
+        }
+    }
+
+    /// Opens the file under the cursor in the editor, unless it is inside an archive.
+    fn edit_cur(&mut self, a: usize, dir: &Path) {
+        let cur = self.panels[a].cur().filter(|e| !e.is_dir).map(|e| dir.join(&e.name));
+        if let Some(p) = cur {
+            if !self.in_zip() {
+                if let Err(e) = fsops::edit(&p, &self.opts.editor) {
+                    self.error(e);
+                }
+            }
+        }
+    }
+
+    /// Copy or move to the other panel; into an archive it is packing.
+    fn copy_move(&mut self, mv: bool, names: &[String], o: usize) {
+        if names.is_empty() || (mv && self.in_zip()) {
+            return;
+        }
+        if self.panels[o].zip.is_some() {
+            return self.pack_open(mv); // copying into an archive is packing
+        }
+        copydlg::open_copy(self, if mv { copydlg::Kind::Move } else { copydlg::Kind::Copy });
+    }
+
+    fn make_folder(&mut self) {
+        if !self.in_zip() {
+            attrdlg::open_folder(self);
+        }
+    }
+
+    fn new_file(&mut self) {
+        if !self.in_zip() {
+            attrdlg::open_file(self);
+        }
+    }
+
+    /// Delete the names with the dialog; inside an archive they are removed from it. F8 goes to the bin when the settings say so.
+    fn delete(&mut self, to_bin: bool, a: usize, dir: &Path, names: Vec<String>) {
+        if names.is_empty() {
+            return;
+        }
+        if let Some((zip, pre)) = self.panels[a].zip.clone() {
+            return self.arc_delete(zip, pre, names);
+        }
+        if self.in_zip() {
+            return;
+        }
+        let trash = to_bin && self.opts.trash;
+        copydlg::open_delete(self, names.iter().map(|n| dir.join(n)).collect(), trash);
+    }
+
+    /// Unpack the archive under the cursor into the other panel's folder; inside an archive it is copying out.
+    fn unpack(&mut self, a: usize, dir: &Path, other: &Path, de: bool) {
+        let cur = self.panels[a].cur().map(|e| e.name.clone()).unwrap_or_default();
+        if self.panels[a].zip.is_some() {
+            return self.todo.push(Cmd::Copy); // inside an archive, unpacking is copying out
+        }
+        if self.pack_conf().kind(&cur).is_none() {
+            return self.info(
+                "ZIP",
+                tr(de, "Bitte den Cursor auf ein Archiv stellen.", "Please put the cursor on an archive."),
+            );
+        }
+        copydlg::open_unpack(self, dir.join(&cur), other.to_path_buf());
+    }
+
+    fn search(&mut self) {
+        if !self.in_zip() {
+            let f = find::Find::new(self);
+            self.tool(f);
+        }
+    }
+
+    fn select_group(&mut self, on: bool) {
+        let pat = self.last_pat.clone();
+        self.tool(find::Group::new(on, pat));
+    }
+
+    /// Marks or unmarks all rows of the panel; the parent row is never marked.
+    fn mark_all(&mut self, a: usize, c: Cmd) {
+        let dirs = self.opts.num_dirs;
+        for e in self.panels[a].entries.iter_mut().filter(|e| e.name != "..") {
+            e.selected = match c {
+                Cmd::SelAll => e.selected || dirs || !e.is_dir,
+                Cmd::UnselAll => false,
+                _ => !e.selected && (dirs || !e.is_dir),
+            };
+        }
+    }
+
+    /// Marks the files with the cursor's extension.
+    fn select_ext(&mut self, a: usize) {
+        if let Some(e) = self.panels[a].cur().filter(|e| e.name != "..") {
+            let ext = mech::split_name(&e.name).1;
+            let pat = if ext.is_empty() { "*.".to_string() } else { format!("*.{ext}") };
+            self.mark(&pat, true);
+        }
+    }
+
+    /// Counts the files, folders and bytes of the marked names, on the spot.
+    fn calc_space(&mut self, names: &[String], dir: &Path) {
+        if names.is_empty() || self.in_zip() {
+            return;
+        }
+        // ponytail: counted on the spot; a huge tree pauses the window
+        let (mut f, mut d, mut b) = (0, 0, 0);
+        for n in names {
+            let c = fsops::count(&dir.join(n));
+            (f, d, b) = (f + c.0, d + c.1, b + c.2);
+        }
+        let de = self.de;
+        let text = format!(
+            "{f} {}, {d} {}\n{} Bytes ({})",
+            tr(de, "Dateien", "files"),
+            tr(de, "Verzeichnisse", "folders"),
+            mech::thousands(b, &self.opts.fmt),
+            mech::size_k(b, &self.opts.fmt)
+        );
+        self.info(tr(de, "Speicherbedarf", "Occupied space"), text);
+    }
+
+    /// Renames the cursor's name in place, when there is exactly one name and it is not inside an archive.
+    fn rename_one(&mut self, names: &[String]) {
+        if let [one] = names {
+            if !self.in_zip() {
+                self.rename = Some((one.clone(), true));
+            }
+        }
+    }
+
+    /// The properties of the cursor's entry in a dialog.
+    fn props(&mut self, a: usize, dir: &Path) {
+        if let Some(e) = self.panels[a].cur().cloned() {
+            let de = self.de;
+            let size = if e.is_dir && !e.sized {
+                "<DIR>".to_string()
+            } else {
+                format!("{} Bytes", mech::thousands(e.size, &self.opts.fmt))
+            };
+            self.info(
+                tr(de, "Eigenschaften", "Properties"),
+                format!("{}\n{}\n{size}\n{}\n{}", e.name, dir.join(&e.name).display(), e.date, e.attr),
+            );
+        }
+    }
+
+    fn shell(&mut self, dir: &Path) {
+        if let Err(e) = fsops::terminal(dir) {
+            self.error(e);
+        }
+    }
+
+    fn desktop(&mut self, a: usize) {
+        if let Some(h) = fsops::home() {
+            self.goto(a, h.join("Desktop"), None, None);
+        }
+    }
+
+    /// Quick search: the cursor goes to the next name that fits `typed`, from row `from` on in direction `d`.
+    fn find_step(&mut self, typed: &str, from: usize, d: isize) -> bool {
+        let (begin, end) = (self.opts.quick_begin, self.opts.quick_end);
+        let p = &mut self.panels[self.active];
+        let len = p.entries.len() as isize;
+        for k in 0..len {
+            let n = (from as isize + d * k).rem_euclid(len) as usize;
+            if p.entries[n].name != ".." && mech::quick_match(&p.entries[n].name, typed, begin, end) {
+                p.cursor = n;
+                p.reveal();
+                return true;
+            }
+        }
+        false
+    }
+
+    /// One more character for the quick search; one that leads to no name is not taken.
+    fn find_add(&mut self, s: &str) {
+        let p = &self.panels[self.active];
+        if p.tree.is_some() {
+            return;
+        }
+        let typed = p.find.clone().unwrap_or_default() + s;
+        let from = p.cursor;
+        if self.find_step(&typed, from, 1) {
+            self.panels[self.active].find = Some(typed);
+        }
+    }
+
+    /// Keys of the quick search; true = the key is used up.
+    fn find_key(&mut self, key: Key, m: egui::Modifiers) -> bool {
+        let a = self.active;
+        // Ctrl+Alt+letter or Alt+letter starts the search (and goes on with it), as the settings say
+        let combo = match self.opts.quick {
+            0 => m.ctrl && m.alt,
+            1 => m.alt && !m.ctrl,
+            _ => false,
+        };
+        let sign = Some(key.name()).filter(|n| n.len() == 1 && n.chars().all(|c| c.is_ascii_alphanumeric()));
+        if let (true, Some(n)) = (combo, sign) {
+            self.find_add(&n.to_lowercase());
+            return true;
+        }
+        let Some(mut typed) = self.panels[a].find.clone() else {
+            return false;
+        };
+        let (cur, len) = (self.panels[a].cursor, self.panels[a].entries.len().max(1));
+        match key {
+            Key::Backspace => {
+                typed.pop();
+                self.panels[a].find = Some(typed).filter(|t| !t.is_empty());
+            }
+            Key::ArrowDown => {
+                self.find_step(&typed, (cur + 1) % len, 1);
+            }
+            Key::ArrowUp => {
+                self.find_step(&typed, (cur + len - 1) % len, -1);
+            }
+            Key::Escape => self.panels[a].find = None,
+            // a key that types: its character arrives as text
+            _ if !m.ctrl && !m.alt && !m.command && (sign.is_some() || TYPING.contains(&key)) => {}
+            // every other key ends the search and does its usual work
+            _ => {
+                self.panels[a].find = None;
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Group select/unselect with a wildcard pattern, a regular expression ("<") or a saved search (">");
+    /// files and folders, never the parent row.
+    fn mark(&mut self, pat: &str, on: bool) {
+        let mut f = match find::Filter::new(&self.set, pat, self.de) {
+            Ok(f) => f,
+            Err(e) => return self.error(e),
+        };
+        let mut hit = false;
+        let dirs = !on || self.opts.num_dirs;
+        let p = &mut self.panels[self.active];
+        let local = (p.zip.is_none() && p.remote.is_none()).then(|| p.dir.clone());
+        for e in p.entries.iter_mut().filter(|e| e.name != ".." && (dirs || !e.is_dir)) {
+            if f.ok(e, local.as_deref()) {
+                e.selected = on;
+                hit = true;
+            }
+        }
+        if !hit {
+            let (title, text) =
+                (tr(self.de, "Markieren", "Mark"), tr(self.de, "Keine Dateien gefunden!", "No files found!"));
+            self.info(title, text);
+        }
+    }
+
+    fn input_done(&mut self, ask: Ask, text: String) {
+        let a = self.active;
+        let de = self.de;
+        let dir = self.panels[a].dir.clone();
+        let names = self.panels[a].targets();
+        let text = text.trim();
+        let full = |t: &str| dir.join(t); // an absolute path replaces dir
+        match ask {
+            Ask::Copy => {
+                let title = tr(de, "Kopieren", "Copy");
+                let t = text.strip_suffix("*.*").unwrap_or(text);
+                if self.ftp_copy(t) {
+                    return;
+                }
+                let dst = full(t);
+                if let Some((zip, pre)) = self.panels[a].zip.clone() {
+                    match Job::unpack(title, &zip, &pre, Some(names.as_slice()), &dst) {
+                        Ok(j) => self.start(j),
+                        Err(e) => self.error(e),
+                    }
+                } else {
+                    // one file and a target that is no folder = copy under a new name
+                    let into = t.is_empty() || t.ends_with(['/', '\\']) || dst.is_dir() || names.len() > 1;
+                    // the branch view lists files with their sub-folder: they arrive side by side
+                    let items = names
+                        .iter()
+                        .map(|n| {
+                            let to = if into { dst.join(extra::leaf(n)) } else { dst.clone() };
+                            (dir.join(n), to)
+                        })
+                        .collect();
+                    self.land = None;
+                    self.start(Job::copy(title, items, false));
+                }
+            }
+            Ask::Cd => self.goto(a, full(text), None, None),
+            other => self.input_more(other, text),
+        }
+    }
+
+    fn do_rename(&mut self, new: &str) {
+        let a = self.active;
+        let p = &self.panels[a];
+        let Some(old) = p.cur().map(|e| e.name.clone()) else {
+            return;
+        };
+        let new = new.trim();
+        if new.is_empty() || new == old {
+            return;
+        }
+        if p.remote.is_some() {
+            return self.ftp_rename(&old, new);
+        }
+        // in the branch view the name carries its sub-folder: the file stays in it
+        let land = Path::new(&old).with_file_name(new).to_string_lossy().into_owned();
+        let (from, to) = (p.dir.join(&old), p.dir.join(&land));
+        // a different existing file must not be replaced silently (same file = only upper/lower case changed)
+        let res = if to.exists() && old.to_lowercase() != land.to_lowercase() {
+            Err(std::io::Error::other(tr(self.de, "Name existiert bereits", "Name already exists")))
+        } else {
+            std::fs::rename(from, to)
+        };
+        match res {
+            Ok(()) => {
+                self.reload();
+                self.panels[a].resort(Some(&land));
+            }
+            Err(e) => self.error(e),
+        }
+    }
+
+    /// File operations and searches advance a little every frame.
+    fn work(&mut self, ctx: &egui::Context) {
+        if self.job.is_none() && self.bg.is_empty() {
+            self.work_more(ctx);
+            return;
+        }
+        let conf = self.job_conf();
+        let pics = self.opts.th.store.as_ref().filter(|s| s.1).map(|s| (s.0.clone(), thumbs::size(&self.opts)));
+        for j in self.job.iter_mut().chain(self.bg.iter_mut()) {
+            j.conf = conf;
+            if let Some((ask, verify)) = j.sync {
+                (j.conf.ask_overwrite, j.conf.verify) = (ask, verify);
+            }
+            j.thumbs = pics.clone();
+        }
+        if self.job.is_some() {
+            self.step_job(ctx);
+        }
+        self.work_more(ctx);
+    }
+
+    /// The settings a copy job runs with: the copy method, the buffer sizes, the drive groups, the questions and the rate.
+    fn job_conf(&self) -> fsops::JobConf {
+        let o = &self.opts;
+        // the page "Kopieren und Löschen": the expert's values count once the usual method is switched off
+        let own = !self.set.on("kopieren.standard_kopiermethode_benut");
+        let compat = own && self.set.on("kopieren.kompatibilitaetsmodus_fuer_f");
+        let kb = |k: &str| self.set.num(k, 1, 1 << 20) as u32;
+        fsops::JobConf {
+            method: if own { self.set.num("kopieren.kopiermethode_nur_fuer", 0, 2) as u8 } else { 0 },
+            blocks: if own {
+                ["kopieren.klein_selbes", "kopieren.klein_anderes", "kopieren.gross_selbes", "kopieren.gross_anderes"]
+                    .map(kb)
+            } else {
+                mech::COPY_BLOCKS
+            },
+            same: fsops::drive_groups(self.set.get("kopieren.selbe_platte")),
+            compat: if compat { fsops::letters(self.set.get("kopieren.kompat_laufwerke")) } else { 0 },
+            compat_usb: compat && self.set.on("kopieren.usb_speichersticks"),
+            shell_del: self.set.on("kopieren.benutze_explorer_loeschmetho"),
+            verify: o.verify,
+            dir_dates: o.dir_dates,
+            ask_overwrite: o.ask_overwrite,
+            ask_readonly: o.ask_readonly,
+            ask_hidden: o.ask_hidden,
+            ask_nonempty: o.ask_nonempty,
+            zip_level: o.zip_level,
+            keep_broken: self.set.on("zip.behalte_defekte_dateien"),
+            precount: self.set.on("operation.vor_dem_kopieren"),
+            rate: copydlg::rate(&self.set),
+        }
+    }
+
+    /// Steps the running copy; when it is done, its sound plays, the panels reread and its errors are shown.
+    fn step_job(&mut self, ctx: &egui::Context) {
+        if self.job.as_mut().is_some_and(|j| j.step(Duration::from_millis(12))) {
+            let job = self.job.take().unwrap();
+            self.job_sound(&job);
+            self.reload();
+            if let Some(name) = self.land.take() {
+                self.panels[self.active].resort(Some(&name));
+            }
+            if !job.errors.is_empty() {
+                self.show_job_errors(&job.errors);
+            }
+            self.job_after(job.errors.is_empty());
+        }
+        ctx.request_repaint();
+    }
+
+    /// The last errors of a run (at most twelve, the rest is counted).
+    fn show_job_errors(&mut self, errors: &[String]) {
+        let more = errors.len().saturating_sub(12);
+        let mut text = errors[..errors.len() - more].join("\n");
+        if more > 0 {
+            text += &format!("\n... (+{more})");
+        }
+        // the window that started a run comes back once the message is closed
+        if matches!(self.dlg, Dlg::Tool(_)) {
+            self.x.back.push(std::mem::replace(&mut self.dlg, Dlg::None));
+        }
+        self.error(text);
+    }
+
+    fn screenshot(&mut self, ctx: &egui::Context) {
+        let Some(path) = &self.shot else { return };
+        self.frames += 1;
+        if self.frames == 120 {
+            let (path, state) = (path.clone(), self.shot_state.clone());
+            ctx.request_screenshot(move |img: Arc<egui::ColorImage>| {
+                let ok = image::save_buffer(
+                    &path,
+                    img.as_raw(),
+                    img.size[0] as u32,
+                    img.size[1] as u32,
+                    image::ExtendedColorType::Rgba8,
+                )
+                .is_ok();
+                state.store(if ok { 1 } else { 2 }, Ordering::SeqCst);
+            });
+        }
+        match self.shot_state.load(Ordering::SeqCst) {
+            1 => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            2 => std::process::exit(1),
+            _ => {}
+        }
+        ctx.request_repaint();
+    }
+
+    fn menu(&mut self, ui: &mut egui::Ui) {
+        let bounds = ui.max_rect();
+        let scale = ui.ctx().pixels_per_point() as f64;
+        egui::MenuBar::new().ui(ui, |ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            ui.spacing_mut().button_padding.x = 6.5;
+            ui.ctx().accesskit_node_builder(ui.unique_id(), |n| {
+                n.set_role(egui::Role::MenuBar);
+                n.set_label("Application");
+                n.set_bounds(egui::accesskit::Rect {
+                    x0: bounds.left() as f64 * scale,
+                    x1: bounds.right() as f64 * scale,
+                    y0: bounds.top() as f64 * scale,
+                    y1: bounds.bottom() as f64 * scale,
+                });
+            });
+            let as_item = |ui: &egui::Ui, resp: egui::Response| {
+                ui.ctx().accesskit_node_builder(resp.id, |n| n.set_role(egui::Role::MenuItem))
+            };
+            // a menu file of the user's own takes the place of the built-in menu
+            if let Some(own) = self.x.own_menu.clone() {
+                let mut run = None;
+                self.x.menu = wired::menu_bar(ui, &own, &mut run);
+                if let Some(line) = run {
+                    self.run_line(&line);
+                }
+                return;
+            }
+            for (i, (de, en, items)) in MENUS.iter().enumerate() {
+                let title = tr(self.de, de, en);
+                if i + 1 == MENUS.len() {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let resp = ui.menu_button(title, |ui| self.menu_items(ui, items)).response;
+                        as_item(ui, resp);
+                    });
+                } else {
+                    let resp = ui.menu_button(title, |ui| self.menu_items(ui, items)).response;
+                    if i == 0 {
+                        self.x.menu = Some(resp.id);
+                    }
+                    as_item(ui, resp);
+                }
+            }
+        });
+    }
+
+    fn menu_items(&mut self, ui: &mut egui::Ui, items: &[Item]) {
+        // the start menu lists the person's own entries first
+        if items.iter().any(|it| it.3 == Some(Cmd::EditStart)) && !self.starts.is_empty() {
+            for (n, (title, _)) in self.starts.iter().enumerate() {
+                if ui.button(title.as_str()).clicked() {
+                    self.todo.push(Cmd::Start(n));
+                    ui.close();
+                }
+            }
+            ui.separator();
+        }
+        for (de, en, key, cmd) in items {
+            if *de == "-" {
+                ui.separator();
+                continue;
+            }
+            self.menu_item(ui, (de, en), key, *cmd);
+        }
+    }
+
+    /// One entry of a menu: its text with the shortcut, its picture cell, and the command it gives when clicked.
+    fn menu_item(&mut self, ui: &mut egui::Ui, (de, en): (&&str, &&str), key: &str, cmd: Option<Cmd>) {
+        let checked = cmd.is_some_and(|c| self.checked(c));
+        // with pictures in the menu a ticked entry can show as a pressed cell instead of a tick
+        let m = &self.opts.m;
+        let (pics, size, frame, cells) = (m.menu_icons, m.menu_size, m.menu_3d, m.menu_icons && m.menu_marks);
+        let label = format!("{}{}", if checked && !cells { "✔ " } else { "" }, tr(self.de, de, en));
+        let key = if self.de {
+            key.to_string()
+        } else {
+            key.replace("Strg", "Ctrl").replace("Umschalt", "Shift").replace("Pfeil links", "Left")
+        };
+        let salt = egui::IdSalt::new("pic");
+        let button = if pics {
+            egui::Button::new((egui::Atom::custom(salt, vec2(size, size)), label))
+        } else {
+            egui::Button::new(label)
+        };
+        let r = ui.add_enabled_ui(cmd.is_some(), |ui| button.shortcut_text(key).atom_ui(ui)).inner;
+        if let Some(b) = r.rect(salt) {
+            let pic = cmd.and_then(|c| TOOLS.iter().find(|t| t.1 == Some(c)));
+            let flags = (checked, cells, frame, r.response.hovered());
+            paint_menu_cell(ui.painter(), b, flags, pic.map(|t| t.0), size);
+        }
+        if r.response.clicked() {
+            self.todo.extend(cmd);
+            ui.close();
+        }
+    }
+
+    fn layout(&mut self, ui: &mut egui::Ui) {
+        let full = ui.max_rect();
+        let p = ui.painter().clone();
+        let (l, r, t) = (full.left(), full.right(), full.top());
+        p.rect_filled(full, 0.0, more::pal().chrome);
+        self.menu_band(ui, &p, full);
+
+        let (show_bar, show_cmd, show_fkeys) = (self.opts.show_bar, self.opts.show_cmd, self.opts.show_fkeys);
+        if show_bar {
+            self.tool_bar(ui, &p, (l, r, t));
+        }
+
+        let mut top = t + if show_bar { 20.0 + self.bar_h() } else { 20.0 };
+        // one row of drive buttons, for the active panel
+        if self.opts.drive_bar == 1 {
+            self.active_drives(ui, &p, Rect::from_min_max(pos2(l, top), pos2(r, top + 24.0)));
+            top += 24.0;
+        }
+        // The narrow divider precedes the optional vertical button strip.
+        let gap = 3.0 + if self.opts.side_bar { self.side_w() } else { 0.0 };
+        let bottom = full.bottom() - if show_cmd { 27.0 } else { 0.0 } - if show_fkeys { 24.0 } else { 0.0 };
+        let strip = self.panes(ui, Rect::from_min_max(pos2(l, top), pos2(r, bottom)), gap);
+        if self.opts.side_bar {
+            self.bar_draw(ui, 1, pos2(strip + 3.0, top));
+        }
+        if show_cmd {
+            self.cmd_bar(ui, bottom);
+        }
+        if show_fkeys {
+            self.fkey_bar(ui);
+        }
+    }
+
+    /// The menu line on top of the window; the themed background gives it the paper colour and an edge.
+    fn menu_band(&mut self, ui: &mut egui::Ui, p: &egui::Painter, full: Rect) {
+        let menu = Rect::from_min_max(full.min, pos2(full.right(), full.top() + 19.0));
+        // without the themed background the menu sits on the window's grey
+        if self.opts.m.themed {
+            p.rect_filled(menu, 0.0, more::pal().paper);
+            p.hline(full.left()..=full.right(), full.top() + 19.5, Stroke::new(1.0, more::pal().edge));
+        }
+        ui.scope_builder(UiBuilder::new().max_rect(menu), |ui| self.menu(ui));
+    }
+
+    /// The first bar of buttons under the menu, on the themed band when the settings want it.
+    fn tool_bar(&mut self, ui: &mut egui::Ui, p: &egui::Painter, (l, r, t): (f32, f32, f32)) {
+        if self.opts.m.themed {
+            let edge = t + 19.0 + self.bar_h();
+            p.rect_filled(Rect::from_min_max(pos2(l, t + 20.0), pos2(r, edge)), 0.0, more::pal().paper);
+            p.hline(l..=r, edge - 0.5, Stroke::new(1.0, more::pal().edge));
+        }
+        self.bar_draw(ui, 0, pos2(l, t + 19.0));
+    }
+
+    /// The drive buttons of the active panel, in one row (drive_bar = 1).
+    fn active_drives(&mut self, ui: &mut egui::Ui, p: &egui::Painter, band: Rect) {
+        let pan = &self.panels[self.active];
+        let cur = if pan.remote.is_some() { "ftp".to_string() } else { current_drive(&pan.dir, &self.drives) };
+        if let Some(d) = views::drive_buttons(ui, p, 2, band, &self.drives, &cur, &self.opts) {
+            self.drive_to = Some((self.active, d));
+        }
+        if !self.opts.drive_list {
+            views::nav_buttons(ui, p, 2, band, &mut self.todo);
+        }
+    }
+
+    fn cmd_bar(&mut self, ui: &mut egui::Ui, bottom: f32) {
+        let full = ui.max_rect();
+        let p = ui.painter().clone();
+        let (l, r, w) = (full.left(), full.right(), full.width());
+        let cmd = Rect::from_min_max(pos2(l + (w / 3.0).round() + 2.0, bottom + 3.0), pos2(r - 1.0, bottom + 26.0));
+        let prompt = self.panels[self.active].shown() + ">";
+        ctl(
+            ui,
+            Rect::from_min_max(pos2(l + 1.0, cmd.top()), pos2(cmd.left() - 2.0, cmd.bottom())),
+            "prompt",
+            Sense::hover(),
+            egui::Role::Label,
+            &prompt,
+        );
+        p.text(pos2(cmd.left() - 3.0, cmd.center().y), Align2::RIGHT_CENTER, prompt, more::font(), more::pal().ink);
+        p.rect(cmd, 0.0, more::pal().paper, Stroke::new(1.0, more::pal().edge), StrokeKind::Inside);
+        let edit = Rect::from_min_max(cmd.min + vec2(3.0, 2.0), pos2(cmd.right() - 20.0, cmd.bottom() - 2.0));
+        // keys of the line that the field does not know by itself
+        if ui.memory(|m| m.has_focus(cmd_id())) {
+            self.cmd_line_keys(ui);
+        }
+        let te = ui.put(
+            edit,
+            egui::TextEdit::singleline(&mut self.cmdline)
+                .id(cmd_id())
+                .frame(egui::Frame::NONE)
+                .margin(egui::Margin::ZERO)
+                .desired_width(f32::INFINITY),
+        );
+        self.cmd_leave(ui, &te);
+        self.complete(ui, &te, cmd);
+        let drop = Rect::from_min_max(pos2(cmd.right() - 19.0, cmd.top() + 1.0), cmd.max - vec2(1.0, 1.0));
+        chevron(&p, drop.center());
+        let resp = ctl(ui, drop, "cmdhist", Sense::click(), egui::Role::Button, "Drop Down Button");
+        self.cmd_hist_menu(&resp);
+    }
+
+    /// The command line's own keys: Ctrl+Y clears it, Ctrl+E takes the last command, Ctrl+T cuts the word on the right.
+    fn cmd_line_keys(&mut self, ui: &egui::Ui) {
+        let hit = |k| ui.input_mut(|i| (i.modifiers.ctrl || i.modifiers.command) && i.consume_key(i.modifiers, k));
+        if hit(Key::Y) {
+            self.cmdline.clear();
+        }
+        if hit(Key::E) {
+            if let Some(h) = self.cmd_hist.first() {
+                self.cmdline.clone_from(h);
+            }
+        }
+        if hit(Key::T) {
+            let at = egui::TextEdit::load_state(ui.ctx(), cmd_id()).and_then(|s| s.cursor.char_range());
+            self.cmdline = cut_word_right(&self.cmdline, at.map_or(usize::MAX, |r| r.primary.index.into()));
+        }
+    }
+
+    /// Enter runs the typed command and Escape clears the line, once the line has lost the focus.
+    fn cmd_leave(&mut self, ui: &egui::Ui, te: &egui::Response) {
+        if te.lost_focus() {
+            if ui.input(|i| i.key_pressed(Key::Enter)) {
+                self.exec();
+            } else if ui.input(|i| i.key_pressed(Key::Escape)) {
+                self.cmdline.clear();
+            }
+        }
+    }
+
+    /// The drop-down list of earlier commands; a chosen one goes back into the line.
+    fn cmd_hist_menu(&mut self, resp: &egui::Response) {
+        let de = self.de;
+        egui::Popup::menu(resp).show(|ui| {
+            if self.cmd_hist.is_empty() {
+                ui.label(tr(de, "(leer)", "(empty)"));
+            }
+            for h in self.cmd_hist.iter().take(mech::COMBO_ITEMS) {
+                if ui.button(h.as_str()).clicked() {
+                    self.cmdline = h.clone();
+                    ui.close(); // also when it was not the mouse that chose
+                }
+            }
+        });
+    }
+
+    fn fkey_bar(&mut self, ui: &mut egui::Ui) {
+        let full = ui.max_rect();
+        let p = ui.painter().clone();
+        let (l, r, w) = (full.left(), full.right(), full.width());
+        let de = self.de;
+        let seg = (w / FKEYS.len() as f32).floor();
+        for (n, (kd, ke, cmd)) in FKEYS.iter().enumerate() {
+            let b = Rect::from_min_max(
+                pos2(l + n as f32 * seg, full.bottom() - 24.0),
+                pos2(if n + 1 == FKEYS.len() { r } else { l + (n + 1) as f32 * seg }, full.bottom()),
+            );
+            let resp = ctl(ui, b, ("fkey", n), Sense::click(), egui::Role::Button, tr(de, kd, ke));
+            if resp.hovered() {
+                p.rect(b.shrink(1.0), 2.0, more::pal().hot, Stroke::new(1.0, more::pal().hot_edge), StrokeKind::Inside);
+            }
+            p.text(b.center(), Align2::CENTER_CENTER, tr(de, kd, ke), more::font(), more::pal().ink);
+            if self.opts.m.raised {
+                more::raise(&p, b);
+            }
+            if n > 0 {
+                p.vline(b.left() - 0.5, (b.top() + 4.0)..=(b.bottom() - 4.0), Stroke::new(1.0, more::pal().edge));
+            }
+            if resp.clicked() {
+                self.todo.push(*cmd);
+            }
+            if *cmd == Cmd::Delete {
+                self.x.f8 = Some(b);
+            }
+        }
+    }
+
+    fn panel(&mut self, ui: &mut egui::Ui, i: usize, r: Rect) {
+        let idle = self.idle(ui.ctx());
+        let mut o = self.opts.clone();
+        let views = self.panels[i].list.clone();
+        // the view mode of the side can bring its own background
+        if let Some(m) = views.views.modes.get(self.panels[i].x.vmode) {
+            let back = m.back.unwrap_or(o.look.back);
+            (o.look.back, o.look.back2) = (back, m.back2.or(m.back).unwrap_or(o.look.back2));
+        }
+        // the bands above the list, top down: drive buttons, drive list, folder tabs, path
+        let show_tabs = o.tabs && (self.tabs[i].len() > 1 || o.tab_always);
+        let strip = self.tab_strip(ui, i, r, &o, &views, show_tabs);
+        let bands = stack_bands(r, &o, show_tabs, strip.rows);
+        self.take_focus(ui, i, r, idle, &o, bands.tab);
+        let (de, active) = (self.de, self.active == i);
+        let quick = self.quick == Some(i);
+        if quick {
+            self.quick_fill(1 - i);
+        }
+        let drive = self.drive_of(i);
+        let pass = PanelPass {
+            i,
+            r,
+            o,
+            idle,
+            active,
+            de,
+            quick,
+            hidden: self.hidden,
+            black: more::pal().ink,
+            p: ui.painter().with_clip_rect(r),
+        };
+        let mut todo: Vec<Cmd> = Vec::new();
+        self.drive_bars(ui, &pass, &bands, &drive, &mut todo);
+        let (tab_hit, tab_cmd) = self.tab_row(ui, &pass, &strip, &bands);
+        if let Some(b) = bands.path {
+            self.path_bar(ui, &pass, b, &mut todo);
+        }
+        let geo = list_geometry(r, bands.frame_top, &pass.o);
+        more::list_font(true);
+        let (hit, name_rect) = self.list_body(ui, &pass, &geo, &mut todo);
+        more::list_font(false);
+        self.x.rows[i] = (self.panels[i].top, views::rows_take());
+        self.x.rects[i] = Some(geo.list);
+        let (right, right_down, at) =
+            ui.input(|inp| (inp.pointer.secondary_clicked(), inp.pointer.secondary_down(), inp.pointer.interact_pos()));
+        let plain = idle && !quick && self.panels[i].tree.is_none();
+        self.list_pick(&pass, hit, geo.list, plain, (right, at), &mut todo);
+        self.list_hold(ui, &pass, plain, (right_down, at), &mut todo);
+        self.find_box(ui, &pass, geo.list);
+        let renamed = self.rename_box(ui, &pass, name_rect);
+        self.status_frame(ui, &pass, geo.list, bands.frame_top);
+
+        // a click on this panel's controls that came without the mouse (screen reader) makes it the active one too
+        if hit.is_some() || !todo.is_empty() {
+            self.active = i;
+        }
+        self.todo.extend(todo);
+        self.settle_tabs(i, pass.o.tab_activate, tab_hit, tab_cmd);
+        if let Some(enter) = renamed {
+            self.finish_rename(enter);
+        }
+    }
+
+    /// Applies what the folder tabs were asked: a switch (or a close), and a command from a tab's menu.
+    fn settle_tabs(&mut self, i: usize, activate: bool, hit: Option<(usize, bool)>, cmd: Option<(usize, Cmd)>) {
+        if let Some((k, close)) = hit {
+            if activate || close {
+                self.active = i;
+            }
+            self.tab_switch(i, k);
+            if close {
+                self.todo.push(Cmd::CloseTab);
+            }
+        }
+        if let Some((k, c)) = cmd {
+            self.active = i;
+            self.tab_switch(i, k);
+            self.todo.push(c);
+        }
+    }
+
+    /// The rename is left: with Enter the new name is written.
+    fn finish_rename(&mut self, enter: bool) {
+        let (buf, _) = self.rename.take().unwrap();
+        if enter {
+            self.do_rename(&buf);
+        }
+    }
+
+    /// The panel's folder as the drive it is on, or "ftp" for a server.
+    fn drive_of(&self, i: usize) -> String {
+        let pan = &self.panels[i];
+        if pan.remote.is_some() {
+            "ftp".to_string()
+        } else {
+            current_drive(&pan.dir, &self.drives)
+        }
+    }
+
+    /// Titles, locks, view-mode looks and places of the folder tabs of one panel.
+    fn tab_strip(&self, ui: &egui::Ui, i: usize, r: Rect, o: &Opts, views: &ListOpts, show: bool) -> TabStrip {
+        let tabs_n = self.tabs[i].len();
+        // an own title wins over the folder; a star marks a locked tab
+        let tab_of = |k: usize| {
+            if tabs_n == 0 || k == self.tab[i] {
+                &self.panels[i]
+            } else {
+                &self.tabs[i][k]
+            }
+        };
+        let titles: Vec<String> = (0..if show { tabs_n.max(1) } else { 0 }).map(|k| tab_title(tab_of(k), o)).collect();
+        let locks: Vec<bool> = (0..titles.len()).map(|k| o.tab_icons && tab_of(k).x.lock != 0).collect();
+        // colour and picture a tab's view mode gives it
+        let modes: Vec<(Option<Color32>, bool, u8)> = (0..titles.len())
+            .map(|k| views.views.modes.get(tab_of(k).x.vmode).map_or((None, false, 0), |m| (m.tab, m.prio, m.icon)))
+            .collect();
+        let lock_w = if o.m.tab_lock > 0 { 18.0 } else { 12.0 };
+        let width = |k: usize| {
+            let g = ui.painter().layout_no_wrap(titles[k].clone(), more::font(), more::pal().ink);
+            (g.size().x + 14.0).min(160.0)
+                + if locks[k] { lock_w } else { 0.0 }
+                + if modes[k].2 > 0 { 18.0 } else { 0.0 }
+        };
+        let widths: Vec<f32> = (0..titles.len()).map(width).collect();
+        let (spots, rows) = tab_spots(&widths, o.tab_same, o.tab_rows, r.width());
+        TabStrip { titles, locks, modes, spots, rows, lock_w }
+    }
+
+    /// Makes the panel the active one when the mouse goes down in it (a tab click may leave the other one active).
+    fn take_focus(&mut self, ui: &egui::Ui, i: usize, r: Rect, idle: bool, o: &Opts, tab_band: Option<Rect>) {
+        let on_tabs = |q: egui::Pos2| !o.tab_activate && tab_band.is_some_and(|b| b.contains(q));
+        if idle
+            && self.active != i
+            && ui.input(|inp| {
+                inp.pointer.any_pressed() && inp.pointer.interact_pos().is_some_and(|q| r.contains(q) && !on_tabs(q))
+            })
+        {
+            self.active = i;
+            self.rename = None;
+            self.panels[1 - i].find = None;
+        }
+    }
+
+    /// The drive buttons and the drive box, in that order.
+    fn drive_bars(&mut self, ui: &mut egui::Ui, pass: &PanelPass, bands: &Bands, drive: &str, todo: &mut Vec<Cmd>) {
+        let i = pass.i;
+        // drive buttons; they carry the root and parent buttons when there is no drive list
+        if let Some(b) = bands.drive {
+            if let Some(d) = views::drive_buttons(ui, &pass.p, i, b, &self.drives, drive, &pass.o) {
+                self.drive_to = Some((i, d));
+            }
+            if bands.list.is_none() {
+                views::nav_buttons(ui, &pass.p, i, b, todo);
+            }
+        }
+        if let Some(b) = bands.list {
+            self.drive_box(ui, pass, b, drive, todo);
+        }
+    }
+
+    /// The drive box with its drop-down list, and the root and parent buttons.
+    fn drive_box(&mut self, ui: &mut egui::Ui, pass: &PanelPass, b: Rect, drive: &str, todo: &mut Vec<Cmd>) {
+        let (i, p, black) = (pass.i, &pass.p, pass.black);
+        let caption = drive_caption(drive);
+        let width = if cfg!(windows) {
+            54.0
+        } else {
+            (p.layout_no_wrap(caption.clone(), more::font(), black).size().x + 44.0)
+                .clamp(54.0, (b.width() * 0.4).max(54.0))
+        };
+        let combo = Rect::from_min_size(b.min + vec2(1.0, 1.0), vec2(width, 22.0));
+        p.rect(combo, 0.0, more::pal().paper, Stroke::new(1.0, more::pal().edge), StrokeKind::Inside);
+        icon(p, Rect::from_min_size(combo.min + vec2(3.0, 3.0), vec2(16.0, 16.0)), 25);
+        text(
+            &p.with_clip_rect(Rect::from_min_max(combo.min, combo.max - vec2(16.0, 0.0))),
+            combo.left() + 23.0,
+            combo.center().y - 1.0,
+            Align2::LEFT_CENTER,
+            &caption,
+            black,
+        );
+        chevron(p, pos2(combo.right() - 10.0, combo.center().y));
+        let resp = ctl(ui, combo, ("drive", i), Sense::click(), egui::Role::ComboBox, &format!("[-{drive}-]"));
+        let drop = Rect::from_min_max(pos2(combo.right() - 16.0, combo.top() + 1.0), combo.max - vec2(1.0, 1.0));
+        let resp = resp | ctl(ui, drop, ("drivedrop", i), Sense::click(), egui::Role::Button, "Drop Down Button");
+        self.drive_menu(&resp, i);
+        self.drive_readers(ui, combo.left_bottom(), resp.id, i);
+        self.free_space(ui, pass, b, combo.right());
+        views::nav_buttons(ui, p, i, b, todo);
+    }
+
+    /// The drop-down list of the drive box: one entry per drive.
+    fn drive_menu(&mut self, resp: &egui::Response, i: usize) {
+        egui::Popup::menu(resp).id(egui::Id::unique(("drives", i))).show(|ui| {
+            for d in &self.drives {
+                if ui.button(format!("[-{}-]", drive_name(d))).clicked() {
+                    self.drive_to = Some((i, d.clone()));
+                    ui.close();
+                }
+            }
+        });
+    }
+
+    /// Screen readers get the drives as the box's options; no size, so the mouse never hits them.
+    fn drive_readers(&mut self, ui: &mut egui::Ui, at: egui::Pos2, box_id: egui::Id, i: usize) {
+        let none = Rect::from_min_size(at, egui::Vec2::ZERO);
+        let options =
+            UiBuilder::new().max_rect(none).accessibility_parent(box_id).accessibility_role(egui::Role::ListBox);
+        ui.scope_builder(options, |ui| {
+            for (n, d) in self.drives.iter().enumerate() {
+                let name = format!("[-{}-]", drive_name(d));
+                if ctl(ui, none, ("driveopt", i, n), Sense::CLICK, egui::Role::ListBoxOption, &name).clicked() {
+                    self.drive_to = Some((i, d.clone()));
+                }
+            }
+        });
+    }
+
+    /// The volume name and the free space of the drive, right of the drive box.
+    fn free_space(&self, ui: &egui::Ui, pass: &PanelPass, b: Rect, combo_right: f32) {
+        let (i, o, p, de, black) = (pass.i, &pass.o, &pass.p, pass.de, pass.black);
+        let pan = &self.panels[i];
+        let label = if pan.vol.0.is_empty() { tr(de, "_ohne_", "_none_") } else { pan.vol.0.as_str() };
+        // estimated: the volume name switch is taken to mean the name in front of the free space
+        let free = format!(
+            "{}{} k {} {} k",
+            if o.vol_names { format!("[{label}]  ") } else { String::new() },
+            mech::thousands(pan.vol.1 / 1024, &o.fmt),
+            tr(de, "frei von", "free of"),
+            mech::thousands(pan.vol.2 / 1024, &o.fmt)
+        );
+        let free_rect = Rect::from_min_max(pos2(combo_right + 1.0, b.top()), pos2(b.right() - 48.0, b.bottom()));
+        ctl(ui, free_rect, ("free", i), Sense::hover(), egui::Role::Label, &free);
+        text(&p.with_clip_rect(free_rect), free_rect.left() + 2.0, b.top() + 11.0, Align2::LEFT_CENTER, &free, black);
+    }
+
+    /// The folder tabs: a click switches, a double or middle click closes; a tab's menu gives commands.
+    fn tab_row(&self, ui: &mut egui::Ui, pass: &PanelPass, strip: &TabStrip, bands: &Bands) -> TabPick {
+        let (mut tab_hit, mut tab_cmd) = (None, None);
+        let Some(b) = bands.tab else {
+            return (tab_hit, tab_cmd);
+        };
+        let (i, o, p, de) = (pass.i, &pass.o, &pass.p, pass.de);
+        let tabs_n = self.tabs[i].len();
+        let here = |k: usize| tabs_n == 0 || k == self.tab[i];
+        for (k, name) in strip.titles.iter().enumerate() {
+            let (x, row, w) = strip.spots[k];
+            let t = Rect::from_min_size(pos2(b.left() + x, b.top() + bands.tab_h * row as f32), vec2(w, bands.tab_h));
+            let resp = ctl(ui, t, ("tab", i, k), Sense::click(), egui::Role::Tab, name);
+            let (own, prio, pic) = strip.modes[k];
+            p.rect(
+                t,
+                0.0,
+                tab_fill(own, prio, here(k), resp.hovered()),
+                Stroke::new(1.0, more::pal().edge),
+                StrokeKind::Inside,
+            );
+            let lock = tab_pictures(p, t, strip.locks[k], strip.lock_w, o.m.tab_lock, pic);
+            text(
+                &p.with_clip_rect(t.shrink(2.0)),
+                t.left() + 7.0 + lock,
+                t.center().y - 1.0,
+                Align2::LEFT_CENTER,
+                name,
+                pass.black,
+            );
+            let close = (o.tab_dbl && resp.double_clicked()) || resp.middle_clicked();
+            if resp.clicked() || close {
+                tab_hit = Some((k, close));
+            }
+            resp.context_menu(|ui| {
+                for item in cmds::TAB_MENU {
+                    if ui.button(tr(de, item.0, item.1)).clicked() {
+                        tab_cmd = Some((k, item.2));
+                        ui.close();
+                    }
+                }
+            });
+        }
+        (tab_hit, tab_cmd)
+    }
+
+    /// The path line: the folder as text, breadcrumbs for its parts, and the star and history buttons.
+    fn path_bar(&mut self, ui: &mut egui::Ui, pass: &PanelPass, b: Rect, todo: &mut Vec<Cmd>) {
+        let (i, o, p) = (pass.i, &pass.o, &pass.p);
+        let bar = Rect::from_min_max(
+            pos2(b.left() + 1.0, b.top() + 1.0),
+            pos2(b.right() - if o.path_buttons { 40.0 } else { 0.0 }, b.bottom()),
+        );
+        p.rect_filled(bar, 0.0, more::pal().paper);
+        p.rect_filled(Rect::from_min_max(bar.min, bar.max - vec2(1.0, 1.0)), 0.0, more::pal().edge);
+        let (bar_fill, bar_ink) = more::pal().bar[usize::from(!pass.active)];
+        p.rect_filled(bar.shrink(1.0), 0.0, bar_fill);
+        triangle(p, pos2(bar.left() + 7.0, bar.center().y), 4.0, bar_ink);
+        let pan = &self.panels[i];
+        let mut shown = pan.shown();
+        let sep = if pan.remote.is_some() { '/' } else { std::path::MAIN_SEPARATOR };
+        if !shown.ends_with(sep) {
+            shown.push(sep);
+        }
+        shown += "*.*";
+        let crumbs_on = o.crumbs && pan.zip.is_none() && pan.remote.is_none();
+        let inner = p.with_clip_rect(bar.shrink(1.0));
+        text(&inner, bar.left() + 14.0, bar.center().y - 1.0, Align2::LEFT_CENTER, &shown, bar_ink);
+        let resp = ctl(ui, bar, ("path", i), Sense::click(), egui::Role::Label, &shown);
+        // breadcrumbs: the folder whose name the mouse is on gets a line and opens with a click
+        let part = if crumbs_on { self.crumbs(ui, pass, bar, &inner, &resp) } else { None };
+        if resp.clicked() {
+            match part {
+                Some(d) => self.go = Some((i, d)),
+                None => todo.push(Cmd::Cd),
+            }
+        }
+        if o.path_buttons {
+            self.path_buttons(ui, pass, b, bar, todo);
+        }
+    }
+
+    /// The breadcrumb under the mouse; the mouse resting on a part opens the list of that folder's folders.
+    fn crumbs(
+        &mut self,
+        ui: &egui::Ui,
+        pass: &PanelPass,
+        bar: Rect,
+        inner: &egui::Painter,
+        resp: &egui::Response,
+    ) -> Option<PathBuf> {
+        let (i, p) = (pass.i, &pass.p);
+        let bar_ink = more::pal().bar[usize::from(!pass.active)].1;
+        let mut part = None;
+        let mut part_x = 0.0;
+        if let Some(q) = resp.hover_pos() {
+            let x0 = bar.left() + 14.0;
+            let mut from = x0;
+            let mut chain: Vec<&Path> = self.panels[i].dir.ancestors().collect();
+            chain.reverse();
+            for a in chain {
+                let to = x0 + p.layout_no_wrap(a.display().to_string(), more::font(), pass.black).size().x;
+                if q.x >= from && q.x < to {
+                    inner.hline(from..=to, bar.bottom() - 2.5, Stroke::new(1.0, bar_ink));
+                    (part, part_x) = (Some(a.to_path_buf()), from);
+                    break;
+                }
+                from = to;
+            }
+        }
+        if pass.o.m.crumb_pop && pass.idle {
+            let on = part.as_deref().map(|d| (d, pos2(part_x, bar.bottom())));
+            if let Some(d) = more::crumb_pop(ui, &mut self.x.crumb, i, on, pass.hidden) {
+                self.go = Some((i, d));
+            }
+        }
+        part
+    }
+
+    /// The star (hot list) and the history button at the right end of the path line.
+    fn path_buttons(&mut self, ui: &mut egui::Ui, pass: &PanelPass, b: Rect, bar: Rect, todo: &mut Vec<Cmd>) {
+        let (i, p, black, de) = (pass.i, &pass.p, pass.black, pass.de);
+        let star = Rect::from_min_max(pos2(b.right() - 40.0, bar.top()), pos2(b.right() - 21.0, bar.bottom()));
+        let resp = ctl(ui, star, ("hot", i), Sense::click(), egui::Role::Button, "*");
+        if resp.hovered() {
+            p.rect(star, 2.0, more::pal().hot, Stroke::new(1.0, more::pal().hot_edge), StrokeKind::Inside);
+        }
+        text(p, b.right() - 31.0, bar.center().y + 2.0, Align2::CENTER_CENTER, "*", black);
+        if resp.clicked() {
+            todo.push(Cmd::Hotlist);
+        }
+        let hist = Rect::from_min_max(pos2(b.right() - 21.0, bar.top()), pos2(b.right(), bar.bottom()));
+        triangle(p, hist.center(), 4.0, black);
+        let resp = ctl(ui, hist, ("hist", i), Sense::click(), egui::Role::Button, tr(de, "Verlauf", "History"));
+        if resp.clicked() {
+            self.x.hist_scroll = true;
+        }
+        egui::Popup::menu(&resp).show(|ui| {
+            let thin = self.set.on("verlauf.verzeichnisverlauf_ausduenne");
+            let pan = &self.panels[i];
+            let rows = wired::hist_rows(&pan.hist, pan.hist_pos, &self.x.often, &self.set, thin);
+            if let Some(d) = wired::hist_menu(ui, &rows, &self.set, &mut self.x.hist_scroll) {
+                self.go = Some((i, d));
+            }
+        });
+    }
+
+    /// The list itself, in the view the panel is in; returns the row the mouse chose and where the cursor's name is written.
+    fn list_body(
+        &mut self,
+        ui: &mut egui::Ui,
+        pass: &PanelPass,
+        geo: &ListGeo,
+        todo: &mut Vec<Cmd>,
+    ) -> (Option<(usize, bool, bool)>, Option<Rect>) {
+        let i = pass.i;
+        if pass.quick {
+            views::quick_ui(ui, &pass.p, i, geo.area, self.qcache.as_ref(), &mut self.pics);
+            return (None, None);
+        }
+        if self.panels[i].tree.is_some() {
+            self.tree_list(ui, pass, geo.area);
+            return (None, None);
+        }
+        let cx = views::ListCx {
+            ui,
+            painter: &pass.p,
+            i,
+            head: geo.head,
+            list: geo.list,
+            active: pass.active,
+            de: pass.de,
+            idle: pass.idle,
+            opts: &pass.o,
+        };
+        let pan = &mut self.panels[i];
+        if pan.mode == 4 && pan.x.cols < pan.list.views.sets.len() {
+            modes::cols_list(&cx, pan, todo)
+        } else if !matches!(pan.mode, 0 | 4) {
+            views::alt_list(&cx, pan, &mut self.pics, todo)
+        } else {
+            Self::full_list(&cx, pan, todo)
+        }
+    }
+
+    /// The folder tree in place of the list: its cursor and folds, and the other panel following the folder.
+    fn tree_list(&mut self, ui: &mut egui::Ui, pass: &PanelPass, area: Rect) {
+        let (i, o) = (pass.i, &pass.o);
+        let pan = &mut self.panels[i];
+        let Some(tree) = &mut pan.tree else {
+            return;
+        };
+        let before = tree.rows.get(tree.cur).map(|row| row.0.clone());
+        let (click, toggle) = views::tree_ui(
+            ui,
+            &pass.p,
+            ("tree", i),
+            area,
+            tree,
+            views::TreeCx { active: pass.active, wheel_on: pass.idle, rh: o.m.row },
+        );
+        if let Some(n) = click {
+            tree.cur = n;
+        }
+        if let Some(n) = toggle {
+            tree.toggle(n, pass.hidden);
+        }
+        if click.is_some() || toggle.is_some() {
+            self.active = i;
+        }
+        // the other panel follows the tree's cursor, or waits for Enter when the settings say so
+        let now = tree.rows.get(tree.cur).map(|row| row.0.clone());
+        if let Some(d) = now.filter(|d| Some(d) != before.as_ref()) {
+            pan.dir = d.clone();
+            if !o.tree_enter || click.is_some() {
+                self.go = Some((1 - i, d));
+            }
+        }
+    }
+
+    /// A row the mouse picked: the cursor moves there, the row is marked or opened; a right button that does not mark opens a menu.
+    fn list_pick(
+        &mut self,
+        pass: &PanelPass,
+        hit: Option<(usize, bool, bool)>,
+        list: Rect,
+        plain: bool,
+        mouse: (bool, Option<egui::Pos2>),
+        todo: &mut Vec<Cmd>,
+    ) {
+        let (i, o) = (pass.i, &pass.o);
+        let (right, at) = mouse;
+        if let Some((row, mark, open)) = hit {
+            let pan = &mut self.panels[i];
+            pan.cursor = row;
+            pan.find = None;
+            if mark && pan.entries[row].name != ".." {
+                pan.entries[row].selected ^= true;
+            }
+            if open {
+                todo.push(Cmd::Open);
+            }
+            // a right button that does not mark opens the menu of the file
+            if right && !o.rmb {
+                todo.push(Cmd::X(cmds::X::Context(1)));
+            }
+        } else if right && !o.rmb && plain && at.is_some_and(|at| list.contains(at)) {
+            // beside the files: the menu of the folder
+            todo.push(Cmd::X(cmds::X::Context(2)));
+        }
+    }
+
+    /// A right button held still on a file for a while marks it and opens its menu (when the settings say the button marks).
+    fn list_hold(
+        &mut self,
+        ui: &mut egui::Ui,
+        pass: &PanelPass,
+        plain: bool,
+        mouse: (bool, Option<egui::Pos2>),
+        todo: &mut Vec<Cmd>,
+    ) {
+        let i = pass.i;
+        let (right_down, at) = mouse;
+        if !right_down {
+            self.x.menu_held = false;
+            return;
+        }
+        if !(pass.o.rmb && plain && !self.x.menu_held) {
+            return;
+        }
+        ui.ctx().request_repaint();
+        let long = ui.input(|inp| {
+            !inp.pointer.is_decidedly_dragging()
+                && inp.pointer.press_start_time().is_some_and(|t| inp.time - t >= menus::MENU_HOLD)
+        });
+        let top = self.panels[i].top;
+        let row = at
+            .and_then(|at| self.x.rows[i].1.iter().position(|r| r.0.contains(at)))
+            .map(|k| top + k)
+            .filter(|n| *n < self.panels[i].entries.len());
+        if let (true, Some(row)) = (long, row) {
+            self.x.menu_held = true;
+            self.panels[i].cursor = row;
+            todo.push(Cmd::X(cmds::X::Context(1)));
+        }
+    }
+
+    /// The quick search: what was typed so far, in a small box over the end of the list.
+    fn find_box(&self, ui: &mut egui::Ui, pass: &PanelPass, list: Rect) {
+        let (i, p, black, de) = (pass.i, &pass.p, pass.black, pass.de);
+        if let Some(f) = self.panels[i].find.as_ref().filter(|_| pass.active) {
+            let b = Rect::from_min_size(
+                pos2(list.left() + 1.0, list.bottom() - 21.0),
+                vec2(180.0f32.min(list.width() - 2.0), 20.0),
+            );
+            let label = format!("{} {f}", tr(de, "Suche:", "Search:"));
+            ctl(ui, b, ("find", i), Sense::hover(), egui::Role::Label, &label);
+            p.rect(b, 0.0, more::pal().paper, Stroke::new(1.0, more::pal().edge), StrokeKind::Inside);
+            text(
+                &p.with_clip_rect(b.shrink(2.0)),
+                b.left() + 4.0,
+                b.center().y - 1.0,
+                Align2::LEFT_CENTER,
+                &label,
+                black,
+            );
+        }
+    }
+
+    /// The in-place rename of the cursor's name; returns Some(Enter pressed) once the name is left.
+    fn rename_box(&mut self, ui: &mut egui::Ui, pass: &PanelPass, name_rect: Option<Rect>) -> Option<bool> {
+        let (i, o) = (pass.i, &pass.o);
+        let mut renamed = None;
+        if pass.active && name_rect.is_none() {
+            self.rename = None; // this view has no name to write into
+        }
+        if pass.active {
+            if let (Some((buf, fresh)), Some(rr)) = (&mut self.rename, name_rect) {
+                let te = ui.put(
+                    rr,
+                    egui::TextEdit::singleline(buf)
+                        .id(egui::Id::unique("rename"))
+                        .margin(egui::Margin::symmetric(2, 1))
+                        .desired_width(f32::INFINITY),
+                );
+                if *fresh {
+                    te.request_focus();
+                    // the whole name is marked, or a file's name without its extension when the settings say so
+                    let whole = !o.rename_no_ext || self.panels[i].cur().is_some_and(|e| e.is_dir);
+                    let name = if whole { buf.as_str() } else { mech::split_name(buf).0 };
+                    preselect(ui.ctx(), te.id, name.chars().count());
+                    *fresh = false;
+                } else if te.lost_focus() {
+                    renamed = Some(ui.input(|inp| inp.key_pressed(Key::Enter)));
+                }
+            }
+        }
+        renamed
+    }
+
+    /// The status line under the list (when the settings show it) and the frame around the panel.
+    fn status_frame(&self, ui: &egui::Ui, pass: &PanelPass, list: Rect, frame_top: f32) {
+        let (i, o, p, r, black) = (pass.i, &pass.o, &pass.p, pass.r, pass.black);
+        if o.status {
+            let pan = &self.panels[i];
+            let foot = mech::footer(&pan.entries, pass.de, o.size_foot, &o.fmt, o.count_dirs, pan.x.totals);
+            ctl(
+                ui,
+                Rect::from_min_max(pos2(list.left(), list.bottom()), pos2(list.right(), r.bottom() - 2.0)),
+                ("foot", i),
+                Sense::hover(),
+                egui::Role::Label,
+                &foot,
+            );
+            text(p, r.left() + 4.0, r.bottom() - 12.0 - (o.m.fat / 2.0).floor(), Align2::LEFT_CENTER, &foot, black);
+        }
+        p.rect_stroke(
+            Rect::from_min_max(pos2(r.left() + 1.0, frame_top), pos2(r.right(), r.bottom())),
+            0.0,
+            Stroke::new(1.0, more::pal().edge),
+            StrokeKind::Inside,
+        );
+    }
+
+    /// The full list with its column header: name, extension, size, date, attributes.
+    /// Returns the row the mouse chose (row, mark it, open it) and where the cursor's name is written.
+    fn full_list(
+        cx: &views::ListCx,
+        pan: &mut Panel,
+        todo: &mut Vec<Cmd>,
+    ) -> (Option<(usize, bool, bool)>, Option<Rect>) {
+        let (list, opts, i) = (cx.list, cx.opts, cx.i);
+        let rh = opts.m.row;
+        let rows = (list.height() / rh).floor().max(1.0) as usize;
+        let len = pan.entries.len();
+        pan.rows = rows;
+        pan.top = pan.top.min(len.saturating_sub(rows));
+        let cr = list.right() - if len > rows { 17.0 } else { 0.0 };
+        // a longer date pushes the columns before it to the left
+        let st = more::stops(opts, list.left(), cr);
+        let name_x = list.left() + opts.m.name_dx;
+        let g = FullGeo {
+            list,
+            cr,
+            rh,
+            y0: list.top(),
+            ext_x: st.ext,
+            size_x: st.size,
+            date_x: st.date,
+            attr_x: st.attr,
+            size_end: st.size_end,
+            name_x,
+            name_clip: Rect::from_min_max(pos2(name_x - 1.0, list.top()), pos2(st.ext - 4.0, list.bottom())),
+            place: more::place(pan),
+            font: more::font(),
+        };
+
+        if let Some(head) = cx.head {
+            full_header(cx, pan, head, &g, todo);
+        }
+
+        // rows
+        cx.painter.rect_filled(list, 0.0, opts.look.back);
+        cx.painter.hline(list.x_range(), list.bottom() + 0.5, Stroke::new(1.0, more::pal().soft));
+        ctl(
+            cx.ui,
+            list,
+            ("list", i),
+            Sense::hover(),
+            egui::Role::ListBox,
+            if i == 0 { tr(cx.de, "LINKS ", "LEFT ") } else { tr(cx.de, "RECHTS ", "RIGHT ") },
+        );
+        // mouse: left click moves the cursor, right click marks (UseRightButton = 1), double click opens
+        let mut hit = None;
+        for (n, e) in pan.entries.iter().enumerate().skip(pan.top).take(rows) {
+            let y = g.y0 + (n - pan.top) as f32 * rh;
+            if let Some((mark, open)) = full_row(cx, pan, &g, n, e, y) {
+                hit = Some((n, mark, open));
+            }
+        }
+
+        // about 3 rows per wheel notch
+        let n = views::wheel(cx.ui, cx.idle, list, &mut pan.scroll, rh);
+        pan.top = (pan.top as isize + n).clamp(0, len.saturating_sub(rows) as isize) as usize;
+        if len > rows {
+            let track = Rect::from_min_max(pos2(cr, list.top()), list.max);
+            views::scrollbar(
+                cx.ui,
+                cx.painter,
+                track,
+                ("scroll", i),
+                &mut pan.top,
+                views::Extent { total: len, vis: rows, horizontal: false },
+            );
+        }
+        let y = g.y0 + pan.cursor.saturating_sub(pan.top) as f32 * rh;
+        let name = Rect::from_min_max(pos2(name_x, y - 2.0), pos2(g.size_x.max(list.left() + 120.0), y + rh + 2.0));
+        (hit, Some(name))
+    }
+
+    /// `had`: a dialog was already open when this frame began (so Enter is meant for it).
+    fn dialogs(&mut self, ctx: &egui::Context, had: bool) {
+        if self.job.is_some() {
+            self.job_window(ctx);
+            return;
+        }
+        if self.busy_ui(ctx) {
+            return;
+        }
+        self.pop_back_window();
+        let mut dlg = std::mem::replace(&mut self.dlg, Dlg::None);
+        let enter = had && ctx.input(|i| i.key_pressed(Key::Enter));
+        let mut keep = true;
+        match &mut dlg {
+            Dlg::None => {}
+            Dlg::Input { ask, title, label, text, fresh } => {
+                keep = self.input_window(ctx, *ask, (title.as_str(), label.as_str()), text, fresh, enter);
+            }
+            Dlg::Info { title, text } => keep = self.info_window(ctx, title, text, enter),
+            Dlg::View(v) => keep &= self.viewer_ui(ctx, v),
+            Dlg::Tool(t) => {
+                keep = t.show(self, ctx, enter);
+                // the tool opened a window of the program: it waits behind that one
+                if keep && !matches!(self.dlg, Dlg::None) {
+                    self.x.back.push(dlg);
+                    return;
+                }
+            }
+            other => self.dialogs_more(ctx, other, &mut keep, enter),
+        }
+        if keep && matches!(self.dlg, Dlg::None) {
+            self.dlg = dlg;
+        } else if keep && matches!(dlg, Dlg::Bar(_) | Dlg::Options(_)) {
+            // a command chooser opened from the bar editor or the settings waits behind them
+            self.x.back.push(dlg);
+        }
+    }
+
+    /// The window of a running transfer: its progress, the question it asks, and Cancel, which ends it.
+    fn job_window(&mut self, ctx: &egui::Context) {
+        let de = self.de;
+        let cancel_text = tr(de, "Abbrechen", "Cancel");
+        let Some(job) = &mut self.job else {
+            return;
+        };
+        let mut cancel = false;
+        egui::Modal::new(egui::Id::unique("job")).show(ctx, |ui| {
+            ui.set_width(440.0);
+            ui.strong(job.title.as_str());
+            ui.add(egui::Label::new(job.current.as_str()).truncate());
+            ui.add(egui::ProgressBar::new(job.progress()).show_percentage());
+            if let Some(s) = ops::job_scope(de, job) {
+                ui.label(s);
+            }
+            if let Some(path) = job.ask.clone() {
+                ui.separator();
+                let (ask, yes) = dialogs::job_question(de, job.why);
+                ui.label(format!("{ask}\n{}", path.display()));
+                ui.horizontal(|ui| {
+                    let choices = [
+                        (yes, true, false),
+                        (tr(de, "Alle", "All"), true, true),
+                        (tr(de, "Überspringen", "Skip"), false, false),
+                        (tr(de, "Alle überspringen", "Skip all"), false, true),
+                    ];
+                    for (label, overwrite, all) in choices {
+                        if ui.button(label).clicked() {
+                            job.answer(overwrite, all);
+                        }
+                    }
+                });
+            }
+            cancel = ui.button(cancel_text).clicked();
+        });
+        if cancel {
+            self.job = None;
+            self.land = None;
+            self.x.after = None;
+            self.x.packq.clear();
+            self.reload();
+        }
+    }
+
+    /// A window that was opened from another one gives that one back when it closes.
+    fn pop_back_window(&mut self) {
+        if matches!(self.dlg, Dlg::None) {
+            // the window that was opened from another one is closed: that one is back
+            if let Some(d) = self.x.back.pop() {
+                self.dlg = d;
+            }
+        }
+    }
+
+    /// The input line of a dialog (rename, a name, a target). Enter or OK takes the text; Queue puts a copy in the background.
+    fn input_window(
+        &mut self,
+        ctx: &egui::Context,
+        ask: Ask,
+        (title, label): (&str, &str),
+        text: &mut String,
+        fresh: &mut bool,
+        enter: bool,
+    ) -> bool {
+        let de = self.de;
+        let cancel_text = tr(de, "Abbrechen", "Cancel");
+        let mut keep = true;
+        let mut ok = false;
+        let r = egui::Modal::new(egui::Id::unique("input")).show(ctx, |ui| {
+            ui.set_width(460.0);
+            ui.strong(title);
+            ui.label(label);
+            let te = ui.add(egui::TextEdit::singleline(text).desired_width(f32::INFINITY));
+            if *fresh {
+                te.request_focus();
+                preselect(ui.ctx(), te.id, text.chars().count());
+                *fresh = false;
+            }
+            ok = te.lost_focus() && enter;
+            ui.horizontal(|ui| {
+                ok |= ui.button("   OK   ").clicked();
+                // the copy runs in the background, the panels stay free
+                if matches!(ask, Ask::Copy) && ui.button(tr(de, "Warteschlange", "Queue")).clicked() {
+                    self.queue = true;
+                    ok = true;
+                }
+                keep &= !ui.button(cancel_text).clicked();
+            });
+        });
+        keep &= !r.should_close();
+        if ok {
+            keep = false;
+            self.input_done(ask, text.clone());
+        }
+        keep
+    }
+
+    /// The information window with its OK button; Enter or Escape closes it too.
+    fn info_window(&mut self, ctx: &egui::Context, title: &str, text: &str, enter: bool) -> bool {
+        let mut keep = true;
+        let r = egui::Modal::new(egui::Id::unique("info")).show(ctx, |ui| {
+            ui.set_max_width(560.0);
+            ui.strong(title);
+            egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| ui.label(text));
+            keep &= !ui.button("   OK   ").clicked();
+        });
+        keep && !r.should_close() && !enter
+    }
+}
+
+/// What a panel's pass over the frame reads once at its start.
+struct PanelPass {
+    i: usize,
+    r: Rect,
+    o: Opts,
+    idle: bool,
+    active: bool,
+    de: bool,
+    quick: bool,
+    hidden: bool,
+    black: Color32,
+    p: egui::Painter,
+}
+
+/// The bands above the list and the list's top edge.
+struct Bands {
+    drive: Option<Rect>,
+    list: Option<Rect>,
+    tab: Option<Rect>,
+    path: Option<Rect>,
+    frame_top: f32,
+    tab_h: f32,
+}
+
+/// What the folder tabs of a panel were asked: (tab, closes it) and (tab, command from its menu).
+type TabPick = (Option<(usize, bool)>, Option<(usize, Cmd)>);
+
+/// The folder tabs of one panel: titles, locks, view-mode looks and where each sits.
+struct TabStrip {
+    titles: Vec<String>,
+    locks: Vec<bool>,
+    modes: Vec<(Option<Color32>, bool, u8)>,
+    /// offset from the left, row, width
+    spots: Vec<(f32, usize, f32)>,
+    rows: usize,
+    lock_w: f32,
+}
+
+/// Where the list, its column header and the area they share sit.
+struct ListGeo {
+    list: Rect,
+    area: Rect,
+    head: Option<Rect>,
+}
+
+/// Stacks the bands above the list, top down: drive buttons, drive list, folder tabs, path.
+fn stack_bands(r: Rect, o: &Opts, show_tabs: bool, tab_rows: usize) -> Bands {
+    let mut y = r.top();
+    let mut band = |on: bool, h: f32| {
+        on.then(|| {
+            y += h;
+            Rect::from_min_max(pos2(r.left(), y - h), pos2(r.right(), y))
+        })
+    };
+    let drive = band(o.drive_bar == 2, 24.0);
+    let list = band(o.drive_list, 24.0);
+    // a bigger font makes the bands with text higher
+    let tab_h = 20.0 + o.m.fat;
+    let tab = band(show_tabs, tab_h * tab_rows as f32);
+    let path = band(o.path, 19.0 + o.m.fat);
+    Bands { drive, list, tab, path, frame_top: y, tab_h }
+}
+
+/// The list's geometry inside the panel frame; `area` includes the band of the column header.
+fn list_geometry(r: Rect, frame_top: f32, o: &Opts) -> ListGeo {
+    let fat = o.m.fat;
+    let list = Rect::from_min_max(
+        pos2(r.left() + 2.0, frame_top + if o.header { 20.0 + fat } else { 0.0 }),
+        pos2(r.right() - 1.0, r.bottom() - if o.status { 21.0 + fat } else { 1.0 }),
+    );
+    let area = Rect::from_min_max(pos2(list.left(), frame_top), list.max);
+    let head = o.header.then(|| Rect::from_min_max(area.min, pos2(list.right(), list.top())));
+    ListGeo { list, area, head }
+}
+
+/// A tab's fill. The open tab stays white unless the view mode's colour has priority.
+fn tab_fill(own: Option<Color32>, prio: bool, open: bool, hovered: bool) -> Color32 {
+    if open {
+        own.filter(|_| prio).unwrap_or(more::pal().paper)
+    } else if hovered {
+        more::pal().hot
+    } else {
+        own.unwrap_or(more::pal().chrome)
+    }
+}
+
+/// A tab's view-mode picture and padlock; returns how far the title moves right because of them.
+fn tab_pictures(p: &egui::Painter, t: Rect, locked: bool, lock_w: f32, tab_lock: u8, pic: u8) -> f32 {
+    let mut lock = if locked { lock_w } else { 0.0 };
+    if pic > 0 {
+        icon(p, Rect::from_min_size(pos2(t.left() + 3.0 + lock, t.top() + 2.0), vec2(16.0, 16.0)), pic - 1);
+        lock += 18.0;
+    }
+    if locked && tab_lock > 0 {
+        icon(p, Rect::from_min_size(pos2(t.left() + 2.0, t.top() + 2.0), vec2(16.0, 16.0)), tab_lock - 1);
+    } else if locked {
+        // a small padlock
+        let c = pos2(t.left() + 9.0, t.center().y);
+        p.circle_stroke(c - vec2(0.0, 2.0), 3.0, Stroke::new(1.2, rgb(110, 110, 110)));
+        p.rect_filled(Rect::from_min_size(c - vec2(4.0, 1.0), vec2(8.0, 6.0)), 1.0, rgb(214, 150, 30));
+    }
+    lock
+}
+
+/// Columns and row metrics of the full list.
+struct FullGeo {
+    list: Rect,
+    /// where the rows end on the right (a scroll bar, if any, is beyond)
+    cr: f32,
+    rh: f32,
+    y0: f32,
+    ext_x: f32,
+    size_x: f32,
+    date_x: f32,
+    attr_x: f32,
+    size_end: f32,
+    name_x: f32,
+    name_clip: Rect,
+    place: u8,
+    font: egui::FontId,
+}
+
+/// The column header with its sort arrows; a click on a title sorts by that column.
+fn full_header(cx: &views::ListCx, pan: &Panel, head: Rect, g: &FullGeo, todo: &mut Vec<Cmd>) {
+    let p = cx.painter;
+    p.rect_filled(head, 0.0, more::pal().paper);
+    let cols = [
+        (0u8, head.left(), g.ext_x, "Name", "Name"),
+        (1, g.ext_x, g.size_x, "Erw.", "Ext"),
+        (2, g.size_x, g.date_x, "Größe", "Size"),
+        (3, g.date_x, g.attr_x, "Datum", "Date"),
+        (9, g.attr_x, head.right(), "Attr.", "Attr"),
+    ];
+    for col in cols {
+        header_cell(cx, pan, head, col, todo);
+    }
+    p.hline(head.x_range(), head.bottom() - 0.5, Stroke::new(1.0, more::pal().edge));
+}
+
+/// One title of the column header: (column mode, left, right, German title, English title).
+type HeaderCol<'a> = (u8, f32, f32, &'a str, &'a str);
+
+/// One title of the column header: its highlight, its sort arrow, and the sort when it is clicked.
+fn header_cell(cx: &views::ListCx, pan: &Panel, head: Rect, (mode, x0, x1, hd, he): HeaderCol, todo: &mut Vec<Cmd>) {
+    let (p, opts) = (cx.painter, cx.opts);
+    let b = Rect::from_min_max(pos2(x0, head.top()), pos2(x1, head.bottom() - 1.0));
+    let resp = ctl(cx.ui, b, ("col", cx.i, mode), Sense::click(), egui::Role::ColumnHeader, tr(cx.de, hd, he));
+    let sorted = pan.sort.0 == mode;
+    if sorted || (resp.hovered() && mode != 9) {
+        p.rect_filled(b, 0.0, if sorted { more::pal().sorted } else { more::pal().hot });
+    }
+    p.vline(x1.floor() - 0.5, (head.top() + 1.0)..=(head.bottom() - 2.0), Stroke::new(1.0, more::pal().soft));
+    if opts.m.raised {
+        more::raise(p, b);
+    }
+    let mut tx = x0 + 2.0;
+    if sorted {
+        arrow(p, pos2(x0 + 5.5, head.top() + 9.0), pan.sort.1);
+        tx += 8.0;
+    }
+    text(&p.with_clip_rect(b), tx, head.top() + 10.0, Align2::LEFT_CENTER, tr(cx.de, hd, he), more::pal().ink);
+    if resp.clicked() && mode != 9 {
+        todo.push(Cmd::Sort(mode));
+    }
+}
+
+/// One row of the full list: picture, name, size, date and attributes. Returns (mark, open) when the mouse chose it.
+fn full_row(cx: &views::ListCx, pan: &Panel, g: &FullGeo, n: usize, e: &Entry, y: f32) -> Option<(bool, bool)> {
+    let (p, opts) = (cx.painter, cx.opts);
+    let look = &opts.look;
+    let rh = g.rh;
+    let row = Rect::from_min_max(pos2(g.list.left(), y), pos2(g.cr, y + rh));
+    let resp = ctl(cx.ui, row, ("row", cx.i, n), Sense::click(), egui::Role::ListBoxOption, &e.name);
+    let pic = Rect::from_min_size(
+        pos2(g.list.left() + 3.0, y + ((rh - opts.m.icon) / 2.0).floor()),
+        vec2(opts.m.icon, opts.m.icon),
+    );
+    let hit = views::clicked(cx.ui, &resp, opts, pic, &e.name);
+    let cur = cx.active && n == pan.cursor;
+    let (fill, color) = more::row_colors(opts, n, e, cur && look.inv_cursor);
+    if fill != look.back {
+        p.rect_filled(row, 0.0, fill);
+    }
+    views::row_icon(p, pic, e, opts, fill, g.place);
+    let cy = y + rh / 2.0 - 1.0;
+    // the size is drawn over a long name or extension
+    let size = match (e.is_dir, e.sized) {
+        (true, false) => String::new(),
+        _ => mech::size_text(e.size, opts.size_fmt, &opts.fmt),
+    };
+    let sw = p.layout_no_wrap(size.clone(), g.font.clone(), color).size().x;
+    let size_edge = (g.size_end - 4.0 - sw).max(g.ext_x - 3.0);
+    let (label, clip) = row_name(g, opts, e, size_edge);
+    text(&p.with_clip_rect(clip), g.name_x, cy, Align2::LEFT_CENTER, &label, color);
+    if resp.hovered() {
+        let cut = p.layout_no_wrap(label.clone(), g.font.clone(), color).size().x > clip.right() - g.name_x;
+        if let Some(t) = more::tip(e, pan, opts, cut) {
+            more::hint(resp, &t);
+        }
+    }
+    if e.is_dir && !e.sized {
+        text(p, g.size_x - 2.0, cy, Align2::LEFT_CENTER, "<DIR>", color);
+    } else {
+        row_ext(p, g, opts, e, (y, cy), size_edge, color);
+        text(p, g.size_end, cy, Align2::RIGHT_CENTER, &size, color);
+    }
+    text(p, g.date_x - 1.5, cy, Align2::LEFT_CENTER, &mech::date_text(e.mtime, &e.date, &opts.fmt), color);
+    text(p, g.attr_x - 0.5, cy, Align2::LEFT_CENTER, &e.attr, color);
+    if cur && !look.inv_cursor {
+        p.rect_stroke(row, 0.0, Stroke::new(1.0, look.cursor.unwrap_or(rgb(96, 96, 96))), StrokeKind::Inside);
+    }
+    hit
+}
+
+/// The name of a row and the part of the name column it may fill: folders in brackets, a file's extension
+/// on its own (with the settings) or right after the name.
+fn row_name(g: &FullGeo, opts: &Opts, e: &Entry, size_edge: f32) -> (String, Rect) {
+    let bottom = g.list.bottom();
+    if e.is_dir {
+        // DirBrackets = 1; a folder name may use the extension column too
+        (views::dir_label(e.shown(), opts), Rect::from_min_max(g.name_clip.min, pos2(g.size_x - 2.0, bottom)))
+    } else if opts.ext_tab {
+        (mech::split_name(e.shown()).0.to_string(), g.name_clip)
+    } else {
+        // the extension follows the name directly
+        (e.shown().to_string(), Rect::from_min_max(g.name_clip.min, pos2(size_edge, bottom)))
+    }
+}
+
+/// A file's extension in its own column, when the settings want that.
+fn row_ext(
+    p: &egui::Painter,
+    g: &FullGeo,
+    opts: &Opts,
+    e: &Entry,
+    (y, cy): (f32, f32),
+    size_edge: f32,
+    color: Color32,
+) {
+    if !e.is_dir && opts.ext_tab {
+        let ext_clip = Rect::from_min_max(pos2(g.ext_x - 3.0, y), pos2(size_edge, y + g.rh));
+        text(&p.with_clip_rect(ext_clip), g.ext_x - 3.0, cy, Align2::LEFT_CENTER, mech::split_name(e.shown()).1, color);
+    }
+}
+
+/// The name of a folder tab: its own title, or the folder; a star marks a locked tab when the settings say so.
+fn tab_title(t: &Panel, o: &Opts) -> String {
+    let name = if t.x.title.is_empty() { mech::tab_title(&t.dir, o.tab_drive, o.tab_max) } else { t.x.title.clone() };
+    if t.x.lock != 0 && o.tab_star {
+        format!("*{name}")
+    } else {
+        name
+    }
+}
+
+/// Where each tab sits: offset from the left, its row, its width, and how many rows the tabs take. A tab that does
+/// not fit goes on a further row when the settings allow several; with the same width setting all tabs get the widest.
+fn tab_spots(widths: &[f32], same: bool, rows_ok: bool, panel_w: f32) -> (Vec<(f32, usize, f32)>, usize) {
+    let same = same.then(|| widths.iter().copied().fold(0.0, f32::max));
+    let mut spots: Vec<(f32, usize, f32)> = Vec::new();
+    let (mut x, mut row) = (1.0, 0);
+    for &w in widths {
+        let w = same.unwrap_or(w);
+        if rows_ok && x > 1.0 && x + w > panel_w {
+            (x, row) = (1.0, row + 1);
+        }
+        spots.push((x, row, w));
+        x += w - 1.0;
+    }
+    let rows = spots.last().map_or(1, |s| s.1 + 1);
+    (spots, rows)
+}
+
+/// The picture cell of a menu entry: a pressed cell or a tick for a ticked entry (flags: checked, cells, frame, hovered),
+/// a raised edge under the mouse, and the picture itself.
+fn paint_menu_cell(
+    p: &egui::Painter,
+    b: Rect,
+    (checked, cells, frame, hovered): (bool, bool, bool, bool),
+    pic: Option<u8>,
+    size: f32,
+) {
+    if checked && cells {
+        p.rect(b.expand(1.0), 2.0, more::pal().hot, Stroke::new(1.0, more::pal().hot_edge), StrokeKind::Inside);
+        if pic.is_none() {
+            let c = b.center();
+            let tick = vec![c + vec2(-3.5, 0.0), c + vec2(-1.0, 2.5), c + vec2(3.5, -2.5)];
+            p.add(Shape::line(tick, Stroke::new(1.4, more::pal().ink)));
+        }
+    } else if frame && pic.is_some() && hovered {
+        // a raised edge: light above and left, dark below and right
+        let e = b.expand(1.0);
+        p.line_segment([e.left_bottom(), e.left_top()], Stroke::new(1.0, Color32::WHITE));
+        p.line_segment([e.left_top(), e.right_top()], Stroke::new(1.0, Color32::WHITE));
+        p.line_segment([e.right_top(), e.right_bottom()], Stroke::new(1.0, rgb(110, 110, 110)));
+        p.line_segment([e.right_bottom(), e.left_bottom()], Stroke::new(1.0, rgb(110, 110, 110)));
+    }
+    if let Some(ic) = pic {
+        icon_at(p, b, ic, size / 16.0);
+    }
+}
+
+/// The commands the FTP server in the other panel refuses: only copying (F5) goes there.
+fn refused_by_ftp(c: Cmd) -> bool {
+    matches!(
+        c,
+        Cmd::Move
+            | Cmd::Pack
+            | Cmd::Unpack
+            | Cmd::Split
+            | Cmd::Combine
+            | Cmd::Encode
+            | Cmd::Decode
+            | Cmd::Sync
+            | Cmd::CmpDirs
+            | Cmd::CmpHide
+            | Cmd::Diff
+            | Cmd::Match
+    )
+}
+
+/// The list command a typed sign gives while the command line is empty: + - * (with Shift and without) and / on Windows.
+fn text_cmd(s: &str, shift: bool) -> Option<Cmd> {
+    match s {
+        // with Shift: files and folders; files only; both
+        "+" if shift => Some(Cmd::X(cmds::X::MarkAsk(true, 3))),
+        "-" if shift => Some(Cmd::X(cmds::X::MarkAsk(false, 1))),
+        "*" if shift => Some(Cmd::X(cmds::X::MarkAll(2, 3))),
+        "+" => Some(Cmd::SelGroup),
+        "-" => Some(Cmd::UnselGroup),
+        "*" => Some(Cmd::Invert),
+        // elsewhere a path starts with it
+        "/" if cfg!(windows) => Some(Cmd::SelRestore),
+        _ => None,
+    }
+}
+
+/// The line without the word right of character `at` and the blanks after it.
+fn cut_word_right(s: &str, at: usize) -> String {
+    let c: Vec<char> = s.chars().collect();
+    let at = at.min(c.len());
+    let word = c[at..].iter().take_while(|c| **c != ' ').count();
+    let blanks = c[at + word..].iter().take_while(|c| **c == ' ').count();
+    c[..at].iter().chain(&c[at + word + blanks..]).collect()
+}
+
+/// Marks the first `n` characters of a text field, so that typing replaces them.
+fn preselect(ctx: &egui::Context, id: egui::Id, n: usize) {
+    if let Some(mut state) = egui::TextEdit::load_state(ctx, id) {
+        let range = egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(n));
+        state.cursor.set_char_range(Some(range));
+        state.store(ctx, id);
+    }
+}
+
+/// A hand-drawn control: takes the mouse and tells screen readers what it is.
+fn ctl(
+    ui: &egui::Ui,
+    rect: Rect,
+    key: impl std::hash::Hash + std::fmt::Debug,
+    sense: Sense,
+    role: egui::Role,
+    label: &str,
+) -> egui::Response {
+    let resp = ui.interact(rect, ui.scope_id().with(key), sense);
+    resp.widget_info(|| egui::WidgetInfo::labeled(role, true, label));
+    resp
+}
+
+/// List text: the digits sit a little closer together.
+fn text(p: &egui::Painter, x: f32, y: f32, a: Align2, s: &str, c: Color32) {
+    let mut job = egui::text::LayoutJob::default();
+    let mut rest = s;
+    while !rest.is_empty() {
+        let digit = rest.starts_with(|ch: char| ch.is_ascii_digit());
+        let n = rest.find(|ch: char| ch.is_ascii_digit() != digit).unwrap_or(rest.len());
+        let format = egui::TextFormat {
+            font_id: more::font(),
+            color: c,
+            extra_letter_spacing: if digit { DIGIT_GAP } else { 0.0 },
+            ..Default::default()
+        };
+        job.append(&rest[..n], 0.0, format);
+        rest = &rest[n..];
+    }
+    let g = p.layout_job(job);
+    p.galley(a.anchor_size(pos2(x, y), g.size()).min, g, c);
+}
+
+fn triangle(p: &egui::Painter, c: Pos2, s: f32, color: Color32) {
+    p.add(Shape::convex_polygon(
+        vec![c + vec2(-s, -s / 2.0), c + vec2(s, -s / 2.0), c + vec2(0.0, s / 2.0)],
+        color,
+        Stroke::NONE,
+    ));
+}
+
+fn chevron(p: &egui::Painter, c: Pos2) {
+    p.add(Shape::line(
+        vec![c + vec2(-4.0, -2.0), c + vec2(0.0, 2.0), c + vec2(4.0, -2.0)],
+        Stroke::new(1.0, rgb(60, 60, 60)),
+    ));
+}
+
+/// Sort arrow in a column header.
+fn arrow(p: &egui::Painter, c: Pos2, down: bool) {
+    let d = if down { -1.0 } else { 1.0 };
+    let k = more::pal().ink;
+    p.line_segment([c + vec2(0.0, -4.0), c + vec2(0.0, 4.0)], Stroke::new(1.5, k));
+    p.add(Shape::convex_polygon(vec![c + vec2(0.0, -5.0 * d), c + vec2(-3.5, -d), c + vec2(3.5, -d)], k, Stroke::NONE));
+}
+
+/// Small pictures drawn from simple shapes on a 16x16 grid (own drawings).
+fn icon(p: &egui::Painter, r: Rect, ic: u8) {
+    icon_at(p, r, ic, 1.0);
+}
+
+const YEL: Color32 = rgb(255, 206, 70);
+const YEL2: Color32 = rgb(226, 166, 30);
+const GRN: Color32 = rgb(56, 160, 60);
+const BLU: Color32 = rgb(60, 110, 200);
+const SKY: Color32 = rgb(150, 200, 240);
+const INK: Color32 = rgb(80, 80, 80);
+const WHT: Color32 = Color32::WHITE;
+const GRY: Color32 = rgb(150, 150, 150);
+const CRM: Color32 = rgb(214, 60, 50);
+
+/// Draws the small pictures on a 16x16 grid: `o` is the top-left corner, `k` the size factor.
+struct Pen<'a> {
+    p: &'a egui::Painter,
+    o: Pos2,
+    k: f32,
+}
+
+impl Pen<'_> {
+    fn b(&self, x: f32, y: f32, w: f32, h: f32, c: Color32) {
+        self.p.rect_filled(Rect::from_min_size(self.o + vec2(x, y) * self.k, vec2(w, h) * self.k), 0.0, c);
+    }
+
+    fn page(&self, x: f32, y: f32, edge: Color32) {
+        self.p.rect(
+            Rect::from_min_size(self.o + vec2(x, y) * self.k, vec2(9.0, 11.0) * self.k),
+            0.0,
+            WHT,
+            Stroke::new(1.0, edge),
+            StrokeKind::Inside,
+        );
+    }
+
+    fn l(&self, x0: f32, y0: f32, x1: f32, y1: f32, c: Color32) {
+        self.p.line_segment(
+            [self.o + vec2(x0, y0) * self.k, self.o + vec2(x1, y1) * self.k],
+            Stroke::new(1.5 * self.k, c),
+        );
+    }
+
+    fn tri(&self, pts: [(f32, f32); 3], c: Color32) {
+        self.p.add(Shape::convex_polygon(
+            pts.iter().map(|(x, y)| self.o + vec2(*x, *y) * self.k).collect(),
+            c,
+            Stroke::NONE,
+        ));
+    }
+
+    fn folder(&self) {
+        // A tab, a light lip and a shaded face stay distinct at sixteen pixels.
+        self.b(0.0, 2.0, 7.0, 3.0, rgb(232, 161, 17));
+        self.b(1.0, 2.0, 5.0, 1.0, rgb(255, 193, 26));
+        self.b(0.0, 4.0, 16.0, 10.0, YEL2);
+        self.b(1.0, 4.0, 14.0, 1.0, rgb(255, 235, 159));
+        self.b(1.0, 5.0, 14.0, 1.0, rgb(255, 248, 208));
+        for row in 0..8 {
+            self.b(1.0, 6.0 + row as f32, 14.0, 1.0, rgb(255, 227 - 6 * row, 131 - 14 * row));
+        }
+        self.b(1.0, 14.0, 14.0, 1.0, rgb(206, 151, 42));
+    }
+
+    fn star(&self, x: f32, y: f32) {
+        self.l(x, y - 3.0, x, y + 3.0, CRM);
+        self.l(x - 3.0, y, x + 3.0, y, CRM);
+        self.l(x - 2.0, y - 2.0, x + 2.0, y + 2.0, CRM);
+        self.l(x + 2.0, y - 2.0, x - 2.0, y + 2.0, CRM);
+    }
+
+    fn tree(&self) {
+        self.l(3.0, 3.0, 3.0, 13.0, INK);
+        self.l(3.0, 7.0, 8.0, 7.0, INK);
+        self.l(3.0, 13.0, 8.0, 13.0, INK);
+        self.b(1.0, 1.0, 5.0, 3.0, YEL);
+        self.b(7.0, 5.5, 5.0, 3.0, YEL);
+        self.b(7.0, 11.5, 5.0, 3.0, YEL);
+    }
+
+    fn archive(&self, unpack: bool) {
+        self.b(1.0, 5.0, 14.0, 10.0, rgb(130, 94, 40));
+        self.b(2.0, 6.0, 12.0, 8.0, YEL);
+        self.b(2.0, 6.0, 12.0, 1.0, rgb(255, 241, 161));
+        self.b(1.0, 9.0, 14.0, 1.0, rgb(148, 105, 35));
+        self.b(7.0, 5.0, 2.0, 10.0, rgb(152, 108, 38));
+        let color = if unpack { GRN } else { CRM };
+        self.b(7.0, 0.0, 2.0, 6.0, color);
+        self.tri(
+            if unpack { [(4.0, 4.0), (8.0, 0.0), (12.0, 4.0)] } else { [(4.0, 3.0), (8.0, 7.0), (12.0, 3.0)] },
+            color,
+        );
+    }
+
+    fn net(&self, label: &str) {
+        self.p.text(
+            self.o + vec2(8.0, 0.0) * self.k,
+            Align2::CENTER_TOP,
+            label,
+            FontId::proportional(7.5 * self.k),
+            BLU,
+        );
+        self.b(1.0, 10.0, 5.0, 4.0, BLU);
+        self.b(10.0, 10.0, 5.0, 4.0, BLU);
+        self.l(6.0, 12.0, 10.0, 12.0, INK);
+    }
+
+    /// Two arrows chasing each other around a circle.
+    fn arrows(&self) {
+        for half in 0..2 {
+            let a0 = half as f32 * std::f32::consts::PI + 0.5;
+            let c = self.o + vec2(8.0, 8.0) * self.k;
+            let pts: Vec<Pos2> =
+                (0..=8).map(|s| a0 + s as f32 * 0.26).map(|a: f32| c + 5.5 * self.k * vec2(a.cos(), a.sin())).collect();
+            let (a, end) = (a0 + 8.0 * 0.26, pts[8]);
+            self.p.add(Shape::line(pts, Stroke::new(2.0 * self.k, GRN)));
+            let (tan, nor) = (vec2(-a.sin(), a.cos()), vec2(a.cos(), a.sin()));
+            self.p.add(Shape::convex_polygon(
+                vec![end + tan * 4.5 * self.k, end + nor * 3.5 * self.k, end - nor * 3.5 * self.k],
+                GRN,
+                Stroke::NONE,
+            ));
+        }
+    }
+
+    fn checker(&self) {
+        for cx in 0..3 {
+            for ry in 0..4 {
+                self.b(
+                    1.0 + cx as f32 * 5.0,
+                    1.0 + ry as f32 * 4.0,
+                    4.0,
+                    2.5,
+                    if (cx + ry) % 2 == 0 { YEL } else { BLU },
+                );
+            }
+        }
+    }
+
+    fn stripes(&self) {
+        for ry in 0..4 {
+            self.b(1.0, 1.0 + ry as f32 * 4.0, 4.0, 2.5, if ry % 2 == 0 { YEL } else { BLU });
+            self.b(7.0, 1.5 + ry as f32 * 4.0, 8.0, 1.5, GRY);
+        }
+    }
+
+    fn dots(&self) {
+        for x in [1.0, 5.0] {
+            for y in [1.0, 5.0] {
+                self.b(x, y, 3.0, 3.0, BLU);
+            }
+        }
+    }
+
+    /// The picture `ic` (the numbers are the ones of the picture library of the program).
+    fn draw(&self, ic: u8) {
+        match ic {
+            0 => self.arrows(),
+            1 => self.checker(),
+            2 => self.stripes(),
+            3 => {
+                self.b(1.0, 2.0, 14.0, 12.0, INK);
+                self.b(3.0, 4.0, 10.0, 8.0, SKY);
+                self.b(3.0, 9.0, 10.0, 3.0, GRN);
+            }
+            4 => self.tree(),
+            5 => {
+                self.tree();
+                self.tri([(12.0, 1.0), (16.0, 4.0), (12.0, 7.0)], GRN);
+            }
+            6 => {
+                self.star(6.0, 6.0);
+                self.b(9.0, 10.0, 3.0, 3.0, INK);
+                self.b(13.0, 10.0, 2.0, 3.0, INK);
+                self.b(9.0, 14.0, 3.0, 1.0, INK);
+            }
+            7 => {
+                self.tri([(1.0, 8.0), (8.0, 2.0), (8.0, 14.0)], INK);
+                self.b(8.0, 5.5, 6.0, 5.0, INK);
+            }
+            8 => {
+                self.tri([(15.0, 8.0), (8.0, 2.0), (8.0, 14.0)], INK);
+                self.b(2.0, 5.5, 6.0, 5.0, INK);
+            }
+            9 => self.archive(false),
+            10 => self.archive(true),
+            11 => self.net("FTP"),
+            12 => self.net("URL"),
+            13 => {
+                self.b(1.0, 3.0, 6.0, 11.0, INK);
+                self.b(9.0, 3.0, 6.0, 11.0, INK);
+                self.b(7.0, 5.0, 2.0, 4.0, INK);
+                self.b(2.0, 11.0, 4.0, 2.0, SKY);
+                self.b(10.0, 11.0, 4.0, 2.0, SKY);
+            }
+            14 => {
+                self.l(1.0, 4.0, 9.0, 4.0, BLU);
+                self.l(1.0, 8.0, 7.0, 8.0, BLU);
+                self.l(1.0, 12.0, 9.0, 12.0, BLU);
+                self.l(14.0, 2.0, 9.0, 13.0, CRM);
+            }
+            15 => {
+                self.b(1.0, 1.0, 6.0, 5.0, YEL);
+                self.b(9.0, 10.0, 6.0, 5.0, YEL);
+                self.l(8.0, 3.0, 12.0, 3.0, GRN);
+                self.tri([(11.0, 0.5), (14.5, 3.0), (11.0, 5.5)], GRN);
+                self.l(4.0, 12.0, 8.0, 12.0, BLU);
+                self.tri([(5.0, 9.5), (1.5, 12.0), (5.0, 14.5)], BLU);
+            }
+            16 => {
+                self.b(2.0, 2.0, 12.0, 13.0, rgb(196, 150, 90));
+                self.b(4.0, 5.0, 8.0, 9.0, WHT);
+                self.b(5.0, 1.0, 6.0, 3.0, GRY);
+                self.l(5.0, 8.0, 11.0, 8.0, BLU);
+                self.l(5.0, 11.0, 11.0, 11.0, BLU);
+            }
+            17 => {
+                self.b(3.0, 1.0, 10.0, 14.0, SKY);
+                self.b(3.0, 1.0, 10.0, 2.5, BLU);
+                self.l(5.0, 7.0, 11.0, 7.0, WHT);
+                self.l(5.0, 10.0, 11.0, 10.0, WHT);
+            }
+            18 => {
+                self.page(2.0, 1.0, BLU);
+                self.p.circle_stroke(self.o + vec2(9.5, 9.5) * self.k, 3.0 * self.k, Stroke::new(1.5 * self.k, BLU));
+                self.l(11.5, 11.5, 15.0, 15.0, BLU);
+            }
+            19 => {
+                self.page(2.0, 1.0, BLU);
+                self.l(14.0, 3.0, 8.0, 13.0, CRM);
+            }
+            20 => {
+                self.page(1.0, 1.0, BLU);
+                self.page(6.0, 4.0, BLU);
+            }
+            21 => {
+                self.page(1.0, 1.0, CRM);
+                self.page(6.0, 4.0, BLU);
+            }
+            22 => {
+                self.folder();
+                self.b(8.0, 3.0, 8.0, 3.0, BLU);
+                self.b(10.0, 1.0, 4.0, 7.0, BLU);
+                self.b(9.0, 4.0, 6.0, 1.0, WHT);
+                self.b(11.0, 2.0, 2.0, 5.0, WHT);
+            }
+            23 => self.folder(),
+            24 => {
+                self.p.rect(
+                    Rect::from_min_size(self.o + vec2(3.0, 1.0) * self.k, vec2(10.0, 14.0) * self.k),
+                    0.0,
+                    WHT,
+                    Stroke::new(1.0, GRY),
+                    StrokeKind::Inside,
+                );
+                self.l(5.5, 5.0, 10.5, 5.0, rgb(200, 200, 200));
+                self.l(5.5, 8.0, 10.5, 8.0, rgb(200, 200, 200));
+                self.l(5.5, 11.0, 10.5, 11.0, rgb(200, 200, 200));
+            }
+            // a special folder, a folder that is no folder of the file system, a program
+            26 => {
+                self.folder();
+                self.b(8.0, 8.0, 6.0, 5.0, BLU);
+                self.b(9.0, 9.0, 4.0, 1.0, WHT);
+            }
+            27 => {
+                self.folder();
+                self.b(1.0, 12.0, 14.0, 2.0, BLU);
+            }
+            28 => {
+                self.b(1.0, 2.0, 14.0, 12.0, INK);
+                self.b(2.0, 5.0, 12.0, 8.0, WHT);
+                self.b(2.0, 3.0, 12.0, 2.0, BLU);
+            }
+            // the plain pictures: folder, file, drive
+            29 => {
+                self.b(1.0, 2.0, 6.0, 3.0, YEL2);
+                self.b(1.0, 4.0, 14.0, 10.0, YEL2);
+                self.b(2.0, 5.0, 12.0, 8.0, WHT);
+            }
+            30 => self.page(3.5, 2.0, GRY),
+            31 => {
+                self.b(1.0, 8.0, 14.0, 5.0, GRY);
+                self.b(2.0, 9.0, 12.0, 1.0, WHT);
+            }
+            _ => {
+                self.b(1.0, 8.0, 14.0, 5.0, GRY);
+                self.b(2.0, 9.0, 12.0, 1.0, WHT);
+                self.b(11.0, 11.0, 2.0, 1.0, GRN);
+                self.dots();
+            }
+        }
+    }
+}
+
+/// The same pictures `k` times as big; a picture library of the user's own goes first.
+fn icon_at(p: &egui::Painter, r: Rect, ic: u8, k: f32) {
+    let o = (r.center() - vec2(8.0, 8.0) * k).round();
+    if more::lib_icon(p, Rect::from_min_size(o, vec2(16.0, 16.0) * k), ic) {
+        return;
+    }
+    Pen { p, o, k }.draw(ic);
+}
+
+impl eframe::App for App {
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if self.shot.is_some() {
+            // the window sits behind the others; keep drawing anyway
+            ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaintWhileHidden);
+            ctx.request_repaint();
+            if self.started.elapsed() > Duration::from_secs(40) {
+                eprintln!("screenshot was not taken in time");
+                std::process::exit(2);
+            }
+        }
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        let had = !matches!(self.dlg, Dlg::None);
+        self.look(&ctx);
+        self.screenshot(&ctx);
+        self.keys(&ctx);
+        self.work(&ctx);
+        self.watch_frame(&ctx, ctx.input(|i| i.focused));
+        self.ftp_frame(&ctx);
+        self.ftp_keep(&ctx);
+        self.layout(ui);
+        self.drag_frame(ui);
+        self.ops_frame(ui.ctx());
+        // the dialogs have a font and a size of their own
+        let styled = self.opts.m.styled();
+        if styled {
+            more::style(&ctx, &self.opts.m, true);
+        }
+        self.dialogs(&ctx, had);
+        self.transfers_ui(&ctx);
+        self.sep_quick(&ctx);
+        if styled {
+            more::style(&ctx, &self.opts.m, false);
+        }
+        // a command may queue further ones
+        for _ in 0..8 {
+            for c in std::mem::take(&mut self.todo) {
+                self.run(c, &ctx);
+            }
+        }
+        // the quick view ends when its own panel is worked in
+        if self.quick == Some(self.active) {
+            self.quick = None;
+        }
+        // a drive was chosen: the panel shows the folder it showed there last, or the root when the settings say so
+        if let Some((i, d)) = self.drive_to.take() {
+            let last = self.last_dir.get(&drive_name(&d)).filter(|l| !self.opts.root_on_drive && l.is_dir());
+            self.go = Some((i, last.cloned().unwrap_or(d)));
+        }
+        if let Some(i) = self.pop_drives.take() {
+            egui::Popup::open_id(&ctx, egui::Id::unique(("drives", i)));
+        }
+        if let Some((i, dir)) = self.go.take() {
+            self.goto(i, dir, None, None);
+        }
+        // only the command line may hold the keyboard while the panels are in front (Tab switches panels)
+        if self.idle(&ctx) && self.rename.is_none() {
+            if let Some(f) = ctx.memory(|m| m.focused()).filter(|f| *f != cmd_id()) {
+                ctx.memory_mut(|m| m.surrender_focus(f));
+            }
+        }
+    }
+}
+
+fn setup(ctx: &egui::Context) {
+    more::set_fonts(ctx, None);
+    ctx.set_theme(egui::Theme::Light);
+    // one wheel notch = 3 rows
+    ctx.options_mut(|o| o.input_options.line_scroll_speed = 3.0 * ROW);
+    ctx.all_styles_mut(|s| {
+        for (ts, font) in s.text_styles.iter_mut() {
+            if *ts != egui::TextStyle::Heading {
+                font.size = 12.0;
+            }
+        }
+        s.spacing.button_padding = vec2(6.0, 1.0);
+        s.spacing.interact_size.y = 17.0;
+    });
+    ctx.style_mut_of(egui::Theme::Light, |s| {
+        s.visuals.widgets.noninteractive.fg_stroke.color = Color32::BLACK;
+        s.visuals.widgets.inactive.fg_stroke.color = Color32::BLACK;
+    });
+}
+
+/// Window icon: two white panels on blue.
+fn app_icon() -> egui::IconData {
+    let mut rgba: Vec<u8> = Vec::with_capacity(32 * 32 * 4);
+    for y in 0..32 {
+        for x in 0..32 {
+            let panel = (4..28).contains(&y) && ((3..15).contains(&x) || (17..29).contains(&x));
+            rgba.extend(if panel { [255, 255, 255, 255] } else { [60, 110, 200, 255] });
+        }
+    }
+    egui::IconData { rgba, width: 32, height: 32 }
+}
+
+fn main() -> eframe::Result {
+    let args: Vec<String> = std::env::args().collect();
+    // a window of its own that starts with the search in this folder
+    let search = args
+        .iter()
+        .position(|a| a == "--search")
+        .and_then(|i| args.get(i + 1))
+        .map(PathBuf::from)
+        .filter(|d| d.is_dir());
+    let shot = args.iter().position(|a| a == "--screenshot").and_then(|i| args.get(i + 1)).map(PathBuf::from);
+    // for pictures of the settings window: opens it on this page
+    let page = args.iter().position(|a| a == "--settings").and_then(|i| args.get(i + 1)).cloned();
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_title("Twin Panel")
+        .with_inner_size([1084.0, 761.0])
+        .with_min_inner_size([640.0, 360.0])
+        .with_icon(app_icon());
+    // "save position": the window comes back where and as big as it was
+    let conf = conf_path().filter(|_| shot.is_none()).and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
+    // only one copy at a time, when the settings say so: the running one comes to the front
+    let lock = shot.is_none().then(wire::only_copy);
+    if matches!(lock, Some(Err(true))) && search.is_none() && conf.lines().any(|l| l == "set.operation.nur_1_kopie=1") {
+        wire::show_other();
+        return Ok(());
+    }
+    viewport = saved_position(viewport, &conf);
+    let mut options = eframe::NativeOptions::default();
+    if let Some(path) = &shot {
+        make_shot_dir(path);
+        (viewport, options) = picture_mode(viewport, options);
+    }
+    options.viewport = viewport;
+    let done = eframe::run_native(
+        "Twin Panel",
+        options,
+        Box::new(move |cc| {
+            setup(&cc.egui_ctx);
+            let mut app = App::new(shot);
+            apply_args(&mut app, &args, page, search);
+            Ok(Box::new(app))
+        }),
+    );
+    pack::cleanup();
+    done
+}
+
+/// The window comes back at the size and place it had when the settings were saved (a place is not known everywhere).
+fn saved_position(viewport: egui::ViewportBuilder, conf: &str) -> egui::ViewportBuilder {
+    let Some([x, y, w, h]) = conf.lines().find_map(|l| extra::parse_pos(l.strip_prefix("pos=")?)) else {
+        return viewport;
+    };
+    let viewport = viewport.with_inner_size([w, h]);
+    if x.is_finite() && y.is_finite() {
+        viewport.with_position([x, y])
+    } else {
+        viewport
+    }
+}
+
+/// The folder of a picture file is made when it is missing.
+fn make_shot_dir(path: &Path) {
+    if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+        let _ = std::fs::create_dir_all(dir);
+    }
+}
+
+/// Picture mode: the window does not take the focus and stays behind other windows; on macOS the app keeps to itself too.
+fn picture_mode(
+    viewport: egui::ViewportBuilder,
+    options: eframe::NativeOptions,
+) -> (egui::ViewportBuilder, eframe::NativeOptions) {
+    let viewport = viewport.with_active(false);
+    #[cfg(windows)]
+    let viewport = viewport.with_window_level(egui::WindowLevel::AlwaysOnBottom);
+    #[cfg(target_os = "macos")]
+    let options = {
+        let mut options = options;
+        options.event_loop_builder = Some(Box::new(|builder| {
+            use winit::platform::macos::EventLoopBuilderExtMacOS;
+            builder.with_activate_ignoring_other_apps(false);
+        }));
+        options
+    };
+    (viewport, options)
+}
+
+/// The settings of the command line for pictures: "--set key=value", the page of the settings window, and commands to run.
+fn apply_args(app: &mut App, args: &[String], page: Option<String>, search: Option<PathBuf>) {
+    // for pictures with other settings: "--set key=value", as often as needed
+    for (k, v) in args.windows(2).filter(|w| w[0] == "--set").filter_map(|w| w[1].split_once('=')) {
+        app.set.load(k, v);
+    }
+    app.opts_changed();
+    if let Some(n) = page {
+        app.conf_open(&n);
+    }
+    // for pictures of the other windows: "--run cm_PackFiles" starts a command by its name, one after the other
+    for w in args.windows(2).filter(|w| w[0] == "--run") {
+        app.run_line(&w[1]);
+    }
+    if let Some(d) = search {
+        let a = app.active;
+        app.goto(a, d, None, None);
+        app.todo.push(Cmd::Search);
+    }
+}
+
+#[cfg(test)]
+mod e2e;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Runs the real window code without a window: keys go in, files on disk come out.
+    #[test]
+    fn keys_drive_file_actions() {
+        let base = std::env::temp_dir().join(format!("twin-panel-ui-{}", std::process::id()));
+        std::fs::create_dir_all(base.join("a")).unwrap();
+        std::fs::create_dir_all(base.join("b")).unwrap();
+        std::fs::write(base.join("a").join("one.txt"), b"hello").unwrap();
+        // picture mode keeps the person's saved settings out of the test (fewer than 120 frames run here)
+        let mut app = App::new(Some(base.join("unused.png")));
+        app.goto(0, base.join("a"), None, None);
+        app.goto(1, base.join("b"), None, None);
+
+        let ctx = egui::Context::default();
+        let mut frame = eframe::Frame::_new_kittest();
+        let mut run = |app: &mut App, events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1084.0, 761.0))),
+                events,
+                focused: true,
+                ..Default::default()
+            };
+            ctx.run_ui(input, |ui| eframe::App::ui(app, ui, &mut frame)).textures_delta.clear();
+        };
+        let key = |key: Key, shift: bool| {
+            let modifiers = egui::Modifiers { shift, ..Default::default() };
+            vec![egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers }]
+        };
+        let idle =
+            |app: &mut App, run: &mut dyn FnMut(&mut App, Vec<egui::Event>)| (0..8).for_each(|_| run(app, vec![]));
+
+        idle(&mut app, &mut run);
+        run(&mut app, key(Key::ArrowDown, false)); // from [..] to one.txt
+        assert_eq!(app.panels[0].cur().unwrap().name, "one.txt");
+
+        run(&mut app, key(Key::F5, false)); // copy to the other panel
+        assert!(copydlg::copy_of(&app.dlg).is_some());
+        idle(&mut app, &mut run);
+        run(&mut app, key(Key::Enter, false));
+        idle(&mut app, &mut run);
+        assert_eq!(std::fs::read(base.join("b").join("one.txt")).unwrap(), b"hello");
+        assert!(app.panels[1].entries.iter().any(|e| e.name == "one.txt"));
+
+        run(&mut app, key(Key::F7, false)); // new folder
+        idle(&mut app, &mut run);
+        run(&mut app, vec![egui::Event::Text("new".into())]);
+        run(&mut app, key(Key::Enter, false));
+        idle(&mut app, &mut run);
+        assert!(base.join("a").join("new").is_dir());
+        assert_eq!(app.panels[0].cur().unwrap().name, "new");
+
+        run(&mut app, key(Key::F8, true)); // Shift+F8: delete for good, Enter = yes
+        assert!(copydlg::delete_of(&app.dlg).is_some_and(|d| !d.1));
+        idle(&mut app, &mut run);
+        run(&mut app, key(Key::Enter, false));
+        idle(&mut app, &mut run);
+        assert!(!base.join("a").join("new").exists());
+
+        run(&mut app, vec![egui::Event::Text("+".into())]); // Num +: select group, default pattern
+        idle(&mut app, &mut run);
+        run(&mut app, key(Key::Enter, false));
+        idle(&mut app, &mut run);
+        assert!(app.panels[0].entries.iter().all(|e| e.selected == (e.name != "..")));
+
+        run(&mut app, key(Key::Tab, false));
+        assert_eq!(app.active, 1);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn most_specific_volume_wins() {
+        let drives = ["/", "/mnt/data", "/home/person", "/mnt/data/sub"].map(PathBuf::from);
+        for (dir, i) in [
+            ("/mnt/data/a", 1),
+            ("/mnt/data2", 0),
+            ("/home/person/docs", 2),
+            ("/mnt/data/sub", 3),
+            ("/home/person2", 0),
+        ] {
+            assert_eq!(drive_index(Path::new(dir), &drives), Some(i));
+        }
+    }
+
+    /// A screen reader choosing a drive entry of a drive box moves that panel to the drive.
+    #[test]
+    fn drive_entries_answer_screen_readers() {
+        let here = std::env::temp_dir();
+        let mut app = App::new(Some(here.join("unused.png")));
+        let drive = app.drives.iter().find(|d| here.starts_with(d)).unwrap().clone();
+        app.goto(0, here.clone(), None, None);
+        app.goto(1, here, None, None);
+        // without this switch the drive comes back with the folder last seen on it
+        app.set.set("operation.beim_laufwerkswechsel_immer", "1");
+        app.opts_changed();
+
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut frame = eframe::Frame::_new_kittest();
+        let mut run = |app: &mut App, events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1084.0, 761.0))),
+                events,
+                focused: true,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| eframe::App::ui(app, ui, &mut frame));
+            out.textures_delta.clear();
+            out.platform_output.accesskit_update.unwrap()
+        };
+        run(&mut app, vec![]);
+        let tree = run(&mut app, vec![]);
+        let label = format!("[-{}-]", drive_name(&drive));
+        let (node, _) = tree
+            .nodes
+            .iter()
+            .find(|(_, n)| n.role() == egui::Role::ListBoxOption && n.label() == Some(label.as_str()))
+            .expect("the drive is offered as an entry");
+        let click = egui::accesskit::ActionRequest {
+            action: egui::accesskit::Action::Click,
+            target_tree: egui::accesskit::TreeId::ROOT,
+            target_node: *node,
+            data: None,
+        };
+        run(&mut app, vec![egui::Event::AccessKitActionRequest(click)]);
+        run(&mut app, vec![]);
+        assert!(app.panels.iter().any(|p| p.dir == drive));
+
+        let tree = run(&mut app, vec![]);
+        for label in ["1", "2", "3", "Programm-Information", "Registrier-Info"] {
+            assert!(tree.nodes.iter().any(|(_, n)| n.role() == egui::Role::Button && n.label() == Some(label)));
+        }
+        assert!(matches!(app.dlg, Dlg::None));
+    }
+}

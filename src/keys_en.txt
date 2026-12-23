@@ -1,0 +1,91 @@
+MOVING
+Tab  to the other file panel
+Shift+Tab  to the tree beside the panels and back
+Arrows, Page up/down, Home, End  move the cursor
+Enter  open folder/archive, start file
+Shift+Enter  start and leave the program's window open; open an archive inside an archive
+Backspace, Ctrl+Page up  parent folder
+Ctrl+Page down  open the folder/archive under the cursor
+Ctrl+\  root folder
+Ctrl+Left / Ctrl+Right  show the folder under the cursor in the other panel
+Alt+Left / Alt+Right  back / forward
+Alt+Down  visited folders      Alt+Shift+Down  all visited folders
+Alt+F1 / Alt+F2  choose drive left / right
+Alt+F11 / Alt+F12  path line left / right
+Ctrl+D  directory menu      Alt+F10  tree to change folder
+Ctrl+I  switch to the other panel
+Ctrl+U  exchange panels      Ctrl+Shift+U  exchange with their tabs
+F2, Ctrl+R  reread
+Ctrl+Alt+letters  cursor to the name that starts so (quick search, can be set)
+
+FILES
+F3  view      Shift+F3  only the file under the cursor
+Alt+F3  other viewer      Alt+Shift+F3  built-in viewer
+F4  edit      Shift+F4  new text file
+F5  copy      Shift+F5  copy in the same folder
+Ctrl+Shift+F5  create a shortcut in the other panel
+F6  move/rename      Shift+F6  rename in the list
+F7  new folder      Shift+F7  folder in the other panel, named like the file under the cursor
+F8, Del  delete (recycle bin)      with Shift: delete for good
+Alt+Enter  properties      Shift+F10  context menu
+Ctrl+C / Ctrl+X / Ctrl+V  copy / cut / paste
+Ctrl+L  occupied space      Alt+Shift+Enter  count the size of all folders
+Ctrl+Z  comment      Ctrl+M  multi-rename
+Ctrl+F9  print
+Shift+F2  compare directories
+Alt+F7  search      Alt+Shift+F7  search in a program window of its own
+
+SELECTING
+Ins  select and step on      Space  select (on folders: count the size)
+Right mouse button  select, or context menu (can be set; held: context menu)
+Num +  /  Num -  select group / unselect group
+Num *  invert selection      Num /  restore selection
+Shift+Num +  /  Shift+Num *  the same with folders      Shift+Num -  files only
+Ctrl+A, Ctrl+Num +  select all      Ctrl+Shift+Num +  the folders too
+Ctrl+Num -  select nothing      Ctrl+Shift+Num -  unselect files only
+Alt+Num +  /  Alt+Num -  select / unselect files with the same ending
+
+VIEW
+Ctrl+F1 / Ctrl+F2  brief / full
+Ctrl+Shift+F1 / Ctrl+Shift+F2  thumbnails / comments
+Shift+F1  custom column views
+Ctrl+F3 to Ctrl+F7  sort by name, ending, date, size, unsorted
+Ctrl+F8  tree      Ctrl+Shift+F8  tree beside the panels: one, two, none
+Ctrl+Q  quick view      Ctrl+Shift+Q  quick view in a window of its own
+Ctrl+B  branch view      Ctrl+Shift+B  branch view of the selected folders
+Ctrl+F10 / Ctrl+F11 / Ctrl+F12  all files / programs only / own filter
+Ctrl+S  quick filter      Ctrl+Shift+S  last quick filter
+
+TABS
+Ctrl+T  new tab      Ctrl+Shift+T  new tab in the background
+Ctrl+W  close tab      Ctrl+Shift+W  close all tabs
+Ctrl+Tab / Ctrl+Shift+Tab  next / previous tab
+Ctrl+Shift+A  list of the tabs
+Ctrl+Up  folder under the cursor in a new tab      with Shift: in the other panel
+
+ARCHIVES AND NETWORK
+Alt+F5  pack      Alt+Shift+F5  pack and delete the files afterwards
+Alt+F6, Alt+F9  unpack      Alt+Shift+F9  test archive
+Ctrl+F  FTP connect      Ctrl+N  new connection      Ctrl+Shift+F  disconnect
+Ctrl+Shift+M  choose the transfer mode
+
+COMMAND LINE
+Letters  write into the command line
+Enter  run      Esc  clear
+Ctrl+Enter  append the name under the cursor      Ctrl+Shift+Enter  with its path
+Ctrl+P  append the panel's path
+Ctrl+E  previous command      Ctrl+Y  clear
+Alt+F8, Ctrl+Down  list of the last commands
+In the field itself: Ctrl+K  delete to the end      Ctrl+W / Ctrl+T  delete the word left / right      Ctrl+A  select all
+
+WINDOW
+F1  this help      F9, F10  menu
+Alt+Shift+F11 / Alt+Shift+F12  use the button bar at the top / at the side with the keyboard
+Shift+Esc  minimize      Alt+F4  quit
+
+VIEWER
+1 to 7  kind of display      A / S / V  fonts      W  wrap lines      F  fit picture
+F7, Ctrl+F  search      F3  search again      Shift+F3  backwards
+N / P  next / previous file      F2  reload
+Ctrl+A  select all      Ctrl+C  copy (with Shift: as hex)      Ctrl+P  print
+Q, Esc  close

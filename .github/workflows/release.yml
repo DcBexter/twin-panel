@@ -1,0 +1,137 @@
+# Tag v*: testen, Pakete bauen, Installation ausprobieren, GitHub-Release veröffentlichen.
+# Von Hand gestartet: dasselbe ohne Release, die Pakete hängen als Artefakte am Lauf.
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        # 24.04 legt die Mindestversion von glibc fest (2.39, siehe packaging/linux.sh)
+        os: [windows-2025, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Version prüfen
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME passt nicht zu Version $version in Cargo.toml"; exit 1
+          fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          # Caches von Tags kann kein anderer Lauf lesen
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: bsdtar für die 7z-Tests (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update -q && sudo apt-get install -qy --no-install-recommends libarchive-tools
+      - name: Tests
+        run: |
+          # TEMP ist unter Windows sonst ein Kurzpfad (RUNNER~1), den die Ordnerbäume nicht wiederfinden
+          export TEMP="$RUNNER_TEMP" TMP="$RUNNER_TEMP"
+          # dasselbe Profil wie das Paket, so werden die Bibliotheken nur einmal gebaut
+          cargo test --release --locked
+      - run: cargo build --release --locked
+      - name: Lizenztexte der Bibliotheken sammeln
+        run: python tools/lizenzen.py target/LIZENZEN.txt
+
+      - name: Installer bauen (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DVersion=$env:VERSION" packaging\windows.iss
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Installieren, starten, entfernen (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        timeout-minutes: 5
+        run: |
+          $setup = Start-Process "dist\Twin-Panel-$env:VERSION-Windows-x64-Setup.exe" '/VERYSILENT /SUPPRESSMSGBOXES /CURRENTUSER' -Wait -PassThru
+          if ($setup.ExitCode) { throw "Setup: $($setup.ExitCode)" }
+          $dir = "$env:LOCALAPPDATA\Programs\Twin Panel"
+          # ohne --screenshot: der Runner zeichnet dafür zu wenige Bilder in 40 s
+          $app = Start-Process "$dir\Twin Panel.exe" -PassThru
+          $null = $app.Handle # sonst bleibt ExitCode leer
+          for ($i = 0; $i -lt 60 -and !$app.HasExited -and $app.MainWindowHandle -eq 0; $i++) { Start-Sleep 1; $app.Refresh() }
+          if ($app.HasExited -or $app.MainWindowHandle -eq 0) { throw "Kein Fenster, Exit: $($app.ExitCode)" }
+          Start-Sleep 15
+          Add-Type -AssemblyName System.Drawing, System.Windows.Forms
+          $b = [Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $pic = [Drawing.Bitmap]::new($b.Width, $b.Height)
+          [Drawing.Graphics]::FromImage($pic).CopyFromScreen($b.Location, [Drawing.Point]::Empty, $b.Size)
+          $pic.Save("$env:RUNNER_TEMP\start.png")
+          $null = $app.CloseMainWindow()
+          if (!$app.WaitForExit(30000)) { $app.Kill(); throw 'Fenster schließt nicht' }
+          if ($app.ExitCode) { throw "Exit: $($app.ExitCode)" }
+          Start-Process "$dir\unins000.exe" '/VERYSILENT /SUPPRESSMSGBOXES' -Wait
+          if (Test-Path "$dir\Twin Panel.exe") { throw 'Deinstallation unvollständig' }
+
+      - name: Pakete bauen (Linux)
+        if: runner.os == 'Linux'
+        run: sh packaging/linux.sh "$VERSION"
+      - name: Installieren, starten, entfernen (Linux)
+        if: runner.os == 'Linux'
+        timeout-minutes: 5
+        run: |
+          sudo apt-get install -qy xvfb ./dist/*.deb
+          xvfb-run -a twin-panel --screenshot "$RUNNER_TEMP/start.png"
+          test -s "$RUNNER_TEMP/start.png"
+          sudo apt-get remove -qy twin-panel
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: start-${{ runner.os }}
+          path: ${{ runner.temp }}/start.png
+          retention-days: 7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: paket-${{ runner.os }}
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0 # schon gepackt
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: paket-*
+          path: dist
+          merge-multiple: true
+      - name: Release veröffentlichen (0.x als Vorabversion)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          cd dist
+          sha256sum * > SHA256SUMS.txt
+          case "$GITHUB_REF_NAME" in v0.*|*-*) pre=--prerelease ;; *) pre= ;; esac
+          gh release create "$GITHUB_REF_NAME" * --verify-tag --generate-notes $pre

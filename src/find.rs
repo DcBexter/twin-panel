@@ -1,0 +1,2439 @@
+//! The search window, saved searches, and the selection types built from them.
+use super::{
+    conf, egui, extra, form, fsops, hash, mech, ops, pack, preselect, props, sys, tools, tr, vec2, viewer, App, Arc,
+    AtomicU8, Dlg, Entry, HashMap, Key, Mutex, Ordering, Path, PathBuf,
+};
+use chrono::Datelike;
+use regex::{Regex, RegexBuilder};
+use std::sync::atomic::AtomicBool;
+use std::{fs, io};
+
+/// Files are read whole for the text search, up to this size.
+const TEXT_MAX: u64 = 64 << 20;
+/// The bytes of a file that are summed first when duplicates by content are looked for.
+const HEAD_MAX: u64 = 64 << 10;
+/// How many earlier result lists "<" goes back through.
+const LISTS: usize = 10;
+/// The attribute boxes in the order they are kept, with their Windows bits.
+const ATTRS: [(&str, &str, u32); 7] = [
+    ("Archiv", "Archive", 0x20),
+    ("Nur Lesen", "Read only", 1),
+    ("Versteckt", "Hidden", 2),
+    ("System", "System", 4),
+    ("Verzeichnis", "Directory", 0x10),
+    ("Komprimiert", "Compressed", 0x800),
+    ("Verschlüsselt", "Encrypted", 0x4000),
+];
+/// Files that are ZIP archives of xml texts.
+const OFFICE: [&str; 9] = ["docx", "docm", "xlsx", "xlsm", "pptx", "odt", "ods", "odp", "epub"];
+
+/// How one field of a search is written into a saved record.
+trait Field {
+    fn put(&self) -> Vec<String>;
+    fn take(&mut self, v: &str);
+}
+
+impl Field for bool {
+    fn put(&self) -> Vec<String> {
+        vec![(*self as u8).to_string()]
+    }
+    fn take(&mut self, v: &str) {
+        *self = v == "1";
+    }
+}
+
+impl Field for String {
+    fn put(&self) -> Vec<String> {
+        vec![self.clone()]
+    }
+    fn take(&mut self, v: &str) {
+        *self = v.into();
+    }
+}
+
+macro_rules! number_field {
+    ($($t:ty)*) => {$(
+        impl Field for $t {
+            fn put(&self) -> Vec<String> {
+                vec![self.to_string()]
+            }
+            fn take(&mut self, v: &str) {
+                if let Ok(n) = v.parse() {
+                    *self = n;
+                }
+            }
+        }
+    )*};
+}
+number_field!(u64 usize i32);
+
+impl<const N: usize> Field for [bool; N] {
+    fn put(&self) -> Vec<String> {
+        vec![self.iter().map(|b| if *b { '1' } else { '0' }).collect()]
+    }
+    fn take(&mut self, v: &str) {
+        for (b, c) in self.iter_mut().zip(v.chars()) {
+            *b = c == '1';
+        }
+    }
+}
+
+impl<const N: usize> Field for [Option<bool>; N] {
+    fn put(&self) -> Vec<String> {
+        vec![self.iter().map(|b| b.map_or('-', |b| if b { '1' } else { '0' })).collect()]
+    }
+    fn take(&mut self, v: &str) {
+        for (b, c) in self.iter_mut().zip(v.chars()) {
+            *b = match c {
+                '1' => Some(true),
+                '0' => Some(false),
+                _ => None,
+            };
+        }
+    }
+}
+
+/// Rules: (property, comparison, value); saved by the property's English name.
+impl Field for Vec<(usize, usize, String)> {
+    fn put(&self) -> Vec<String> {
+        self.iter().map(|(p, o, w)| format!("{}|{o}|{w}", props::PROPS.get(*p).map_or("", |p| p.en))).collect()
+    }
+    fn take(&mut self, v: &str) {
+        let mut it = v.splitn(3, '|');
+        if let (Some(p), Some(o), Some(w)) =
+            (it.next().and_then(props::find), it.next().and_then(|o| o.parse().ok()), it.next())
+        {
+            self.push((p, o, w.to_string()));
+        }
+    }
+}
+
+macro_rules! query {
+    ($($(#[$doc:meta])* $f:ident: $t:ty = $d:expr,)*) => {
+        /// Everything the four tabs of the search window hold.
+        #[derive(Clone, PartialEq, Debug)]
+        pub struct Query {
+            $($(#[$doc])* pub $f: $t,)*
+        }
+
+        impl Default for Query {
+            fn default() -> Query {
+                Query { $($f: $d,)* }
+            }
+        }
+
+        impl Query {
+            /// The record a search is saved as: its name, then every field that is not at its first value.
+            pub fn rec(&self, name: &str) -> Vec<String> {
+                let d = Query::default();
+                let mut v = vec![name.to_string()];
+                $(if self.$f != d.$f {
+                    v.extend(self.$f.put().into_iter().map(|x| format!("{}={x}", stringify!($f))));
+                })*
+                v
+            }
+
+            pub fn from_rec(rec: &[String]) -> Query {
+                let mut q = Query::default();
+                for (k, v) in rec.iter().skip(1).filter_map(|s| s.split_once('=')) {
+                    match k {
+                        $(stringify!($f) => q.$f.take(v),)*
+                        _ => {}
+                    }
+                }
+                q
+            }
+        }
+    };
+}
+
+query! {
+    pat: String = String::new(),
+    /// the folders to search, with ";" between them
+    dirs: String = String::new(),
+    regex: bool = false,
+    everything: bool = false,
+    only_marked: bool = false,
+    archives: bool = false,
+    /// -1 = all levels, 0 = this folder only, n = so many levels below it
+    depth: i32 = -1,
+    text_on: bool = false,
+    text: String = String::new(),
+    words: bool = false,
+    case: bool = false,
+    text_regex: bool = false,
+    hex: bool = false,
+    not: bool = false,
+    /// ANSI, DOS, UTF-16, UTF-8, office files, the properties named in `text_props`
+    enc: [bool; 6] = [true, false, false, false, false, false],
+    /// English names of properties with "," between them
+    text_props: String = String::new(),
+    date_on: bool = false,
+    from: String = String::new(),
+    to: String = String::new(),
+    newer_on: bool = false,
+    newer: u64 = 1,
+    /// minutes, hours, days, weeks, months, years
+    newer_unit: usize = 2,
+    older_on: bool = false,
+    older: u64 = 1,
+    older_unit: usize = 2,
+    size_on: bool = false,
+    /// = > <
+    size_op: usize = 0,
+    size: u64 = 1,
+    /// bytes, kbytes, Mbytes, Gbytes
+    size_unit: usize = 1,
+    attr_on: bool = false,
+    /// in the order of `ATTRS`
+    attrs: [Option<bool>; 7] = [None; 7],
+    dup: bool = false,
+    dup_name: bool = true,
+    dup_size: bool = true,
+    dup_content: bool = false,
+    dup_fields: bool = false,
+    /// English names of the properties that must be the same
+    dup_props: String = String::new(),
+    rules_on: bool = false,
+    /// one rule is enough (otherwise all must hold)
+    any: bool = false,
+    rules: Vec<(usize, usize, String)> = Vec::new(),
+}
+
+fn prop_list(s: &str) -> Vec<usize> {
+    s.split(',').filter_map(|n| props::find(n.trim())).collect()
+}
+
+/// The moment `n` units ago.
+fn ago(n: u64, unit: usize) -> i64 {
+    let now = chrono::Local::now();
+    let n = n.min(1_000_000);
+    let t = match unit {
+        4 => now.checked_sub_months(chrono::Months::new(n as u32)),
+        5 => now.checked_sub_months(chrono::Months::new(n as u32 * 12)),
+        _ => Some(now - chrono::Duration::seconds(n as i64 * [60, 3600, 86400, 604800][unit.min(3)])),
+    };
+    t.map_or(0, |t| t.timestamp())
+}
+
+fn parse_hex(s: &str) -> Option<Vec<u8>> {
+    let d: Vec<u32> = s.chars().filter(|c| !c.is_whitespace()).map(|c| c.to_digit(16)).collect::<Option<_>>()?;
+    (!d.is_empty() && d.len().is_multiple_of(2)).then(|| d.chunks(2).map(|p| (p[0] * 16 + p[1]) as u8).collect())
+}
+
+/// The text of xml without its tags; where a paragraph, a cell or a line ends, a space stands.
+fn untag(s: &str) -> String {
+    const BREAKS: [&str; 16] =
+        ["p", "si", "c", "row", "br", "h", "div", "li", "td", "tr", "title", "tab", "line-break", "h1", "h2", "h3"];
+    let mut out = String::with_capacity(s.len() / 2);
+    let mut rest = s;
+    while let Some(a) = rest.find('<') {
+        out.push_str(&rest[..a]);
+        let Some(b) = rest[a..].find('>') else {
+            rest = "";
+            break;
+        };
+        let tag = rest[a + 1..a + b].trim_start_matches('/');
+        let name = tag.split([' ', '/', '\t', '\n']).next().unwrap_or("");
+        if BREAKS.contains(&name.rsplit(':').next().unwrap_or("")) {
+            out.push(' ');
+        }
+        rest = &rest[a + b + 1..];
+    }
+    out.push_str(rest);
+    // "&amp;" last: what it stands for is not read as the start of another name
+    out.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'").replace("&amp;", "&")
+}
+
+/// The text of an office file: all its xml and html parts.
+fn office(path: &Path) -> io::Result<String> {
+    use io::Read;
+    let mut ar = zip::ZipArchive::new(fs::File::open(path)?).map_err(io::Error::other)?;
+    let (mut out, mut left) = (String::new(), TEXT_MAX);
+    for i in 0..ar.len() {
+        let Ok(f) = ar.by_index(i) else { continue };
+        let Ok(n) = f.name().map(|n| n.to_lowercase()) else {
+            continue;
+        };
+        if ![".xml", ".xhtml", ".html", ".htm"].iter().any(|e| n.ends_with(e)) {
+            continue;
+        }
+        let mut b = Vec::new();
+        f.take(left).read_to_end(&mut b)?;
+        left -= b.len() as u64;
+        out += &untag(&String::from_utf8_lossy(&b));
+        out.push(' ');
+    }
+    Ok(out)
+}
+
+fn utf16(b: &[u8]) -> String {
+    let (b, big) = match b {
+        [0xFE, 0xFF, r @ ..] => (r, true),
+        [0xFF, 0xFE, r @ ..] => (r, false),
+        _ => (b, false),
+    };
+    let w: Vec<u16> = b
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|c| if big { u16::from_be_bytes(*c) } else { u16::from_le_bytes(*c) })
+        .collect();
+    String::from_utf16_lossy(&w)
+}
+
+/// A regex of the search box; the error names the box and the regex library's message.
+fn build_re(de: bool, src: &str, case: bool) -> Result<Regex, String> {
+    let head = tr(de, "Fehler im regulären Ausdruck:", "Error in the regular expression:");
+    RegexBuilder::new(src).case_insensitive(!case).build().map_err(|e| format!("{head}\n{e}"))
+}
+
+/// The wildcard pattern of the name box: a plain word finds every name that contains it.
+fn name_pattern(pat: &str) -> String {
+    if pat.trim().is_empty() {
+        return "*.*".to_string();
+    }
+    let wrap = |t: &str| {
+        if t.contains(['*', '?', '|', '"']) || t.is_empty() {
+            t.to_string()
+        } else {
+            format!("*{t}*")
+        }
+    };
+    pat.split([' ', ';']).map(wrap).collect::<Vec<_>>().join(" ")
+}
+
+/// The text search: a regex, or the bytes of a hex pattern; nothing when no text is asked.
+fn text_search(q: &Query, de: bool) -> Result<(Option<Regex>, Option<Vec<u8>>), String> {
+    if !q.text_on || q.text.is_empty() {
+        return Ok((None, None));
+    }
+    if q.hex {
+        let hint = tr(
+            de,
+            "Hex: bitte Paare der Ziffern 0-9 und A-F angeben, z.B. 4D 5A.",
+            "Hex: please give pairs of the digits 0-9 and A-F, e.g. 4D 5A.",
+        );
+        return Ok((None, Some(parse_hex(&q.text).ok_or(hint)?)));
+    }
+    let src = if q.text_regex { q.text.clone() } else { regex::escape(&q.text) };
+    let src = if q.words { format!(r"\b(?:{src})\b") } else { src };
+    Ok((Some(build_re(de, &src, q.case)?), None))
+}
+
+/// One end of the date range: an empty box is open (`open`), a date is its day number.
+fn day_of(de: bool, s: &str, open: i64) -> Result<i64, String> {
+    match s.trim() {
+        "" => Ok(open),
+        s => props::parse_date(s).ok_or_else(|| {
+            format!(
+                "\"{s}\"\n{}",
+                tr(de, "Das Datum bitte als TT.MM.JJJJ angeben.", "Please give the date as DD.MM.YYYY.")
+            )
+        }),
+    }
+}
+
+fn day_range(q: &Query, de: bool) -> Result<Option<(i64, i64)>, String> {
+    if !q.date_on {
+        return Ok(None);
+    }
+    Ok(Some((day_of(de, &q.from, i64::MIN)?, day_of(de, &q.to, i64::MAX)?)))
+}
+
+/// The size box in its unit; "=" compares in the unit: 1 kbytes are 1024 to 2047 bytes.
+fn size_ok(q: &Query, size: u64) -> bool {
+    let unit = [1u64, 1 << 10, 1 << 20, 1 << 30][q.size_unit.min(3)];
+    match q.size_op {
+        0 => size / unit == q.size,
+        1 => size > q.size.saturating_mul(unit),
+        _ => size < q.size.saturating_mul(unit),
+    }
+}
+
+/// A search made ready to be asked for many files.
+pub struct Job {
+    q: Query,
+    pat: String,
+    name_re: Option<Regex>,
+    text_re: Option<Regex>,
+    hex: Option<Vec<u8>>,
+    days: Option<(i64, i64)>,
+    /// changed at this moment or later
+    newer: Option<i64>,
+    /// changed before this moment
+    older: Option<i64>,
+    rules: Vec<props::Rule>,
+    text_props: Vec<usize>,
+    cx: props::Cx,
+}
+
+impl Job {
+    /// Err = what is wrong with the search as typed.
+    pub fn new(q: &Query, de: bool) -> Result<Job, String> {
+        let pat = name_pattern(&q.pat);
+        let name_re = if q.regex && !q.pat.trim().is_empty() { Some(build_re(de, &q.pat, false)?) } else { None };
+        let (text_re, hex) = text_search(q, de)?;
+        let days = day_range(q, de)?;
+        Ok(Job {
+            pat,
+            name_re,
+            text_re,
+            hex,
+            days,
+            newer: q.newer_on.then(|| ago(q.newer, q.newer_unit)),
+            older: q.older_on.then(|| ago(q.older, q.older_unit)),
+            rules: if q.rules_on {
+                q.rules.iter().map(|(p, o, w)| props::Rule::new(*p, *o, w)).collect()
+            } else {
+                Vec::new()
+            },
+            text_props: if q.enc[5] { prop_list(&q.text_props) } else { Vec::new() },
+            cx: props::Cx::default(),
+            q: q.clone(),
+        })
+    }
+
+    fn has_text(&self) -> bool {
+        self.text_re.is_some() || self.hex.is_some()
+    }
+
+    /// Nothing is asked that only a file on a drive can answer (so the search can look into archives).
+    fn plain(&self) -> bool {
+        !self.q.attr_on && self.rules.is_empty()
+    }
+
+    /// What the name, the size and the time say. Folders have no size and no text.
+    pub fn light(&self, name: &str, is_dir: bool, size: u64, mtime: i64) -> bool {
+        let q = &self.q;
+        if !self.name_ok(name) {
+            return false;
+        }
+        if is_dir && (q.size_on || q.dup || self.has_text()) {
+            return false;
+        }
+        if q.size_on && !size_ok(q, size) {
+            return false;
+        }
+        if !self.in_days(mtime) {
+            return false;
+        }
+        self.newer.is_none_or(|t| mtime >= t) && self.older.is_none_or(|t| mtime != 0 && mtime < t)
+    }
+
+    fn name_ok(&self, name: &str) -> bool {
+        match &self.name_re {
+            Some(r) => r.is_match(name),
+            None => mech::wild(&self.pat, name),
+        }
+    }
+
+    /// True when no date range is set, or the time lies in it (a time of 0 is unknown).
+    fn in_days(&self, mtime: i64) -> bool {
+        let Some((from, to)) = self.days else {
+            return true;
+        };
+        let day = chrono::DateTime::from_timestamp(mtime, 0)
+            .map(|d| d.with_timezone(&chrono::Local).num_days_from_ce() as i64);
+        mtime != 0 && day.is_some_and(|d| (from..=to).contains(&d))
+    }
+
+    /// The whole question for a file or folder on a drive.
+    pub fn fits(&mut self, path: &Path, md: &fs::Metadata) -> bool {
+        let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let mtime = md.modified().ok().map_or(0, |t| chrono::DateTime::<chrono::Local>::from(t).timestamp());
+        if !self.light(&name, md.is_dir(), md.len(), mtime) {
+            return false;
+        }
+        if self.q.attr_on {
+            let bits = props::bits(path, md);
+            if !ATTRS.iter().zip(self.q.attrs).all(|(a, want)| want.is_none_or(|w| (bits & a.2 != 0) == w)) {
+                return false;
+            }
+        }
+        if !self.rules.is_empty() {
+            let (rules, cx) = (&self.rules, &mut self.cx);
+            let mut ok = |r: &props::Rule| r.ok(path, md, cx);
+            if !if self.q.any { rules.iter().any(&mut ok) } else { rules.iter().all(&mut ok) } {
+                return false;
+            }
+        }
+        !self.has_text() || self.text_in(path, md) != self.q.not
+    }
+
+    fn text_in(&mut self, path: &Path, md: &fs::Metadata) -> bool {
+        let ext = path.extension().unwrap_or_default().to_string_lossy().to_lowercase();
+        if self.q.enc[4] && OFFICE.contains(&ext.as_str()) && office(path).is_ok_and(|t| self.has(&t)) {
+            return true;
+        }
+        for i in self.text_props.clone() {
+            let v = props::get(i, path, md, &mut self.cx);
+            if self.has(&v.text) {
+                return true;
+            }
+        }
+        // ponytail: the file is read whole and once more per ticked character set, so files over 64 MB are passed by; search block by block if they matter
+        md.len() <= TEXT_MAX && fs::read(path).is_ok_and(|b| self.in_bytes(&b))
+    }
+
+    fn has(&self, hay: &str) -> bool {
+        self.text_re.as_ref().is_some_and(|r| r.is_match(hay))
+    }
+
+    /// The text search in the bytes of a file, read by each ticked character set.
+    pub fn in_bytes(&self, b: &[u8]) -> bool {
+        if let Some(h) = &self.hex {
+            return b.windows(h.len()).any(|w| w == &h[..]);
+        }
+        let e = self.q.enc;
+        // no box ticked reads like the first one
+        ((e[0] || !e.contains(&true)) && self.has(&sys::decode(0, b).unwrap_or_else(|| tools::plain_dec(b, false))))
+            || (e[1] && self.has(&sys::decode(1, b).unwrap_or_else(|| tools::plain_dec(b, true))))
+            || (e[2] && self.has(&utf16(b)))
+            || (e[3] && self.has(&String::from_utf8_lossy(b)))
+    }
+}
+
+/// One line of the result list. An empty path stands between two groups of doubles.
+#[derive(Clone, PartialEq, Debug, Default)]
+pub struct Hit {
+    pub path: PathBuf,
+    pub is_dir: bool,
+    /// the archive the hit is in, and its name in there ("a/b.txt")
+    pub arch: Option<(PathBuf, String)>,
+}
+
+#[derive(Default)]
+struct Shared {
+    hits: Mutex<Vec<Hit>>,
+    /// the folder the search is in
+    at: Mutex<String>,
+    stop: tools::Stop,
+    done: AtomicBool,
+}
+
+/// A search at work in a thread of its own.
+pub struct Run(Arc<Shared>);
+
+impl Run {
+    /// `flat`: `roots` are tested one by one, folders are not gone into.
+    pub fn start(q: &Query, roots: Vec<PathBuf>, flat: bool, de: bool) -> Result<Run, String> {
+        let sh = Arc::new(Shared::default());
+        let mut w = Walk { job: Job::new(q, de)?, sh: sh.clone(), cand: Vec::new() };
+        std::thread::spawn(move || {
+            w.go(roots, flat);
+            w.sh.done.store(true, Ordering::Relaxed);
+        });
+        Ok(Run(sh))
+    }
+
+    pub fn done(&self) -> bool {
+        self.0.done.load(Ordering::Relaxed)
+    }
+
+    pub fn stop(&self) {
+        self.0.stop.store(true, Ordering::Relaxed);
+    }
+
+    /// Adds what was found since the last call.
+    pub fn fetch(&self, into: &mut Vec<Hit>) {
+        let h = self.0.hits.lock().unwrap();
+        if h.len() > into.len() {
+            into.extend_from_slice(&h[into.len()..]);
+        }
+    }
+
+    fn at(&self) -> String {
+        self.0.at.lock().unwrap().clone()
+    }
+}
+
+impl Drop for Run {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+struct Walk {
+    job: Job,
+    sh: Arc<Shared>,
+    /// the search for doubles collects first: file and size
+    cand: Vec<(PathBuf, u64)>,
+}
+
+impl Walk {
+    fn stopped(&self) -> bool {
+        self.sh.stop.load(Ordering::Relaxed)
+    }
+
+    fn hit(&mut self, h: Hit, size: u64) {
+        if !self.job.q.dup {
+            self.sh.hits.lock().unwrap().push(h);
+        } else if h.arch.is_none() {
+            self.cand.push((h.path, size));
+        }
+    }
+
+    /// One file or folder on a drive: the question, and a look inside when it is an archive.
+    fn one(&mut self, path: &Path, md: &fs::Metadata) {
+        if self.job.fits(path, md) {
+            self.hit(Hit { path: path.to_path_buf(), is_dir: md.is_dir(), arch: None }, md.len());
+        }
+        if self.job.q.archives && md.is_file() && pack::kind(&path.to_string_lossy()).is_some() && self.job.plain() {
+            self.archive(path);
+        }
+    }
+
+    fn tree(&mut self, root: &Path) {
+        let depth = self.job.q.depth;
+        let mut stack = vec![(root.to_path_buf(), 0)];
+        while let Some((dir, level)) = stack.pop() {
+            if self.stopped() {
+                return;
+            }
+            *self.sh.at.lock().unwrap() = dir.display().to_string();
+            let Ok(rd) = fs::read_dir(&dir) else { continue };
+            let mut subs = Vec::new();
+            for e in rd.flatten() {
+                // a link is not followed: a linked folder counts as one file
+                let Ok(md) = e.metadata() else { continue };
+                let p = e.path();
+                self.one(&p, &md);
+                if md.is_dir() && (depth < 0 || level < depth) {
+                    subs.push((p, level + 1));
+                }
+            }
+            stack.extend(subs.into_iter().rev());
+        }
+    }
+
+    /// The files inside an archive by name, size, time and text.
+    fn archive(&mut self, zip: &Path) {
+        // ponytail: the archive is opened once per folder in it, and other formats than ZIP are copied first; read the list once if big archives get slow
+        let mut stack = vec![String::new()];
+        while let Some(pre) = stack.pop() {
+            if self.stopped() {
+                return;
+            }
+            let Ok(list) = fsops::list_zip(zip, &pre) else { continue };
+            for e in list {
+                let inner = format!("{pre}{}", e.name);
+                if e.is_dir {
+                    stack.push(format!("{inner}/"));
+                }
+                if !self.job.light(&e.name, e.is_dir, e.size, e.mtime) {
+                    continue;
+                }
+                if self.job.has_text()
+                    && fsops::read_head(zip, Some(&inner), TEXT_MAX).is_ok_and(|b| self.job.in_bytes(&b))
+                        == self.job.q.not
+                {
+                    continue;
+                }
+                let path = inner.split('/').fold(zip.to_path_buf(), |p, c| p.join(c));
+                self.hit(Hit { path, is_dir: e.is_dir, arch: Some((zip.to_path_buf(), inner)) }, e.size);
+            }
+        }
+    }
+
+    /// The other search program lists what is below `root`; each of its lines is then asked here.
+    fn everything(&mut self, es: &Path, root: &Path) -> bool {
+        static N: AtomicU8 = AtomicU8::new(0);
+        let out = std::env::temp_dir().join(format!(
+            "twin-panel-es-{}-{}.txt",
+            std::process::id(),
+            N.fetch_add(1, Ordering::Relaxed)
+        ));
+        let mut c = std::process::Command::new(es);
+        c.arg("-path").arg(root).arg("-export-txt").arg(&out);
+        *self.sh.at.lock().unwrap() = root.display().to_string();
+        let text = sys::output(&mut c).and_then(|_| fs::read(&out));
+        let _ = fs::remove_file(&out);
+        let Ok(text) = text else { return false };
+        let depth = self.job.q.depth;
+        for line in String::from_utf8_lossy(&text).lines() {
+            if self.stopped() {
+                break;
+            }
+            let p = Path::new(line.trim_start_matches('\u{feff}').trim());
+            let level = p.strip_prefix(root).map_or(0, |r| r.components().count());
+            if level == 0 || (depth >= 0 && level as i32 > depth + 1) {
+                continue;
+            }
+            if let Ok(md) = fs::symlink_metadata(p) {
+                self.one(p, &md);
+            }
+        }
+        true
+    }
+
+    fn go(&mut self, roots: Vec<PathBuf>, flat: bool) {
+        let es = if self.job.q.everything { ops::es_exe() } else { None };
+        for r in roots {
+            let Ok(md) = fs::metadata(&r) else { continue };
+            if flat || !md.is_dir() {
+                self.one(&r, &md);
+            } else if !es.as_ref().is_some_and(|es| self.everything(es, &r)) {
+                self.tree(&r);
+            }
+        }
+        if self.job.q.dup && !self.stopped() {
+            self.doubles();
+        }
+    }
+
+    /// Of the collected files those stay that have a twin by the ticked measures, group after group.
+    fn doubles(&mut self) {
+        let q = self.job.q.clone();
+        let fields = if q.dup_fields { prop_list(&q.dup_props) } else { Vec::new() };
+        let groups = self.dup_groups(&q, &fields);
+        let mut first = true;
+        for g in groups.into_iter().filter(|g| g.len() > 1) {
+            let parts = if q.dup_content { self.same_content(g) } else { vec![g] };
+            for part in parts {
+                let mut h = self.sh.hits.lock().unwrap();
+                if !std::mem::take(&mut first) {
+                    h.push(Hit::default());
+                }
+                h.extend(part.into_iter().map(|path| Hit { path, is_dir: false, arch: None }));
+            }
+        }
+    }
+
+    /// The collected files grouped by their key: name, size and the ticked properties.
+    fn dup_groups(&mut self, q: &Query, fields: &[usize]) -> Vec<Vec<PathBuf>> {
+        let mut groups: Vec<Vec<PathBuf>> = Vec::new();
+        let mut index: HashMap<String, usize> = HashMap::new();
+        for (path, size) in std::mem::take(&mut self.cand) {
+            let Some(key) = self.dup_key(&path, size, q, fields) else {
+                continue;
+            };
+            let n = *index.entry(key).or_insert_with(|| {
+                groups.push(Vec::new());
+                groups.len() - 1
+            });
+            groups[n].push(path);
+        }
+        groups
+    }
+
+    /// None when a property of the file cannot be read.
+    fn dup_key(&mut self, path: &Path, size: u64, q: &Query, fields: &[usize]) -> Option<String> {
+        let mut key = String::new();
+        if q.dup_name {
+            key += &path.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
+        }
+        if q.dup_size || q.dup_content {
+            key += &format!("\0{size}");
+        }
+        if !fields.is_empty() {
+            let md = fs::metadata(path).ok()?;
+            for i in fields {
+                key += &format!("\0{}", props::get(*i, path, &md, &mut self.job.cx).text);
+            }
+        }
+        Some(key)
+    }
+
+    /// The same content: the same size (part of the key) and the same check sum. The first block of each
+    /// file is summed before the whole file, so files that already differ there are not read to the end.
+    fn same_content(&mut self, g: Vec<PathBuf>) -> Vec<Vec<PathBuf>> {
+        let (stop, sh) = (self.sh.stop.clone(), self.sh.clone());
+        // all files of a group have the same size: up to HEAD_MAX the head is the whole file, so no second pass
+        let whole = g.first().and_then(|p| fs::metadata(p).ok()).is_some_and(|m| m.len() <= HEAD_MAX);
+        let mut out = Vec::new();
+        for part in group_by_sum(g, |p| {
+            *sh.at.lock().unwrap() = p.display().to_string();
+            head_sum(p, &stop)
+        }) {
+            if whole {
+                out.push(part);
+            } else if part.len() > 1 {
+                out.extend(group_by_sum(part, |p| {
+                    *sh.at.lock().unwrap() = p.display().to_string();
+                    tools::hash_file(p, hash::Algo::Sha256, &stop)
+                }));
+            }
+        }
+        out.retain(|v| v.len() > 1);
+        out
+    }
+}
+
+/// The check sum of the first block of a file. Stops at once when the search is cancelled.
+fn head_sum(path: &Path, stop: &tools::Stop) -> io::Result<String> {
+    use std::io::Read;
+    if stop.load(Ordering::Relaxed) {
+        return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
+    }
+    let mut buf = Vec::new();
+    fs::File::open(path)?.take(HEAD_MAX).read_to_end(&mut buf)?;
+    let mut h = hash::Hasher::new(hash::Algo::Sha256);
+    h.update(&buf);
+    Ok(h.finish())
+}
+
+/// The files in `g` by the check sum `sum` gives them, one group per sum, in order of first appearance.
+/// A file whose sum cannot be read is left out.
+fn group_by_sum(g: Vec<PathBuf>, sum: impl Fn(&Path) -> io::Result<String>) -> Vec<Vec<PathBuf>> {
+    let mut groups: Vec<Vec<PathBuf>> = Vec::new();
+    let mut index: HashMap<String, usize> = HashMap::new();
+    for p in g {
+        let Ok(s) = sum(&p) else { continue };
+        let n = *index.entry(s).or_insert_with(|| {
+            groups.push(Vec::new());
+            groups.len() - 1
+        });
+        groups[n].push(p);
+    }
+    groups
+}
+
+/// The searches saved under a name.
+pub fn saved(set: &conf::Settings) -> Vec<(String, Query)> {
+    set.recs("searches").iter().filter(|r| !r.is_empty()).map(|r| (r[0].clone(), Query::from_rec(r))).collect()
+}
+
+/// Saves under `name`; a search of that name is replaced.
+fn save(set: &mut conf::Settings, name: &str, q: &Query) {
+    let mut all = set.recs("searches");
+    let rec = q.rec(name.trim());
+    match all.iter().position(|r| r.first().is_some_and(|n| n.eq_ignore_ascii_case(name.trim()))) {
+        Some(i) => all[i] = rec,
+        None => all.push(rec),
+    }
+    set.set_recs("searches", &all);
+}
+
+/// What a click in the search window asks for once the window is drawn.
+#[derive(PartialEq)]
+enum Act {
+    None,
+    Start,
+    Cancel,
+    View,
+    Edit,
+    New,
+    Goto,
+    Feed,
+    Tree,
+    Drives,
+    Load,
+    Save,
+    Delete,
+}
+
+/// The search window (Alt+F7).
+#[derive(Default)]
+pub struct Find {
+    pub q: Query,
+    pub run: Option<Run>,
+    /// what was found so far
+    pub list: Vec<Hit>,
+    /// 0 = the line with the counts, n = hit n - 1
+    pub sel: usize,
+    /// the whole result of `run` is in `list`
+    pub complete: bool,
+    /// files and folders in `list`, and how many of its lines are counted
+    counts: (usize, usize, usize),
+    tab: usize,
+    /// "Suche festlegen": the conditions are only asked for, to be saved under a name
+    define: bool,
+    /// the result lists before and after the one shown ("<" and ">")
+    older: Vec<Vec<Hit>>,
+    newer: Vec<Vec<Hit>>,
+    /// the next search asks only what is in the list
+    pub within: bool,
+    /// the marked files and folders of the panel the window was opened on
+    marked: Vec<PathBuf>,
+    /// the other search program is installed
+    es: bool,
+    pick: form::Pick,
+    /// "Laufwerke auswählen": drive, its label, ticked
+    drives: Option<Vec<(PathBuf, String, bool)>>,
+    saved_sel: usize,
+    /// the name asked for to save the search under
+    naming: Option<String>,
+    keep_dirs: bool,
+    fresh: bool,
+    /// the list scrolls to the chosen line
+    jump: bool,
+}
+
+/// A "+" with the properties to tick; `list` holds their English names with "," between them.
+fn prop_menu(ui: &mut egui::Ui, de: bool, list: &mut String, text_only: bool) {
+    let r = ui.menu_button("+", |ui| {
+        egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| prop_checks(ui, de, list, text_only));
+    });
+    r.response.on_hover_text(tr(de, "Eigenschaften wählen", "Choose properties"));
+}
+
+/// One check box per property; the list keeps the ticked ones in their order.
+fn prop_checks(ui: &mut egui::Ui, de: bool, list: &mut String, text_only: bool) {
+    let mut on = prop_list(list);
+    for (i, name) in props::names(de, false) {
+        if text_only && props::PROPS[i].kind != props::Kind::Text {
+            continue;
+        }
+        let mut tick = on.contains(&i);
+        if ui.checkbox(&mut tick, name).changed() {
+            on.retain(|x| *x != i);
+            if tick {
+                on.push(i);
+            }
+            *list = on.iter().map(|i| props::PROPS[*i].en).collect::<Vec<_>>().join(",");
+        }
+    }
+}
+
+fn prop_names(de: bool, list: &str) -> String {
+    prop_list(list).iter().map(|i| tr(de, props::PROPS[*i].de, props::PROPS[*i].en)).collect::<Vec<_>>().join(", ")
+}
+
+/// ">>" beside a date: the days asked for most.
+fn day_menu(ui: &mut egui::Ui, de: bool, s: &mut String) {
+    let today = chrono::Local::now().date_naive();
+    let back = |n: i64| today - chrono::Duration::days(n);
+    let days = [
+        (tr(de, "Heute", "Today"), today),
+        (tr(de, "Gestern", "Yesterday"), back(1)),
+        (tr(de, "Vor 7 Tagen", "7 days ago"), back(7)),
+        (tr(de, "Monatsanfang", "Start of the month"), today.with_day(1).unwrap_or(today)),
+        (tr(de, "Jahresanfang", "Start of the year"), today.with_ordinal(1).unwrap_or(today)),
+    ];
+    ui.menu_button(">>", |ui| {
+        for (label, d) in days {
+            if ui.button(label).clicked() {
+                *s = d.format("%d.%m.%Y").to_string();
+                ui.close();
+            }
+        }
+    });
+}
+
+impl Find {
+    pub fn new(app: &App) -> Find {
+        let p = &app.panels[app.active];
+        Find {
+            q: Query { dirs: p.dir.display().to_string(), ..Default::default() },
+            marked: p.entries.iter().filter(|e| e.selected).map(|e| p.dir.join(&e.name)).collect(),
+            es: ops::es_exe().is_some(),
+            fresh: true,
+            ..Default::default()
+        }
+    }
+
+    /// The window that only asks for conditions, to be saved as a selection type.
+    pub fn define(q: Query) -> Find {
+        Find { q, define: true, fresh: true, ..Default::default() }
+    }
+
+    /// The window with the saved search `name` in it.
+    pub fn load(app: &App, name: &str) -> Find {
+        let mut f = Find::new(app);
+        if let Some((_, q)) = saved(&app.set).into_iter().find(|s| s.0.eq_ignore_ascii_case(name.trim())) {
+            f.adopt(q);
+        }
+        f
+    }
+
+    /// Takes a saved search; one without folders of its own stays in those of the window.
+    fn adopt(&mut self, q: Query) {
+        let dirs = std::mem::replace(&mut self.q, q).dirs;
+        if self.q.dirs.is_empty() {
+            self.q.dirs = dirs;
+        }
+    }
+
+    fn hit(&self) -> Option<&Hit> {
+        self.sel.checked_sub(1).and_then(|i| self.list.get(i)).filter(|h| !h.path.as_os_str().is_empty())
+    }
+
+    fn recount(&mut self) {
+        for h in &self.list[self.counts.2.min(self.list.len())..] {
+            match (h.path.as_os_str().is_empty(), h.is_dir) {
+                (true, _) => {}
+                (_, true) => self.counts.1 += 1,
+                (_, false) => self.counts.0 += 1,
+            }
+        }
+        self.counts.2 = self.list.len();
+    }
+
+    /// "<" and ">": the result list before or after the one shown.
+    fn turn(&mut self, fwd: bool) {
+        let (from, to) = if fwd { (&mut self.newer, &mut self.older) } else { (&mut self.older, &mut self.newer) };
+        if let Some(l) = from.pop() {
+            to.push(std::mem::replace(&mut self.list, l));
+            (self.sel, self.counts) = (0, (0, 0, 0));
+        }
+    }
+
+    fn start(&mut self, app: &mut App) {
+        let de = app.de;
+        let here = app.panels[app.active].dir.clone();
+        let roots = self.roots(&here);
+        if !self.within && !roots_ok(app, &roots) {
+            return;
+        }
+        match Run::start(&self.q, roots, self.within, de) {
+            Ok(run) => self.begin(app, run),
+            Err(e) => app.error(e),
+        }
+    }
+
+    /// The folders to search: the hits found so far, the marked entries, or the typed folders.
+    fn roots(&self, here: &Path) -> Vec<PathBuf> {
+        if self.within {
+            self.list
+                .iter()
+                .filter(|h| h.arch.is_none() && !h.path.as_os_str().is_empty())
+                .map(|h| h.path.clone())
+                .collect()
+        } else if self.q.only_marked && !self.marked.is_empty() {
+            self.marked.clone()
+        } else {
+            self.q.dirs.split(';').map(str::trim).filter(|s| !s.is_empty()).map(|s| here.join(s)).collect()
+        }
+    }
+
+    /// A search runs: its words and folders are remembered, and the hits so far move to the older lists.
+    fn begin(&mut self, app: &mut App, run: Run) {
+        form::remember(&mut app.set, "find.pat", &self.q.pat);
+        form::remember(&mut app.set, "find.dirs", &self.q.dirs);
+        if self.q.text_on {
+            form::remember(&mut app.set, "find.text", &self.q.text);
+        }
+        app.save_conf();
+        let old = std::mem::take(&mut self.list);
+        if !old.is_empty() {
+            self.older.push(old);
+            if self.older.len() > LISTS {
+                self.older.remove(0);
+            }
+        }
+        self.newer.clear();
+        (self.run, self.sel, self.counts, self.complete) = (Some(run), 0, (0, 0, 0), false);
+    }
+
+    /// F3: the viewer over all files found, opened at the chosen one.
+    fn view(&self, app: &mut App) {
+        let files: Vec<(usize, viewer::Src)> = (1..)
+            .zip(&self.list)
+            .filter(|(_, h)| !h.is_dir && !h.path.as_os_str().is_empty())
+            .map(|(i, h)| match &h.arch {
+                Some((z, inner)) => (i, viewer::Src::Zip(z.clone(), inner.clone())),
+                None => (i, viewer::Src::File(h.path.clone())),
+            })
+            .collect();
+        let at = match files.iter().position(|f| f.0 == self.sel) {
+            Some(at) => at,
+            None if self.sel == 0 && !files.is_empty() => 0,
+            None => return,
+        };
+        match viewer::Viewer::open(&app.set, files.into_iter().map(|f| f.1).collect(), at) {
+            Ok(v) => app.dlg = Dlg::View(Box::new(v)),
+            Err(e) => app.error(e),
+        }
+    }
+
+    /// "gehe zu": the panel shows the folder of the chosen hit, the cursor on it.
+    fn goto(&self, app: &mut App) -> bool {
+        let Some(h) = self.hit() else { return false };
+        let a = app.active;
+        match &h.arch {
+            Some((z, inner)) => {
+                let (pre, leaf) = match inner.rsplit_once('/') {
+                    Some((p, l)) => (format!("{p}/"), l.to_string()),
+                    None => (String::new(), inner.clone()),
+                };
+                let (z, dir) = (z.clone(), z.parent().unwrap_or(z).to_path_buf());
+                app.arc_then(z.clone(), move |app: &mut App| app.goto(a, dir, Some((z, pre)), Some(&leaf)));
+            }
+            None => {
+                let name = h.path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                app.goto(a, h.path.parent().unwrap_or(&h.path).to_path_buf(), None, Some(&name));
+            }
+        }
+        true
+    }
+
+    fn general(&mut self, ui: &mut egui::Ui, de: bool, hist: &[Vec<String>; 3], enter: bool, act: &mut Act) {
+        self.general_top(ui, de, hist, enter, act);
+        self.general_flags(ui, de);
+        ui.separator();
+        self.general_text(ui, de, hist, enter, act);
+    }
+
+    fn general_top(&mut self, ui: &mut egui::Ui, de: bool, hist: &[Vec<String>; 3], enter: bool, act: &mut Act) {
+        let q = &mut self.q;
+        egui::Grid::new("find_top").num_columns(2).show(ui, |ui| {
+            ui.label(tr(de, "Suchen nach:", "Search for:"));
+            let te = form::field(ui, "find_pat", &mut q.pat, &hist[0], 380.0);
+            if std::mem::take(&mut self.fresh) {
+                te.request_focus();
+            }
+            if te.lost_focus() && enter {
+                *act = Act::Start;
+            }
+            ui.end_row();
+            ui.label(tr(de, "Suchen in:", "Search in:"));
+            dirs_row(ui, de, &mut q.dirs, self.define, &hist[1], enter, act);
+            ui.end_row();
+        });
+    }
+
+    fn general_flags(&mut self, ui: &mut egui::Ui, de: bool) {
+        let q = &mut self.q;
+        ui.horizontal(|ui| {
+            ui.checkbox(&mut q.regex, "RegEx");
+            ui.add_space(24.0);
+            let marked = egui::Checkbox::new(&mut q.only_marked, tr(de, "Nur im Markierten", "Only in what is marked"));
+            ui.add_enabled(!self.marked.is_empty(), marked);
+        });
+        ui.horizontal(|ui| {
+            ui.add_enabled(self.es, egui::Checkbox::new(&mut q.everything, "'Everything'"));
+            ui.checkbox(&mut q.archives, tr(de, "Auch in Archiven", "In archives too"));
+        });
+        ui.horizontal(|ui| {
+            ui.add_space(84.0);
+            ui.label(tr(de, "Unterordner:", "Subfolders:"));
+            let levels = tr(de, "Ebene(n)", "level(s)");
+            let items: Vec<String> =
+                [tr(de, "alle Ebenen", "all levels").to_string(), tr(de, "keine", "none").to_string()]
+                    .into_iter()
+                    .chain((1..100).map(|n| format!("{n} {levels}")))
+                    .collect();
+            let mut i = (q.depth + 1).clamp(0, 100) as usize;
+            if form::combo(ui, "find_depth", &mut i, &items.iter().map(String::as_str).collect::<Vec<_>>(), 170.0) {
+                q.depth = i as i32 - 1;
+            }
+        });
+    }
+
+    fn general_text(&mut self, ui: &mut egui::Ui, de: bool, hist: &[Vec<String>; 3], enter: bool, act: &mut Act) {
+        let q = &mut self.q;
+        ui.horizontal(|ui| {
+            ui.checkbox(&mut q.text_on, tr(de, "Text suchen:", "Find text:"));
+            ui.add_enabled_ui(q.text_on, |ui| {
+                if form::field(ui, "find_text", &mut q.text, &hist[2], 366.0).lost_focus() && enter {
+                    *act = Act::Start;
+                }
+            });
+        });
+        ui.add_enabled_ui(q.text_on, |ui| {
+            ui.columns(2, |c| {
+                c[0].checkbox(&mut q.words, tr(de, "Als ganzes Wort", "As a whole word"));
+                c[0].checkbox(&mut q.case, tr(de, "Groß und klein unterscheiden", "Tell capitals from small letters"));
+                c[0].checkbox(&mut q.text_regex, tr(de, "Regulärer Ausdruck", "Regular expression"));
+                c[0].checkbox(&mut q.hex, "Hex");
+                c[0].checkbox(&mut q.not, tr(de, "Dateien ohne diesen Text", "Files without this text"));
+                c[1].checkbox(&mut q.enc[0], tr(de, "Windows (ANSI)", "Windows (ANSI)"));
+                c[1].checkbox(&mut q.enc[1], tr(de, "DOS (OEM)", "DOS (OEM)"));
+                c[1].checkbox(&mut q.enc[2], "Unicode UTF16");
+                c[1].checkbox(&mut q.enc[3], "UTF8");
+                c[1].checkbox(&mut q.enc[4], tr(de, "Office-Dokumente und E-Books", "Office documents and e-books"));
+                c[1].horizontal(|ui| {
+                    prop_menu(ui, de, &mut q.text_props, true);
+                    ui.checkbox(&mut q.enc[5], "Plugins:");
+                    ui.add(egui::Label::new(prop_names(de, &q.text_props)).truncate());
+                });
+            });
+        });
+    }
+
+    fn advanced(&mut self, ui: &mut egui::Ui, de: bool) {
+        self.advanced_grid(ui, de);
+        ui.separator();
+        self.advanced_attrs(ui, de);
+        ui.separator();
+        self.advanced_dups(ui, de);
+    }
+
+    fn advanced_grid(&mut self, ui: &mut egui::Ui, de: bool) {
+        let q = &mut self.q;
+        let units = if de {
+            ["Minute(n)", "Stunde(n)", "Tag(e)", "Woche(n)", "Monat(e)", "Jahr(e)"]
+        } else {
+            ["minute(s)", "hour(s)", "day(s)", "week(s)", "month(s)", "year(s)"]
+        };
+        egui::Grid::new("find_adv").num_columns(2).show(ui, |ui| {
+            if ui.checkbox(&mut q.date_on, tr(de, "Geändert von – bis:", "Changed from – to:")).changed()
+                && q.date_on
+                && q.to.is_empty()
+            {
+                q.to = chrono::Local::now().format("%d.%m.%Y").to_string();
+            }
+            ui.add_enabled_ui(q.date_on, |ui| {
+                ui.horizontal(|ui| {
+                    ui.add(egui::TextEdit::singleline(&mut q.from).id_salt("find_from").desired_width(110.0))
+                        .on_hover_text(tr(de, "von (TT.MM.JJJJ)", "from (DD.MM.YYYY)"));
+                    day_menu(ui, de, &mut q.from);
+                    ui.label(tr(de, "und", "and"));
+                    ui.add(egui::TextEdit::singleline(&mut q.to).id_salt("find_to").desired_width(110.0))
+                        .on_hover_text(tr(de, "bis (TT.MM.JJJJ)", "to (DD.MM.YYYY)"));
+                    day_menu(ui, de, &mut q.to);
+                });
+            });
+            ui.end_row();
+            let ages = [
+                (
+                    &mut q.newer_on,
+                    &mut q.newer,
+                    &mut q.newer_unit,
+                    tr(de, "Höchstens so alt:", "At most this old:"),
+                    "find_newer",
+                ),
+                (&mut q.older_on, &mut q.older, &mut q.older_unit, tr(de, "Älter als:", "Older than:"), "find_older"),
+            ];
+            for (on, n, unit, label, id) in ages {
+                ui.checkbox(on, label);
+                ui.add_enabled_ui(*on, |ui| {
+                    ui.horizontal(|ui| {
+                        form::number(ui, n, 0, 99_999, 110.0);
+                        form::combo(ui, id, unit, &units, 110.0);
+                    });
+                });
+                ui.end_row();
+            }
+            ui.checkbox(&mut q.size_on, tr(de, "Dateigröße:", "File size:"));
+            ui.add_enabled_ui(q.size_on, |ui| {
+                ui.horizontal(|ui| {
+                    form::combo(ui, "find_size_op", &mut q.size_op, &["=", ">", "<"], 44.0);
+                    form::number(ui, &mut q.size, 0, u64::MAX >> 31, 110.0);
+                    form::combo(
+                        ui,
+                        "find_size_unit",
+                        &mut q.size_unit,
+                        &["bytes", "kbytes", "Mbytes", "Gbytes"],
+                        110.0,
+                    );
+                });
+            });
+            ui.end_row();
+        });
+    }
+
+    fn advanced_attrs(&mut self, ui: &mut egui::Ui, de: bool) {
+        let q = &mut self.q;
+        ui.horizontal_top(|ui| {
+            ui.checkbox(&mut q.attr_on, tr(de, "Attribute:", "Attributes:"));
+            ui.add_enabled_ui(q.attr_on, |ui| {
+                egui::Grid::new("find_attrs").show(ui, |ui| {
+                    // the order of the boxes on screen
+                    for row in [&[0, 2, 4, 6][..], &[1, 3, 5]] {
+                        for i in row {
+                            form::tri(ui, &mut q.attrs[*i], tr(de, ATTRS[*i].0, ATTRS[*i].1));
+                        }
+                        ui.end_row();
+                    }
+                });
+            });
+        });
+    }
+
+    fn advanced_dups(&mut self, ui: &mut egui::Ui, de: bool) {
+        let q = &mut self.q;
+        ui.checkbox(&mut q.dup, tr(de, "Doppelte Dateien finden", "Find files that exist twice"));
+        ui.add_enabled_ui(q.dup, |ui| {
+            ui.horizontal(|ui| {
+                ui.add_space(18.0);
+                ui.checkbox(&mut q.dup_name, tr(de, "gleicher Name", "same name"));
+                ui.checkbox(&mut q.dup_size, tr(de, "gleiche Größe", "same size"));
+                ui.checkbox(&mut q.dup_content, tr(de, "mit demselben Inhalt", "with the same content"));
+            });
+            ui.horizontal(|ui| {
+                ui.add_space(18.0);
+                ui.checkbox(&mut q.dup_fields, tr(de, "mit derselben Angabe:", "with the same detail:"));
+                ui.add_enabled_ui(q.dup_fields, |ui| {
+                    prop_menu(ui, de, &mut q.dup_props, false);
+                    ui.add(egui::Label::new(prop_names(de, &q.dup_props)).truncate());
+                });
+            });
+        });
+    }
+
+    fn rules(&mut self, ui: &mut egui::Ui, de: bool) {
+        let q = &mut self.q;
+        ui.horizontal(|ui| {
+            ui.checkbox(&mut q.rules_on, tr(de, "Nach Angaben suchen", "Search by details"));
+            ui.add_space(16.0);
+            ui.label(tr(de, "Kombinieren mit:", "Combine with:"));
+            ui.radio_value(&mut q.any, false, tr(de, "alle müssen zutreffen", "all must hold"));
+            ui.radio_value(&mut q.any, true, tr(de, "eine genügt", "one is enough"));
+        });
+        ui.separator();
+        self.rule_grid(ui, de);
+        self.rule_buttons(ui, de);
+    }
+
+    fn rule_grid(&mut self, ui: &mut egui::Ui, de: bool) {
+        let q = &mut self.q;
+        // the window always has a first rule to fill in
+        if q.rules.is_empty() {
+            q.rules.push((0, 0, String::new()));
+        }
+        let names: Vec<&str> = props::names(de, false).into_iter().map(|n| n.1).collect();
+        egui::ScrollArea::vertical().max_height(150.0).show(ui, |ui| {
+            egui::Grid::new("find_rules").num_columns(4).show(ui, |ui| {
+                for head in [
+                    tr(de, "Plugin:", "Plugin:"),
+                    tr(de, "Eigenschaft:", "Property:"),
+                    "OP:",
+                    tr(de, "Wert:", "Value:"),
+                ] {
+                    ui.label(head);
+                }
+                ui.end_row();
+                for (n, (prop, op, want)) in q.rules.iter_mut().enumerate() {
+                    form::combo(ui, &format!("find_rule_src{n}"), &mut 0, &[props::SOURCE], 56.0);
+                    if form::combo(ui, &format!("find_rule_prop{n}"), prop, &names, 130.0) {
+                        *op = 0;
+                    }
+                    form::combo(ui, &format!("find_rule_op{n}"), op, props::ops(props::PROPS[*prop].kind, de), 104.0);
+                    ui.add(egui::TextEdit::singleline(want).id_salt(("find_rule_val", n)).desired_width(130.0));
+                    ui.end_row();
+                }
+            });
+        });
+    }
+
+    fn rule_buttons(&mut self, ui: &mut egui::Ui, de: bool) {
+        let q = &mut self.q;
+        ui.horizontal(|ui| {
+            if ui.button(tr(de, "Mehr Regeln", "More rules")).clicked() {
+                q.rules.push((0, 0, String::new()));
+            }
+            if ui.button(tr(de, "Weniger Regeln", "Fewer rules")).clicked() && q.rules.len() > 1 {
+                q.rules.pop();
+            }
+        });
+    }
+
+    fn saves(&mut self, ui: &mut egui::Ui, de: bool, names: &[String], act: &mut Act) {
+        ui.label(tr(de, "Gespeicherte Suchparameter:", "Saved search parameters:"));
+        ui.horizontal_top(|ui| {
+            egui::Frame::canvas(ui.style()).show(ui, |ui| self.saves_list(ui, names, act));
+            ui.vertical(|ui| self.saves_buttons(ui, de, names.len(), act));
+        });
+    }
+
+    fn saves_list(&mut self, ui: &mut egui::Ui, names: &[String], act: &mut Act) {
+        egui::ScrollArea::vertical().id_salt("find_saves").max_height(150.0).auto_shrink(false).max_width(340.0).show(
+            ui,
+            |ui| {
+                for (i, name) in names.iter().enumerate() {
+                    let r = ui.selectable_label(self.saved_sel == i, name);
+                    if r.clicked() || r.double_clicked() {
+                        self.saved_sel = i;
+                    }
+                    if r.double_clicked() {
+                        *act = Act::Load;
+                    }
+                }
+            },
+        );
+    }
+
+    fn saves_buttons(&self, ui: &mut egui::Ui, de: bool, count: usize, act: &mut Act) {
+        let some = self.saved_sel < count;
+        if ui.add_enabled(some, egui::Button::new(tr(de, "Laden", "Load"))).clicked() {
+            *act = Act::Load;
+        }
+        if ui.button(tr(de, "Speichern", "Save")).clicked() {
+            *act = Act::Save;
+        }
+        if ui.add_enabled(some, egui::Button::new(tr(de, "Löschen", "Delete"))).clicked() {
+            *act = Act::Delete;
+        }
+    }
+
+    fn results(&mut self, ui: &mut egui::Ui, de: bool, running: bool, counts: &str, foot: &str, act: &mut Act) {
+        self.results_nav(ui, de, running);
+        self.hit_list(ui, counts, act);
+        self.results_buttons(ui, de, act);
+        ui.add(egui::Label::new(foot).truncate());
+    }
+
+    fn results_nav(&mut self, ui: &mut egui::Ui, de: bool, running: bool) {
+        ui.horizontal(|ui| {
+            ui.label(tr(de, "Suchergebnisse:", "Search results:"));
+            ui.add_space(120.0);
+            let old = ui.add_enabled(!running && !self.older.is_empty(), egui::Button::new("<")).on_hover_text(tr(
+                de,
+                "Vorherige Ergebnisliste",
+                "Previous result list",
+            ));
+            let new = ui.add_enabled(!running && !self.newer.is_empty(), egui::Button::new(">")).on_hover_text(tr(
+                de,
+                "Nächste Ergebnisliste",
+                "Next result list",
+            ));
+            if old.clicked() || new.clicked() {
+                self.turn(new.clicked());
+            }
+            ui.checkbox(&mut self.within, tr(de, "F2 Nur in den Treffern suchen", "F2 Search in the finds only"));
+        });
+    }
+
+    fn hit_list(&mut self, ui: &mut egui::Ui, counts: &str, act: &mut Act) {
+        let row = ui.spacing().interact_size.y;
+        let mut area = egui::ScrollArea::vertical().id_salt("find_hits").max_height(230.0).auto_shrink(false);
+        if std::mem::take(&mut self.jump) {
+            area =
+                area.vertical_scroll_offset((self.sel as f32 * (row + ui.spacing().item_spacing.y) - 100.0).max(0.0));
+        }
+        egui::Frame::canvas(ui.style()).show(ui, |ui| {
+            area.show_rows(ui, row, self.list.len() + 1, |ui, range| {
+                for i in range {
+                    let Some(text) = self.hit_text(i, counts) else {
+                        // the gap between two groups of doubles
+                        ui.allocate_space(vec2(1.0, row));
+                        continue;
+                    };
+                    let r = ui.selectable_label(self.sel == i, text);
+                    if r.clicked() || r.double_clicked() {
+                        self.sel = i;
+                    }
+                    if r.double_clicked() {
+                        *act = Act::Goto;
+                    }
+                }
+            });
+        });
+    }
+
+    fn results_buttons(&mut self, ui: &mut egui::Ui, de: bool, act: &mut Act) {
+        let row = ui.spacing().interact_size.y;
+        ui.horizontal(|ui| {
+            let buttons = [
+                (tr(de, "F3 Anzeigen", "F3 View"), Act::View),
+                (tr(de, "F4 Bearbeiten", "F4 Edit"), Act::Edit),
+                (tr(de, "neue Suche", "New search"), Act::New),
+                (tr(de, "gehe zu", "Go to file"), Act::Goto),
+                (tr(de, "anwenden", "Feed to listbox"), Act::Feed),
+            ];
+            for (label, a) in buttons {
+                if ui.add_sized([104.0, row], egui::Button::new(label)).clicked() {
+                    *act = a;
+                }
+            }
+        });
+    }
+}
+
+/// The folders of a search exist and are named; otherwise the error names the first one missing.
+fn roots_ok(app: &mut App, roots: &[PathBuf]) -> bool {
+    let de = app.de;
+    if let Some(gone) = roots.iter().find(|r| !r.exists()) {
+        app.error(format!("{}\n{}", gone.display(), tr(de, "Verzeichnis nicht gefunden.", "Directory not found.")));
+        return false;
+    }
+    if roots.is_empty() {
+        app.error(tr(de, "Bitte angeben, wo gesucht werden soll.", "Please say where to search."));
+        return false;
+    }
+    true
+}
+
+/// One check box per drive, with its label.
+fn drive_checks(ui: &mut egui::Ui, list: &mut [(PathBuf, String, bool)]) {
+    for (d, label, on) in list.iter_mut() {
+        ui.checkbox(on, format!("{} {label}", d.display()));
+    }
+}
+
+/// "eingebaute Platten" ticks the fixed drives; OK and Cancel are answered here.
+fn drive_buttons(ui: &mut egui::Ui, de: bool, list: &mut [(PathBuf, String, bool)], ok: &mut bool, cancel: &mut bool) {
+    if ui.button(tr(de, "eingebaute Platten", "built-in disks")).clicked() {
+        for (d, _, on) in list.iter_mut() {
+            *on = sys::fixed(d);
+        }
+    }
+    *ok = ui.button("   OK   ").clicked();
+    *cancel = ui.button(tr(de, "Abbrechen", "Cancel")).clicked();
+}
+
+/// The folder field of the search with its tree and drives buttons.
+fn dirs_row(ui: &mut egui::Ui, de: bool, dirs: &mut String, locked: bool, hist: &[String], enter: bool, act: &mut Act) {
+    ui.add_enabled_ui(!locked, |ui| {
+        ui.horizontal(|ui| {
+            if form::field(ui, "find_dirs", dirs, hist, 262.0).lost_focus() && enter {
+                *act = Act::Start;
+            }
+            if ui.button(">>").on_hover_text(tr(de, "Verzeichnisbaum", "Directory tree")).clicked() {
+                *act = Act::Tree;
+            }
+            if ui.button(tr(de, "Laufwerke", "Drives")).clicked() {
+                *act = Act::Drives;
+            }
+        });
+    });
+}
+
+/// What the search window draws this time; the parts of it borrow the values of `show`.
+struct View<'a> {
+    de: bool,
+    running: bool,
+    /// Enter answers the search window itself (no window above it is open)
+    enter: bool,
+    hist: &'a [Vec<String>; 3],
+    names: &'a [String],
+    counts: &'a str,
+    foot: &'a str,
+}
+
+impl Find {
+    /// The tabs with their part, the buttons beside them, and the results under both.
+    fn body(&mut self, ui: &mut egui::Ui, v: &View, act: &mut Act) {
+        ui.horizontal_top(|ui| {
+            ui.vertical(|ui| {
+                ui.set_width(478.0);
+                let tabs = [
+                    tr(v.de, "Allgemeines", "General"),
+                    tr(v.de, "Erweitert", "Advanced"),
+                    "Plugins",
+                    tr(v.de, "Laden/Speichern", "Load/Save"),
+                ];
+                form::tabs(ui, &mut self.tab, &tabs);
+                ui.add_enabled_ui(!v.running, |ui| match self.tab {
+                    0 => self.general(ui, v.de, v.hist, v.enter, act),
+                    1 => self.advanced(ui, v.de),
+                    2 => self.rules(ui, v.de),
+                    _ => self.saves(ui, v.de, v.names, act),
+                });
+            });
+            ui.vertical(|ui| self.start_buttons(ui, v, act));
+        });
+        if self.run.is_some() {
+            self.results(ui, v.de, v.running, v.counts, v.foot, act);
+        }
+    }
+
+    /// The start or save button, and Cancel.
+    fn start_buttons(&self, ui: &mut egui::Ui, v: &View, act: &mut Act) {
+        let h = ui.spacing().interact_size.y;
+        let first = if self.define {
+            (tr(v.de, "Speichern", "Save"), Act::Save)
+        } else {
+            (tr(v.de, "Suche starten", "Start search"), Act::Start)
+        };
+        if ui.add_enabled(!v.running, egui::Button::new(first.0).min_size(vec2(96.0, h))).clicked() {
+            *act = first.1;
+        }
+        if ui.add_sized([96.0, h], egui::Button::new(tr(v.de, "Abbrechen", "Cancel"))).clicked() {
+            *act = Act::Cancel;
+        }
+    }
+
+    /// The results that the search has found so far; the window is repainted while it runs.
+    fn poll_results(&mut self, ctx: &egui::Context) {
+        if let (Some(r), false) = (&self.run, self.complete) {
+            // first whether it is done, then what it found: nothing found in between gets lost
+            let done = r.done();
+            r.fetch(&mut self.list);
+            self.complete = done;
+            ctx.request_repaint();
+        }
+    }
+
+    /// What Enter, the close button or the define mode ask for when no button was pressed.
+    fn final_act(&self, mut act: Act, closed: bool, own_enter: bool, free: bool, sub: bool) -> Act {
+        // Enter with no field in use: to the chosen hit, or the search starts
+        if own_enter && free && act == Act::None {
+            act = if self.hit().is_some() { Act::Goto } else { Act::Start };
+        }
+        if closed && !sub {
+            act = Act::Cancel;
+        }
+        if self.define && act == Act::Start {
+            act = Act::Save;
+        }
+        act
+    }
+
+    /// F2, F3, F4 and the arrow keys while the results are there.
+    fn nav_keys(&mut self, ctx: &egui::Context, free: bool, act: &mut Act) {
+        let (f2, f3, f4, step) = ctx.input(|i| {
+            let n = self.list.len() as i64 + 1;
+            let keys = [
+                (Key::ArrowUp, -1),
+                (Key::ArrowDown, 1),
+                (Key::PageUp, -12),
+                (Key::PageDown, 12),
+                (Key::Home, -n),
+                (Key::End, n),
+            ];
+            (
+                i.key_pressed(Key::F2),
+                i.key_pressed(Key::F3),
+                i.key_pressed(Key::F4),
+                keys.iter().filter(|k| i.key_pressed(k.0)).map(|k| k.1).sum::<i64>(),
+            )
+        });
+        self.within ^= f2;
+        if f3 {
+            *act = Act::View;
+        } else if f4 {
+            *act = Act::Edit;
+        }
+        if free && step != 0 {
+            self.sel = (self.sel as i64 + step).clamp(0, self.list.len() as i64) as usize;
+            self.jump = true;
+        }
+    }
+
+    /// Does what the clicked or pressed action asks; true when the search window is to close.
+    fn apply(&mut self, app: &mut App, act: Act, running: bool, names: &[String]) -> bool {
+        match act {
+            Act::None => {}
+            Act::Start if running => {}
+            Act::Start => self.start(app),
+            Act::Cancel => match &self.run {
+                // a search at work is stopped first
+                Some(r) if running => r.stop(),
+                _ => return true,
+            },
+            Act::View => self.view(app),
+            Act::Edit => self.edit(app),
+            Act::New => self.reset(),
+            Act::Goto => return self.goto(app),
+            Act::Feed => return self.feed_hits(app),
+            Act::Tree => {
+                let at = PathBuf::from(self.q.dirs.split(';').next().unwrap_or("").trim());
+                self.pick.open(app, &at);
+            }
+            Act::Drives => self.open_drives(),
+            Act::Load => {
+                if let Some((_, q)) = saved(&app.set).into_iter().nth(self.saved_sel) {
+                    self.adopt(q);
+                    self.tab = 0;
+                }
+            }
+            Act::Save => self.naming = Some(names.get(self.saved_sel).cloned().unwrap_or_default()),
+            Act::Delete => self.delete_saved(app),
+        }
+        false
+    }
+
+    fn edit(&self, app: &mut App) {
+        if let Some(h) = self.hit().filter(|h| !h.is_dir && h.arch.is_none()) {
+            if let Err(e) = fsops::edit(&h.path, &app.opts.editor) {
+                app.error(e);
+            }
+        }
+    }
+
+    /// "neue Suche": the fields start empty again; the marked files and the engine stay.
+    fn reset(&mut self) {
+        let (q, marked, es) = (std::mem::take(&mut self.q), std::mem::take(&mut self.marked), self.es);
+        *self = Find { q, marked, es, fresh: true, ..Default::default() };
+    }
+
+    /// The hits without the archive entries and the gaps go to the panel; true when that happened.
+    fn feed_hits(&self, app: &mut App) -> bool {
+        let paths: Vec<PathBuf> = self
+            .list
+            .iter()
+            .filter(|h| h.arch.is_none() && !h.path.as_os_str().is_empty())
+            .map(|h| h.path.clone())
+            .collect();
+        if paths.is_empty() {
+            return false;
+        }
+        let a = app.active;
+        app.feed(a, paths);
+        true
+    }
+
+    fn open_drives(&mut self) {
+        let on: Vec<PathBuf> = self.q.dirs.split(';').map(|s| PathBuf::from(s.trim())).collect();
+        let line = |d: PathBuf| (fsops::vol_info(&d).0, on.contains(&d), d);
+        self.drives = Some(fsops::drives().into_iter().map(line).map(|(label, on, d)| (d, label, on)).collect());
+    }
+
+    fn delete_saved(&self, app: &mut App) {
+        let mut all = app.set.recs("searches");
+        if self.saved_sel < all.len() {
+            all.remove(self.saved_sel);
+            app.set.set_recs("searches", &all);
+            app.save_conf();
+        }
+    }
+
+    /// The text of row `i` of the results: 0 is the count line; None is a gap between two groups of doubles.
+    fn hit_text(&self, i: usize, counts: &str) -> Option<String> {
+        match i.checked_sub(1).map(|i| &self.list[i]) {
+            None => Some(counts.to_string()),
+            Some(h) if h.path.as_os_str().is_empty() => None,
+            Some(h) if h.is_dir => Some(format!("[{}]", h.path.display())),
+            Some(h) => Some(h.path.display().to_string()),
+        }
+    }
+
+    /// The window to pick drives; OK takes the ticked ones as the folders to search.
+    fn drives_window(&mut self, ctx: &egui::Context, de: bool, enter: bool) {
+        let Some(mut list) = self.drives.take() else {
+            return;
+        };
+        let (mut ok, mut cancel) = (false, false);
+        let closed = form::window(ctx, "find_drives", tr(de, "Laufwerke auswählen", "Select drives"), 300.0, |ui| {
+            ui.label(tr(de, "Laufwerke auswählen:", "Select drives:"));
+            egui::ScrollArea::vertical().max_height(240.0).show(ui, |ui| drive_checks(ui, &mut list));
+            ui.horizontal(|ui| drive_buttons(ui, de, &mut list, &mut ok, &mut cancel));
+        });
+        if ok || enter {
+            let picked: Vec<String> = list.iter().filter(|d| d.2).map(|d| d.0.display().to_string()).collect();
+            if !picked.is_empty() {
+                self.q.dirs = picked.join(";");
+            }
+        } else if !cancel && !closed {
+            self.drives = Some(list);
+        }
+    }
+
+    /// The window that names a saved search; true when the search window is to close.
+    fn naming_window(&mut self, app: &mut App, ctx: &egui::Context, enter: bool) -> bool {
+        let de = app.de;
+        let Some(mut name) = self.naming.take() else {
+            return false;
+        };
+        let (mut ok, mut cancel) = (false, false);
+        let closed =
+            form::window(ctx, "find_name", tr(de, "Suchparameter speichern", "Save search parameters"), 320.0, |ui| {
+                ui.label(tr(de, "Name der Suche:", "Name of the search:"));
+                let te = ui
+                    .add(egui::TextEdit::singleline(&mut name).id_salt("find_name_field").desired_width(f32::INFINITY));
+                if !te.has_focus() && !te.lost_focus() {
+                    te.request_focus();
+                }
+                ok = te.lost_focus() && enter;
+                if !self.define {
+                    ui.checkbox(
+                        &mut self.keep_dirs,
+                        tr(de, "Suchpfad mit speichern", "Save the folders to search as well"),
+                    );
+                }
+                ui.horizontal(|ui| {
+                    ok |= ui.button("   OK   ").clicked();
+                    cancel = ui.button(tr(de, "Abbrechen", "Cancel")).clicked();
+                });
+            });
+        if ok && !name.trim().is_empty() {
+            let mut q = self.q.clone();
+            if self.define || !self.keep_dirs {
+                q.dirs.clear();
+            }
+            save(&mut app.set, &name, &q);
+            app.save_conf();
+            // a selection type is defined: back to the window that asked for it
+            return self.define;
+        } else if !cancel && !closed {
+            self.naming = Some(name);
+        }
+        false
+    }
+}
+
+impl form::Tool for Find {
+    fn show(&mut self, app: &mut App, ctx: &egui::Context, enter: bool) -> bool {
+        let de = app.de;
+        self.poll_results(ctx);
+        self.recount();
+        let running = self.run.is_some() && !self.complete;
+        let sub = self.pick.is_open() || self.drives.is_some() || self.naming.is_some();
+        let free = !sub && ctx.memory(|m| m.focused().is_none());
+        let own_enter = enter && !sub;
+        let hist = ["find.pat", "find.dirs", "find.text"].map(|n| form::history(&app.set, n));
+        let names: Vec<String> =
+            if self.tab == 3 { saved(&app.set).into_iter().map(|s| s.0).collect() } else { Vec::new() };
+        let counts = format!(
+            "[{} {} {} {}]",
+            self.counts.0,
+            tr(de, "Dateien und", "files and"),
+            self.counts.1,
+            tr(de, "Verzeichnisse gefunden", "directories found")
+        );
+        let foot = match &self.run {
+            Some(r) if running => r.at(),
+            _ => counts.clone(),
+        };
+        let v = View { de, running, enter: own_enter, hist: &hist, names: &names, counts: &counts, foot: &foot };
+        let mut act = Act::None;
+        let title = if self.define {
+            tr(de, "Suche festlegen", "Define a search")
+        } else {
+            tr(de, "Dateien suchen", "Find files")
+        };
+        let closed = form::window(ctx, "find", title, 590.0, |ui| self.body(ui, &v, &mut act));
+        if self.run.is_some() && !sub {
+            self.nav_keys(ctx, free, &mut act);
+        }
+        let act = self.final_act(act, closed, own_enter, free, sub);
+        if self.apply(app, act, running, &names) {
+            return false;
+        }
+        // the windows on top of this one come after it, so they are in front;
+        // the Enter that opened one of them is not its answer
+        let enter = enter && sub;
+        if let Some(dir) = self.pick.show(app, ctx, enter) {
+            self.q.dirs = dir.display().to_string();
+        }
+        self.drives_window(ctx, de, enter);
+        !self.naming_window(app, ctx, enter)
+    }
+}
+
+/// What a group selection asks of each name.
+pub enum Filter {
+    Wild(String),
+    Re(Regex),
+    Saved(Box<Job>),
+}
+
+impl Filter {
+    /// "<..." is a regular expression, ">name" a saved search, anything else wildcards.
+    pub fn new(set: &conf::Settings, pat: &str, de: bool) -> Result<Filter, String> {
+        if let Some(src) = pat.strip_prefix('<') {
+            let head = tr(de, "Fehler im regulären Ausdruck:", "Error in the regular expression:");
+            RegexBuilder::new(src).case_insensitive(true).build().map(Filter::Re).map_err(|e| format!("{head}\n{e}"))
+        } else if let Some(name) = pat.strip_prefix('>') {
+            let gone = || {
+                format!(
+                    "{name}\n{}",
+                    tr(de, "Diesen Auswahltyp gibt es nicht.", "There is no selection type of this name.")
+                )
+            };
+            let q = saved(set).into_iter().find(|s| s.0.eq_ignore_ascii_case(name.trim())).ok_or_else(gone)?.1;
+            Job::new(&q, de).map(|j| Filter::Saved(Box::new(j)))
+        } else {
+            Ok(Filter::Wild(pat.into()))
+        }
+    }
+
+    /// `dir`: the folder the entry is in on a drive. None in archives and on servers: there the name, the size and the time decide.
+    pub fn ok(&mut self, e: &Entry, dir: Option<&Path>) -> bool {
+        match self {
+            Filter::Wild(p) => mech::wild(p, &e.name),
+            Filter::Re(r) => r.is_match(extra::leaf(&e.name)),
+            Filter::Saved(j) => {
+                let file = dir.map(|d| d.join(&e.name));
+                match file.as_ref().and_then(|f| fs::metadata(f).ok()) {
+                    Some(md) => j.fits(file.as_ref().unwrap(), &md),
+                    None => j.light(extra::leaf(&e.name), e.is_dir, e.size, e.mtime),
+                }
+            }
+        }
+    }
+}
+
+/// "Auswahl erweitern" and "Auswahl reduzieren" (Num + and Num -).
+pub struct Group {
+    on: bool,
+    pub pat: String,
+    sel: Option<usize>,
+    fresh: bool,
+}
+
+impl Group {
+    pub fn new(on: bool, pat: String) -> Group {
+        Group { on, pat, sel: None, fresh: true }
+    }
+}
+
+impl Group {
+    /// The saved searches to pick from; a double click picks one and answers OK.
+    fn name_list(&mut self, ui: &mut egui::Ui, names: &[String]) -> bool {
+        let mut picked = false;
+        egui::Frame::canvas(ui.style()).show(ui, |ui| {
+            egui::ScrollArea::vertical().max_height(120.0).auto_shrink(false).show(ui, |ui| {
+                for (i, n) in names.iter().enumerate() {
+                    let r = ui.selectable_label(self.sel == Some(i), n);
+                    if r.clicked() || r.double_clicked() {
+                        self.sel = Some(i);
+                        self.pat = format!(">{n}");
+                    }
+                    picked |= r.double_clicked();
+                }
+            });
+        });
+        picked
+    }
+
+    /// "Definieren...": the chosen type is changed, any other text starts a new one.
+    fn define_selection(&self, app: &mut App) {
+        let q = self
+            .pat
+            .strip_prefix('>')
+            .and_then(|n| saved(&app.set).into_iter().find(|s| s.0.eq_ignore_ascii_case(n)))
+            .map(|s| s.1);
+        app.tool(Find::define(q.unwrap_or_default()));
+    }
+}
+
+impl form::Tool for Group {
+    fn show(&mut self, app: &mut App, ctx: &egui::Context, enter: bool) -> bool {
+        let de = app.de;
+        let hist = form::history(&app.set, "sel");
+        let names: Vec<String> = saved(&app.set).into_iter().map(|s| s.0).collect();
+        let (mut ok, mut cancel, mut define) = (false, false, false);
+        let title = if self.on {
+            tr(de, "Auswahl erweitern", "Expand selection")
+        } else {
+            tr(de, "Auswahl reduzieren", "Shrink selection")
+        };
+        let closed = form::window(ctx, "group", title, 392.0, |ui| {
+            ui.label(tr(
+                de,
+                "Dateiart angeben, z.B. *.txt, oder RegEx mit '<' am Anfang: <(a|b)",
+                "Specify file type, e.g. *.txt, or a RegEx with '<' in front: <(a|b)",
+            ));
+            let te = form::field(ui, "group_pat", &mut self.pat, &hist, 388.0);
+            if std::mem::take(&mut self.fresh) {
+                te.request_focus();
+                preselect(ui.ctx(), te.id, self.pat.chars().count());
+            }
+            ok = te.lost_focus() && enter;
+            ui.label(tr(
+                de,
+                "Oder wählen Sie einen vordefinierten Auswahltyp:",
+                "Or choose a predefined selection type:",
+            ));
+            ok |= self.name_list(ui, &names);
+            ui.horizontal(|ui| {
+                define = ui.button(tr(de, "Definieren...", "Define...")).clicked();
+                ui.add_space(120.0);
+                ok |= ui.button("   OK   ").clicked();
+                cancel = ui.button(tr(de, "Abbrechen", "Cancel")).clicked();
+            });
+        });
+        if define {
+            self.define_selection(app);
+            return true;
+        }
+        if ok && !self.pat.trim().is_empty() {
+            app.last_pat = self.pat.clone();
+            form::remember(&mut app.set, "sel", &self.pat);
+            app.save_conf();
+            app.mark(&self.pat, self.on);
+            return false;
+        }
+        !cancel && !closed
+    }
+}
+
+impl App {
+    /// Side `i` shows just these files and folders as one list, until it goes to another folder.
+    pub fn feed(&mut self, i: usize, paths: Vec<PathBuf>) {
+        // the folder all of them are in; files on several drives keep their whole paths
+        let mut base = paths.first().and_then(|p| p.parent()).map(Path::to_path_buf);
+        while let Some(b) = &base {
+            if paths.iter().all(|p| p != b && p.starts_with(b)) {
+                break;
+            }
+            base = b.parent().map(Path::to_path_buf);
+        }
+        let base = base.unwrap_or_else(|| self.panels[i].dir.clone());
+        let names = paths.iter().map(|p| p.strip_prefix(&base).unwrap_or(p).display().to_string()).collect();
+        self.panels[i].tree = None;
+        self.goto(i, base.clone(), None, None);
+        let p = &mut self.panels[i];
+        if p.dir != base || p.zip.is_some() || p.remote.is_some() {
+            return;
+        }
+        (p.branch, p.top, p.x.feed, p.x.at) = (true, 0, names, base);
+        self.rename = None;
+        self.reload();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::e2e::*;
+    use crate::*;
+    use egui::Role;
+
+    fn q() -> Query {
+        Query::default()
+    }
+
+    /// The search run to its end: what it found below `root`, "/" between the parts, sorted.
+    fn found(q: &Query, root: &Path) -> Vec<String> {
+        let run = Run::start(q, vec![root.to_path_buf()], false, true).unwrap();
+        while !run.done() {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let mut hits = Vec::new();
+        run.fetch(&mut hits);
+        let mut v: Vec<String> = hits
+            .iter()
+            .map(|h| h.path.strip_prefix(root).unwrap_or(&h.path).display().to_string().replace('\\', "/"))
+            .collect();
+        v.sort();
+        v
+    }
+
+    fn zip_of(path: &Path, files: &[(&str, &str)]) {
+        use io::Write;
+        let mut w = zip::ZipWriter::new(fs::File::create(path).unwrap());
+        for (name, text) in files {
+            w.start_file(*name, zip::write::SimpleFileOptions::default()).unwrap();
+            w.write_all(text.as_bytes()).unwrap();
+        }
+        w.finish().unwrap();
+    }
+
+    #[test]
+    fn searches_are_saved_whole() {
+        let full = Query {
+            pat: "*.txt a=b".into(),
+            dirs: "c:\\x;d:\\y".into(),
+            regex: true,
+            archives: true,
+            depth: 3,
+            text_on: true,
+            text: "a|b = c".into(),
+            words: true,
+            not: true,
+            enc: [false, true, false, true, true, true],
+            text_props: "Full name".into(),
+            date_on: true,
+            from: "01.02.2020".into(),
+            newer_on: true,
+            newer: 7,
+            newer_unit: 4,
+            size_on: true,
+            size_op: 2,
+            size: 300,
+            size_unit: 0,
+            attr_on: true,
+            attrs: [Some(true), None, Some(false), None, None, None, Some(true)],
+            dup: true,
+            dup_name: false,
+            dup_content: true,
+            dup_fields: true,
+            dup_props: props::PROPS[1].en.into(),
+            rules_on: true,
+            any: true,
+            rules: vec![(0, 1, "x|y".into()), (2, 0, String::new())],
+            ..q()
+        };
+        assert_eq!(Query::from_rec(&full.rec("n")), full);
+        assert_eq!(q().rec("plain"), ["plain"]);
+        let mut set = conf::Settings::default();
+        save(&mut set, "Eins", &full);
+        save(&mut set, "zwei", &q());
+        save(&mut set, "EINS", &Query { pat: "new".into(), ..q() });
+        let all = saved(&set);
+        assert_eq!(all.iter().map(|s| s.0.as_str()).collect::<Vec<_>>(), ["EINS", "zwei"]);
+        assert_eq!((all[0].1.pat.as_str(), &all[1].1), ("new", &q()));
+    }
+
+    #[test]
+    fn names_depth_and_what_files_are() {
+        let r = Rig::new(
+            "find-names",
+            &[("a.txt", "0123456789"), ("b.doc", "x"), ("sub/c.txt", "cc"), ("sub/deep/d.txt", ""), ("Sub2/", "")],
+        );
+        let root = r.base.clone();
+        let pat = |p: &str| Query { pat: p.into(), ..q() };
+        assert_eq!(found(&pat("*.txt"), &root), ["a.txt", "sub/c.txt", "sub/deep/d.txt"]);
+        assert_eq!(found(&pat(""), &root).len(), 7);
+        // a plain word finds the names that contain it; several entries; what "|" takes away
+        assert_eq!(found(&pat("sub"), &root), ["Sub2", "sub"]);
+        assert_eq!(found(&pat("b.doc;deep"), &root), ["b.doc", "sub/deep"]);
+        assert_eq!(found(&pat("*.txt | c*"), &root), ["a.txt", "sub/deep/d.txt"]);
+        assert_eq!(found(&Query { depth: 0, ..pat("*.txt") }, &root), ["a.txt"]);
+        assert_eq!(found(&Query { depth: 1, ..pat("*.txt") }, &root), ["a.txt", "sub/c.txt"]);
+        assert_eq!(found(&Query { regex: true, ..pat(r"^[AB]\.") }, &root), ["a.txt", "b.doc"]);
+        assert!(Run::start(&Query { regex: true, ..pat("(") }, vec![], false, true)
+            .is_err_and(|e| e.starts_with("Fehler im regulären Ausdruck:")));
+
+        // the size: folders have none
+        let size = |op, n, unit| Query { size_on: true, size_op: op, size: n, size_unit: unit, ..q() };
+        assert_eq!(found(&size(1, 1, 0), &root), ["a.txt", "sub/c.txt"]);
+        assert_eq!(found(&size(2, 2, 0), &root), ["b.doc", "sub/deep/d.txt"]);
+        assert_eq!(found(&size(0, 10, 0), &root), ["a.txt"]);
+        assert_eq!(found(&size(0, 0, 1), &root).len(), 4); // all below 1024 bytes
+        assert!(found(&size(1, 1, 1), &root).is_empty());
+
+        // the time: everything here is new
+        let today = chrono::Local::now().format("%d.%m.%Y").to_string();
+        assert_eq!(found(&Query { newer_on: true, ..q() }, &root).len(), 7);
+        assert!(found(&Query { older_on: true, ..q() }, &root).is_empty());
+        assert_eq!(found(&Query { newer_on: true, newer: 1, newer_unit: 5, ..pat("*.doc") }, &root), ["b.doc"]);
+        assert_eq!(
+            found(&Query { date_on: true, from: today.clone(), to: today.clone(), ..pat("*.doc") }, &root),
+            ["b.doc"]
+        );
+        assert_eq!(found(&Query { date_on: true, to: today, ..pat("*.doc") }, &root), ["b.doc"]);
+        assert!(found(&Query { date_on: true, from: "01.01.2000".into(), to: "02.01.2000".into(), ..q() }, &root)
+            .is_empty());
+        assert!(Run::start(&Query { date_on: true, from: "gestern".into(), ..q() }, vec![], false, true).is_err());
+
+        // attributes: grey boxes ask nothing
+        let attr = |i: usize, v| {
+            let mut a = Query { attr_on: true, ..q() };
+            a.attrs[i] = Some(v);
+            a
+        };
+        assert_eq!(found(&attr(4, true), &root), ["Sub2", "sub", "sub/deep"]);
+        assert_eq!(found(&attr(4, false), &root).len(), 4);
+        assert_eq!(found(&Query { attr_on: true, ..q() }, &root).len(), 7);
+
+        // rules on the properties: all of them, or one
+        let rule = |any, rules: &[(&str, usize, &str)]| Query {
+            rules_on: true,
+            any,
+            rules: rules.iter().map(|(p, o, w)| (props::find(p).unwrap(), *o, w.to_string())).collect(),
+            ..q()
+        };
+        let name = props::PROPS.iter().find(|p| p.kind == props::Kind::Text).unwrap().en;
+        assert_eq!(found(&rule(false, &[(name, 0, "c.t")]), &root), ["sub/c.txt"]);
+        assert!(found(&rule(false, &[(name, 0, "c.t"), (name, 0, "b.d")]), &root).is_empty());
+        assert_eq!(found(&rule(true, &[(name, 0, "c.t"), (name, 0, "b.d")]), &root), ["b.doc", "sub/c.txt"]);
+    }
+
+    #[test]
+    fn text_inside_files() {
+        let r = Rig::new(
+            "find-text",
+            &[("ansi.txt", "Hallo Welt, a needle here"), ("utf8.txt", "Grüße"), ("none.txt", "nothing"), ("d/", "")],
+        );
+        let root = r.base.clone();
+        let wide: Vec<u8> =
+            [0xFF, 0xFE].into_iter().chain("wide words".encode_utf16().flat_map(u16::to_le_bytes)).collect();
+        fs::write(r.p("utf16.txt"), wide).unwrap();
+        fs::write(r.p("bin.dat"), [0u8, 0x4D, 0x5A, 0x90]).unwrap();
+        let doc =
+            "<w:document><w:p><w:r><w:t>Vertrag</w:t></w:r></w:p><w:p><w:t>Ende &amp; aus</w:t></w:p></w:document>";
+        zip_of(&r.p("brief.docx"), &[("word/document.xml", doc)]);
+        let text = |t: &str| Query { text_on: true, text: t.into(), ..q() };
+
+        assert_eq!(found(&text("needle"), &root), ["ansi.txt"]);
+        assert_eq!(found(&text("NEEDLE"), &root), ["ansi.txt"]);
+        assert!(found(&Query { case: true, ..text("NEEDLE") }, &root).is_empty());
+        assert!(found(&Query { words: true, ..text("need") }, &root).is_empty());
+        assert_eq!(found(&Query { words: true, ..text("a needle") }, &root), ["ansi.txt"]);
+        assert!(found(&text("ne+dle"), &root).is_empty());
+        assert_eq!(found(&Query { text_regex: true, ..text("ne+dle|nothing$") }, &root), ["ansi.txt", "none.txt"]);
+        assert!(Run::start(&Query { text_regex: true, ..text("(") }, vec![], false, true).is_err());
+        // the box is off: the text is not asked for
+        assert_eq!(found(&Query { text_on: false, ..text("needle") }, &root).len(), 7);
+        // files without the text; folders are never among them
+        assert_eq!(
+            found(&Query { not: true, ..text("needle") }, &root),
+            ["bin.dat", "brief.docx", "none.txt", "utf16.txt", "utf8.txt"]
+        );
+
+        assert_eq!(found(&Query { hex: true, ..text("4d 5A90") }, &root), ["bin.dat"]);
+        assert!(Run::start(&Query { hex: true, ..text("4D5") }, vec![], false, true).is_err());
+
+        let enc = |i: usize, t: &str| {
+            let mut e = Query { enc: [false; 6], ..text(t) };
+            e.enc[i] = true;
+            e
+        };
+        assert!(found(&text("wide words"), &root).is_empty());
+        assert_eq!(found(&enc(2, "wide words"), &root), ["utf16.txt"]);
+        assert_eq!(found(&enc(3, "grüsse"), &root), Vec::<String>::new());
+        assert_eq!(found(&enc(3, "GRÜßE"), &root), ["utf8.txt"]);
+        assert!(found(&enc(0, "Grüße"), &root).is_empty());
+        // office files: the text between the tags, paragraphs apart
+        assert_eq!(found(&enc(4, "Vertrag"), &root), ["brief.docx"]);
+        assert_eq!(found(&enc(4, "Ende & aus"), &root), ["brief.docx"]);
+        assert!(found(&enc(4, "VertragEnde"), &root).is_empty());
+        // the text in a property: here the name itself
+        let name = props::PROPS.iter().find(|p| p.kind == props::Kind::Text).unwrap().en;
+        assert_eq!(found(&Query { text_props: name.into(), ..enc(5, "tf16") }, &root), ["utf16.txt"]);
+        assert!(found(&enc(5, "tf16"), &root).is_empty());
+    }
+
+    #[test]
+    fn same_content_tells_apart_files_that_share_only_the_head() {
+        // same size and same first block, but a last byte that differs: not duplicates
+        let head = "h".repeat(HEAD_MAX as usize + 8);
+        let (a, b) = (format!("{head}1"), format!("{head}2"));
+        let r = Rig::new("find-head", &[("x/f.bin", &a), ("y/f.bin", &b), ("z/f.bin", &a), ("w/f.bin", &b)]);
+        let dup = Query { dup: true, dup_content: true, ..q() };
+        // two groups, so one gap between them: x with z, y with w
+        assert_eq!(found(&dup, &r.base), ["", "w/f.bin", "x/f.bin", "y/f.bin", "z/f.bin"]);
+    }
+
+    #[test]
+    fn doubles_and_archives() {
+        let files = [
+            ("x/same.txt", "aaaa"),
+            ("y/same.txt", "aaaa"),
+            ("y/other.txt", "bbbb"),
+            ("z/same.txt", "cccc"),
+            ("x/two.txt", "1"),
+            ("y/two.txt", "1"),
+            ("lone.txt", "zz"),
+        ];
+        let r = Rig::new("find-doubles", &files);
+        let root = r.base.clone();
+        let dup = Query { dup: true, ..q() };
+        // the same name and size; the line between the two groups has no name
+        assert_eq!(found(&dup, &root), ["", "x/same.txt", "x/two.txt", "y/same.txt", "y/two.txt", "z/same.txt"]);
+        assert_eq!(
+            found(&Query { dup_content: true, ..dup.clone() }, &root),
+            ["", "x/same.txt", "x/two.txt", "y/same.txt", "y/two.txt"]
+        );
+        assert_eq!(
+            found(&Query { dup_name: false, ..dup.clone() }, &root),
+            ["", "x/same.txt", "x/two.txt", "y/other.txt", "y/same.txt", "y/two.txt", "z/same.txt"]
+        );
+        assert_eq!(
+            found(&Query { dup_size: false, pat: "same.*".into(), ..dup.clone() }, &root),
+            ["x/same.txt", "y/same.txt", "z/same.txt"]
+        );
+        // the same property and nothing else: here the name; with the box off all files are alike
+        let name = props::PROPS.iter().find(|p| p.kind == props::Kind::Text).unwrap().en;
+        let by = Query { dup_name: false, dup_size: false, dup_fields: true, dup_props: name.into(), ..dup.clone() };
+        assert_eq!(found(&by, &root), ["", "x/same.txt", "x/two.txt", "y/same.txt", "y/two.txt", "z/same.txt"]);
+        assert_eq!(found(&Query { dup_fields: false, ..by }, &root).len(), 7);
+
+        // inside archives: by name and by text; the hit says where it is
+        zip_of(&r.p("pack.zip"), &[("in/n.txt", "zipped needle"), ("top.txt", "plain")]);
+        let pat = Query { pat: "*.txt".into(), archives: true, ..q() };
+        assert_eq!(
+            found(&Query { pat: "n.txt top.txt".into(), ..pat.clone() }, &root),
+            ["pack.zip/in/n.txt", "pack.zip/top.txt"]
+        );
+        assert_eq!(found(&Query { text_on: true, text: "needle".into(), ..pat.clone() }, &root), ["pack.zip/in/n.txt"]);
+        assert!(found(&Query { archives: false, pat: "n.txt".into(), ..q() }, &root).is_empty());
+        let run = Run::start(&Query { pat: "n.txt".into(), ..pat }, vec![root.clone()], false, true).unwrap();
+        while !run.done() {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let mut hits = Vec::new();
+        run.fetch(&mut hits);
+        assert_eq!(hits[0].arch, Some((r.p("pack.zip"), "in/n.txt".to_string())));
+    }
+
+    fn cmd(r: &mut Rig, line: &str) {
+        r.text(line);
+        r.key(Key::Enter, NONE);
+    }
+
+    fn win(r: &mut Rig) -> &mut Find {
+        form::state::<Find>(&mut r.app.dlg).expect("the search window")
+    }
+
+    /// Lets the search of the window finish; what it lists, relative to the test folder.
+    fn listed(r: &mut Rig) -> Vec<String> {
+        for _ in 0..400 {
+            if win(r).complete {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+            r.settle();
+        }
+        assert!(win(r).complete, "the search did not finish");
+        r.settle();
+        let base = r.base.clone();
+        let mut v: Vec<String> = win(r)
+            .list
+            .iter()
+            .map(|h| h.path.strip_prefix(&base).unwrap().display().to_string().replace('\\', "/"))
+            .collect();
+        v.sort();
+        v
+    }
+
+    #[test]
+    fn search_window() {
+        let mut r = Rig::plain(
+            "find-window",
+            &[
+                ("a.txt", "one needle"),
+                ("b.txt", "two"),
+                ("s/c.txt", "three needle"),
+                ("s/d.doc", "needle"),
+                ("e/", ""),
+            ],
+        );
+        r.key(Key::F7, ALT);
+        let base = r.base.display().to_string();
+        assert_eq!(win(&mut r).q.dirs, base);
+        assert!(r.greyed("Nur im Markierten"));
+        assert!(!r.sees(Role::Button, "gehe zu"));
+        r.text("*.txt"); // the field for the name has the keys
+        r.key(Key::Enter, NONE);
+        assert_eq!(listed(&mut r), ["a.txt", "b.txt", "s/c.txt"]);
+        assert!(r.sees(Role::Button, "[3 Dateien und 0 Verzeichnisse gefunden]"));
+
+        // the text in the files; the earlier list is one step back
+        r.click(Role::CheckBox, "Text suchen:", 0);
+        r.fill(2, "needle");
+        r.click(Role::Button, "Suche starten", 0);
+        assert_eq!(listed(&mut r), ["a.txt", "s/c.txt"]);
+        r.click(Role::Button, "<", 0);
+        assert_eq!(listed(&mut r).len(), 3);
+        assert!(r.greyed("<"));
+        r.click(Role::Button, ">", 0);
+        assert_eq!(listed(&mut r), ["a.txt", "s/c.txt"]);
+
+        // F2: the next search asks only the files listed
+        r.key(Key::F2, NONE);
+        assert!(win(&mut r).within);
+        r.fill(0, "c*");
+        r.fill(2, "three");
+        r.click(Role::Button, "Suche starten", 0);
+        assert_eq!(listed(&mut r), ["s/c.txt"]);
+        r.key(Key::F2, NONE);
+
+        // the arrows walk the list, Enter goes to the hit
+        r.key(Key::ArrowDown, NONE);
+        assert_eq!(win(&mut r).sel, 1);
+        r.key(Key::ArrowDown, NONE);
+        r.key(Key::Home, NONE);
+        assert_eq!(win(&mut r).sel, 0);
+        r.key(Key::End, NONE);
+        r.key(Key::Enter, NONE);
+        assert!(r.calm());
+        assert_eq!((r.dir(0), r.cur(0)), (r.p("s"), "c.txt"));
+        r.go(0, "");
+
+        // folders are found too; "anwenden" puts the list into the panel until it goes elsewhere
+        r.key(Key::F7, ALT);
+        r.text("*.doc e");
+        r.click(Role::Button, "Suche starten", 0);
+        assert_eq!(listed(&mut r), ["e", "s/d.doc"]);
+        assert!(r.sees(Role::Button, "[1 Dateien und 1 Verzeichnisse gefunden]"));
+        assert!(r.sees(Role::Button, &format!("[{}]", r.p("e").display())));
+        r.click(Role::Button, "anwenden", 0);
+        assert!(r.calm());
+        assert_eq!(r.names(0), ["..", "e", &format!("s{}d.doc", std::path::MAIN_SEPARATOR)]);
+        r.go(0, "s");
+        r.go(0, "");
+        assert_eq!(r.names(0).len(), 5);
+
+        // a wrong folder is said; "Abbrechen" closes
+        r.key(Key::F7, ALT);
+        r.fill(1, "nowhere");
+        r.click(Role::Button, "Suche starten", 0);
+        assert!(r.info().1.ends_with("Verzeichnis nicht gefunden."));
+        r.key(Key::Enter, NONE);
+        assert!(win(&mut r).run.is_none());
+        r.click(Role::Button, "Abbrechen", 0);
+        assert!(r.calm());
+
+        // only below what is marked
+        r.mark(&["s"]);
+        r.key(Key::F7, ALT);
+        r.click(Role::CheckBox, "Nur im Markierten", 0);
+        r.click(Role::Button, "Suche starten", 0);
+        assert_eq!(listed(&mut r), ["s/c.txt", "s/d.doc"]);
+        r.click(Role::Button, "neue Suche", 0);
+        assert!(win(&mut r).run.is_none() && win(&mut r).q.only_marked);
+        r.key(Key::Escape, NONE);
+        assert!(r.calm());
+    }
+
+    #[test]
+    fn saved_searches_and_selection_types() {
+        let mut r = Rig::plain("find-saved", &[("a.txt", "x"), ("b.txt", "0123456789"), ("c.doc", "y"), ("d/", "")]);
+        // the other tabs hold what they show
+        r.key(Key::F7, ALT);
+        r.click(Role::Button, "Erweitert", 0);
+        r.click(Role::CheckBox, "Dateigröße:", 0);
+        r.click(Role::CheckBox, "Geändert von – bis:", 0);
+        assert!(win(&mut r).q.size_on && !win(&mut r).q.to.is_empty());
+        r.click(Role::CheckBox, "Geändert von – bis:", 0);
+        r.click(Role::CheckBox, "Attribute:", 0);
+        r.click(Role::CheckBox, "Archiv", 0);
+        r.click(Role::CheckBox, "Archiv", 0);
+        assert_eq!(win(&mut r).q.attrs[0], Some(false));
+        r.click(Role::CheckBox, "Attribute:", 0);
+        r.click(Role::Button, "Plugins", 0);
+        r.click(Role::Button, "Mehr Regeln", 0);
+        assert_eq!(win(&mut r).q.rules.len(), 2);
+        r.click(Role::Button, "Weniger Regeln", 0);
+        r.click(Role::Button, "Weniger Regeln", 0);
+        assert_eq!(win(&mut r).q.rules.len(), 1);
+        win(&mut r).q.size_op = 1;
+        win(&mut r).q.size_unit = 0;
+        win(&mut r).q.size = 5;
+
+        // saved under a name, without the folders unless asked for
+        r.click(Role::Button, "Laden/Speichern", 0);
+        assert!(r.greyed("Laden"));
+        r.click(Role::Button, "Speichern", 0);
+        r.text("Gross");
+        r.key(Key::Enter, NONE);
+        let all = saved(&r.app.set);
+        assert_eq!((all.len(), all[0].0.as_str(), all[0].1.size, all[0].1.dirs.as_str()), (1, "Gross", 5, ""));
+        r.click(Role::Button, "Speichern", 0);
+        r.click(Role::CheckBox, "Suchpfad mit speichern", 0);
+        r.fill(0, "Mit Pfad");
+        r.click(Role::Button, "OK", 0);
+        assert_eq!(saved(&r.app.set)[1].1.dirs, r.base.display().to_string());
+        // loaded again; deleted
+        win(&mut r).q = Query { dirs: "here".into(), ..q() };
+        r.click(Role::Button, "Gross", 0);
+        r.click(Role::Button, "Laden", 0);
+        let w = win(&mut r);
+        assert_eq!((w.q.size, w.q.dirs.as_str(), w.tab), (5, "here", 0));
+        r.click(Role::Button, "Laden/Speichern", 0);
+        r.click(Role::Button, "Mit Pfad", 0);
+        r.click(Role::Button, "Löschen", 0);
+        assert_eq!(saved(&r.app.set).len(), 1);
+        r.key(Key::Escape, NONE);
+        assert!(r.calm());
+
+        // the search by its name
+        cmd(&mut r, "LOADSEARCH gross");
+        let base = r.base.display().to_string();
+        assert!(win(&mut r).q.size_on && win(&mut r).q.dirs == base);
+        r.click(Role::Button, "Suche starten", 0);
+        assert_eq!(listed(&mut r), ["b.txt"]);
+        r.key(Key::Escape, NONE);
+        cmd(&mut r, "LOADSEARCH");
+        assert_eq!(win(&mut r).q.pat, "");
+        r.key(Key::Escape, NONE);
+
+        // Num +: wildcards, a regular expression, a saved search as the type of files
+        r.text("+");
+        assert_eq!(r.input(), "*.*");
+        r.text("<^[ac]");
+        r.key(Key::Enter, NONE);
+        assert_eq!(r.marked(0), ["a.txt", "c.doc"]);
+        r.text("-");
+        assert_eq!(r.input(), "<^[ac]");
+        r.click(Role::Button, "Gross", 0);
+        assert_eq!(r.input(), ">Gross");
+        r.click(Role::Button, "OK", 0);
+        assert_eq!(r.marked(0), ["a.txt", "c.doc"]);
+        cmd(&mut r, "SELECTFILES >gross");
+        assert_eq!(r.marked(0), ["a.txt", "b.txt", "c.doc"]);
+        cmd(&mut r, "SELECTFILES >nix");
+        assert!(r.info().1.ends_with("Diesen Auswahltyp gibt es nicht."));
+        r.key(Key::Enter, NONE);
+        cmd(&mut r, "SELECTFILES <(");
+        assert!(r.info().1.starts_with("Fehler im regulären Ausdruck:"));
+        r.key(Key::Enter, NONE);
+
+        // a new type is defined from the window and is there to choose
+        r.text("+");
+        r.click(Role::Button, "Definieren...", 0);
+        assert!(r.greyed("Laufwerke"));
+        r.fill(0, "*.doc");
+        r.click(Role::Button, "Speichern", 0);
+        r.text("Briefe");
+        r.key(Key::Enter, NONE);
+        assert!(r.sees(Role::Button, "Briefe"));
+        assert_eq!(saved(&r.app.set)[1].1.pat, "*.doc");
+        r.click(Role::Button, "Abbrechen", 0);
+        assert!(r.calm());
+
+        // a list of files from a file
+        fs::write(r.p("list.txt"), format!("a.txt\r\n{}\r\n\r\ngone.txt\r\n", r.p("c.doc").display())).unwrap();
+        cmd(&mut r, "LOADLIST list.txt");
+        assert_eq!(r.names(0), ["..", "a.txt", "c.doc"]);
+        r.key(Key::B, CTRL);
+        assert_eq!(r.names(0).len(), 6);
+    }
+}

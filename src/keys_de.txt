@@ -1,0 +1,91 @@
+BEWEGEN
+Tab  zum anderen Dateifenster
+Umschalt+Tab  zum Verzeichnisbaum neben den Listen und zurück
+Pfeiltasten, Bild auf/ab, Pos1, Ende  Cursor bewegen
+Enter  Ordner/Archiv öffnen, Datei starten
+Umschalt+Enter  starten und das Fenster des Programms offen lassen; Archiv im Archiv öffnen
+Rücktaste, Strg+Bild auf  übergeordneter Ordner
+Strg+Bild ab  Ordner/Archiv unter dem Cursor öffnen
+Strg+\  Hauptverzeichnis
+Strg+Links / Strg+Rechts  Ordner unter dem Cursor im anderen Fenster zeigen
+Alt+Links / Alt+Rechts  zurück / vorwärts
+Alt+Ab  besuchte Ordner      Alt+Umschalt+Ab  alle besuchten Ordner
+Alt+F1 / Alt+F2  Laufwerk links / rechts wählen
+Alt+F11 / Alt+F12  Pfadzeile links / rechts
+Strg+D  Verzeichnismenü      Alt+F10  Verzeichnisbaum zum Wechseln
+Strg+I  ins andere Fenster wechseln
+Strg+U  Fenster tauschen      Strg+Umschalt+U  samt Tabs tauschen
+F2, Strg+R  neu einlesen
+Strg+Alt+Buchstaben  Cursor auf den Namen, der so beginnt (Schnellsuche, einstellbar)
+
+DATEIEN
+F3  anzeigen      Umschalt+F3  nur die Datei unter dem Cursor
+Alt+F3  anderer Betrachter      Alt+Umschalt+F3  eingebauter Betrachter
+F4  bearbeiten      Umschalt+F4  neue Textdatei
+F5  kopieren      Umschalt+F5  im selben Ordner kopieren
+Strg+Umschalt+F5  Verknüpfung im anderen Fenster anlegen
+F6  bewegen/umbenennen      Umschalt+F6  in der Liste umbenennen
+F7  neuer Ordner      Umschalt+F7  Ordner im anderen Fenster, mit dem Namen unter dem Cursor
+F8, Entf  löschen (Papierkorb)      mit Umschalt: endgültig löschen
+Alt+Enter  Eigenschaften      Umschalt+F10  Kontextmenü
+Strg+C / Strg+X / Strg+V  kopieren / ausschneiden / einfügen
+Strg+L  Speicherbedarf      Alt+Umschalt+Enter  Größe aller Ordner zählen
+Strg+Z  Kommentar      Strg+M  Mehrere umbenennen
+Strg+F9  drucken
+Umschalt+F2  Verzeichnisse vergleichen
+Alt+F7  suchen      Alt+Umschalt+F7  suchen in einem eigenen Programmfenster
+
+MARKIEREN
+Einfg  markieren und weiter      Leertaste  markieren (bei Ordnern: Größe zählen)
+Rechte Maustaste  markieren, oder Kontextmenü (einstellbar; gehalten: Kontextmenü)
+Num +  /  Num -  Gruppe markieren / Markierung aufheben
+Num *  Markierung umkehren      Num /  Markierung wiederherstellen
+Umschalt+Num +  /  Umschalt+Num *  dasselbe mit Ordnern      Umschalt+Num -  nur Dateien
+Strg+A, Strg+Num +  alles markieren      Strg+Umschalt+Num +  auch die Ordner
+Strg+Num -  nichts markieren      Strg+Umschalt+Num -  nur bei Dateien aufheben
+Alt+Num +  /  Alt+Num -  Dateien mit derselben Endung markieren / aufheben
+
+ANSICHT
+Strg+F1 / Strg+F2  kurz / lang
+Strg+Umschalt+F1 / Strg+Umschalt+F2  Miniaturen / Kommentare
+Umschalt+F1  eigene Spaltenansichten
+Strg+F3 bis Strg+F7  sortieren nach Name, Endung, Datum, Größe, unsortiert
+Strg+F8  Verzeichnisbaum      Strg+Umschalt+F8  Baum neben den Listen: einer, zwei, keiner
+Strg+Q  Schnellansicht      Strg+Umschalt+Q  Schnellansicht in eigenem Fenster
+Strg+B  Zweigansicht      Strg+Umschalt+B  Zweigansicht der markierten Ordner
+Strg+F10 / Strg+F11 / Strg+F12  alle Dateien / nur Programme / eigener Filter
+Strg+S  Schnellfilter      Strg+Umschalt+S  letzter Schnellfilter
+
+TABS
+Strg+T  neuer Tab      Strg+Umschalt+T  neuer Tab im Hintergrund
+Strg+W  Tab schließen      Strg+Umschalt+W  alle Tabs schließen
+Strg+Tab / Strg+Umschalt+Tab  nächster / voriger Tab
+Strg+Umschalt+A  Liste der Tabs
+Strg+Auf  Ordner unter dem Cursor in neuem Tab      mit Umschalt: im anderen Fenster
+
+ARCHIVE UND NETZ
+Alt+F5  packen      Alt+Umschalt+F5  packen und die Dateien danach löschen
+Alt+F6, Alt+F9  entpacken      Alt+Umschalt+F9  Archiv testen
+Strg+F  FTP verbinden      Strg+N  neue Verbindung      Strg+Umschalt+F  trennen
+Strg+Umschalt+M  Übertragungsart wählen
+
+BEFEHLSZEILE
+Buchstaben  in die Befehlszeile schreiben
+Enter  ausführen      Esc  leeren
+Strg+Enter  Name unter dem Cursor anhängen      Strg+Umschalt+Enter  mit Pfad
+Strg+P  Pfad des Fensters anhängen
+Strg+E  voriger Befehl      Strg+Y  leeren
+Alt+F8, Strg+Ab  Liste der letzten Befehle
+Im Feld selbst: Strg+K  bis zum Ende löschen      Strg+W / Strg+T  Wort links / rechts löschen      Strg+A  alles markieren
+
+FENSTER
+F1  diese Hilfe      F9, F10  Menü
+Alt+Umschalt+F11 / Alt+Umschalt+F12  Buttonleiste oben / an der Seite mit der Tastatur bedienen
+Umschalt+Esc  verkleinern      Alt+F4  beenden
+
+BETRACHTER
+1 bis 7  Art der Anzeige      A / S / V  Schriften      W  Zeilenumbruch      F  Bild einpassen
+F7, Strg+F  suchen      F3  weitersuchen      Umschalt+F3  rückwärts
+N / P  nächste / vorige Datei      F2  neu laden
+Strg+A  alles markieren      Strg+C  kopieren (mit Umschalt: als Hex)      Strg+P  drucken
+Q, Esc  schließen

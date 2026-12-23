@@ -1,0 +1,10 @@
+/target/
+/dist/
+/work/
+# Fremdes Material, nicht veröffentlichen
+/ref/
+/shots/
+*.rej
+*.orig
+/clippy-report.json
+/.scannerwork/

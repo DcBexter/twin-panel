@@ -1,0 +1,1774 @@
+//! The window that synchronizes two folders. "Vergleichen" lists the files and folders of both
+//! sides with a direction per row; "Synchronisieren..." asks what to copy and delete, then runs
+//! the job machinery (fsops::Job) and compares again.
+use super::{conf, egui, form, fsops, mech, tools, tr, App, Job, Ordering, Out, Path, PathBuf};
+use egui::{pos2, vec2, Align2, Color32, FontId, Sense};
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::{fs, io};
+
+// What a row does. The middle box of the row shows it: = → ← ≠ ×.
+const EQ: u8 = 0;
+/// copy left to right
+const TO_R: u8 = 1;
+/// copy right to left
+const TO_L: u8 = 2;
+/// nothing (≠): the row is excluded
+const SKIP: u8 = 3;
+/// delete on the right
+const DEL_R: u8 = 4;
+
+const MAX_FILES: usize = 200_000;
+/// the saved settings of the window: name, left folder, right folder, mask, the five boxes as 0 or 1
+const SETS: &str = "syncsets";
+const GREEN: Color32 = Color32::from_rgb(0, 128, 0);
+const BLUE: Color32 = Color32::from_rgb(0, 0, 255);
+const RED: Color32 = Color32::from_rgb(200, 0, 0);
+
+/// What the comparison looks at. The same folders and options give the same list.
+#[derive(Clone, Default)]
+pub struct Opts {
+    pub sub: bool,
+    pub empty: bool,
+    pub content: bool,
+    pub nodate: bool,
+    pub asym: bool,
+    /// the wildcard pattern of the file filter ("include | exclude", as everywhere)
+    pub mask: String,
+    /// the names (lower case) marked in the panels; None = everything
+    pub only: Option<HashSet<String>>,
+}
+
+/// One file or folder of a side, from the walk.
+struct Item {
+    rel: String,
+    dir: bool,
+    /// a folder without any entry
+    empty: bool,
+    size: u64,
+    mtime: i64,
+    path: PathBuf,
+}
+
+/// One row of the list: the relative path ('/' separated), the size and time of each side, the action.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Row {
+    pub rel: String,
+    pub dir: bool,
+    pub l: Option<(u64, i64)>,
+    pub r: Option<(u64, i64)>,
+    pub act: u8,
+}
+
+impl Row {
+    /// The actions the middle box cycles through (the context menu offers the same ones).
+    fn choices(&self, asym: bool) -> &'static [u8] {
+        match (self.l.is_some(), self.r.is_some()) {
+            _ if self.act == EQ => &[],
+            (true, true) if asym => &[TO_R, SKIP],
+            (true, true) => &[TO_R, TO_L, SKIP],
+            (true, false) => &[TO_R, SKIP],
+            _ if asym => &[SKIP, DEL_R],
+            _ => &[TO_L, SKIP, DEL_R],
+        }
+    }
+}
+
+/// The next action of a row when its box is clicked.
+fn next_act(row: &Row, asym: bool) -> u8 {
+    let c = row.choices(asym);
+    match c.iter().position(|&a| a == row.act) {
+        Some(i) => c[(i + 1) % c.len()],
+        None => c.first().copied().unwrap_or(row.act),
+    }
+}
+
+fn sign(act: u8) -> &'static str {
+    ["=", "→", "←", "≠", "×"][act as usize]
+}
+
+fn at(base: &Path, rel: &str) -> PathBuf {
+    rel.split('/').fold(base.to_path_buf(), |p, c| p.join(c))
+}
+
+fn parent(rel: &str) -> &str {
+    rel.rsplit_once('/').map_or("", |x| x.0)
+}
+
+fn leaf(rel: &str) -> &str {
+    rel.rsplit_once('/').map_or(rel, |x| x.1)
+}
+
+fn key(it: &Item) -> (bool, String) {
+    (it.dir, if cfg!(windows) { it.rel.to_lowercase() } else { it.rel.clone() })
+}
+
+/// Lists a folder. Subfolders are walked when `o.sub`; `top` is the first level, where the marks apply.
+fn walk(dir: &Path, rel: &str, o: &Opts, top: bool, stop: &tools::Stop, out: &mut Vec<Item>) -> io::Result<()> {
+    for e in fs::read_dir(dir)? {
+        if stop.load(Ordering::Relaxed) {
+            return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
+        }
+        let e = e?;
+        let name = e.file_name().to_string_lossy().into_owned();
+        if top && o.only.as_ref().is_some_and(|s| !s.contains(&name.to_lowercase())) {
+            continue;
+        }
+        // an entry that cannot be read is an error, not a file the other side does not have
+        let m = e.metadata()?;
+        let path = e.path();
+        let r = if rel.is_empty() { name.clone() } else { format!("{rel}/{name}") };
+        if m.is_dir() {
+            walk_folder(&path, r, &m, o, stop, out)?;
+        } else if mech::wild(&o.mask, &name) {
+            out.push(Item { rel: r, dir: false, empty: false, size: m.len(), mtime: tools::secs(&m), path });
+        }
+        if out.len() > MAX_FILES {
+            return Err(io::Error::other(format!("more than {MAX_FILES} files")));
+        }
+    }
+    Ok(())
+}
+
+/// Lists a folder entry and, when `o.sub`, the folder below it.
+fn walk_folder(
+    path: &Path,
+    rel: String,
+    m: &fs::Metadata,
+    o: &Opts,
+    stop: &tools::Stop,
+    out: &mut Vec<Item>,
+) -> io::Result<()> {
+    let empty = fs::read_dir(path)?.next().is_none();
+    out.push(Item { rel: rel.clone(), dir: true, empty, size: 0, mtime: tools::secs(m), path: path.to_path_buf() });
+    if o.sub {
+        walk(path, &rel, o, false, stop, out)?;
+    }
+    Ok(())
+}
+
+/// The action of a file that is on both sides.
+fn both(x: &Item, y: &Item, o: &Opts) -> io::Result<u8> {
+    // ponytail: byte compare reads both files whole, no stop in between
+    let bytes = x.size == y.size && (!o.content || fsops::same_bytes(&x.path, &y.path)?);
+    let same_t = o.nodate || tools::same_time(x.mtime, y.mtime, tools::HOUR_OFF.load(Ordering::Relaxed));
+    Ok(if bytes && (same_t || o.content) {
+        EQ
+    } else if same_t {
+        // same time, other content: nobody is newer, so nothing is decided
+        if o.asym {
+            TO_R
+        } else {
+            SKIP
+        }
+    } else if o.asym || x.mtime > y.mtime {
+        TO_R
+    } else {
+        TO_L
+    })
+}
+
+/// Pairs the files and empty folders of two folders and sets the action of each row.
+pub fn plan(l: &Path, r: &Path, o: &Opts, stop: &tools::Stop) -> io::Result<Vec<Row>> {
+    let (mut lv, mut rv) = (Vec::new(), Vec::new());
+    walk(l, "", o, true, stop, &mut lv)?;
+    walk(r, "", o, true, stop, &mut rv)?;
+    let rm: HashMap<(bool, String), &Item> = rv.iter().map(|y| (key(y), y)).collect();
+    let lk: HashSet<(bool, String)> = lv.iter().map(key).collect();
+    let mut rows = left_rows(&lv, &rm, o)?;
+    rows.extend(right_rows(&rv, &lk, o));
+    rows.sort_by_cached_key(|x| (parent(&x.rel).to_lowercase(), leaf(&x.rel).to_lowercase(), x.rel.clone()));
+    Ok(rows)
+}
+
+/// The rows of the left side: each listed entry, with the entry of the right side beside it.
+fn left_rows(lv: &[Item], rm: &HashMap<(bool, String), &Item>, o: &Opts) -> io::Result<Vec<Row>> {
+    let mut rows = Vec::new();
+    for x in lv {
+        let y = rm.get(&key(x)).copied();
+        // a folder is listed only when it is empty (on the side that has it, and on the other one if it has it)
+        if x.dir && (!o.empty || !x.empty || y.is_some_and(|y| !y.empty)) {
+            continue;
+        }
+        let act = match y {
+            None => TO_R,
+            Some(_) if x.dir => EQ,
+            Some(y) => both(x, y, o)?,
+        };
+        rows.push(Row {
+            rel: x.rel.clone(),
+            dir: x.dir,
+            l: Some((x.size, x.mtime)),
+            r: y.map(|y| (y.size, y.mtime)),
+            act,
+        });
+    }
+    Ok(rows)
+}
+
+/// The rows of the right side that the left side does not have.
+fn right_rows(rv: &[Item], lk: &HashSet<(bool, String)>, o: &Opts) -> Vec<Row> {
+    let mut rows = Vec::new();
+    for y in rv {
+        if lk.contains(&key(y)) || (y.dir && (!o.empty || !y.empty)) {
+            continue;
+        }
+        let act = if o.asym { DEL_R } else { TO_L };
+        rows.push(Row { rel: y.rel.clone(), dir: y.dir, l: None, r: Some((y.size, y.mtime)), act });
+    }
+    rows
+}
+
+/// The numbers of the status line (files only).
+#[derive(Default, Debug, PartialEq)]
+pub struct Tally {
+    pub found: usize,
+    pub same: usize,
+    pub diff: usize,
+    pub left: usize,
+    pub right: usize,
+}
+
+pub fn tally(rows: &[Row]) -> Tally {
+    let mut t = Tally::default();
+    for x in rows.iter().filter(|x| !x.dir) {
+        t.found += 1;
+        match (x.l.is_some(), x.r.is_some(), x.act == EQ) {
+            (true, true, true) => t.same += 1,
+            (true, true, false) => t.diff += 1,
+            (true, false, _) => t.left += 1,
+            _ => t.right += 1,
+        }
+    }
+    t
+}
+
+/// What the confirmation window offers: files and bytes per direction, folders and deletions on the right.
+#[derive(Default, Clone, Copy, Debug, PartialEq)]
+pub struct Work {
+    pub lr: usize,
+    pub lr_bytes: u64,
+    pub lr_dirs: usize,
+    pub rl: usize,
+    pub rl_bytes: u64,
+    pub rl_dirs: usize,
+    pub del: usize,
+    pub del_dirs: usize,
+}
+
+pub fn work(rows: &[Row]) -> Work {
+    let mut w = Work::default();
+    for x in rows {
+        match (x.act, x.dir) {
+            (TO_R, false) => {
+                w.lr += 1;
+                w.lr_bytes += x.l.map_or(0, |v| v.0);
+            }
+            (TO_R, true) => w.lr_dirs += 1,
+            (TO_L, false) => {
+                w.rl += 1;
+                w.rl_bytes += x.r.map_or(0, |v| v.0);
+            }
+            (TO_L, true) => w.rl_dirs += 1,
+            (DEL_R, false) => w.del += 1,
+            (DEL_R, true) => w.del_dirs += 1,
+            _ => {}
+        }
+    }
+    w
+}
+
+fn stamp(t: i64, f: &mech::Fmt) -> String {
+    let plain = chrono::DateTime::from_timestamp(t, 0)
+        .map(|d| d.with_timezone(&chrono::Local).format("%d.%m.%Y %H:%M:%S").to_string())
+        .unwrap_or_default();
+    mech::date_text(t, &plain, f)
+}
+
+/// A click on a row, applied after the list is drawn.
+enum Click {
+    /// row, ctrl, shift
+    Select(usize, bool, bool),
+    /// the box of the row goes on to its next action
+    Cycle(usize),
+}
+
+/// What the main window asked for this frame.
+#[derive(Default)]
+struct Acts {
+    cmp: bool,
+    swap: bool,
+    reset: bool,
+    /// saved settings to take over, to delete; the name for new ones is asked
+    load: Option<String>,
+    drop: Option<String>,
+    save: bool,
+    run: bool,
+    close: bool,
+    /// the folder tree for the left (0) or right (1) field
+    pick: Option<usize>,
+}
+
+/// Where the confirmation window goes next.
+pub enum Next {
+    Stay,
+    Cancel,
+    Started,
+}
+
+/// The folders above `to` that do not exist yet, topmost first (no duplicates).
+fn missing(to: &Path, out: &mut Vec<PathBuf>) {
+    let mut chain = Vec::new();
+    let mut p = to.parent();
+    while let Some(d) = p.filter(|d| !d.exists()) {
+        chain.push(d.to_path_buf());
+        p = d.parent();
+    }
+    for d in chain.into_iter().rev() {
+        if !out.contains(&d) {
+            out.push(d);
+        }
+    }
+}
+
+/// The target of a copy as typed: created when missing; a file in its place is refused.
+fn target(text: &str, de: bool) -> Result<PathBuf, String> {
+    let t = text.trim();
+    if t.is_empty() {
+        return Err(tr(de, "Bitte einen Zielordner angeben.", "Please give a target folder.").into());
+    }
+    let p = PathBuf::from(t);
+    if p.exists() && !p.is_dir() {
+        return Err(format!("{} {}", t, tr(de, "ist kein Ordner.", "is not a folder.")));
+    }
+    fs::create_dir_all(&p).map_err(|e| format!("{t}: {e}"))?;
+    Ok(p)
+}
+
+/// The window "Synchronisieren": what is copied and deleted, and where the copies go.
+pub struct Run {
+    rows: Vec<Row>,
+    l: PathBuf,
+    r: PathBuf,
+    work: Work,
+    to_r: String,
+    to_l: String,
+    cp_r: bool,
+    cp_l: bool,
+    del: bool,
+    del_dirs: bool,
+    ask: bool,
+    verify: bool,
+    pick: form::Pick,
+    pick_at: usize,
+    err: String,
+}
+
+impl Run {
+    fn new(rows: &[Row], l: &Path, r: &Path) -> Run {
+        let work = work(rows);
+        Run {
+            rows: rows.to_vec(),
+            l: l.to_path_buf(),
+            r: r.to_path_buf(),
+            work,
+            to_r: r.display().to_string(),
+            to_l: l.display().to_string(),
+            cp_r: work.lr + work.lr_dirs > 0,
+            cp_l: work.rl + work.rl_dirs > 0,
+            del: work.del > 0,
+            del_dirs: work.del_dirs > 0,
+            ask: true,
+            verify: false,
+            pick: form::Pick::default(),
+            pick_at: 0,
+            err: String::new(),
+        }
+    }
+
+    /// The job for the boxes ticked; None when nothing is left to do.
+    fn build(&self, app: &App) -> Result<Option<Job>, String> {
+        let de = app.de;
+        let mut items = Vec::new();
+        if self.cp_r {
+            items.extend(self.copies(TO_R, &self.l, &self.to_r, de)?);
+        }
+        if self.cp_l {
+            items.extend(self.copies(TO_L, &self.r, &self.to_l, de)?);
+        }
+        let dels = self.deletions();
+        if items.is_empty() && dels.is_empty() {
+            return Ok(None);
+        }
+        let mut dirs = Vec::new();
+        for (_, to) in &items {
+            missing(to, &mut dirs);
+        }
+        let mut job = Job::copy(tr(de, "Ordner abgleichen", "Match folders"), items, false);
+        // the folders the copies need come first, topmost first
+        for d in dirs.into_iter().rev() {
+            job.tasks.push_front(fsops::Task::MkDir(d));
+        }
+        job.tasks.extend(dels.into_iter().map(|path| fsops::Task::Delete { path, trash: app.opts.trash }));
+        // the job counts from here: folders, copies and deletions in one run
+        job.total = job.tasks.len();
+        job.sync = Some((self.ask, self.verify));
+        Ok(Some(job))
+    }
+
+    /// The copies of the rows with `act`: from `from` into the folder typed in `to`.
+    fn copies(&self, act: u8, from: &Path, to: &str, de: bool) -> Result<Vec<(PathBuf, PathBuf)>, String> {
+        let rows: Vec<&Row> = self.rows.iter().filter(|x| x.act == act).collect();
+        if rows.is_empty() {
+            return Ok(Vec::new());
+        }
+        let root = target(to, de)?;
+        Ok(rows.iter().map(|x| (at(from, &x.rel), at(&root, &x.rel))).collect())
+    }
+
+    /// The files on the right side that are deleted, when their box is ticked.
+    fn deletions(&self) -> Vec<PathBuf> {
+        self.rows
+            .iter()
+            .filter(|x| x.act == DEL_R && ((self.del && !x.dir) || (self.del_dirs && x.dir)))
+            .map(|x| at(&self.r, &x.rel))
+            .collect()
+    }
+
+    fn show(&mut self, app: &mut App, ctx: &egui::Context, enter: bool) -> Next {
+        let de = app.de;
+        let fmt = app.opts.fmt;
+        let w = self.work;
+        if let Some(d) = self.pick.show(&*app, ctx, enter) {
+            let s = d.display().to_string();
+            if self.pick_at == 0 {
+                self.to_r = s;
+            } else {
+                self.to_l = s;
+            }
+        }
+        let hist = [form::history(&app.set, "sync.to_r"), form::history(&app.set, "sync.to_l")];
+        let labels = run_labels(&w, de, &fmt);
+        let mut c = RunClicks::default();
+        let closed = form::window(ctx, "sync-run", tr(de, "Synchronisieren", "Synchronize"), 460.0, |ui| {
+            self.run_ui(ui, w, &labels, &hist, de, &mut c);
+        });
+        if let Some(i) = c.open {
+            let at = if i == 0 { self.to_r.clone() } else { self.to_l.clone() };
+            self.pick.open(&*app, Path::new(at.trim()));
+            self.pick_at = i;
+        }
+        if closed || c.cancel {
+            return Next::Cancel;
+        }
+        if c.go {
+            match self.build(app) {
+                Ok(Some(job)) => {
+                    app.job = Some(job);
+                    return Next::Started;
+                }
+                Ok(None) => return Next::Cancel,
+                Err(e) => self.err = e,
+            }
+        }
+        Next::Stay
+    }
+
+    /// The body of the window: the two directions, the deletions, the options and the buttons.
+    fn run_ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        w: Work,
+        labels: &RunLabels,
+        hist: &[Vec<String>; 2],
+        de: bool,
+        c: &mut RunClicks,
+    ) {
+        let en_r = w.lr + w.lr_dirs > 0;
+        if side_ui(ui, &mut self.cp_r, en_r, &labels.lr, &mut self.to_r, &hist[0], "sync-run-r") {
+            c.open = Some(0);
+        }
+        let en_l = w.rl + w.rl_dirs > 0;
+        if side_ui(ui, &mut self.cp_l, en_l, &labels.rl, &mut self.to_l, &hist[1], "sync-run-l") {
+            c.open = Some(1);
+        }
+        ui.add_space(4.0);
+        ui.add_enabled(w.del > 0, egui::Checkbox::new(&mut self.del, labels.del.as_str()));
+        ui.add_enabled(
+            w.del_dirs > 0,
+            egui::Checkbox::new(
+                &mut self.del_dirs,
+                tr(de, "Rechts leere Ordner entfernen", "Remove empty folders on the right"),
+            ),
+        );
+        ui.separator();
+        ui.checkbox(&mut self.ask, tr(de, "Vor dem Ersetzen fragen", "Ask before replacing"));
+        ui.checkbox(&mut self.verify, tr(de, "Verifizieren", "Verify"));
+        ntfs_row(ui, de);
+        if !self.err.is_empty() {
+            ui.colored_label(RED, self.err.as_str());
+        }
+        ui.horizontal(|ui| {
+            c.go = ui.button(tr(de, "OK", "OK")).clicked();
+            c.cancel = ui.button(tr(de, "Abbrechen", "Cancel")).clicked();
+        });
+    }
+}
+
+/// The clicks of the window "Synchronisieren" in one frame.
+#[derive(Default)]
+struct RunClicks {
+    go: bool,
+    cancel: bool,
+    /// the ">>" of the folder at this index (0 = right, 1 = left) was clicked
+    open: Option<usize>,
+}
+
+/// The texts of the boxes that say what is copied and deleted.
+struct RunLabels {
+    lr: String,
+    rl: String,
+    del: String,
+}
+
+fn run_labels(w: &Work, de: bool, fmt: &mech::Fmt) -> RunLabels {
+    let size = |n: u64| mech::thousands(n, fmt);
+    RunLabels {
+        lr: format!(
+            "{}: {} {} {}, {} {} Bytes",
+            tr(de, "Von links nach rechts", "From left to right"),
+            tr(de, "Kopiere", "Copy"),
+            w.lr,
+            tr(de, "Datei(en)", "file(s)"),
+            tr(de, "totale Größe:", "total size:"),
+            size(w.lr_bytes)
+        ),
+        rl: format!(
+            "{}: {} {} {}, {} {} Bytes",
+            tr(de, "Von rechts nach links", "From right to left"),
+            tr(de, "Kopiere", "Copy"),
+            w.rl,
+            tr(de, "Datei(en)", "file(s)"),
+            tr(de, "totale Größe:", "total size:"),
+            size(w.rl_bytes)
+        ),
+        del: format!(
+            "{}: {} {} {}",
+            tr(de, "Rechts", "Right"),
+            w.del,
+            tr(de, "Datei(en)", "file(s)"),
+            tr(de, "löschen", "delete")
+        ),
+    }
+}
+
+/// One direction of the copy: its box, and the folder the copies go to. True when its ">>" is clicked.
+fn side_ui(
+    ui: &mut egui::Ui,
+    on: &mut bool,
+    en: bool,
+    label: &str,
+    to: &mut String,
+    hist: &[String],
+    id: &str,
+) -> bool {
+    ui.add_enabled(en, egui::Checkbox::new(on, label));
+    let mut open = false;
+    ui.horizontal(|ui| {
+        ui.add_space(20.0);
+        ui.add_enabled_ui(*on && en, |ui| {
+            form::field(ui, id, to, hist, 340.0);
+            open = ui.button(">>").clicked();
+        });
+    });
+    open
+}
+
+/// The box for the NTFS permissions, which is not available yet.
+fn ntfs_row(ui: &mut egui::Ui, de: bool) {
+    let mut ntfs = false;
+    ui.add_enabled(
+        false,
+        egui::Checkbox::new(
+            &mut ntfs,
+            tr(
+                de,
+                "Zugriffsrechte übernehmen (NTFS, eventuell nur als Administrator)",
+                "Take over access rights (NTFS, perhaps as administrator only)",
+            ),
+        ),
+    )
+    .on_hover_text(tr(de, "Noch nicht verfügbar.", "Not available yet."));
+}
+
+/// The window itself: folders, options, the filter, the list.
+pub struct SyncWin {
+    l: String,
+    r: String,
+    mask: String,
+    sub: bool,
+    empty: bool,
+    content: bool,
+    nodate: bool,
+    asym: bool,
+    only: bool,
+    /// the filters → = ≠ ← doppelte einzelne: a row is listed when its symbol and its sides are on
+    show: [bool; 6],
+    rows: Vec<Row>,
+    done: bool,
+    /// the folders and options the list was made with
+    from: (PathBuf, PathBuf),
+    asym_run: bool,
+    sel: BTreeSet<usize>,
+    anchor: Option<usize>,
+    err: String,
+    pick: form::Pick,
+    pick_at: usize,
+    run: Option<Run>,
+    /// the list is made again on the next frame (after a run)
+    again: bool,
+    /// the name of the settings to save while it is typed
+    naming: Option<String>,
+}
+
+impl SyncWin {
+    /// The window with the two folders of the panels.
+    pub fn new(app: &App) -> SyncWin {
+        SyncWin {
+            l: app.panels[0].dir.display().to_string(),
+            r: app.panels[1].dir.display().to_string(),
+            mask: "*.*".into(),
+            sub: false,
+            empty: false,
+            content: false,
+            nodate: false,
+            asym: false,
+            only: false,
+            show: [true; 6],
+            rows: vec![],
+            done: false,
+            from: (PathBuf::new(), PathBuf::new()),
+            asym_run: false,
+            sel: BTreeSet::new(),
+            anchor: None,
+            err: String::new(),
+            pick: form::Pick::default(),
+            pick_at: 0,
+            run: None,
+            again: false,
+            naming: None,
+        }
+    }
+
+    /// Takes over the settings saved under `name`; false = there are none.
+    fn load(&mut self, set: &conf::Settings, name: &str) -> bool {
+        let Some(x) = set.recs(SETS).into_iter().find(|x| x[0].eq_ignore_ascii_case(name)) else {
+            return false;
+        };
+        let f = |n: usize| x.get(n).cloned().unwrap_or_default();
+        (self.l, self.r, self.mask) = (f(1), f(2), f(3));
+        let on: Vec<bool> = f(4).bytes().map(|b| b == b'1').chain(std::iter::repeat(false)).take(5).collect();
+        (self.sub, self.empty, self.content, self.nodate, self.asym) = (on[0], on[1], on[2], on[3], on[4]);
+        self.forget();
+        true
+    }
+
+    /// Saves the folders, the mask and the boxes under `name`, in place of settings of that name.
+    fn store(&self, set: &mut conf::Settings, name: &str) {
+        let flags: String = [self.sub, self.empty, self.content, self.nodate, self.asym]
+            .iter()
+            .map(|b| if *b { '1' } else { '0' })
+            .collect();
+        let rec = vec![name.to_string(), self.l.clone(), self.r.clone(), self.mask.clone(), flags];
+        let mut recs = set.recs(SETS);
+        match recs.iter_mut().find(|x| x[0].eq_ignore_ascii_case(name)) {
+            Some(x) => *x = rec,
+            None => recs.push(rec),
+        }
+        set.set_recs(SETS, &recs);
+    }
+
+    /// Starts the comparison in a thread; the list comes back through `Out::Then`.
+    fn compare(&mut self, app: &mut App) {
+        let de = app.de;
+        let (l, r) = (PathBuf::from(self.l.trim()), PathBuf::from(self.r.trim()));
+        self.err.clear();
+        // a panel inside an archive or on a server still shows a folder: that is no folder to compare
+        let inside = |i: usize, s: &str| {
+            let p = &app.panels[i];
+            p.dir.display().to_string() == s.trim() && (p.zip.is_some() || p.remote.is_some())
+        };
+        if inside(0, &self.l) || inside(1, &self.r) || !l.is_dir() || !r.is_dir() {
+            self.err = tr(
+                de,
+                "Beide Seiten müssen vorhandene Ordner auf diesem Rechner sein (keine Archive, keine Server).",
+                "Both sides must be existing folders on this computer (no archives, no servers).",
+            )
+            .into();
+            return;
+        }
+        if fs::canonicalize(&l).ok() == fs::canonicalize(&r).ok() {
+            self.err = tr(de, "Links und rechts ist derselbe Ordner.", "Left and right are the same folder.").into();
+            return;
+        }
+        form::remember(&mut app.set, "sync.l", &self.l);
+        form::remember(&mut app.set, "sync.r", &self.r);
+        form::remember(&mut app.set, "sync.mask", &self.mask);
+        app.save_conf();
+        // the marks of both panels count; "Nur markierte" with nothing marked is no restriction
+        let marks: HashSet<String> = app
+            .panels
+            .iter()
+            .flat_map(|p| p.entries.iter().filter(|e| e.selected).map(|e| e.name.to_lowercase()))
+            .collect();
+        let o = Opts {
+            sub: self.sub,
+            empty: self.empty,
+            content: self.content,
+            nodate: self.nodate,
+            asym: self.asym,
+            mask: self.mask.clone(),
+            only: (self.only && !marks.is_empty()).then_some(marks),
+        };
+        self.from = (l.clone(), r.clone());
+        self.asym_run = self.asym;
+        self.forget();
+        let title = tr(de, "Verzeichnisse vergleichen", "Compare directories");
+        app.spawn(title, move |stop, _| {
+            let res = plan(&l, &r, &o, stop).map_err(|e| match e.kind() {
+                io::ErrorKind::Interrupted => tr(de, "Vergleich abgebrochen.", "Comparison stopped.").to_string(),
+                _ => e.to_string(),
+            });
+            Out::Then(Box::new(move |app: &mut App| {
+                if let Some(w) = form::state::<SyncWin>(&mut app.dlg) {
+                    w.finish(res);
+                }
+            }))
+        });
+    }
+
+    /// The list is no longer the one of the folders in the fields (after a change of folder).
+    fn forget(&mut self) {
+        self.rows.clear();
+        self.done = false;
+        self.sel.clear();
+        self.anchor = None;
+    }
+
+    fn finish(&mut self, res: Result<Vec<Row>, String>) {
+        match res {
+            Ok(rows) => {
+                self.rows = rows;
+                self.done = true;
+                self.err.clear();
+            }
+            Err(e) => {
+                self.rows.clear();
+                self.done = false;
+                self.err = e;
+            }
+        }
+    }
+
+    /// Whether the row passes the filters "Anzeigen".
+    fn shown(&self, i: usize) -> bool {
+        let x = &self.rows[i];
+        let kind = match x.act {
+            EQ => 1,
+            TO_R => 0,
+            SKIP => 2,
+            _ => 3,
+        };
+        let side = if x.l.is_some() && x.r.is_some() { 4 } else { 5 };
+        self.show[kind] && self.show[side]
+    }
+
+    /// Selects with a click: plain, Ctrl toggles, Shift takes the rows from the anchor on.
+    fn select(&mut self, i: usize, ctrl: bool, shift: bool, vis: &[usize]) {
+        let anchor = self.anchor.and_then(|a| vis.iter().position(|&v| v == a));
+        let at = vis.iter().position(|&v| v == i);
+        match (shift, ctrl, anchor, at) {
+            (true, _, Some(a), Some(b)) => self.sel = vis[a.min(b)..=a.max(b)].iter().copied().collect(),
+            (_, true, _, _) => {
+                if !self.sel.remove(&i) {
+                    self.sel.insert(i);
+                }
+                self.anchor = Some(i);
+            }
+            _ => {
+                self.sel = BTreeSet::from([i]);
+                self.anchor = Some(i);
+            }
+        }
+    }
+
+    fn main_ui(&mut self, ui: &mut egui::Ui, acts: &mut Acts, f: &MainFrame) {
+        ui.horizontal(|ui| self.folder_row(ui, acts, f));
+        ui.horizontal_top(|ui| {
+            self.compare_column(ui, acts, f.de, f.marked);
+            self.option_column(ui, f.de);
+            self.filter_column(ui, f.de);
+            self.run_column(ui, acts, f.de);
+        });
+        ui.separator();
+        self.list_ui(ui, f.de, f.fmt);
+        if !self.err.is_empty() {
+            ui.colored_label(RED, self.err.as_str());
+        }
+        ui.label(self.summary(f.de));
+    }
+
+    /// The folder row: the saved settings, the left folder, the mask, the right folder.
+    fn folder_row(&mut self, ui: &mut egui::Ui, acts: &mut Acts, f: &MainFrame) {
+        let star = ui.menu_button("★", |ui| saved_menu(ui, acts, f.de, f.sets));
+        star.response.on_hover_text(tr(f.de, "Gespeicherte Einstellungen", "Saved settings"));
+        form::field(ui, "sync-l", &mut self.l, &f.hist[0], 200.0);
+        if ui.button(">>").on_hover_text(tr(f.de, "Ordner wählen", "Choose a folder")).clicked() {
+            acts.pick = Some(0);
+        }
+        form::field(ui, "sync-mask", &mut self.mask, &f.hist[2], 100.0);
+        if ui
+            .button("1x")
+            .on_hover_text(tr(f.de, "Ordner links und rechts tauschen", "Swap the left and right folders"))
+            .clicked()
+        {
+            acts.swap = true;
+        }
+        form::field(ui, "sync-r", &mut self.r, &f.hist[1], 200.0);
+        if ui.button(">>").on_hover_text(tr(f.de, "Ordner wählen", "Choose a folder")).clicked() {
+            acts.pick = Some(1);
+        }
+    }
+
+    /// The compare button, the box for the marked files and the empty folders box.
+    fn compare_column(&mut self, ui: &mut egui::Ui, acts: &mut Acts, de: bool, marked: bool) {
+        ui.vertical(|ui| {
+            if ui.add_sized([110.0, 21.0], egui::Button::new(tr(de, "Vergleichen", "Compare"))).clicked() {
+                acts.cmp = true;
+            }
+            ui.add_enabled(
+                marked,
+                egui::Checkbox::new(
+                    &mut self.only,
+                    tr(de, "Nur markierte (im Hauptfenster)", "Only marked (in the main window)"),
+                ),
+            );
+            ui.checkbox(&mut self.empty, tr(de, "Ordner ohne Inhalt", "Folders without content"));
+        });
+    }
+
+    /// The comparison options.
+    fn option_column(&mut self, ui: &mut egui::Ui, de: bool) {
+        ui.vertical(|ui| {
+            ui.checkbox(&mut self.asym, tr(de, "Asymmetrisch", "Asymmetric"));
+            ui.checkbox(&mut self.sub, tr(de, "Unterverzeichnisse", "Subfolders"));
+            ui.checkbox(&mut self.content, tr(de, "nach Inhalt", "by content"));
+            ui.checkbox(&mut self.nodate, tr(de, "Zeit nicht beachten", "Take no notice of the time"));
+        });
+    }
+
+    /// The toggles of the rows to show: by action, and by side.
+    fn filter_column(&mut self, ui: &mut egui::Ui, de: bool) {
+        ui.vertical(|ui| {
+            ui.label(tr(de, "Anzeigen:", "Show:"));
+            ui.horizontal(|ui| {
+                let names = [
+                    (tr(de, "Nach rechts kopieren", "Copy to the right"), "→"),
+                    (tr(de, "Gleiche", "Equal"), "="),
+                    (tr(de, "Verschiedene", "Different"), "≠"),
+                    (tr(de, "Nach links kopieren", "Copy to the left"), "←"),
+                ];
+                for (k, (hint, s)) in names.into_iter().enumerate() {
+                    if ui
+                        .add_sized([32.0, 22.0], egui::Button::new(s).selected(self.show[k]))
+                        .on_hover_text(hint)
+                        .clicked()
+                    {
+                        self.show[k] = !self.show[k];
+                    }
+                }
+            });
+            ui.horizontal(|ui| {
+                for (k, s) in [(4, tr(de, "doppelte", "both sides")), (5, tr(de, "einzelne", "one side"))] {
+                    if ui.add_sized([100.0, 22.0], egui::Button::new(s).selected(self.show[k])).clicked() {
+                        self.show[k] = !self.show[k];
+                    }
+                }
+            });
+        });
+    }
+
+    /// The buttons that start the synchronization and close the window.
+    fn run_column(&self, ui: &mut egui::Ui, acts: &mut Acts, de: bool) {
+        ui.vertical(|ui| {
+            let todo = self.done && self.rows.iter().any(|x| matches!(x.act, TO_R | TO_L | DEL_R));
+            if ui.add_enabled(todo, egui::Button::new(tr(de, "Synchronisieren...", "Synchronize..."))).clicked() {
+                acts.run = true;
+            }
+            if ui.button(tr(de, "Schließen", "Close")).clicked() {
+                acts.close = true;
+            }
+        });
+    }
+
+    /// The status line: the counts of the comparison, or the hint to start it.
+    fn summary(&self, de: bool) -> String {
+        if !self.done {
+            return tr(de, "Zum Starten bitte 'Vergleichen' drücken", "Press 'Compare' to start").to_string();
+        }
+        let t = tally(&self.rows);
+        format!(
+            "{} {}  ({}: {}, {}: {}, {}: {}, {}: {})",
+            tr(de, "Gefundene Dateien:", "Files found:"),
+            t.found,
+            tr(de, "Gleiche", "Equal"),
+            t.same,
+            tr(de, "Verschiedene", "Different"),
+            t.diff,
+            tr(de, "Einzelne links", "Only left"),
+            t.left,
+            tr(de, "Einzelne rechts", "Only right"),
+            t.right
+        )
+    }
+
+    /// The header and the rows; a click changes the selection or the action of a row.
+    fn list_ui(&mut self, ui: &mut egui::Ui, de: bool, fmt: mech::Fmt) {
+        let vis: Vec<usize> = (0..self.rows.len()).filter(|&i| self.shown(i)).collect();
+        let h = ui.spacing().interact_size.y;
+        let asym = self.asym_run;
+        let modi = ui.input(|i| i.modifiers);
+        // header, folder titles and rows as one list of lines of equal height: only the visible ones are laid out
+        let mut lines = vec![Line::Head];
+        let mut cur = "";
+        for &i in &vis {
+            let p = parent(&self.rows[i].rel);
+            if p != cur {
+                cur = p;
+                if !p.is_empty() {
+                    lines.push(Line::Group(p.to_string()));
+                }
+            }
+            lines.push(Line::Row(i));
+        }
+        let mut out = ListOut::default();
+        egui::ScrollArea::vertical().max_height(300.0).auto_shrink([false, false]).show_rows(
+            ui,
+            h,
+            lines.len(),
+            |ui, range| {
+                let w = ui.available_width();
+                let nm = ((w - 2.0 * (COL_SIZE + COL_DATE) - COL_SIGN) / 2.0).max(40.0);
+                let k = Cols { w, nm, h, fmt, asym, de, modi };
+                for line in &lines[range] {
+                    match line {
+                        Line::Head => header_row(ui, &k),
+                        Line::Group(p) => group_title(ui, &k, p),
+                        Line::Row(i) => self.row_ui(ui, &k, *i, &mut out),
+                    }
+                }
+            },
+        );
+        self.apply_list(out, &vis, asym);
+    }
+
+    /// One row: the name and the sizes of both sides, the action between them. Clicks go to `out`.
+    fn row_ui(&self, ui: &mut egui::Ui, k: &Cols, i: usize, out: &mut ListOut) {
+        let x = &self.rows[i];
+        let sel = self.sel.contains(&i);
+        let col = row_color(x, ui);
+        let name = leaf(&x.rel);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            let h = k.h;
+            let a = cell(ui, k.nm, h, if x.l.is_some() { name } else { "" }, col, false, sel);
+            let b = cell(ui, COL_SIZE, h, &size_text(x, x.l, &k.fmt), col, true, sel);
+            let c = cell(ui, COL_DATE, h, &date_text(x.l, &k.fmt), col, false, sel);
+            let s = ui.add_enabled(x.act != EQ, egui::Button::new(sign(x.act)).min_size(vec2(COL_SIGN, h)));
+            if s.clicked() {
+                out.clicks.push(Click::Cycle(i));
+            }
+            let d = cell(ui, COL_DATE, h, &date_text(x.r, &k.fmt), col, false, sel);
+            let e = cell(ui, COL_SIZE, h, &size_text(x, x.r, &k.fmt), col, true, sel);
+            let f = cell(ui, k.nm, h, if x.r.is_some() { name } else { "" }, col, false, sel);
+            let rr = a.union(b).union(c).union(d).union(e).union(f);
+            if rr.clicked() {
+                out.clicks.push(Click::Select(i, k.modi.ctrl || k.modi.command, k.modi.shift));
+            } else if rr.secondary_clicked() && !self.sel.contains(&i) {
+                out.clicks.push(Click::Select(i, false, false));
+            }
+            rr.context_menu(|ui| self.row_menu(ui, k, out));
+        });
+    }
+
+    /// The menu of a row: the actions the selected rows can take.
+    fn row_menu(&self, ui: &mut egui::Ui, k: &Cols, out: &mut ListOut) {
+        let de = k.de;
+        let items = [
+            (TO_R, tr(de, "→ Links nach Rechts", "→ Left to right")),
+            (TO_L, tr(de, "← Rechts nach Links", "← Right to left")),
+            (DEL_R, tr(de, "× Rechts löschen", "× Delete on the right")),
+            (SKIP, tr(de, "≠ Nichts tun (ausschließen)", "≠ Do nothing (exclude)")),
+        ];
+        for (act, label) in items {
+            let ok = self.sel.iter().any(|&j| self.rows[j].choices(k.asym).contains(&act));
+            if ui.add_enabled(ok, egui::Button::new(label)).clicked() {
+                out.menu = Some(act);
+                ui.close();
+            }
+        }
+    }
+
+    /// Applies what the list collected: the selection and the cycling of rows, then the chosen action.
+    fn apply_list(&mut self, out: ListOut, vis: &[usize], asym: bool) {
+        for c in out.clicks {
+            match c {
+                Click::Select(i, ctrl, shift) => self.select(i, ctrl, shift, vis),
+                Click::Cycle(i) => self.rows[i].act = next_act(&self.rows[i], asym),
+            }
+        }
+        if let Some(act) = out.menu {
+            for i in self.sel.clone() {
+                if self.rows[i].choices(asym).contains(&act) {
+                    self.rows[i].act = act;
+                }
+            }
+        }
+    }
+
+    /// Takes in the folder picked in the folder tree; a new folder forgets the comparison.
+    fn take_folder_pick(&mut self, app: &App, ctx: &egui::Context, enter: bool) {
+        if let Some(d) = self.pick.show(app, ctx, enter) {
+            let s = d.display().to_string();
+            if self.pick_at == 0 {
+                self.l = s;
+            } else {
+                self.r = s;
+            }
+            self.forget();
+        }
+    }
+
+    /// Loads the chosen settings, deletes the ones chosen to go, and asks for a name when saving.
+    fn apply_saved(&mut self, app: &mut App, acts: &mut Acts) {
+        if let Some(n) = acts.load.take() {
+            self.load(&app.set, &n);
+        }
+        if let Some(n) = acts.drop.take() {
+            let mut recs = app.set.recs(SETS);
+            recs.retain(|x| x[0] != n);
+            app.set.set_recs(SETS, &recs);
+            app.save_conf();
+        }
+        if acts.save {
+            self.naming = Some(String::new());
+        }
+    }
+
+    /// The window that asks the name of new settings, and saves the settings under it.
+    fn naming_ui(&mut self, app: &mut App, ctx: &egui::Context, enter: bool, de: bool, had_name: bool) {
+        let Some(name) = self.naming.as_mut().filter(|_| had_name) else { return };
+        let (mut ok, mut cancel) = (enter, false);
+        let shut = form::window(ctx, "sync-name", tr(de, "Einstellungen speichern", "Save settings"), 300.0, |ui| {
+            ui.label(tr(de, "Name der Einstellungen:", "Name of the settings:"));
+            let te = ui.add(egui::TextEdit::singleline(name).desired_width(280.0));
+            if ui.memory(|m| m.focused().is_none()) {
+                te.request_focus();
+            }
+            ui.horizontal(|ui| {
+                ok |= ui.button("OK").clicked();
+                cancel = ui.button(tr(de, "Abbrechen", "Cancel")).clicked();
+            });
+        });
+        let name = name.trim().to_string();
+        if ok && !name.is_empty() {
+            self.store(&mut app.set, &name);
+            app.save_conf();
+        }
+        if shut || cancel || (ok && !name.is_empty()) {
+            self.naming = None;
+        }
+    }
+
+    /// The folder changes of the main window: a picked folder, reset, swap, compare, and the start of the run.
+    fn apply_folder_acts(&mut self, app: &mut App, acts: &Acts, home: &[String; 2]) {
+        if let Some(i) = acts.pick {
+            let at = if i == 0 { self.l.clone() } else { self.r.clone() };
+            self.pick.open(&*app, Path::new(at.trim()));
+            self.pick_at = i;
+        }
+        if acts.reset {
+            self.l = home[0].clone();
+            self.r = home[1].clone();
+            self.forget();
+        }
+        if acts.swap {
+            std::mem::swap(&mut self.l, &mut self.r);
+            self.forget();
+        }
+        if acts.cmp {
+            self.compare(app);
+        }
+        if acts.run && self.run.is_none() {
+            let (l, r) = self.from.clone();
+            self.run = Some(Run::new(&self.rows, &l, &r));
+        }
+    }
+
+    /// Shows the window "Synchronisieren" while it is open, and takes its result.
+    fn show_run(&mut self, app: &mut App, ctx: &egui::Context, enter: bool) {
+        if let Some(run) = self.run.as_mut() {
+            match run.show(app, ctx, enter) {
+                Next::Stay => {}
+                Next::Cancel => self.run = None,
+                Next::Started => {
+                    self.run = None;
+                    self.again = true;
+                }
+            }
+        }
+    }
+}
+
+/// What the main window draws with, for one frame.
+struct MainFrame<'a> {
+    de: bool,
+    fmt: mech::Fmt,
+    hist: &'a [Vec<String>; 3],
+    marked: bool,
+    sets: &'a [String],
+}
+
+/// The menu of the saved settings: load, save, delete, and taking over the folders of the main window.
+fn saved_menu(ui: &mut egui::Ui, acts: &mut Acts, de: bool, sets: &[String]) {
+    for s in sets {
+        if ui.button(s.as_str()).clicked() {
+            acts.load = Some(s.clone());
+            ui.close();
+        }
+    }
+    if !sets.is_empty() {
+        ui.separator();
+    }
+    if ui.button(tr(de, "Einstellungen speichern...", "Save settings...")).clicked() {
+        acts.save = true;
+        ui.close();
+    }
+    ui.add_enabled_ui(!sets.is_empty(), |ui| {
+        ui.menu_button(tr(de, "Eintrag löschen", "Delete entry"), |ui| {
+            for s in sets {
+                if ui.button(s.as_str()).clicked() {
+                    acts.drop = Some(s.clone());
+                    ui.close();
+                }
+            }
+        });
+    });
+    ui.separator();
+    if ui.button(tr(de, "Ordner aus dem Hauptfenster übernehmen", "Take the folders of the main window")).clicked() {
+        acts.reset = true;
+        ui.close();
+    }
+}
+
+/// Column widths and settings of the list, the same for every row of a frame.
+struct Cols {
+    w: f32,
+    nm: f32,
+    h: f32,
+    fmt: mech::Fmt,
+    asym: bool,
+    de: bool,
+    modi: egui::Modifiers,
+}
+
+/// A line of the compare list: the header, a folder title, or the row with that index.
+enum Line {
+    Head,
+    Group(String),
+    Row(usize),
+}
+
+/// What the list collected in one frame: clicks on its rows, and a choice from a row's menu.
+#[derive(Default)]
+struct ListOut {
+    clicks: Vec<Click>,
+    menu: Option<u8>,
+}
+
+const COL_SIZE: f32 = 70.0;
+const COL_DATE: f32 = 125.0;
+const COL_SIGN: f32 = 34.0;
+
+/// The header of the list: the columns of both sides, and the sign between them.
+fn header_row(ui: &mut egui::Ui, k: &Cols) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        let widths = [k.nm, COL_SIZE, COL_DATE, COL_SIGN, COL_DATE, COL_SIZE, k.nm];
+        let heads = [
+            tr(k.de, "Name", "Name"),
+            tr(k.de, "Größe", "Size"),
+            tr(k.de, "Datum", "Date"),
+            "<=>",
+            tr(k.de, "Datum", "Date"),
+            tr(k.de, "Größe", "Size"),
+            tr(k.de, "Name", "Name"),
+        ];
+        let strong = ui.visuals().strong_text_color();
+        for (wd, t) in widths.iter().zip(heads) {
+            cell(ui, *wd, k.h, t, strong, false, false);
+        }
+    });
+}
+
+/// The folder that the rows below belong to, drawn across the list.
+fn group_title(ui: &mut egui::Ui, k: &Cols, p: &str) {
+    let (rect, _) = ui.allocate_exact_size(vec2(k.w, k.h), Sense::hover());
+    let txt = format!("{p}{}", std::path::MAIN_SEPARATOR);
+    ui.painter().with_clip_rect(rect).text(
+        rect.left_center() + vec2(4.0, 0.0),
+        Align2::LEFT_CENTER,
+        txt,
+        FontId::proportional(14.0),
+        ui.visuals().strong_text_color(),
+    );
+}
+
+/// The color of a row: green only on the left, blue only on the right, red when it is to be changed.
+fn row_color(x: &Row, ui: &egui::Ui) -> Color32 {
+    match (x.l.is_some(), x.r.is_some()) {
+        (true, false) => GREEN,
+        (false, true) => BLUE,
+        _ if x.act != EQ => RED,
+        _ => ui.visuals().text_color(),
+    }
+}
+
+/// The size shown for a side: folders say so, files show their bytes.
+fn size_text(x: &Row, v: Option<(u64, i64)>, fmt: &mech::Fmt) -> String {
+    match v {
+        Some(_) if x.dir => "<DIR>".to_string(),
+        Some((s, _)) => mech::thousands(s, fmt),
+        None => String::new(),
+    }
+}
+
+/// The date shown for a side.
+fn date_text(v: Option<(u64, i64)>, fmt: &mech::Fmt) -> String {
+    v.map_or(String::new(), |(_, t)| stamp(t, fmt))
+}
+
+/// One cell of a row: text in a fixed width, clickable. Right-aligned for the sizes.
+fn cell(ui: &mut egui::Ui, w: f32, h: f32, text: &str, color: Color32, right: bool, sel: bool) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(vec2(w, h), Sense::click());
+    if sel {
+        ui.painter().rect_filled(rect, 0.0, ui.visuals().selection.bg_fill);
+    }
+    let (align, x) =
+        if right { (Align2::RIGHT_CENTER, rect.right() - 4.0) } else { (Align2::LEFT_CENTER, rect.left() + 4.0) };
+    ui.painter().with_clip_rect(rect).text(pos2(x, rect.center().y), align, text, FontId::proportional(14.0), color);
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, text));
+    resp
+}
+
+impl form::Tool for SyncWin {
+    fn show(&mut self, app: &mut App, ctx: &egui::Context, enter: bool) -> bool {
+        if std::mem::take(&mut self.again) {
+            self.compare(app);
+        }
+        let de = app.de;
+        let fmt = app.opts.fmt;
+        let title = tr(de, "Ordner abgleichen", "Match folders");
+        let had_run = self.run.is_some();
+        self.take_folder_pick(app, ctx, enter);
+        let marked = app.panels.iter().any(|p| p.entries.iter().any(|e| e.selected));
+        let hist = [
+            form::history(&app.set, "sync.l"),
+            form::history(&app.set, "sync.r"),
+            form::history(&app.set, "sync.mask"),
+        ];
+        let home = [app.panels[0].dir.display().to_string(), app.panels[1].dir.display().to_string()];
+        let mut acts = Acts::default();
+        let sets: Vec<String> = app.set.recs(SETS).into_iter().map(|mut x| x.swap_remove(0)).collect();
+        let had_name = self.naming.is_some();
+        let frame = MainFrame { de, fmt, hist: &hist, marked, sets: &sets };
+        let closed = form::window(ctx, "sync", title, 660.0, |ui| self.main_ui(ui, &mut acts, &frame));
+        self.apply_saved(app, &mut acts);
+        self.naming_ui(app, ctx, enter, de, had_name);
+        self.apply_folder_acts(app, &acts, &home);
+        // the main window's own close is ignored while the confirmation is in front
+        let keep = !(closed && !had_run && !had_name) && !acts.close;
+        self.show_run(app, ctx, enter);
+        keep
+    }
+}
+
+/// Opens the window (the command "Ordner abgleichen").
+/// `arg` is what was typed behind the command SYNCOPEN: the name of saved settings; with "=" in front
+/// the comparison starts at once.
+pub fn open(app: &mut App, arg: &str) {
+    let mut w = SyncWin::new(app);
+    let arg = arg.trim();
+    let name = arg.trim_start_matches('=').trim();
+    if !name.is_empty() && !w.load(&app.set, name) {
+        return app.error(format!(
+            "{}: {name}",
+            tr(app.de, "Diese Einstellungen gibt es nicht", "There are no such settings")
+        ));
+    }
+    w.again = arg.starts_with('=');
+    app.tool(w);
+}
+
+/// The list the window shows, for the tests: relative path and action of each row.
+#[cfg(test)]
+pub fn list_of(dlg: &mut crate::Dlg) -> Option<Vec<(String, u8)>> {
+    form::state::<SyncWin>(dlg).filter(|w| w.done).map(|w| w.rows.iter().map(|x| (x.rel.clone(), x.act)).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::e2e::*;
+    use crate::Dlg;
+    use egui::{Key, Role};
+    use std::sync::atomic::AtomicBool;
+    use std::sync::Arc;
+    use std::time::{Duration, UNIX_EPOCH};
+
+    fn stop() -> tools::Stop {
+        Arc::new(AtomicBool::new(false))
+    }
+
+    fn opts() -> Opts {
+        Opts { mask: "*.*".into(), ..Default::default() }
+    }
+
+    fn set_time(p: &Path, secs: u64) {
+        let t = UNIX_EPOCH + Duration::from_secs(1_600_000_000 + secs);
+        fs::File::options().write(true).open(p).unwrap().set_modified(t).unwrap();
+    }
+
+    fn fill(dir: &Path, name: &str, n: usize) {
+        fs::write(dir.join(name), vec![b'x'; n]).unwrap();
+    }
+
+    /// Two folders "l" and "r" below a fresh temp folder; `files` as in Rig ("x/" = folder, else the content).
+    fn pair(name: &str, files: &[(&str, &str)]) -> (PathBuf, PathBuf) {
+        let base = std::env::temp_dir().join(format!("twin-panel-syncdlg-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        for (rel, content) in files {
+            let p = rel.split('/').filter(|c| !c.is_empty()).fold(base.clone(), |p, c| p.join(c));
+            if rel.ends_with('/') {
+                fs::create_dir_all(&p).unwrap();
+            } else {
+                fs::create_dir_all(p.parent().unwrap()).unwrap();
+                fs::write(&p, content).unwrap();
+            }
+        }
+        fs::create_dir_all(base.join("l")).unwrap();
+        fs::create_dir_all(base.join("r")).unwrap();
+        (base.join("l"), base.join("r"))
+    }
+
+    fn rows(l: &Path, r: &Path, o: &Opts) -> Vec<(String, u8)> {
+        plan(l, r, o, &stop()).unwrap().into_iter().map(|x| (x.rel, x.act)).collect()
+    }
+
+    fn row(rel: &str, act: u8) -> (String, u8) {
+        (rel.to_string(), act)
+    }
+
+    /// An example: a.txt on both sides (same time, 23 and 10 bytes), seven files only on the left.
+    fn example(name: &str) -> (PathBuf, PathBuf) {
+        let (l, r) = pair(name, &[]);
+        for (n, s) in [
+            ("a.sfv", 16),
+            ("a.txt", 23),
+            ("b.txt", 27),
+            ("big.001", 100),
+            ("big.crc", 40),
+            ("mail.uue", 32),
+            ("pack.zip", 116),
+            ("Report 2024.doc", 1),
+        ] {
+            fill(&l, n, s);
+        }
+        fill(&r, "a.txt", 10);
+        set_time(&l.join("a.txt"), 500);
+        set_time(&r.join("a.txt"), 500);
+        (l, r)
+    }
+
+    #[test]
+    fn example_numbers_of_the_original() {
+        let (l, r) = example("numbers");
+        let list = plan(&l, &r, &opts(), &stop()).unwrap();
+        let t = tally(&list);
+        assert_eq!((t.found, t.same, t.diff, t.left, t.right), (8, 0, 1, 7, 0));
+        // same time, other size: nothing is decided
+        assert_eq!(list.iter().find(|x| x.rel == "a.txt").unwrap().act, SKIP);
+        let w = work(&list);
+        assert_eq!((w.lr, w.lr_bytes, w.rl, w.del), (7, 16 + 27 + 100 + 40 + 32 + 116 + 1, 0, 0));
+    }
+
+    #[test]
+    fn options_change_the_plan() {
+        let (l, r) = pair(
+            "options",
+            &[
+                ("l/same.txt", "s"),
+                ("l/newer.txt", "NEW"),
+                ("l/only.txt", "only-l"),
+                ("l/sub/deep.txt", "deep"),
+                ("l/empty/", ""),
+                ("l/tw.txt", "AAAA"),
+                ("r/same.txt", "s"),
+                ("r/newer.txt", "old"),
+                ("r/right.txt", "only-r"),
+                ("r/tw.txt", "BB"),
+                ("r/empty/", ""),
+            ],
+        );
+        set_time(&l.join("same.txt"), 0);
+        set_time(&r.join("same.txt"), 0);
+        set_time(&l.join("newer.txt"), 500);
+        set_time(&r.join("newer.txt"), 100);
+        set_time(&l.join("tw.txt"), 50);
+        set_time(&r.join("tw.txt"), 50);
+        let mut o = opts();
+        // flat: no subfolders, no empty folders
+        assert_eq!(
+            rows(&l, &r, &o),
+            [
+                row("newer.txt", TO_R),
+                row("only.txt", TO_R),
+                row("right.txt", TO_L),
+                row("same.txt", EQ),
+                row("tw.txt", SKIP)
+            ]
+        );
+        // the filter: "include | exclude"
+        o.mask = "*.txt|tw.*".into();
+        assert_eq!(rows(&l, &r, &o).len(), 4);
+        assert!(!rows(&l, &r, &o).iter().any(|x| x.0 == "tw.txt"));
+        o.mask = "*.*".into();
+        o.sub = true;
+        assert!(rows(&l, &r, &o).contains(&row("sub/deep.txt", TO_R)));
+        o.empty = true;
+        assert_eq!(rows(&l, &r, &o).iter().filter(|x| x.0 == "empty").count(), 1);
+        assert!(rows(&l, &r, &o).contains(&row("empty", EQ)));
+        o.empty = false;
+        // "Zeit nicht beachten": the newer file no longer decides; same size = equal
+        o.nodate = true;
+        assert!(rows(&l, &r, &o).contains(&row("newer.txt", EQ)));
+        o.nodate = false;
+        // "nach Inhalt": other size at the same time stays undecided
+        o.content = true;
+        assert!(rows(&l, &r, &o).contains(&row("tw.txt", SKIP)));
+        o.content = false;
+        // "Nur markierte": only the names marked in a panel
+        o.only = Some(["newer.txt".to_string(), "right.txt".to_string()].into_iter().collect());
+        assert_eq!(rows(&l, &r, &o), [row("newer.txt", TO_R), row("right.txt", TO_L)]);
+    }
+
+    #[test]
+    fn content_compare_ignores_the_date() {
+        let (l, r) =
+            pair("content", &[("l/a.txt", "same"), ("r/a.txt", "same"), ("l/b.txt", "1234"), ("r/b.txt", "5678")]);
+        set_time(&l.join("a.txt"), 900);
+        set_time(&r.join("a.txt"), 10);
+        set_time(&l.join("b.txt"), 10);
+        set_time(&r.join("b.txt"), 10);
+        // by content: the same bytes are equal whatever the date; other bytes at the same time are undecided
+        assert_eq!(rows(&l, &r, &Opts { content: true, ..opts() }), [row("a.txt", EQ), row("b.txt", SKIP)]);
+        // by size and date: the newer left file decides, the same size and time is equal
+        assert_eq!(rows(&l, &r, &opts()), [row("a.txt", TO_R), row("b.txt", EQ)]);
+    }
+
+    #[test]
+    fn asymmetric_mirrors_the_left_side() {
+        let (l, r) = pair(
+            "asym",
+            &[
+                ("l/copy.txt", "c"),
+                ("l/diff.txt", "new"),
+                ("r/diff.txt", "old-data"),
+                ("r/extra.txt", "x"),
+                ("r/dir/", ""),
+                ("l/hold/", ""),
+                ("r/hold/", ""),
+            ],
+        );
+        set_time(&l.join("diff.txt"), 10);
+        set_time(&r.join("diff.txt"), 999);
+        let o = Opts { asym: true, empty: true, ..opts() };
+        // the newer file on the right is overwritten too; what only the right has is deleted
+        assert_eq!(
+            rows(&l, &r, &o),
+            [row("copy.txt", TO_R), row("diff.txt", TO_R), row("dir", DEL_R), row("extra.txt", DEL_R), row("hold", EQ)]
+        );
+        assert!(!rows(&l, &r, &o).iter().any(|x| x.1 == TO_L));
+    }
+
+    #[test]
+    fn empty_folders_only_when_asked() {
+        let (l, r) = pair("empty", &[("l/e/", ""), ("l/full/x.txt", "x"), ("r/d/", "")]);
+        assert_eq!(rows(&l, &r, &Opts { empty: true, ..opts() }), [row("d", TO_L), row("e", TO_R)]);
+        assert!(rows(&l, &r, &opts()).is_empty());
+        assert!(!rows(&l, &r, &opts()).iter().any(|x| x.0 == "e" || x.0 == "d"));
+        // a folder with files is not a row, its files are
+        assert!(rows(&l, &r, &Opts { sub: true, empty: true, ..opts() }).contains(&row("full/x.txt", TO_R)));
+    }
+
+    #[test]
+    fn choices_and_their_cycle() {
+        let rw = |act: u8, l: bool, r: bool| Row {
+            rel: "x".into(),
+            dir: false,
+            l: l.then_some((1, 0)),
+            r: r.then_some((1, 0)),
+            act,
+        };
+        assert_eq!(rw(TO_R, true, true).choices(false), &[TO_R, TO_L, SKIP]);
+        assert_eq!(rw(TO_R, true, true).choices(true), &[TO_R, SKIP]);
+        assert_eq!(rw(TO_R, true, false).choices(false), &[TO_R, SKIP]);
+        assert_eq!(rw(TO_L, false, true).choices(false), &[TO_L, SKIP, DEL_R]);
+        assert_eq!(rw(DEL_R, false, true).choices(true), &[SKIP, DEL_R]);
+        assert!(rw(EQ, true, true).choices(false).is_empty());
+        // the box goes round: → ← ≠ and back to →
+        let mut x = rw(TO_R, true, true);
+        let mut seen = vec![];
+        for _ in 0..3 {
+            x.act = next_act(&x, false);
+            seen.push(x.act);
+        }
+        assert_eq!(seen, [TO_L, SKIP, TO_R]);
+        assert_eq!(next_act(&rw(EQ, true, true), false), EQ);
+    }
+
+    #[test]
+    fn plan_stops_on_request() {
+        let (l, r) = pair("stop", &[("l/a.txt", "a")]);
+        let st: tools::Stop = Arc::new(AtomicBool::new(true));
+        assert_eq!(plan(&l, &r, &opts(), &st).unwrap_err().kind(), io::ErrorKind::Interrupted);
+    }
+
+    #[test]
+    fn selection_with_ctrl_and_shift() {
+        let r = Rig::plain("syncdlg-sel", &[]);
+        let mut w = SyncWin::new(&r.app);
+        w.rows =
+            (0..5).map(|i| Row { rel: format!("f{i}"), dir: false, l: Some((1, 0)), r: None, act: TO_R }).collect();
+        let vis: Vec<usize> = (0..5).collect();
+        w.select(1, false, false, &vis);
+        assert_eq!(w.sel, BTreeSet::from([1]));
+        w.select(3, true, false, &vis);
+        assert_eq!(w.sel, BTreeSet::from([1, 3]));
+        w.select(4, false, true, &vis);
+        assert_eq!(w.sel, BTreeSet::from([3, 4]));
+        w.select(0, true, false, &vis);
+        assert_eq!(w.sel, BTreeSet::from([0, 3, 4]));
+    }
+
+    fn win(r: &mut Rig) -> &mut SyncWin {
+        form::state::<SyncWin>(&mut r.app.dlg).expect("the sync window is open")
+    }
+
+    /// The example in the panels: 7 files only on the left (their sizes add up to 332 bytes), a.txt on both sides.
+    fn example_rig(name: &str) -> Rig {
+        let mut r = Rig::plain(name, &[("l/", ""), ("r/", "")]);
+        let (l, rr) = (r.p("l"), r.p("r"));
+        for (n, s) in [
+            ("a.sfv", 16),
+            ("a.txt", 23),
+            ("b.txt", 27),
+            ("big.001", 100),
+            ("big.crc", 40),
+            ("mail.uue", 32),
+            ("pack.zip", 116),
+            ("Report 2024.doc", 1),
+        ] {
+            fill(&l, n, s);
+        }
+        fill(&rr, "a.txt", 10);
+        set_time(&l.join("a.txt"), 500);
+        set_time(&rr.join("a.txt"), 500);
+        r.app.opts.trash = false;
+        r.go(0, "l");
+        r.go(1, "r");
+        r
+    }
+
+    #[test]
+    fn window_shows_the_example_numbers_and_the_run_box() {
+        let mut r = example_rig("syncdlg-example");
+        r.menu("Befehle", "Ordner abgleichen...");
+        assert!(r.sees(Role::Button, "Vergleichen") && r.greyed("Synchronisieren..."));
+        r.click(Role::Button, "Vergleichen", 0);
+        r.wait();
+        assert_eq!(list_of(&mut r.app.dlg).unwrap().len(), 8);
+        let status = "Gefundene Dateien: 8  (Gleiche: 0, Verschiedene: 1, Einzelne links: 7, Einzelne rechts: 0)";
+        assert!(r.labels(Role::Label).contains(&status));
+        r.click(Role::Button, "Synchronisieren...", 0);
+        assert!(r.sees(Role::CheckBox, "Von links nach rechts: Kopiere 7 Datei(en), totale Größe: 332 Bytes"));
+        assert!(r.greyed("Rechts: 0 Datei(en) löschen"));
+        // Esc leaves the run box, the list stays
+        r.key(Key::Escape, NONE);
+        assert!(win(&mut r).run.is_none());
+        r.click(Role::Button, "Schließen", 0);
+        assert!(r.calm());
+    }
+
+    #[test]
+    fn saved_settings_and_the_command_that_names_them() {
+        let mut r = Rig::plain("syncdlg-sets", &[("l/", ""), ("r/", ""), ("l/sub/b.txt", "BB"), ("r/gone.txt", "old")]);
+        let mut w = SyncWin::new(&r.app);
+        (w.l, w.r, w.sub) = (r.p("l").display().to_string(), r.p("r").display().to_string(), true);
+        w.store(&mut r.app.set, "Paar");
+        // the name alone opens the window filled in; "=" in front compares at once
+        r.text("SYNCOPEN paar");
+        r.key(Key::Enter, NONE);
+        assert!(list_of(&mut r.app.dlg).is_none());
+        assert!(form::state::<SyncWin>(&mut r.app.dlg).is_some_and(|w| w.sub && w.l.ends_with('l')));
+        r.key(Key::Escape, NONE);
+        r.text("SYNCOPEN =Paar");
+        r.key(Key::Enter, NONE);
+        r.wait();
+        assert_eq!(list_of(&mut r.app.dlg).unwrap(), [row("gone.txt", TO_L), row("sub/b.txt", TO_R)]);
+        // the star: the settings are in its menu, a new name is asked for and kept
+        r.click(Role::Button, "★", 0);
+        assert!(r.sees(Role::Button, "Paar"));
+        r.click(Role::Button, "Einstellungen speichern...", 0);
+        r.text("Zwei");
+        r.key(Key::Enter, NONE);
+        assert_eq!(r.app.set.recs(SETS).iter().map(|x| x[0].as_str()).collect::<Vec<_>>(), ["Paar", "Zwei"]);
+        assert!(matches!(r.app.dlg, Dlg::Tool(_)), "the window stays");
+        r.key(Key::Escape, NONE);
+        // settings that are not there
+        r.text("SYNCOPEN =fehlt");
+        r.key(Key::Enter, NONE);
+        assert!(matches!(r.app.dlg, Dlg::Info { .. }));
+    }
+
+    #[test]
+    fn window_compares_and_runs() {
+        let mut r = Rig::plain(
+            "syncdlg-win",
+            &[
+                ("l/", ""),
+                ("r/", ""),
+                ("l/a.txt", "AAAA"),
+                ("l/sub/b.txt", "BB"),
+                ("r/gone.txt", "old"),
+                ("r/a.txt", "AA"),
+            ],
+        );
+        set_time(&r.p("l/a.txt"), 500);
+        set_time(&r.p("r/a.txt"), 500);
+        r.app.opts.trash = false;
+        r.go(0, "l");
+        r.go(1, "r");
+        r.menu("Befehle", "Ordner abgleichen...");
+        r.click(Role::Button, "Vergleichen", 0);
+        r.wait();
+        // without subfolders: a.txt has the same time and another size, so it is undecided; gone.txt goes left
+        assert_eq!(list_of(&mut r.app.dlg).unwrap(), [row("a.txt", SKIP), row("gone.txt", TO_L)]);
+        r.click(Role::CheckBox, "Unterverzeichnisse", 0);
+        r.click(Role::Button, "Vergleichen", 0);
+        r.wait();
+        assert_eq!(
+            list_of(&mut r.app.dlg).unwrap(),
+            [row("a.txt", SKIP), row("gone.txt", TO_L), row("sub/b.txt", TO_R)]
+        );
+        r.click(Role::Button, "Synchronisieren...", 0);
+        assert!(r.sees(Role::CheckBox, "Von links nach rechts: Kopiere 1 Datei(en), totale Größe: 2 Bytes"));
+        assert!(r.sees(Role::CheckBox, "Von rechts nach links: Kopiere 1 Datei(en), totale Größe: 3 Bytes"));
+        r.click(Role::Button, "OK", 0);
+        r.wait();
+        // the window is back and has compared again
+        r.wait();
+        assert_eq!(r.read("r/sub/b.txt"), "BB");
+        assert_eq!(r.read("l/gone.txt"), "old");
+        assert_eq!((r.read("l/a.txt"), r.read("r/a.txt")), ("AAAA".to_string(), "AA".to_string()));
+        assert!(list_of(&mut r.app.dlg).unwrap().iter().all(|x| x.1 == EQ || x.0 == "a.txt"));
+        r.click(Role::Button, "Schließen", 0);
+        assert!(r.calm());
+    }
+
+    #[test]
+    fn asymmetric_run_deletes_what_only_the_right_has() {
+        let mut r = Rig::plain(
+            "syncdlg-asym",
+            &[("l/", ""), ("r/", ""), ("l/keep.txt", "k"), ("r/keep.txt", "k"), ("r/gone.txt", "old")],
+        );
+        set_time(&r.p("l/keep.txt"), 5);
+        set_time(&r.p("r/keep.txt"), 5);
+        r.app.opts.trash = false;
+        r.go(0, "l");
+        r.go(1, "r");
+        r.menu("Befehle", "Ordner abgleichen...");
+        r.click(Role::CheckBox, "Asymmetrisch", 0);
+        r.click(Role::Button, "Vergleichen", 0);
+        r.wait();
+        assert_eq!(list_of(&mut r.app.dlg).unwrap(), [row("gone.txt", DEL_R), row("keep.txt", EQ)]);
+        r.click(Role::Button, "Synchronisieren...", 0);
+        assert!(r.sees(Role::CheckBox, "Rechts: 1 Datei(en) löschen"));
+        r.click(Role::Button, "OK", 0);
+        r.wait();
+        assert!(!r.has("r/gone.txt"));
+        assert_eq!(r.read("r/keep.txt"), "k");
+        r.click(Role::Button, "Schließen", 0);
+        assert!(r.calm());
+    }
+
+    #[test]
+    fn failed_copy_brings_the_window_back() {
+        let mut r = Rig::plain("syncdlg-err", &[("l/", ""), ("r/", ""), ("l/sub/x.txt", "X"), ("r/sub", "a file")]);
+        r.app.opts.trash = false;
+        r.go(0, "l");
+        r.go(1, "r");
+        r.menu("Befehle", "Ordner abgleichen...");
+        r.click(Role::CheckBox, "Unterverzeichnisse", 0);
+        r.click(Role::Button, "Vergleichen", 0);
+        r.wait();
+        r.click(Role::Button, "Synchronisieren...", 0);
+        // the file "sub" on the right would go left onto a folder: that part is left out here
+        win(&mut r).run.as_mut().unwrap().cp_l = false;
+        r.click(Role::Button, "OK", 0);
+        r.wait();
+        // the copy into the file "sub" fails: the message comes, then the window
+        assert!(matches!(r.app.dlg, Dlg::Info { .. }));
+        r.key(Key::Enter, NONE);
+        assert!(matches!(r.app.dlg, Dlg::Tool(_)));
+        r.wait();
+        r.wait();
+        assert!(list_of(&mut r.app.dlg).is_some());
+        r.click(Role::Button, "Schließen", 0);
+        assert!(r.calm());
+    }
+
+    #[test]
+    fn window_refuses_a_panel_inside_an_archive() {
+        let mut r = Rig::plain("syncdlg-zip", &[("l/a.txt", "a"), ("r/", "")]);
+        r.go(0, "l");
+        r.go(1, "r");
+        r.menu("Befehle", "Ordner abgleichen...");
+        // the left panel now shows an archive; its folder is still the one in the field
+        r.app.panels[0].zip = Some((r.p("l.zip"), String::new()));
+        r.click(Role::Button, "Vergleichen", 0);
+        r.settle();
+        assert!(win(&mut r).err.contains("keine Archive"));
+        assert!(list_of(&mut r.app.dlg).is_none());
+    }
+
+    #[test]
+    fn window_refuses_the_same_folder() {
+        let mut r = Rig::plain("syncdlg-same", &[("l/a.txt", "a")]);
+        r.go(0, "l");
+        r.go(1, "l");
+        r.menu("Befehle", "Ordner abgleichen...");
+        r.click(Role::Button, "Vergleichen", 0);
+        r.settle();
+        assert_eq!(win(&mut r).err, "Links und rechts ist derselbe Ordner.");
+    }
+}

@@ -1,0 +1,30 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["config:recommended", "helpers:pinGitHubActionDigests", "schedule:monthly", ":semanticCommitsDisabled"],
+  "timezone": "Europe/Berlin",
+  "dependencyDashboard": false,
+  "minimumReleaseAge": "7 days",
+  "prConcurrentLimit": 2,
+  "rebaseWhen": "conflicted",
+  "automergeType": "pr",
+  "automergeStrategy": "squash",
+  "platformAutomerge": false,
+  "vulnerabilityAlerts": { "enabled": true, "automerge": true, "schedule": ["at any time"], "minimumReleaseAge": null },
+  "lockFileMaintenance": { "enabled": true, "automerge": true },
+  "packageRules": [
+    {
+      "description": "Kleine Updates gesammelt in einem PR, spart CI-Minuten",
+      "matchUpdateTypes": ["minor", "patch", "digest", "pinDigest"],
+      "groupName": "kleine Updates",
+      "automerge": true
+    },
+    {
+      "description": "0.x-Sprünge ändern Schnittstellen, die prüft ein Mensch",
+      "matchManagers": ["cargo"],
+      "matchCurrentVersion": "/^0\\./",
+      "matchUpdateTypes": ["minor"],
+      "groupName": null,
+      "automerge": false
+    }
+  ]
+}

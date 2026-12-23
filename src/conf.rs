@@ -1,0 +1,1268 @@
+//! The settings: the store behind them, and the window that lays out the tables of conf_data.rs.
+use super::conf_data::{Ctl, Kind, Place, COLORS_DE, DEFAULTS, PAGES};
+use super::{
+    arch, chevron, confx, ctl, egui, icon, mech, modes, more, rgb, thumbs, tools, tr, vec2, wire, wired, Align2, App,
+    Arc, Cmd, Color32, Dlg, FontId, HashMap, Key, ListOpts, Opts, Ordering, Panel, Rect, Sense, Stroke, StrokeKind,
+    UiBuilder, RED,
+};
+
+/// Every setting as text, by key; only what differs from the defaults is kept.
+#[derive(Clone, Default, PartialEq)]
+pub struct Settings(HashMap<&'static str, String>, std::collections::BTreeMap<String, String>);
+
+/// The colour of the entry picked in the "other colours" list: "entry=colour,entry=colour".
+const OTHER: &str = "farben.andere_farbe";
+const LANG: &str = "sprache.liste";
+const HIDDEN: &str = "ansicht.versteckte_dateien_anzeigen";
+
+/// The 16 named colours of the colour lists, in their order.
+const NAMED: [u32; 16] = [
+    0x000000, 0x800000, 0x008000, 0x808000, 0x000080, 0x800080, 0x008080, 0x808080, 0xC0C0C0, 0xFF0000, 0x00FF00,
+    0xFFFF00, 0x0000FF, 0xFF00FF, 0x00FFFF, 0xFFFFFF,
+];
+
+fn slot(k: &str) -> Option<usize> {
+    DEFAULTS.binary_search_by(|d| d.0.cmp(k)).ok()
+}
+
+fn controls() -> impl Iterator<Item = &'static Ctl> {
+    PAGES.iter().flat_map(|p| p.ctls)
+}
+
+/// The number of the page `id`; a page that does not exist is the first one.
+pub fn page_of(id: &str) -> usize {
+    PAGES.iter().position(|p| p.id == id).unwrap_or(0)
+}
+
+fn is_color(c: &Ctl) -> bool {
+    c.kind == Kind::Drop && c.items_de == COLORS_DE
+}
+
+/// "#rrggbb" or the number of a named colour (1..=16); "0" is "default".
+pub fn parse_color(v: &str) -> Option<Color32> {
+    let hex = |n: u32| rgb((n >> 16) as u8, (n >> 8) as u8, n as u8);
+    if let Some(h) = v.strip_prefix('#') {
+        let ok = h.len() == 6 && h.bytes().all(|b| b.is_ascii_hexdigit());
+        return u32::from_str_radix(h, 16).ok().filter(|_| ok).map(hex);
+    }
+    NAMED.get(v.parse::<usize>().ok()?.checked_sub(1)?).map(|n| hex(*n))
+}
+
+fn sub<'a>(list: &'a str, n: &str) -> Option<&'a str> {
+    list.split(',').filter_map(|p| p.split_once('=')).find(|p| p.0 == n).map(|p| p.1)
+}
+
+impl Settings {
+    pub fn get(&self, k: &str) -> &str {
+        match (self.0.get(k), slot(k)) {
+            (Some(v), _) => v,
+            (None, Some(i)) => DEFAULTS[i].1,
+            (None, None) => {
+                debug_assert!(false, "unknown setting {k}");
+                ""
+            }
+        }
+    }
+
+    pub fn on(&self, k: &str) -> bool {
+        self.get(k) == "1"
+    }
+
+    /// A number field; anything outside `lo..=hi` counts as the default.
+    pub fn num(&self, k: &str, lo: usize, hi: usize) -> usize {
+        let ok = |v: &str| v.trim().parse().ok().filter(|n| (lo..=hi).contains(n));
+        ok(self.get(k)).or_else(|| slot(k).and_then(|i| ok(DEFAULTS[i].1))).unwrap_or(lo)
+    }
+
+    pub fn set(&mut self, k: &str, v: impl Into<String>) {
+        let Some(i) = slot(k) else { return };
+        let v = v.into();
+        if v == DEFAULTS[i].1 {
+            self.0.remove(k);
+        } else {
+            self.0.insert(DEFAULTS[i].0, v);
+        }
+    }
+
+    /// One saved value; a key or value that does not fit its control is left out.
+    pub fn load(&mut self, k: &str, v: &str) {
+        let Some(c) = controls().find(|c| c.key == k) else {
+            return;
+        };
+        let index = |v: &str, n: usize| v.parse::<usize>().is_ok_and(|i| i < n);
+        let ok = match c.kind {
+            Kind::Check => v == "0" || v == "1",
+            Kind::Radio => controls().any(|r| r.key == k && r.val == v),
+            Kind::Drop if k == OTHER => {
+                v.len() <= 600
+                    && v.split(',')
+                        .all(|p| p.split_once('=').is_some_and(|(n, col)| index(n, 36) && parse_color(col).is_some()))
+            }
+            Kind::Drop if is_color(c) => v == "0" || parse_color(v).is_some(),
+            Kind::Drop | Kind::List => index(v, c.items_de.split('|').count()),
+            Kind::Memo => v.chars().count() <= 8000,
+            _ => v.chars().count() <= 2000,
+        };
+        if ok {
+            self.set(k, if c.kind == Kind::Memo { v.replace('\t', "\n") } else { v.to_string() });
+        }
+    }
+
+    /// What goes into the settings file, in a fixed order.
+    pub fn lines(&self) -> Vec<(&'static str, String)> {
+        let mut v: Vec<_> = self.0.iter().map(|(k, v)| (*k, v.replace('\n', "\t"))).collect();
+        v.sort();
+        v
+    }
+
+    pub fn color(&self, k: &str) -> Option<Color32> {
+        parse_color(self.get(k))
+    }
+
+    /// The colour set for entry `n` of the "other colours" list.
+    pub fn other(&self, n: usize) -> Option<Color32> {
+        sub(self.get(OTHER), &n.to_string()).and_then(parse_color)
+    }
+
+    /// A value no control of the pages holds: a font, one line of a list of the user's own.
+    pub fn free(&self, k: &str) -> &str {
+        self.1.get(k).map_or("", String::as_str)
+    }
+
+    /// Empty takes the value out. A key or value that does not fit is left out, and so is one beyond 2000 values.
+    pub fn set_free(&mut self, k: &str, v: &str) {
+        let key_ok = (1..=64).contains(&k.len())
+            && k.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'.');
+        if v.is_empty() {
+            self.1.remove(k);
+        } else if key_ok && v.chars().count() <= 8000 && (self.1.len() < 2000 || self.1.contains_key(k)) {
+            self.1.insert(k.into(), v.replace(['\r', '\n'], " "));
+        }
+    }
+
+    pub fn free_lines(&self) -> impl Iterator<Item = (&String, &String)> {
+        self.1.iter()
+    }
+
+    /// The list `name`: one record per value "name.0", "name.1" and so on, its fields between tabs.
+    pub fn recs(&self, name: &str) -> Vec<Vec<String>> {
+        (0..)
+            .map_while(|n| self.1.get(&format!("{name}.{n}")))
+            .map(|l| l.split('\t').map(String::from).collect())
+            .collect()
+    }
+
+    /// Writes the whole list anew; at most 200 records, and the first field of each is never empty.
+    pub fn set_recs(&mut self, name: &str, recs: &[Vec<String>]) {
+        let pre = format!("{name}.");
+        self.1.retain(|k, _| !k.strip_prefix(&pre).is_some_and(|n| n.bytes().all(|b| b.is_ascii_digit())));
+        for (n, r) in recs.iter().take(200).enumerate() {
+            let mut fields: Vec<String> = r.iter().map(|f| f.replace(['\t', '\r', '\n'], " ")).collect();
+            if fields.first().is_none_or(|f| f.trim().is_empty()) {
+                fields.splice(0..fields.len().min(1), ["-".to_string()]);
+            }
+            self.set_free(&format!("{pre}{n}"), &fields.join("\t"));
+        }
+    }
+}
+
+/// Colours of a file list.
+#[derive(Clone, Copy, PartialEq)]
+pub struct Look {
+    pub text: Color32,
+    pub back: Color32,
+    pub back2: Color32,
+    pub mark: Color32,
+    /// colour of the cursor frame; `None` = the standard look
+    pub cursor: Option<Color32>,
+    pub cursor_text: Color32,
+    /// the cursor is a filled bar
+    pub inv_cursor: bool,
+    /// marked rows get the marking colour as background
+    pub inv_mark: bool,
+}
+
+pub fn look(s: &Settings) -> Look {
+    // without a colour of its own the list follows the window: white, or the dark mode's background
+    let pal = more::pal();
+    let back = s.color("farben.hinter").unwrap_or(pal.paper);
+    Look {
+        text: s.color("farben.text").unwrap_or(pal.ink),
+        back,
+        back2: s.color("farben.hinter2").unwrap_or(back),
+        mark: s.color("farben.markierung").unwrap_or(RED),
+        cursor: s.color("farben.cursor"),
+        cursor_text: s.color("farben.cursortext").unwrap_or(Color32::WHITE),
+        inv_cursor: s.on("farben.benutze_invertierten_cursor"),
+        inv_mark: s.on("farben.benutze_invertierte_markieru"),
+    }
+}
+
+/// The settings the program reads while it works, in typed form.
+pub fn opts(s: &Settings) -> Opts {
+    let editor = s.get("viewer.editor").trim();
+    let viewer = s.get("viewer.extern").trim();
+    let sys = wire::sys_fmt();
+    // a separator field: its first character; empty or "<Standard>" = what the system uses
+    let sep = |k: &str, d: char| s.get(k).trim().chars().next().filter(|c| *c != '<').unwrap_or(d);
+    let num = |k: &str, lo: usize, hi: usize| s.num(k, lo, hi);
+    Opts {
+        trash: s.on("kopieren.f8_entf_loescht"),
+        rmb: s.get("operation.markieren_mit_der") == "0",
+        brackets: s.on("ansicht.zeige_eckige_klammern"),
+        size_fmt: num("format.groesse_liste", 0, 9) as u8,
+        // the default stands for "the system's text editor"
+        editor: if editor.eq_ignore_ascii_case("notepad.exe") { String::new() } else { editor.into() },
+        show_bar: s.on("layout.buttonbar"),
+        show_cmd: s.on("layout.kommandozeile"),
+        show_fkeys: s.on("layout.funktionstastenknoepfe"),
+        side_bar: s.on("layout.buttonbar_2_vertikal"),
+        drive_bar: match (s.on("layout.laufwerksbuttons"), s.on("layout.zwei_laufwerksbuttonbars_fes")) {
+            (false, _) => 0,
+            (true, false) => 1,
+            (true, true) => 2,
+        },
+        flat: s.on("layout.flache_icons"),
+        drive_list: s.on("layout.laufwerksliste_herunterklapp"),
+        tabs: s.on("layout.ordner_tabs"),
+        path: s.on("layout.aktuellen_pfad"),
+        crumbs: s.on("layout.anklickbare_pfadteile_brotkr"),
+        path_buttons: s.on("layout.buttons_fuer_verzeichnislist"),
+        header: s.on("layout.tabulatorenzeile"),
+        status: s.on("layout.statusinformationen"),
+        cmd_focus: s.on("layout.starte_kommandozeile_nur"),
+        slash: s.on("ansicht.backslash"),
+        brief_max: s.on("ansicht.begrenze_spaltenbreite_der").then(|| num("ansicht.kurz_breite", 20, 2000) as f32),
+        tips: s.on("ansicht.hilfstexte_zu_knoepfen"),
+        vol_names: s.on("ansicht.datentraegernamen_zu_laufwer"),
+        full_tip: s.on("ansicht.zeige_vollen_dateinamen"),
+        tree_enter: s.on("ansicht.baum_eingabe_druecken"),
+        icons: s.get("symbole.symbole_links_vom") != "3",
+        dim_hidden: s.on("symbole.gedimmte_versteckte_dateien"),
+        bang_hidden: s.on("symbole.zeige_auf_versteckt"),
+        look: look(s),
+        ext_tab: s.get("format.dateierweiterung") == "1",
+        fmt: mech::Fmt {
+            thousands: sep("format.trenn_tausender", sys.thousands),
+            decimal: sep("format.trenn_dezimal", sys.decimal),
+            date_sep: sep("format.trenn_datum", sys.date_sep),
+            time_sep: sep("format.trenn_zeit", sys.time_sep),
+            order: match s.get("format.datumsformat") {
+                "1" => 1,
+                "2" => 0,
+                "3" => 2,
+                _ => sys.order,
+            },
+            century: s.on("format.zeige_jahrhundert_an"),
+            h12: s.on("format.benutze_12_stunden"),
+            secs: s.get("format.zeitformat") == "1",
+        },
+        count_dirs: s.on("format.zeige_anzahl_verzeichnisse"),
+        size_foot: num("format.groesse_fuss", 0, 9) as u8,
+        tab_always: s.on("tabs.tab_zeile_auch"),
+        tab_same: s.on("tabs.alle_tabs_haben"),
+        tab_max: if s.on("tabs.tab_titellaenge_begrenzen") { num("tabs.titel_max", 1, 999) } else { 0 },
+        tab_dbl: s.on("tabs.tab_mit_doppelklick"),
+        tab_next: s.on("tabs.neue_tabs_neben"),
+        tab_activate: s.on("tabs.aktiviere_zielfenster_beim"),
+        tab_drive: s.on("tabs.immer_laufwerksbuchstaben_im"),
+        tab_confirm: s.on("tabs.bestaetigen_von_alle"),
+        tab_star: s.on("tabs.gesperrte_tabs_mit"),
+        tab_icons: s.on("tabs.symbole_auf_tabs"),
+        tab_rows: s.on("tabs.tabs_auf_mehreren"),
+        root_on_drive: s.on("operation.beim_laufwerkswechsel_immer"),
+        single_click: s.on("operation.dateien_und_verzeichnisse"),
+        rename_no_ext: s.on("operation.beim_umbenennen_nur"),
+        icon_marks: s.on("operation.durch_klick_auf"),
+        touch_only: s.on("operation.nur_auf_einem"),
+        num_dirs: s.get("operation.auswaehlen_mit_num") == "1",
+        space_sizes: s.on("operation.beim_markieren_mit"),
+        save_dirs: s.on("operation.verzeichnisse"),
+        save_mode: s.on("operation.dateianzeige_kurz_lang"),
+        save_cmds: s.on("operation.alte_kommandozeilen"),
+        hour_diff: s.on("operation.ignoriere_1_stunde"),
+        viewer: if viewer.eq_ignore_ascii_case("none") { String::new() } else { viewer.into() },
+        viewer_key: num("viewer.taste_intern", 0, 2) as u8,
+        verify: s.on("kopieren.verifizieren_nach_dem"),
+        dir_dates: s.on("kopieren.kopiere_datum_zeit"),
+        hist_max: num("verlauf.verlauf_max", 0, usize::MAX).clamp(1, mech::HISTORY_MAX),
+        hist_save: s.on("verlauf.verlauf_beim_beenden"),
+        zip_dirs: s.on("packer.gepackte_dateien_wie"),
+        zip_level: match s.get("zip.kompressionsrate_0_9") {
+            "1" => 9,
+            "2" => 1,
+            "3" => num("zip.rate_wert", 0, 9) as i64,
+            _ => 6,
+        },
+        ask_nonempty: s.on("diverses.loeschen_von_nicht"),
+        ask_overwrite: s.on("diverses.ueberschreiben_von_dateien"),
+        ask_readonly: s.on("diverses.ueberschreiben_loeschen_von_2"),
+        ask_hidden: s.on("diverses.ueberschreiben_loeschen_von"),
+        thumb: (num("miniatur.breite", 16, 1024) as f32, num("miniatur.hoehe", 16, 1024) as f32),
+        th: thumbs::conf(s),
+        quick: num("schnellsuche.schnelle_suche_im", 0, 4) as u8,
+        quick_begin: s.on("schnellsuche.am_anfang_name"),
+        quick_end: s.on("schnellsuche.am_ende_letztes"),
+        log: s.on("log.erzeuge_eine_logdatei").then(|| wire::LogConf {
+            file: wire::expand(s.get("log.datei").trim()).into(),
+            kinds: [
+                s.on("log.kopieren_verschieben_verknue"),
+                s.on("log.loeschen"),
+                s.on("log.verzeichnisse_anlegen_loesch"),
+                s.on("log.packen_entpacken_archive"),
+                s.on("log.dateisystem_plugins"),
+            ],
+            results: [
+                s.on("log.log_fuer_erfolgreiche"),
+                s.on("log.log_fuer_fehler"),
+                s.on("log.log_fuer_uebersprungene"),
+            ],
+            rotate: num("log.logdateirotation", 0, 2) as u8,
+            max_kb: num("log.max_kb", 1, 1 << 30) as u64,
+            keep: if s.on("log.ein_maximum_von") { num("log.kopien", 1, 9999) } else { 0 },
+        }),
+        m: more::more(s),
+    }
+}
+
+/// The settings as the program works from them. `rig`: a test or a picture run, which keeps its
+/// thumbnails out of the person's own store.
+pub fn opts_of(s: &Settings, rig: bool) -> Opts {
+    let mut o = opts(s);
+    if rig && o.th.store.as_ref().is_some_and(|s| !s.0.starts_with(std::env::temp_dir())) {
+        o.th.store = None;
+    }
+    o
+}
+
+/// What a panel needs while it reads and sorts its folder.
+pub fn list_opts(s: &Settings) -> ListOpts {
+    ListOpts {
+        system: s.on("ansicht.systemdateien_anzeigen"),
+        short: !s.on("ansicht.lange_dateinamen_verwenden"),
+        low83: s.on("ansicht.alte_8_3"),
+        root_parent: s.on("ansicht.zeige_vaterverzeichnis_auch"),
+        method: s.num("ansicht.sortiermethode", 0, 3) as u8,
+        dirs_like: s.get("ansicht.sortieren_von_verzeichnissen") == "1",
+        ignore: if s.on("ignorier.folgende_dateien_und") { wired::ignore_lines(s) } else { vec![] },
+        margin: if s.on("operation.extra_zeilen_unterhalb") { s.num("operation.extra_zeilen", 0, 99) } else { 0 },
+        views: modes::parse(s),
+    }
+}
+
+/// (control, the control it hangs on, the value that one must have): "" = always usable, "!x" = any value but x.
+const DEPS: &[(&str, &str, &str)] = &[
+    ("layout.zwei_laufwerksbuttonbars_fes", "layout.laufwerksbuttons", "1"),
+    ("layout.flache_icons", "layout.laufwerksbuttons", "1"),
+    ("layout.anklickbare_pfadteile_brotkr", "layout.aktuellen_pfad", "1"),
+    ("layout.buttons_fuer_verzeichnislist", "layout.aktuellen_pfad", "1"),
+    ("layout.automatisch_oeffnen_wenn", "layout.anklickbare_pfadteile_brotkr", "1"),
+    ("layout.starte_kommandozeile_nur", "layout.kommandozeile", "1"),
+    ("ansicht.kurz_breite", "ansicht.begrenze_spaltenbreite_der", "1"),
+    ("ansicht.win32_artige_tipps", "ansicht.zeige_vollen_dateinamen", "1"),
+    ("ansicht.kommentare_aus_descript", "ansicht.win32_artige_tipps", "1"), // guess
+    ("ansicht.kommentare_vom_explorer", "ansicht.win32_artige_tipps", "1"), // guess
+    ("ansicht.kommentar_plus", "ansicht.win32_artige_tipps", "1"),          // guess
+    ("schrift.dpi", "schrift.punkte_pro_zoll", "1"),
+    ("farben.cursortext", "farben.benutze_invertierten_cursor", "1"), // guess
+    ("farben.pick_cursortext", "farben.benutze_invertierten_cursor", "1"), // guess
+    ("farben.nach_typ_definieren", "farben.nach_typ", "1"),
+    ("kopieren.kopiermethode_nur_fuer", "kopieren.standard_kopiermethode_benut", "0"),
+    ("kopieren.klein_selbes", "kopieren.standard_kopiermethode_benut", "0"),
+    ("kopieren.klein_anderes", "kopieren.standard_kopiermethode_benut", "0"),
+    ("kopieren.gross_selbes", "kopieren.standard_kopiermethode_benut", "0"),
+    ("kopieren.gross_anderes", "kopieren.standard_kopiermethode_benut", "0"),
+    ("kopieren.selbe_platte", "kopieren.standard_kopiermethode_benut", "0"),
+    ("kopieren.kompatibilitaetsmodus_fuer_f", "kopieren.standard_kopiermethode_benut", "0"),
+    ("kopieren.kompat_laufwerke", "kopieren.kompatibilitaetsmodus_fuer_f", "1"),
+    ("kopieren.usb_speichersticks", "kopieren.kompatibilitaetsmodus_fuer_f", "1"),
+    ("refresh.auch_bei_aenderungen", "refresh.refresh_beim_erzeugen", "1"),
+    ("refresh.neue_dateien_am", "refresh.refresh_beim_erzeugen", "1"),
+    ("refresh.im_hintergrund_nicht", "refresh.refresh_beim_erzeugen", "1"),
+    ("refresh.fusszeile_anpassen_totale", "refresh.refresh_beim_erzeugen", "1"),
+    ("refresh.kopfzeile_anpassen_freier", "refresh.refresh_beim_erzeugen", "1"),
+    ("refresh.nicht_auto", "refresh.refresh_beim_erzeugen", "1"),
+    ("ftp.extern_adresse", "ftp.port_modus_externe", "1"),
+    ("ftp.port_von", "ftp.port_modus_nur", "1"),
+    ("ftp.port_bis", "ftp.port_modus_nur", "1"),
+    ("ftp.logdatei", "ftp.erzeuge_eine_logdatei", "1"),
+    ("ftp.pick_logdatei", "ftp.erzeuge_eine_logdatei", "1"),
+    ("ftp.wieder_sek", "ftp.autom_wiederaufnahme_des", "1"),
+    ("ftp.nicht_im_lan", "ftp.komprimieren_waehrend_des", "1"),
+    ("log.datei", "log.erzeuge_eine_logdatei", "1"),
+    ("log.pick_datei", "log.erzeuge_eine_logdatei", "1"),
+    ("log.kopieren_verschieben_verknue", "log.erzeuge_eine_logdatei", "1"),
+    ("log.loeschen", "log.erzeuge_eine_logdatei", "1"),
+    ("log.verzeichnisse_anlegen_loesch", "log.erzeuge_eine_logdatei", "1"),
+    ("log.packen_entpacken_archive", "log.erzeuge_eine_logdatei", "1"),
+    ("log.dateisystem_plugins", "log.erzeuge_eine_logdatei", "1"),
+    ("log.log_fuer_erfolgreiche", "log.erzeuge_eine_logdatei", "1"),
+    ("log.log_fuer_fehler", "log.erzeuge_eine_logdatei", "1"),
+    ("log.log_fuer_uebersprungene", "log.erzeuge_eine_logdatei", "1"),
+    ("log.logdateirotation", "log.erzeuge_eine_logdatei", "1"),
+    ("log.max_kb", "log.logdateirotation", "2"),           // guess
+    ("log.ein_maximum_von", "log.logdateirotation", "!0"), // guess
+    ("log.kopien", "log.ein_maximum_von", "1"),
+    ("ignorier.mit_pfad", "", ""),
+    ("ignorier.ohne_pfad", "", ""),
+    ("diverses.klang_sek", "diverses.nur_bei_langen", "1"),
+    ("diverses.alias", "diverses.tastenkombinationen_umdefini", "1"),
+    ("diverses.befehl", "diverses.taste", "!"),
+    ("diverses.befehl_suchen", "diverses.taste", "!"),
+    ("diverses.befehl_setzen", "diverses.taste", "!"),
+    ("diverses.parameter", "diverses.taste", "!"),
+    ("tabs.titel_max", "tabs.tab_titellaenge_begrenzen", "1"),
+    ("operation.extra_zeilen", "operation.extra_zeilen_unterhalb", "1"),
+    ("operation.gummiband_markierung", "operation.markieren_mit_der", "1"),
+    ("miniatur.felder", "miniatur.zeige_benutzerdefinierte_fel", "1"), // guess, as the five below
+    ("miniatur.felder_anfuegen", "miniatur.zeige_benutzerdefinierte_fel", "1"),
+    ("miniatur.intern_fuer", "miniatur.interne_vorschaubilder_aus", "1"),
+    ("miniatur.plugins_fuer", "miniatur.laden_via_lister", "1"),
+    ("miniatur.explorer_fuer", "miniatur.benutze_explorer_methode", "1"),
+    ("miniatur.irfan_fuer", "miniatur.laden_via_irfan", "1"),
+    ("miniatur.text_fuer", "miniatur.textvorschau_fuer", "1"),
+];
+
+/// The entry picked in the "other colours" list, when it is a colour and not a heading.
+fn other_item(set: &Settings) -> Option<usize> {
+    let n = set.num("farben.andere", 0, 35);
+    let c = controls().find(|c| c.key == "farben.andere")?;
+    c.items_de.split('|').nth(n).filter(|i| i.starts_with(' ')).map(|_| n)
+}
+
+fn usable(set: &Settings, key: &str, fallback: bool) -> bool {
+    if key == OTHER || key == "farben.pick_andere_farbe" {
+        return other_item(set).is_some();
+    }
+    match DEPS.iter().find(|d| d.0 == key) {
+        Some(&(_, "", _)) => true,
+        Some(&(_, parent, want)) => {
+            let v = set.get(parent);
+            let hit = match want.strip_prefix('!') {
+                Some(not) => v != not,
+                None => v == want,
+            };
+            hit && usable(set, parent, true)
+        }
+        None => fallback,
+    }
+}
+
+/// The window's text, in the font of the dialogs.
+fn small() -> FontId {
+    FontId::new(12.5 * more::conf_scale().1, more::dialog_family())
+}
+
+/// A combo's text in the other language when it is one of its entries.
+fn swap<'a>(v: &'a str, from: &'static str, to: &'static str) -> &'a str {
+    from.split('|').position(|i| i == v).and_then(|n| to.split('|').nth(n)).unwrap_or(v)
+}
+
+/// A place for one ready-made control inside `r`.
+pub fn cell(ui: &mut egui::Ui, r: Rect, salt: (usize, usize), on: bool) -> egui::Ui {
+    // the salt keeps a text field's cursor and focus from moving to the next page's field
+    let mut b = UiBuilder::new().id_salt(salt).max_rect(r).layout(egui::Layout::left_to_right(egui::Align::Center));
+    if !on {
+        b = b.disabled();
+    }
+    let mut c = ui.new_child(b);
+    c.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+    c.spacing_mut().item_spacing.x = 1.0;
+    c
+}
+
+pub enum Act {
+    Ok,
+    Apply,
+    Cancel,
+    /// a button of a page, by its key
+    Push(&'static str),
+}
+
+/// The open settings window: works on a copy until OK or Apply.
+pub struct Win {
+    pub set: Settings,
+    base: Settings,
+    pub page: usize,
+    /// one line next to the buttons: what a button did, or that it does nothing here
+    pub note: String,
+    /// colour being mixed: its setting and the colour so far
+    mix: Option<(&'static str, Color32)>,
+    /// the picked row in the lists of column sets, view modes and rules
+    pub sel: [usize; 3],
+    /// a small window in front of this one
+    pub front: Option<confx::Front>,
+}
+
+/// One page of the list, `here` when it is the one shown. True = clicked.
+fn page_row(ui: &mut egui::Ui, n: usize, name: &str, here: bool) -> bool {
+    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 18.0), Sense::hover());
+    let resp = ctl(ui, row, ("page", n), Sense::click(), egui::Role::TreeItem, name);
+    let ink = if here { Color32::WHITE } else { more::pal().ink };
+    if here || resp.hovered() {
+        let fill = if here { ui.visuals().selection.bg_fill } else { more::pal().hot };
+        ui.painter().rect_filled(row, 4.0, fill);
+    }
+    ui.painter().text(row.left_center() + vec2(10.0, 0.0), Align2::LEFT_CENTER, name, small(), ink);
+    resp.clicked()
+}
+
+impl Win {
+    pub fn new(set: Settings, page: usize) -> Win {
+        Win { base: set.clone(), set, page, note: String::new(), mix: None, sel: [0; 3], front: None }
+    }
+
+    /// The copy went into the program.
+    pub fn applied(&mut self) {
+        self.base = self.set.clone();
+    }
+
+    fn val(&self, key: &str) -> String {
+        if let Some(v) = self.own_val(key).or_else(|| self.wired_val(key)) {
+            v
+        } else if key == OTHER {
+            let n = self.set.get("farben.andere");
+            sub(self.set.get(OTHER), n).unwrap_or("0").to_string()
+        } else {
+            self.set.get(key).to_string()
+        }
+    }
+
+    pub fn put(&mut self, key: &str, v: String) {
+        // the sound files are settings without a control
+        if key.starts_with("sound.") {
+            return self.set.set_free(key, &v);
+        }
+        self.put_raw(key, v.clone());
+        self.wired_put(key, &v);
+    }
+
+    fn put_raw(&mut self, key: &str, v: String) {
+        if self.own_put(key, &v) {
+            return;
+        }
+        if slot(key).is_none() {
+            // a value no control holds: the file a chooser was opened for
+            return self.set.set_free(key, &v);
+        }
+        if key != OTHER {
+            return self.set.set(key, v);
+        }
+        let n = self.set.get("farben.andere").to_string();
+        let mut parts: Vec<String> = self
+            .set
+            .get(OTHER)
+            .split(',')
+            .filter(|p| p.split_once('=').is_some_and(|(k, _)| k != n))
+            .map(String::from)
+            .collect();
+        if v != "0" {
+            parts.push(format!("{n}={v}"));
+        }
+        parts.sort();
+        self.set.set(OTHER, parts.join(","));
+    }
+
+    pub fn show(&mut self, ctx: &egui::Context, de: bool) -> Option<Act> {
+        let mut act = None;
+        let k = more::conf_scale().0;
+        let screen = ctx.content_rect().size() / k - vec2(24.0, 24.0);
+        let size = vec2(860.0, 660.0).min(screen).max(vec2(480.0, 320.0));
+        let frame = egui::Frame::popup(&ctx.global_style()).inner_margin(12.0).fill(more::pal().chrome);
+        let modal = egui::Modal::new(egui::Id::unique("options")).frame(frame).show(ctx, |ui| {
+            let (win, _) = ui.allocate_exact_size(size - vec2(24.0, 24.0), Sense::hover());
+            self.draw(ui, win, de, &mut act);
+        });
+        // bigger dialogs: the whole window grows around its middle
+        let mid = modal.response.rect.center().to_vec2();
+        ctx.set_transform_layer(modal.response.layer_id, egui::emath::TSTransform::new(mid * (1.0 - k), k));
+        if modal.should_close() && self.mix.is_none() && self.front.is_none() {
+            act = Some(Act::Cancel);
+        }
+        self.mixer(ctx, de);
+        self.front_ui(ctx, de);
+        act
+    }
+
+    fn mixer(&mut self, ctx: &egui::Context, de: bool) {
+        let Some((key, mut col)) = self.mix else { return };
+        let (mut ok, mut cancel) = (false, false);
+        let r = egui::Modal::new(egui::Id::unique("mix")).show(ctx, |ui| {
+            ui.strong(tr(de, "Farbe", "Colour"));
+            egui::color_picker::color_picker_color32(ui, &mut col, egui::color_picker::Alpha::Opaque);
+            ui.horizontal(|ui| {
+                ok = ui.button("   OK   ").clicked();
+                cancel = ui.button(tr(de, "Abbrechen", "Cancel")).clicked();
+            });
+        });
+        self.mix = Some((key, col));
+        if ok {
+            let [r, g, b, _] = col.to_array();
+            self.put(key, format!("#{r:02x}{g:02x}{b:02x}"));
+        }
+        if ok || cancel || r.should_close() {
+            self.mix = None;
+        }
+    }
+
+    /// The pages at the left, the controls of one beside them, the buttons below both.
+    fn draw(&mut self, ui: &mut egui::Ui, win: Rect, de: bool, act: &mut Option<Act>) {
+        let p = ui.painter().clone();
+        let dark = more::pal().dark;
+        let cv = Canvas {
+            p: &p,
+            white: more::pal().paper,
+            line: Stroke::new(1.0, if dark { more::pal().soft } else { rgb(220, 220, 220) }),
+        };
+        toolkit_look(ui, cv.white, dark);
+        let (top, foot) = win.split_top_bottom_at_y(win.bottom() - 38.0);
+        let (left, right) = top.split_left_right_at_x(top.left() + 190.0);
+        self.draw_pages(&mut area(ui, left, "left"), de);
+        self.draw_controls(&mut area(ui, right.with_min_x(right.left() + 18.0), "right"), &cv, de, act);
+        self.draw_buttons(&mut area(ui, foot.with_min_y(foot.top() + 10.0), "foot"), de, act);
+    }
+
+    /// The list of pages, in sections; the arrow keys move through it.
+    fn draw_pages(&mut self, ui: &mut egui::Ui, de: bool) {
+        let free = ui.memory(|m| m.focused().is_none()) && !egui::Popup::is_any_open(ui.ctx());
+        let step = ui.input(|i| i.key_pressed(Key::ArrowDown) as isize - i.key_pressed(Key::ArrowUp) as isize);
+        let step = if free && self.mix.is_none() && self.front.is_none() { step } else { 0 };
+        let mut page = self.page.saturating_add_signed(step).min(PAGES.len() - 1);
+        egui::ScrollArea::vertical().id_salt("pages").auto_shrink(false).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            for (n, pg) in PAGES.iter().enumerate() {
+                if !pg.section.0.is_empty() {
+                    ui.add_space(10.0_f32.min(n as f32 * 10.0));
+                    ui.weak(tr(de, pg.section.0, pg.section.1));
+                    ui.add_space(3.0);
+                }
+                if page_row(ui, n, tr(de, pg.de, pg.en), n == self.page) {
+                    page = n;
+                }
+            }
+        });
+        if page != self.page {
+            self.page = page;
+            self.note.clear();
+        }
+    }
+
+    /// The controls of the page shown, row by row.
+    fn draw_controls(&mut self, ui: &mut egui::Ui, cv: &Canvas, de: bool, act: &mut Option<Act>) {
+        let pg = &PAGES[self.page];
+        ui.label(egui::RichText::new(tr(de, pg.de, pg.en)).size(small().size * 1.5));
+        ui.add_space(4.0);
+        egui::ScrollArea::vertical().id_salt(pg.id).auto_shrink(false).show(ui, |ui| {
+            ui.spacing_mut().item_spacing = vec2(8.0, 3.0);
+            let mut j = 0;
+            for row in pg.ctls.chunk_by(|_, c| c.place == Place::Next) {
+                if row[0].kind == Kind::Head {
+                    ui.add_space(if j == 0 { 2.0 } else { 12.0 });
+                    let ink = ui.visuals().hyperlink_color;
+                    ui.colored_label(ink, tr(de, row[0].de, row[0].en));
+                } else {
+                    ui.horizontal(|ui| self.draw_row(ui, cv, row, j, de, act));
+                }
+                j += row.len();
+            }
+        });
+    }
+
+    /// One row, each control greyed and explained when it cannot work here; `j` is the number of its first control.
+    fn draw_row(&mut self, ui: &mut egui::Ui, cv: &Canvas, row: &[Ctl], j: usize, de: bool, act: &mut Option<Act>) {
+        let indent = if row[0].place == Place::Sub { 30.0 } else { 10.0 };
+        ui.add_space(indent);
+        let gaps = ui.spacing().item_spacing.x * (row.len() - 1) as f32;
+        let room = ui.available_width() - gaps - 14.0;
+        let mut wide: Vec<Option<f32>> = row.iter().map(|c| width(ui, c, de)).collect();
+        // what stands behind a text or a tick box begins at the same place in all rows
+        let texts = |c: &Ctl| matches!(c.kind, Kind::Check | Kind::Radio);
+        if row.len() > 1 && (row[0].kind == Kind::Label || !(texts(&row[1]) || row[0].kind == Kind::Push)) {
+            wide[0] = wide[0].map(|w| w.max(COLUMN - indent));
+        }
+        // the fields without a width of their own share what is left
+        let open = wide.iter().filter(|w| w.is_none()).count().max(1) as f32;
+        let share = (room - wide.iter().flatten().sum::<f32>()) / open;
+        for (n, c) in row.iter().enumerate() {
+            let w = wide[n].unwrap_or(share.clamp(80.0, if tall(c) { 2000.0 } else { 420.0 })).min(room);
+            let (r, _) = ui.allocate_exact_size(vec2(w, self.height(ui, c, w, de)), Sense::hover());
+            // a setting that cannot work here is greyed and says why under the mouse
+            let why = wired::limit(c.key, c.val, de);
+            let on = why.is_none() && self.usable_in(row, n);
+            self.draw_kind(ui, cv, c, &Slot { r, salt: (self.page, j + n), on, de }, act);
+            if let Some(t) = why {
+                more::hint(ctl(ui, r, ("limit", j + n), Sense::hover(), egui::Role::Label, t), t);
+            }
+        }
+    }
+
+    /// Texts without a setting of their own follow the control behind them in the row, or else the one before.
+    fn usable_in(&self, row: &[Ctl], n: usize) -> bool {
+        let lead = row[n..].iter().chain(row[..n].iter().rev()).find(|k| !k.key.is_empty());
+        lead.is_none_or(|k| self.live(k).unwrap_or_else(|| usable(&self.set, k.key, k.on)))
+    }
+
+    fn height(&self, ui: &egui::Ui, c: &Ctl, w: f32, de: bool) -> f32 {
+        match c.kind {
+            Kind::Label => {
+                let (s, font) = self.label_text(c, de);
+                ui.painter().layout(s, font, Color32::BLACK, w).size().y.max(22.0)
+            }
+            Kind::Frame if c.key == "automodus.rahmen" => self.rules_height(),
+            _ if tall(c) => c.size as f32,
+            _ => 24.0,
+        }
+    }
+
+    /// One control, drawn as its kind says.
+    fn draw_kind(&mut self, ui: &mut egui::Ui, cv: &Canvas, c: &Ctl, sl: &Slot, act: &mut Option<Act>) {
+        match c.kind {
+            Kind::Head => {}
+            Kind::Check => self.ctl_check(ui, c, sl),
+            Kind::Radio => self.ctl_radio(ui, c, sl),
+            Kind::Push => self.ctl_button(ui, cv, c, sl, act),
+            Kind::Combo => self.ctl_text_list(ui, c, sl),
+            Kind::Drop => self.ctl_combo(ui, cv, c, sl),
+            Kind::List => self.ctl_list(ui, cv, c, sl),
+            Kind::Field => self.ctl_field(ui, c, sl),
+            Kind::Label => self.ctl_label(ui, c, sl),
+            Kind::Frame => self.ctl_frame(ui, cv, c, sl),
+            Kind::Memo => self.ctl_memo(ui, cv, c, sl),
+        }
+    }
+
+    fn ctl_check(&mut self, ui: &mut egui::Ui, c: &Ctl, sl: &Slot) {
+        let mut v = self.val(c.key) == "1";
+        if cell(ui, sl.r, sl.salt, sl.on).checkbox(&mut v, tr(sl.de, c.de, c.en)).changed() {
+            self.put(c.key, if v { "1" } else { "0" }.into());
+        }
+    }
+
+    fn ctl_radio(&mut self, ui: &mut egui::Ui, c: &Ctl, sl: &Slot) {
+        let picked = self.set.get(c.key) == c.val;
+        if cell(ui, sl.r, sl.salt, sl.on).radio(picked, tr(sl.de, c.de, c.en)).clicked() {
+            self.set.set(c.key, c.val);
+        }
+    }
+
+    fn ctl_button(&mut self, ui: &mut egui::Ui, cv: &Canvas, c: &Ctl, sl: &Slot, act: &mut Option<Act>) {
+        let label = tr(sl.de, c.de, c.en);
+        let mut ui = cell(ui, sl.r, sl.salt, sl.on);
+        if ui.add_sized(sl.r.size(), egui::Button::new(label)).clicked() && !self.push(c.key, sl.de) {
+            let target = c.key.replacen("pick_", "", 1);
+            match controls().find(|k| k.key == target && is_color(k)) {
+                Some(k) => {
+                    let now = parse_color(&self.val(k.key)).unwrap_or(cv.white);
+                    self.mix = Some((k.key, now));
+                }
+                None => *act = Some(Act::Push(c.key)),
+            }
+        }
+    }
+
+    fn ctl_text_list(&mut self, ui: &mut egui::Ui, c: &Ctl, sl: &Slot) {
+        // text field with a list of ready-made values; kept as the German entry, shown in the window's language
+        let (from, to) = if sl.de { (c.items_de, c.items_de) } else { (c.items_de, c.items_en) };
+        let mut s = swap(&self.val(c.key), from, to).to_string();
+        let own = self.wired_items(c.key);
+        let list: Vec<&str> = own.as_ref().map_or(to.split('|').collect(), |o| o.iter().map(String::as_str).collect());
+        let mut ui = cell(ui, sl.r, sl.salt, sl.on);
+        let field = egui::TextEdit::singleline(&mut s).char_limit(2000).align(egui::Align2::LEFT_CENTER);
+        let changed = ui.add_sized(vec2(sl.r.width() - 18.0, sl.r.height()), field).changed();
+        let b = ui.add_sized(vec2(17.0, sl.r.height()), egui::Button::new(""));
+        b.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, sl.on, "Drop Down Button"));
+        chevron(ui.painter(), b.rect.center());
+        let mut pick = None;
+        egui::Popup::menu(&b).show(|ui| {
+            for it in list.iter().filter(|it| !it.is_empty()) {
+                if ui.selectable_label(*it == s, *it).clicked() {
+                    pick = Some(it.to_string());
+                }
+            }
+        });
+        if let Some(it) = pick {
+            self.put(c.key, swap(&it, to, from).to_string());
+        } else if changed {
+            self.put(c.key, swap(&s, to, from).to_string());
+        }
+    }
+
+    fn ctl_combo(&mut self, ui: &mut egui::Ui, cv: &Canvas, c: &Ctl, sl: &Slot) {
+        let items = self.items(c, sl.de);
+        let (color, v) = (is_color(c), self.val(c.key));
+        let cur = if color && v.starts_with('#') { 17 } else { v.parse().unwrap_or(0) };
+        let cur = cur.min(items.len() - 1);
+        // nothing picked yet (the key to redefine)
+        let shown = if v.is_empty() { "" } else { items[cur].trim() };
+        let mut ui = cell(ui, sl.r, sl.salt, sl.on);
+        ui.spacing_mut().interact_size.y = sl.r.height() - 2.0;
+        let mut pick = None;
+        let combo = egui::ComboBox::from_id_salt(c.key)
+            .width(sl.r.width())
+            .height(320.0)
+            .selected_text(shown)
+            .wrap_mode(egui::TextWrapMode::Truncate)
+            .icon(|ui, rect, _, _| chevron(ui.painter(), rect.center()))
+            .show_ui(&mut ui, |ui| {
+                for (n, it) in items.iter().enumerate() {
+                    if ui.selectable_label(n == cur, it.as_str()).clicked() {
+                        pick = Some(n);
+                    }
+                }
+            });
+        combo.response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, sl.on, shown));
+        match pick {
+            Some(17) if color => self.mix = Some((c.key, parse_color(&v).unwrap_or(cv.white))),
+            Some(n) => self.put(c.key, n.to_string()),
+            None => {}
+        }
+    }
+
+    fn ctl_list(&mut self, ui: &mut egui::Ui, cv: &Canvas, c: &Ctl, sl: &Slot) {
+        let r = sl.r;
+        cv.p.rect(r, 0.0, cv.white, Stroke::new(1.0, more::pal().edge), StrokeKind::Inside);
+        let cur = self.val(c.key).parse::<usize>().ok();
+        let mut b = UiBuilder::new()
+            .id_salt(sl.salt)
+            .max_rect(r.shrink(2.0))
+            .layout(egui::Layout::top_down_justified(egui::Align::Min));
+        if !sl.on {
+            b = b.disabled();
+        }
+        let mut ui = ui.new_child(b);
+        (ui.spacing_mut().item_spacing.y, ui.spacing_mut().interact_size.y) = (0.0, 13.0);
+        ui.spacing_mut().button_padding = vec2(2.0, 0.0);
+        let mut pick = None;
+        egui::ScrollArea::vertical().show(&mut ui, |ui| {
+            for (n, it) in self.items(c, sl.de).into_iter().enumerate().filter(|(_, it)| !it.is_empty()) {
+                if ui.selectable_label(cur == Some(n), it).clicked() {
+                    pick = Some(n);
+                }
+            }
+        });
+        if let Some(n) = pick {
+            self.put(c.key, n.to_string());
+        }
+    }
+
+    fn ctl_field(&mut self, ui: &mut egui::Ui, c: &Ctl, sl: &Slot) {
+        let mut s = self.val(c.key);
+        let field = egui::TextEdit::singleline(&mut s)
+            .char_limit(2000)
+            .align(egui::Align2::LEFT_CENTER)
+            .hint_text(Win::wired_hint(c.key, sl.de));
+        if cell(ui, sl.r, sl.salt, sl.on).add_sized(sl.r.size(), field).changed() {
+            self.put(c.key, s);
+        }
+    }
+
+    /// A text of the page, or what the program has to say in its place, with its font.
+    fn label_text(&self, c: &Ctl, de: bool) -> (String, FontId) {
+        let own =
+            more::font_label(&self.set, c.key, de).or_else(|| arch::mem_label(&self.set, c.key).map(|s| (s, None)));
+        match own {
+            Some((s, font)) => (s, font.unwrap_or_else(small)),
+            None => (tr(de, c.de, c.en).to_string(), small()),
+        }
+    }
+
+    fn ctl_label(&mut self, ui: &mut egui::Ui, c: &Ctl, sl: &Slot) {
+        let (s, font) = self.label_text(c, sl.de);
+        let mut ui = cell(ui, sl.r, sl.salt, sl.on);
+        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+        ui.label(egui::RichText::new(s).font(font));
+    }
+
+    /// The frames of the page: a sample, a symbol preview, or a plain frame.
+    fn ctl_frame(&mut self, ui: &mut egui::Ui, cv: &Canvas, c: &Ctl, sl: &Slot) {
+        let r = sl.r;
+        match c.key {
+            "farben.beispiel" => self.sample(cv.p, r, sl.de),
+            "symbole.vorschau" => {
+                cv.p.rect(r, 0.0, cv.white, cv.line, StrokeKind::Inside);
+                icon(cv.p, Rect::from_center_size(r.center(), vec2(16.0, 16.0)), 24);
+            }
+            "modus.tabsymbol" => {
+                cv.p.rect_stroke(r, 0.0, cv.line, StrokeKind::Inside);
+                if let Some(n) = self.tab_icon().checked_sub(1) {
+                    icon(cv.p, Rect::from_center_size(r.center(), vec2(16.0, 16.0)), n);
+                }
+            }
+            _ => {
+                cv.p.rect_stroke(r, 0.0, cv.line, StrokeKind::Inside);
+                if c.key == "automodus.rahmen" {
+                    self.rule_rows(ui, r, sl.de);
+                }
+            }
+        }
+    }
+
+    fn ctl_memo(&mut self, ui: &mut egui::Ui, cv: &Canvas, c: &Ctl, sl: &Slot) {
+        let r = sl.r;
+        cv.p.rect(r, 0.0, cv.white, Stroke::new(1.0, more::pal().edge), StrokeKind::Inside);
+        let mut s = self.set.get(c.key).to_string();
+        let mut b = UiBuilder::new().id_salt(sl.salt).max_rect(r.shrink(1.0));
+        if !sl.on {
+            b = b.disabled();
+        }
+        let mut ui = ui.new_child(b);
+        let mut changed = false;
+        egui::ScrollArea::vertical().show(&mut ui, |ui| {
+            let field = egui::TextEdit::multiline(&mut s)
+                .char_limit(8000)
+                .frame(egui::Frame::NONE)
+                .desired_width(r.width() - 20.0)
+                .desired_rows(21);
+            changed = ui.add(field).changed();
+        });
+        if changed {
+            self.set.set(c.key, s);
+        }
+    }
+
+    /// Help and the note at the left; OK, Cancel and Apply at the right.
+    fn draw_buttons(&mut self, ui: &mut egui::Ui, de: bool, act: &mut Option<Act>) {
+        let size = vec2(92.0, 26.0);
+        ui.horizontal(|ui| {
+            if ui.add(egui::Button::new(tr(de, "Hilfe", "Help")).min_size(size)).clicked() {
+                self.note = tr(
+                    de,
+                    "Links die Seite wählen. OK übernimmt und schließt, Anwenden übernimmt sofort.",
+                    "Pick a page at the left. OK applies and closes, Apply applies at once.",
+                )
+                .into();
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let apply = egui::Button::new(tr(de, "Anwenden", "Apply")).min_size(size);
+                if ui.add_enabled(self.set != self.base, apply).clicked() {
+                    *act = Some(Act::Apply);
+                }
+                if ui.add(egui::Button::new(tr(de, "Abbrechen", "Cancel")).min_size(size)).clicked() {
+                    *act = Some(Act::Cancel);
+                }
+                let edge = Stroke::new(1.0, ui.visuals().selection.bg_fill);
+                if ui.add(egui::Button::new("OK").min_size(size).stroke(edge)).clicked() {
+                    *act = Some(Act::Ok);
+                }
+                if !self.note.is_empty() {
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        ui.add(egui::Label::new(&self.note).truncate()).on_hover_text(&self.note);
+                    });
+                }
+            });
+        });
+    }
+
+    /// The small list on the colours page, in the colours picked so far.
+    fn sample(&self, p: &egui::Painter, r: Rect, de: bool) {
+        let l = look(&self.set);
+        let theme = self.set.on("farben.benutze_windows_thema") && l.cursor.is_none() && !l.inv_cursor;
+        let (mark, plain) = (tr(de, "Markiert", "Selected"), "Text");
+        let rows = [
+            (mark, true, false),
+            (mark, true, false),
+            (plain, false, false),
+            (plain, false, false),
+            ("Cursor", false, true),
+            (tr(de, "Markiert+Cursor", "Selected+cursor"), true, true),
+        ];
+        p.rect_filled(r, 0.0, l.back);
+        let p = p.with_clip_rect(r);
+        for (n, (name, marked, cursor)) in rows.into_iter().enumerate() {
+            let h = (r.height() - 4.0) / 6.0;
+            let row =
+                Rect::from_min_size(r.min + vec2(0.0, 2.0 + n as f32 * h), vec2(r.width(), h)).shrink2(vec2(0.0, 1.0));
+            let (fill, color) = row_colors(&l, n, marked, cursor && l.inv_cursor);
+            p.rect_filled(row, 0.0, fill);
+            if cursor && theme {
+                p.rect(
+                    row.shrink2(vec2(2.0, 0.0)),
+                    0.0,
+                    more::pal().hot,
+                    Stroke::new(1.0, more::pal().hot_edge),
+                    StrokeKind::Inside,
+                );
+            } else if cursor && !l.inv_cursor {
+                let edge = Stroke::new(1.0, l.cursor.unwrap_or(rgb(96, 96, 96)));
+                p.rect_stroke(row.shrink2(vec2(2.0, 0.0)), 0.0, edge, StrokeKind::Inside);
+            }
+            p.text(row.center() - vec2(0.0, 1.0), Align2::CENTER_CENTER, name, small(), color);
+        }
+    }
+}
+
+/// Where the second control of a row begins, seen from the left edge of the page.
+const COLUMN: f32 = 250.0;
+
+/// Lists and fields of many lines: `size` is their height, and they take the width of the page.
+fn tall(c: &Ctl) -> bool {
+    matches!(c.kind, Kind::List | Kind::Memo) || matches!(c.key, "farben.beispiel" | "automodus.rahmen")
+}
+
+/// The width a control needs; `None` = what the row has left.
+fn width(ui: &egui::Ui, c: &Ctl, de: bool) -> Option<f32> {
+    let s = tr(de, c.de, c.en);
+    let sp = ui.spacing();
+    let extra = match c.kind {
+        Kind::Label if s.is_empty() => return None,
+        Kind::Label => 1.0,
+        Kind::Check | Kind::Radio => sp.icon_width + sp.icon_spacing + 4.0,
+        Kind::Push => 2.0 * sp.button_padding.x + 12.0,
+        Kind::Frame if !tall(c) => return Some(24.0),
+        _ => return Some(c.size as f32).filter(|w| *w > 0.0 && !tall(c)),
+    };
+    Some((ui.painter().layout_no_wrap(s.into(), small(), Color32::BLACK).size().x + extra).ceil())
+}
+
+/// A part of the window with a flow of its own.
+fn area(ui: &mut egui::Ui, r: Rect, salt: &str) -> egui::Ui {
+    ui.new_child(UiBuilder::new().id_salt(salt).max_rect(r).layout(egui::Layout::top_down(egui::Align::Min)))
+}
+
+/// What the window is drawn with: the painter and its colours.
+struct Canvas<'a> {
+    p: &'a egui::Painter,
+    white: Color32,
+    line: Stroke,
+}
+
+/// Where a control sits, its place in the page and whether it can be used.
+struct Slot {
+    r: Rect,
+    salt: (usize, usize),
+    on: bool,
+    de: bool,
+}
+
+/// The toolkit's look for the window: white fields with a thin edge, blue under the mouse.
+fn toolkit_look(ui: &mut egui::Ui, white: Color32, dark: bool) {
+    for f in ui.style_mut().text_styles.values_mut() {
+        *f = small();
+    }
+    // buttons, fields and lists: white with a thin edge, blue under the mouse
+    let v = ui.visuals_mut();
+    v.text_edit_bg_color = Some(white);
+    (v.selection.bg_fill, v.selection.stroke) = (rgb(0, 120, 215), Stroke::new(1.0, Color32::WHITE));
+    let looks = [
+        (&mut v.widgets.inactive, rgb(253, 253, 253), rgb(208, 208, 208)),
+        (&mut v.widgets.hovered, rgb(224, 238, 249), rgb(0, 120, 212)),
+        (&mut v.widgets.active, rgb(204, 228, 247), rgb(0, 84, 153)),
+        (&mut v.widgets.open, rgb(253, 253, 253), rgb(0, 120, 212)),
+    ];
+    // the dark mode keeps the toolkit's dark fields
+    for (w, fill, edge) in looks.into_iter().filter(|_| !dark) {
+        (w.weak_bg_fill, w.bg_fill, w.bg_stroke) = (fill, fill, Stroke::new(1.0, edge));
+        (w.corner_radius, w.expansion) = (3.0.into(), 0.0);
+    }
+}
+
+/// Background and text colour of list row `n`.
+pub fn row_colors(l: &Look, n: usize, marked: bool, bar: bool) -> (Color32, Color32) {
+    let back = if n % 2 == 1 { l.back2 } else { l.back };
+    match (bar, marked, l.inv_mark) {
+        (true, false, _) => (l.cursor.unwrap_or(rgb(96, 96, 96)), l.cursor_text),
+        (true, true, _) => (l.cursor.unwrap_or(rgb(96, 96, 96)), l.mark),
+        (false, true, true) => (l.mark, back),
+        (false, true, false) => (back, l.mark),
+        (false, false, _) => (back, l.text),
+    }
+}
+
+impl App {
+    pub fn conf_open(&mut self, page: &str) {
+        // language and hidden files have their own lines in the settings file; the window gets them as two more settings
+        let mut s = self.set.clone();
+        s.set(LANG, if self.de { "1" } else { "0" });
+        s.set(HIDDEN, if self.hidden { "1" } else { "0" });
+        wired::form_clear(&mut s);
+        let mut win = Win::new(s, page_of(page));
+        // the ignore list shows what its file holds
+        let file = win.set.get("ignorier.datei").to_string();
+        win.wired_put("ignorier.datei", &file);
+        win.applied();
+        let px = &self.panels[self.active].x;
+        (win.sel[0], win.sel[1]) = (px.cols, px.vmode);
+        self.dlg = Dlg::Options(Box::new(win));
+    }
+
+    /// OK or Apply: the window's copy becomes what the program works with.
+    pub fn conf_apply(&mut self, set: &Settings) {
+        let mut s = set.clone();
+        self.wired_apply(&mut s);
+        self.de = s.get(LANG) == "1";
+        self.hidden = s.on(HIDDEN);
+        s.set(LANG, "1");
+        s.set(HIDDEN, "0");
+        self.set = s;
+        self.opts_changed();
+        self.reload_keep();
+        self.save_conf();
+    }
+
+    /// The settings were read or changed: everything that works from them gets the new values.
+    pub fn opts_changed(&mut self) {
+        self.opts = opts_of(&self.set, self.shot.is_some());
+        wire::log_set(self.opts.log.clone());
+        tools::HOUR_OFF.store(self.opts.hour_diff, Ordering::Relaxed);
+        self.wired_changed();
+        let list = Arc::new(list_opts(&self.set));
+        for p in self.panels.iter_mut().chain(self.tabs.iter_mut().flatten()) {
+            p.list = list.clone();
+            let limit = self.opts.hist_max;
+            if p.hist.len() > limit {
+                // Keep the current position when a smaller limit is applied mid-history.
+                let start = (p.hist.len() - limit).min(p.hist_pos);
+                p.hist.drain(..start);
+                p.hist.truncate(limit);
+                p.hist_pos -= start;
+            }
+        }
+    }
+
+    /// A button on one of the pages. Returns true when the window closes for it.
+    pub fn conf_push(&mut self, win: &mut Win, key: &'static str) -> bool {
+        let de = self.de;
+        let (group, name) = key.split_once('.').unwrap_or((key, ""));
+        let field = name.strip_prefix("pick_").map(|f| format!("{group}.{f}"));
+        win.note.clear();
+        if let Some(close) = self.wired_conf_push(win, key) {
+            return close;
+        }
+        let pan = &self.panels[self.active];
+        match key {
+            "format.default" => {
+                for d in DEFAULTS.iter().filter(|d| d.0.starts_with("format.")) {
+                    win.set.set(d.0, d.1);
+                }
+            }
+            "operation.verlauf" => win.page = page_of("verlauf"),
+            "miniatur.datenbank_vorgabe" => {
+                let i = slot("miniatur.datenbank").unwrap();
+                win.set.set(DEFAULTS[i].0, DEFAULTS[i].1);
+            }
+            "verlauf.verlauf_loeschen" => {
+                for p in &mut self.panels {
+                    p.hist = vec![p.dir.clone()];
+                    p.hist_pos = 0;
+                }
+                self.cmd_hist.clear();
+                win.note = tr(de, "Der Verlauf ist geleert.", "The history is cleared.").into();
+            }
+            "verlauf.verlauf_speichern" => {
+                self.save_conf();
+                win.note = tr(de, "Gespeichert.", "Saved.").into();
+            }
+            "ignorier.mit_pfad" | "ignorier.ohne_pfad" => add_ignored(win, pan, key.ends_with("mit_pfad")),
+            "viewer.verknuepfungen" => {
+                self.conf_apply(&win.set);
+                self.todo.push(Cmd::Assoc);
+                return true;
+            }
+            _ => match field.filter(|f| slot(f).is_some()) {
+                // the file chooser starts where the field points, or in the folder of the active panel
+                Some(f) => win.front = Some(confx::Front::file(&f, win.set.get(&f), &pan.dir)),
+                None => {
+                    win.note = tr(
+                        de,
+                        "Dieser Knopf hat in Twin Panel noch keine Funktion.",
+                        "This button does nothing in Twin Panel yet.",
+                    )
+                    .into()
+                }
+            },
+        }
+        false
+    }
+}
+
+/// Adds the targets of the active panel to the list of ignored names, with their folder or without it.
+fn add_ignored(win: &mut Win, pan: &Panel, with_path: bool) {
+    let mut list = win.set.get("ignorier.liste").trim_end().to_string();
+    for n in pan.targets() {
+        if !list.is_empty() {
+            list.push('\n');
+        }
+        list += &if with_path { pan.dir.join(&n).display().to_string() } else { n };
+    }
+    win.set.set("ignorier.liste", list);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tables_fit_together() {
+        assert!(DEFAULTS.windows(2).all(|w| w[0].0 < w[1].0), "DEFAULTS must be sorted for the lookup");
+        for (child, parent, _) in DEPS {
+            assert!(controls().any(|c| c.key == *child), "{child}");
+            assert!(parent.is_empty() || slot(parent).is_some(), "{parent}");
+        }
+        // every control that holds a value has a default, and the other way round
+        for c in controls().filter(|c| !c.key.is_empty() && !matches!(c.kind, Kind::Push | Kind::Frame | Kind::Label)) {
+            assert!(slot(c.key).is_some(), "{}", c.key);
+        }
+        for d in DEFAULTS {
+            assert!(controls().any(|c| c.key == d.0), "{}", d.0);
+        }
+        assert!(opts(&Settings::default()) == Opts::default());
+    }
+
+    #[test]
+    fn saved_values_are_checked() {
+        let mut s = Settings::default();
+        for (k, v) in [
+            ("layout.buttonbar", "2"),
+            ("ansicht.sortieren_von_verzeichnissen", "2"),
+            ("format.groesse_liste", "10"),
+            ("farben.text", "18"),
+            ("farben.text", "#12345"),
+            ("farben.andere_farbe", "40=3"),
+            ("no.such.key", "1"),
+            ("layout.buttonbar", "1"),
+        ] {
+            s.load(k, v);
+            assert!(s.lines().is_empty(), "{k}={v}");
+        }
+        s.load("layout.buttonbar", "0");
+        s.load("format.groesse_liste", "9");
+        s.load("farben.text", "#102030");
+        s.load("farben.hinter", "10");
+        s.load("farben.andere_farbe", "21=#00ff00,1=3");
+        s.load("ignorier.liste", "*.bak\tthumbs.db");
+        assert!(!s.on("layout.buttonbar"));
+        assert_eq!(s.num("format.groesse_liste", 0, 9), 9);
+        assert_eq!(s.color("farben.text"), Some(rgb(16, 32, 48)));
+        assert_eq!(s.color("farben.hinter"), Some(RED));
+        assert_eq!(s.other(21), Some(rgb(0, 255, 0)));
+        assert_eq!(s.other(1), Some(rgb(0, 128, 0)));
+        assert_eq!(s.other(2), None);
+        assert_eq!(s.get("ignorier.liste"), "*.bak\nthumbs.db");
+        assert!(s.lines().contains(&("ignorier.liste", "*.bak\tthumbs.db".to_string())));
+        // a number that is not one falls back to the default
+        s.set("ansicht.kurz_breite", "wide");
+        assert_eq!(s.num("ansicht.kurz_breite", 20, 2000), 200);
+        // back at the default nothing is kept
+        s.set("layout.buttonbar", "1");
+        assert!(!s.lines().iter().any(|l| l.0 == "layout.buttonbar"));
+    }
+
+    #[test]
+    fn greyed_controls_follow_their_switch() {
+        let mut s = Settings::default();
+        assert!(!usable(&s, "kopieren.kompat_laufwerke", false));
+        s.set("kopieren.standard_kopiermethode_benut", "0");
+        assert!(usable(&s, "kopieren.klein_selbes", false));
+        assert!(!usable(&s, "kopieren.kompat_laufwerke", false));
+        s.set("kopieren.kompatibilitaetsmodus_fuer_f", "1");
+        assert!(usable(&s, "kopieren.kompat_laufwerke", false));
+        assert!(!usable(&s, OTHER, false));
+        s.set("farben.andere", "1");
+        assert!(usable(&s, OTHER, false));
+        // with nothing changed the table says what can be used
+        let d = Settings::default();
+        for c in controls().filter(|c| !c.key.is_empty() && !DEPS.iter().any(|d| d.0 == c.key && d.1.is_empty())) {
+            assert_eq!(usable(&d, c.key, c.on), c.on, "{}", c.key);
+        }
+    }
+}
