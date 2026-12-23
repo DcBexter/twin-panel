@@ -474,6 +474,76 @@ fn pack_buttons(ui: &mut egui::Ui, d: &mut Draft, de: bool, go: &mut bool, tree:
     }
 }
 
+/// A ZIP file: the password is tried on its first locked file.
+fn try_zip_pass(arc: PathBuf, pw: &str, wrong: &str, f: Then) -> Out {
+    match fsops::zip_pass_ok(&arc, pw) {
+        true => {
+            pack::pass_set(&arc, pw);
+            Out::Then(f)
+        }
+        false => ask_pass(arc, wrong, f),
+    }
+}
+
+/// What comes of an archive that could not be read; `typed`: a password was given.
+fn unlisted(de: bool, conf: &pack::Conf, arc: PathBuf, typed: bool, e: io::Error, f: Then) -> Out {
+    let wrong = tr(de, "Das Passwort stimmt nicht.", "The password is wrong.");
+    match e {
+        e if pack::wants_pass(&e) => ask_pass(arc, if typed { wrong } else { "" }, f),
+        e if e.kind() == io::ErrorKind::Interrupted => extra::fail(e),
+        e if e.kind() == io::ErrorKind::NotFound => Out::Err(no_prog(de, conf.kind_at(&arc), &e)),
+        // a packer program does not say why it failed: with a password typed, that is the first guess
+        e if typed => ask_pass(arc, &format!("{wrong}\n{e}"), f),
+        e => Out::Err(format!("{}\n{e}", arc.display())),
+    }
+}
+
+/// The archive the pack window names: its path, its file name, the row of `KINDS` and the format.
+struct Target {
+    arc: PathBuf,
+    name: String,
+    slot: usize,
+    kind: Kind,
+}
+
+/// Reads the target field; a relative name lies in `dir`, one without an extension gets that of its packer.
+fn pack_target(de: bool, dir: &Path, d: &Draft, conf: &pack::Conf) -> Result<Target, String> {
+    let (pre, rest) = split_target(d.target.trim());
+    let rest = rest.trim();
+    if rest.is_empty() || rest.ends_with(['/', '\\']) {
+        fail(de, "Bitte einen Namen für das Archiv angeben.", "Please name the archive.")?;
+    }
+    let slot = pre.unwrap_or(d.kind);
+    let mut arc = dir.join(rest);
+    let mut name = arc.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    if !name.contains('.') {
+        name = format!("{name}.{}", KINDS[slot].2);
+        arc.set_file_name(&name);
+    }
+    let kind = match pre {
+        Some(n) => KINDS[n].3,
+        None => conf.kind(&name).unwrap_or(KINDS[slot].3),
+    };
+    Ok(Target { arc, name, slot, kind })
+}
+
+/// What leaves the archive the files came from once the runs `q` are done.
+fn leaving(de: bool, mut gone: Gone, q: &[pack::Req]) -> Result<Gone, String> {
+    let same =
+        |p: &Path, z: &Path| std::fs::canonicalize(p).is_ok_and(|p| std::fs::canonicalize(z).is_ok_and(|z| p == z));
+    if let Some((from, _, names)) = &mut gone {
+        if q.iter().any(|r| same(&r.arc, from)) {
+            fail(de, "Quelle und Ziel sind dasselbe Archiv.", "Source and target are the same archive.")?;
+        }
+        // only what is packed leaves the other archive
+        names.retain(|n| q.iter().any(|r| r.srcs.iter().any(|s| s.ends_with(n))));
+    }
+    Ok(gone)
+}
+
+/// Entries that leave an archive: the archive, the folder in it, their names.
+type Gone = Option<(PathBuf, String, Vec<String>)>;
+
 impl App {
     pub fn pack_conf(&self) -> pack::Conf {
         conf_of(&self.set, self.shot.is_some())
@@ -489,36 +559,29 @@ impl App {
         let de = self.de;
         let conf = self.pack_conf();
         if pw.is_none() && pack::ready(&arc, &conf) {
-            return match fsops::zip_locked(&arc) {
-                true => self.dlg = Dlg::Pass { arc, text: String::new(), bad: String::new(), then: Some(f) },
-                false => f(self),
-            };
+            return self.arc_listed(arc, f);
         }
         self.spawn(tr(de, "Archiv lesen", "Reading archive"), move |stop, note| {
             let wrong = tr(de, "Das Passwort stimmt nicht.", "The password is wrong.");
             if let Some(pw) = &pw {
                 if pack::ready(&arc, &conf) {
-                    // a ZIP file: the password is tried on its first locked file
-                    return match fsops::zip_pass_ok(&arc, pw) {
-                        true => {
-                            pack::pass_set(&arc, pw);
-                            Out::Then(f)
-                        }
-                        false => ask_pass(arc, wrong, f),
-                    };
+                    return try_zip_pass(arc, pw, wrong, f);
                 }
                 pack::pass_set(&arc, pw);
             }
             match pack::prepare(&arc, &conf, stop, note) {
                 Ok(_) => Out::Then(f),
-                Err(e) if pack::wants_pass(&e) => ask_pass(arc, if pw.is_some() { wrong } else { "" }, f),
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => extra::fail(e),
-                Err(e) if e.kind() == io::ErrorKind::NotFound => Out::Err(no_prog(de, conf.kind_at(&arc), &e)),
-                // a packer program does not say why it failed: with a password typed, that is the first guess
-                Err(e) if pw.is_some() => ask_pass(arc, &format!("{wrong}\n{e}"), f),
-                Err(e) => Out::Err(format!("{}\n{e}", arc.display())),
+                Err(e) => unlisted(de, &conf, arc, pw.is_some(), e, f),
             }
         });
+    }
+
+    /// Runs `f` for an archive that can be listed as it is; a locked one asks for its password first.
+    fn arc_listed(&mut self, arc: PathBuf, f: Then) {
+        match fsops::zip_locked(&arc) {
+            true => self.dlg = Dlg::Pass { arc, text: String::new(), bad: String::new(), then: Some(f) },
+            false => f(self),
+        }
     }
 
     /// Alt+F5, Alt+Shift+F5, and F5/F6 towards an archive: the pack window.
@@ -602,22 +665,7 @@ impl App {
     pub fn pack_go(&mut self, d: &Draft) -> Result<(), String> {
         let de = self.de;
         let conf = self.pack_conf();
-        let (pre, rest) = split_target(d.target.trim());
-        let rest = rest.trim();
-        if rest.is_empty() || rest.ends_with(['/', '\\']) {
-            return fail(de, "Bitte einen Namen für das Archiv angeben.", "Please name the archive.");
-        }
-        let slot = pre.unwrap_or(d.kind);
-        let mut arc = self.panels[self.active].dir.join(rest);
-        let mut name = arc.file_name().unwrap_or_default().to_string_lossy().into_owned();
-        if !name.contains('.') {
-            name = format!("{name}.{}", KINDS[slot].2);
-            arc.set_file_name(&name);
-        }
-        let kind = match pre {
-            Some(n) => KINDS[n].3,
-            None => conf.kind(&name).unwrap_or(KINDS[slot].3),
-        };
+        let Target { arc, name, slot, kind } = pack_target(de, &self.panels[self.active].dir, d, &conf)?;
         // a folder that is not packed must not be moved either
         let srcs: Vec<PathBuf> = d.srcs.iter().filter(|s| d.recurse || !is_folder(s)).cloned().collect();
         if srcs.is_empty() {
@@ -665,16 +713,7 @@ impl App {
         };
         let mut q = if d.separate { separate_reqs(&req, &arc, &name, slot, srcs) } else { vec![req(arc, srcs)] };
         q.reverse();
-        let same =
-            |p: &Path, z: &Path| std::fs::canonicalize(p).is_ok_and(|p| std::fs::canonicalize(z).is_ok_and(|z| p == z));
-        let mut gone = d.gone.clone();
-        if let Some((from, _, names)) = &mut gone {
-            if q.iter().any(|r| same(&r.arc, from)) {
-                return fail(de, "Quelle und Ziel sind dasselbe Archiv.", "Source and target are the same archive.");
-            }
-            // only what is packed leaves the other archive
-            names.retain(|n| q.iter().any(|r| r.srcs.iter().any(|s| s.ends_with(n))));
-        }
+        let gone = leaving(de, d.gone.clone(), &q)?;
         self.x.packq = q;
         self.x.arc_gone = gone;
         self.x.pack_names = None;
@@ -750,8 +789,6 @@ impl App {
     fn pack_run(&mut self, req: pack::Req, conf: pack::Conf, own: bool) {
         let title = tr(self.de, "Packen", "Pack");
         let (trash, seen) = (self.opts.trash, self.arc_seen(&req.arc));
-        // a packer of the table leaves the files where they are, as the own way does
-        let stay = own || matches!(req.kind, Kind::Row(_));
         let t0 = std::time::Instant::now();
         self.spawn(title, move |stop, note| {
             let res = pack::pack(&req, &conf, stop, note).and_then(|()| {
@@ -761,36 +798,47 @@ impl App {
                     Ok(())
                 }
             });
-            Out::Then(Box::new(move |app: &mut App| match res {
-                Ok(()) if req.mv && stay => {
-                    app.job = Some(Job::delete(tr(app.de, "Löschen", "Delete"), req.srcs, trash))
-                }
-                Ok(()) => {
-                    app.reload();
-                    if app.x.packq.is_empty() {
-                        app.end_sound(3, false, t0.elapsed().as_secs_f32());
-                    }
-                    app.pack_next();
-                }
-                Err(e) if e.kind() == io::ErrorKind::AlreadyExists && req.clash == Clash::Ask => {
-                    app.ask_clash(req, e.to_string())
-                }
-                Err(e) if pack::wants_pass(&e) => {
-                    let arc = req.arc.clone();
-                    let again = move |app: &mut App| app.pack_run(req, conf, own);
-                    app.dlg = Dlg::Pass { arc, text: String::new(), bad: String::new(), then: Some(Box::new(again)) };
-                }
-                Err(e) => {
-                    app.x.packq.clear();
-                    app.x.arc_gone = None;
-                    app.reload();
-                    if e.kind() != io::ErrorKind::Interrupted {
-                        app.end_sound(3, true, t0.elapsed().as_secs_f32());
-                        app.error(pack_err(app.de, &req, &e));
-                    }
-                }
-            }))
+            Out::Then(Box::new(move |app: &mut App| app.pack_done((req, conf, own), res, trash, t0)))
         });
+    }
+
+    /// After a packing run: the move deletes, the next run starts, or a question or a message comes up.
+    fn pack_done(
+        &mut self,
+        (req, conf, own): (pack::Req, pack::Conf, bool),
+        res: io::Result<()>,
+        trash: bool,
+        t0: std::time::Instant,
+    ) {
+        // a packer of the table leaves the files where they are, as the own way does
+        let stay = own || matches!(req.kind, Kind::Row(_));
+        match res {
+            Ok(()) if req.mv && stay => self.job = Some(Job::delete(tr(self.de, "Löschen", "Delete"), req.srcs, trash)),
+            Ok(()) => {
+                self.reload();
+                if self.x.packq.is_empty() {
+                    self.end_sound(3, false, t0.elapsed().as_secs_f32());
+                }
+                self.pack_next();
+            }
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists && req.clash == Clash::Ask => {
+                self.ask_clash(req, e.to_string())
+            }
+            Err(e) if pack::wants_pass(&e) => {
+                let arc = req.arc.clone();
+                let again = move |app: &mut App| app.pack_run(req, conf, own);
+                self.dlg = Dlg::Pass { arc, text: String::new(), bad: String::new(), then: Some(Box::new(again)) };
+            }
+            Err(e) => {
+                self.x.packq.clear();
+                self.x.arc_gone = None;
+                self.reload();
+                if e.kind() != io::ErrorKind::Interrupted {
+                    self.end_sound(3, true, t0.elapsed().as_secs_f32());
+                    self.error(pack_err(self.de, &req, &e));
+                }
+            }
+        }
     }
 
     /// Asks for the file name encoding of a ZIP run; the question owns the runs that wait.
