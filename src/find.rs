@@ -1,10 +1,11 @@
 //! The search window, saved searches, and the selection types built from them.
 use super::{
-    conf, egui, extra, form, fsops, hash, mech, ops, pack, preselect, props, sys, tools, tr, vec2, viewer, App, Arc,
-    AtomicU8, Dlg, Entry, HashMap, Key, Mutex, Ordering, Path, PathBuf,
+    conf, copydlg, egui, extra, form, fsops, hash, mech, ops, pack, preselect, props, sys, tools, tr, vec2, viewer,
+    App, Arc, AtomicU8, Dlg, Entry, HashMap, Key, Mutex, Ordering, Path, PathBuf,
 };
 use chrono::Datelike;
 use regex::{Regex, RegexBuilder};
+use std::collections::BTreeSet;
 use std::io::Read as _;
 use std::sync::atomic::AtomicBool;
 use std::{fs, io};
@@ -855,6 +856,11 @@ enum Act {
     Load,
     Save,
     Delete,
+    /// the chosen hits go to the clipboard, as paths or as names
+    CopyPaths,
+    CopyNames,
+    /// the chosen files on disk are deleted, after the question
+    DelHits,
 }
 
 /// The search window (Alt+F7).
@@ -892,6 +898,8 @@ pub struct Find {
     fresh: bool,
     /// the list scrolls to the chosen line
     jump: bool,
+    /// the hits picked with Ctrl or Shift, 1-based like `sel`; the cursor hit counts too
+    picks: BTreeSet<usize>,
 }
 
 /// A "+" with the properties to tick; `list` holds their English names with "," between them.
@@ -1000,7 +1008,70 @@ impl Find {
         if let Some(l) = from.pop() {
             to.push(std::mem::replace(&mut self.list, l));
             (self.sel, self.counts) = (0, (0, 0, 0));
+            self.picks.clear();
         }
+    }
+
+    /// A click on hit `i` (1-based): plain selects it alone, Ctrl toggles it, Shift takes the hits from the cursor to it.
+    fn click(&mut self, i: usize, ctrl: bool, shift: bool) {
+        if shift {
+            let (a, b) = (self.sel.min(i), self.sel.max(i));
+            self.picks = (a.max(1)..=b).collect();
+        } else if ctrl {
+            // the cursor hit is picked too once a second one is added
+            if self.picks.is_empty() && self.sel > 0 {
+                self.picks.insert(self.sel);
+            }
+            if !self.picks.remove(&i) {
+                self.picks.insert(i);
+            }
+        } else {
+            self.picks.clear();
+        }
+        self.sel = i;
+    }
+
+    /// The hits the actions work on, as indices into `list`: the picked ones, else the cursor hit.
+    fn chosen(&self) -> Vec<usize> {
+        let picked: Vec<usize> =
+            if self.picks.is_empty() { vec![self.sel] } else { self.picks.iter().copied().collect() };
+        let mut v: Vec<usize> = picked
+            .into_iter()
+            .filter(|&k| k > 0 && self.list.get(k - 1).is_some_and(|h| !h.path.as_os_str().is_empty()))
+            .map(|k| k - 1)
+            .collect();
+        v.sort_unstable();
+        v.dedup();
+        v
+    }
+
+    /// The text the clipboard gets for the chosen hits: their paths, or their names.
+    fn chosen_text(&self, names: bool) -> String {
+        self.chosen()
+            .into_iter()
+            .map(|k| {
+                let p = &self.list[k].path;
+                if names {
+                    p.file_name().unwrap_or_default().to_string_lossy().into_owned()
+                } else {
+                    p.display().to_string()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// Delete and Ctrl+C while no text field has the keyboard.
+    fn hit_keys(ctx: &egui::Context) -> Act {
+        ctx.input(|i| {
+            if i.key_pressed(Key::Delete) {
+                Act::DelHits
+            } else if i.modifiers.command && i.key_pressed(Key::C) {
+                Act::CopyPaths
+            } else {
+                Act::None
+            }
+        })
     }
 
     fn start(&mut self, app: &mut App) {
@@ -1047,6 +1118,7 @@ impl Find {
             }
         }
         self.newer.clear();
+        self.picks.clear();
         (self.run, self.sel, self.counts, self.complete) = (Some(run), 0, (0, 0, 0), false);
     }
 
@@ -1384,7 +1456,7 @@ impl Find {
 
     fn results(&mut self, ui: &mut egui::Ui, de: bool, running: bool, counts: &str, foot: &str, act: &mut Act) {
         self.results_nav(ui, de, running);
-        self.hit_list(ui, counts, act);
+        self.hit_list(ui, de, counts, act);
         self.results_buttons(ui, de, act);
         ui.add(egui::Label::new(foot).truncate());
     }
@@ -1410,7 +1482,7 @@ impl Find {
         });
     }
 
-    fn hit_list(&mut self, ui: &mut egui::Ui, counts: &str, act: &mut Act) {
+    fn hit_list(&mut self, ui: &mut egui::Ui, de: bool, counts: &str, act: &mut Act) {
         let row = ui.spacing().interact_size.y;
         let mut area = egui::ScrollArea::vertical().id_salt("find_hits").max_height(230.0).auto_shrink(false);
         if std::mem::take(&mut self.jump) {
@@ -1425,13 +1497,18 @@ impl Find {
                         ui.allocate_space(vec2(1.0, row));
                         continue;
                     };
-                    let r = ui.selectable_label(self.sel == i, text);
-                    if r.clicked() || r.double_clicked() {
-                        self.sel = i;
+                    let r = ui.selectable_label(self.sel == i || self.picks.contains(&i), text);
+                    let m = ui.input(|x| x.modifiers);
+                    if r.clicked() {
+                        self.click(i, m.ctrl || m.command, m.shift);
+                    } else if r.secondary_clicked() && !self.picks.contains(&i) {
+                        self.click(i, false, false);
                     }
                     if r.double_clicked() {
+                        self.sel = i;
                         *act = Act::Goto;
                     }
+                    r.context_menu(|ui| hit_menu(ui, de, act));
                 }
             });
         });
@@ -1453,6 +1530,24 @@ impl Find {
                 }
             }
         });
+    }
+}
+
+/// The menu of a hit: the actions on the chosen hits.
+fn hit_menu(ui: &mut egui::Ui, de: bool, act: &mut Act) {
+    let items = [
+        (Act::View, tr(de, "Anzeigen (F3)", "View (F3)")),
+        (Act::Edit, tr(de, "Bearbeiten (F4)", "Edit (F4)")),
+        (Act::Goto, tr(de, "Gehe zu", "Go to file")),
+        (Act::CopyPaths, tr(de, "Pfade kopieren (Strg+C)", "Copy paths (Ctrl+C)")),
+        (Act::CopyNames, tr(de, "Namen kopieren", "Copy names")),
+        (Act::DelHits, tr(de, "Löschen (Entf)", "Delete (Del)")),
+    ];
+    for (a, label) in items {
+        if ui.button(label).clicked() {
+            *act = a;
+            ui.close();
+        }
     }
 }
 
@@ -1637,6 +1732,8 @@ impl Find {
                 let at = PathBuf::from(self.q.dirs.split(';').next().unwrap_or("").trim());
                 self.pick.open(app, &at);
             }
+            Act::DelHits => self.delete_chosen(app),
+            Act::CopyPaths | Act::CopyNames => {}
             Act::Drives => self.open_drives(),
             Act::Load => {
                 if let Some((_, q)) = saved(&app.set).into_iter().nth(self.saved_sel) {
@@ -1664,11 +1761,27 @@ impl Find {
         *self = Find { q, marked, es, fresh: true, ..Default::default() };
     }
 
-    /// The hits without the archive entries and the gaps go to the panel; true when that happened.
-    fn feed_hits(&self, app: &mut App) -> bool {
+    /// The chosen files on disk go to the question whether to delete them. The window waits behind it.
+    fn delete_chosen(&self, app: &mut App) {
         let paths: Vec<PathBuf> = self
-            .list
-            .iter()
+            .chosen()
+            .into_iter()
+            .filter(|&k| self.list[k].arch.is_none())
+            .map(|k| self.list[k].path.clone())
+            .collect();
+        if !paths.is_empty() {
+            copydlg::open_delete(app, paths, app.opts.trash);
+        }
+    }
+
+    /// The hits without the archive entries and the gaps go to the panel; true when that happened.
+    /// Picked hits go alone when there are some.
+    fn feed_hits(&self, app: &mut App) -> bool {
+        let all: Vec<usize> = (0..self.list.len()).collect();
+        let at = if self.picks.is_empty() { all } else { self.chosen() };
+        let paths: Vec<PathBuf> = at
+            .into_iter()
+            .map(|k| &self.list[k])
             .filter(|h| h.arch.is_none() && !h.path.as_os_str().is_empty())
             .map(|h| h.path.clone())
             .collect();
@@ -1803,7 +1916,13 @@ impl form::Tool for Find {
         if self.run.is_some() && !sub {
             self.nav_keys(ctx, free, &mut act);
         }
+        let act = if free && act == Act::None { Self::hit_keys(ctx) } else { act };
         let act = self.final_act(act, closed, own_enter, free, sub);
+        match act {
+            Act::CopyPaths => ctx.copy_text(self.chosen_text(false)),
+            Act::CopyNames => ctx.copy_text(self.chosen_text(true)),
+            _ => {}
+        }
         if self.apply(app, act, running, &names) {
             return false;
         }
@@ -2127,6 +2246,21 @@ mod tests {
         assert_eq!(found(&rule(false, &[(name, 0, "c.t")]), &root), ["sub/c.txt"]);
         assert!(found(&rule(false, &[(name, 0, "c.t"), (name, 0, "b.d")]), &root).is_empty());
         assert_eq!(found(&rule(true, &[(name, 0, "c.t"), (name, 0, "b.d")]), &root), ["b.doc", "sub/c.txt"]);
+    }
+
+    #[test]
+    fn picks_with_click_ctrl_and_shift() {
+        let hit = |n: &str| Hit { path: PathBuf::from(n), ..Default::default() };
+        let mut f = Find { list: vec![hit("a"), hit("b"), hit("c"), Hit::default()], ..Default::default() };
+        f.sel = 1;
+        assert_eq!(f.chosen(), [0], "the cursor hit alone");
+        f.click(3, false, true);
+        assert_eq!(f.chosen(), [0, 1, 2], "Shift takes the hits from the cursor on");
+        f.click(2, true, false);
+        assert_eq!(f.chosen(), [0, 2], "Ctrl takes one out again");
+        assert_eq!(f.chosen_text(true), "a\nc");
+        f.click(4, false, false);
+        assert!(f.chosen().is_empty(), "a gap is never chosen");
     }
 
     #[test]
