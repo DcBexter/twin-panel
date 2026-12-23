@@ -732,8 +732,8 @@ impl Viewer {
         }
     }
 
-    /// Reads what the view needs: the whole text of a short file, or how a long one is to be read.
-    fn fill(&mut self) {
+    /// The letter each byte is shown as, and the encoding the text is read with.
+    fn set_letters(&mut self) {
         let single = letters(self.page_now());
         self.chars = match &single {
             Some(t) => t.iter().map(|c| if c.is_control() || *c == '\u{fffd}' { '.' } else { *c }).collect(),
@@ -744,18 +744,41 @@ impl Viewer {
             (1, Some(t)) => Enc::One(Arc::new(t)),
             _ => Enc::Utf8,
         };
+    }
+
+    /// Reads what the view needs: the whole text of a short file, or how a long one is to be read.
+    fn fill(&mut self) {
+        self.set_letters();
         let rtf = self.mode == 1
             && self.c.rtf
             && ext_of(&self.title) == "rtf"
             && self.bytes.get(0, 5).eq_ignore_ascii_case(b"{\\rtf");
-        // ponytail: text in a code page with letters of two bytes, RTF and HTML are read up to the limit, not in parts
-        let parts =
-            self.mode >= 6 || (self.mode == 1 && !rtf && (matches!(self.enc, Enc::One(_)) || self.cp == Some(65001)));
-        self.paged = parts && self.bytes.path().is_some() && self.bytes.len() > TEXT_MAX;
+        self.paged = self.read_in_parts(rtf);
         let raw = if self.texty() && !self.paged { self.bytes.get(0, VIEW_MAX as usize) } else { vec![] };
         let b = &raw[self.enc.mark(&raw)..];
         (self.links, self.looks) = (vec![], vec![]);
-        self.text = match self.mode {
+        self.text = self.decode(b, rtf);
+        self.ends = self.text.bytes().filter(|b| *b == b'\n').count() as u64;
+        self.line_kept.take();
+        self.lines = None;
+        if let Some(p) = self.bytes.path().filter(|_| self.paged) {
+            self.lines = Some(page::Lines::count(p, &self.enc, None));
+        }
+        // the hits stay lit in the new view
+        self.pat = self.pat.take().and_then(|_| self.pattern(false).ok());
+    }
+
+    /// A long file is read in parts, not whole.
+    fn read_in_parts(&self, rtf: bool) -> bool {
+        // ponytail: text in a code page with letters of two bytes, RTF and HTML are read up to the limit, not in parts
+        let parts =
+            self.mode >= 6 || (self.mode == 1 && !rtf && (matches!(self.enc, Enc::One(_)) || self.cp == Some(65001)));
+        parts && self.bytes.path().is_some() && self.bytes.len() > TEXT_MAX
+    }
+
+    /// The text of `b` as the mode shows it, with the looks of RTF and the links of HTML.
+    fn decode(&mut self, b: &[u8], rtf: bool) -> String {
+        match self.mode {
             1 if rtf => {
                 let (text, looks) = rtf::read(b);
                 self.looks = looks;
@@ -770,15 +793,7 @@ impl Viewer {
             }
             6 | 7 => self.enc.text(b).into_owned(),
             _ => String::new(),
-        };
-        self.ends = self.text.bytes().filter(|b| *b == b'\n').count() as u64;
-        self.line_kept.take();
-        self.lines = None;
-        if let Some(p) = self.bytes.path().filter(|_| self.paged) {
-            self.lines = Some(page::Lines::count(p, &self.enc, None));
         }
-        // the hits stay lit in the new view
-        self.pat = self.pat.take().and_then(|_| self.pattern(false).ok());
     }
 
     /// Looks at the file again now and then: it can grow, shrink or change while it is shown.
@@ -1915,16 +1930,7 @@ impl App {
             Act::Again | Act::Back => v.search((a == Act::Back) != v.find.back, de),
             Act::Url => ctx.copy_text(v.url_here().unwrap_or_default()),
             Act::Urls => ctx.copy_text(v.all_urls().join("\n")),
-            Act::Mode(m) => {
-                if !v.set_mode(m) {
-                    v.note = tr(
-                        de,
-                        "Diese Datei ist kein Bild, das Twin Panel zeigen kann.",
-                        "This file is not a picture Twin Panel can show.",
-                    )
-                    .into();
-                }
-            }
+            Act::Mode(m) => mode_asked(v, m, de),
             Act::Font(f) => {
                 (v.font, v.cp) = (f, None);
                 v.set_mode(v.mode);
@@ -1951,24 +1957,39 @@ impl App {
             Act::Center => v.center = !v.center,
             Act::Zoom(z) => (v.zoom, v.pscale) = (z, None),
             Act::Conf => v.conf = Some(Draft::of(&self.set)),
-            Act::SavePos => {
-                // the place of the window is kept when it closes
-                for (k, on) in [
-                    ("view.wrap", v.wrap),
-                    ("view.fit", v.fit),
-                    ("view.fit_big", v.fit_big),
-                    ("view.center", v.center),
-                    ("view.caret", v.caret),
-                ] {
-                    self.set.set_free(k, if on { "1" } else { "0" });
-                }
-                self.save_conf();
-                v.note = tr(de, "Gespeichert.", "Saved.").into();
-            }
+            Act::SavePos => self.save_view(v, de),
             Act::Ok => prompt_ok(v, &base, de),
             Act::Sep => {}
         }
         true
+    }
+
+    /// Keeps the switches of the view for the next start.
+    fn save_view(&mut self, v: &mut Viewer, de: bool) {
+        // the place of the window is kept when it closes
+        for (k, on) in [
+            ("view.wrap", v.wrap),
+            ("view.fit", v.fit),
+            ("view.fit_big", v.fit_big),
+            ("view.center", v.center),
+            ("view.caret", v.caret),
+        ] {
+            self.set.set_free(k, if on { "1" } else { "0" });
+        }
+        self.save_conf();
+        v.note = tr(de, "Gespeichert.", "Saved.").into();
+    }
+}
+
+/// Switches to mode `m`; a file that cannot be shown that way is said in the note.
+fn mode_asked(v: &mut Viewer, m: u8, de: bool) {
+    if !v.set_mode(m) {
+        v.note = tr(
+            de,
+            "Diese Datei ist kein Bild, das Twin Panel zeigen kann.",
+            "This file is not a picture Twin Panel can show.",
+        )
+        .into();
     }
 }
 

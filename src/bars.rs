@@ -279,6 +279,34 @@ pub struct Edit {
     pub note: String,
 }
 
+/// Where button `n` of bar `k` goes: in a row from `x`, where a gap is a line, or one below the other.
+fn bar_place(ui: &egui::Ui, (k, n): (usize, usize), gap: bool, s: f32, at: Pos2, x: &mut f32) -> Rect {
+    if k != 0 {
+        return Rect::from_min_size(pos2(at.x + 1.0, at.y + 1.0 + n as f32 * (s + 8.0)), vec2(s + 6.0, s + 6.0));
+    }
+    if gap {
+        ui.painter().vline(
+            (*x + 4.5).floor() + 0.5,
+            (at.y + 5.0)..=(at.y + s + 5.0),
+            Stroke::new(1.0, more::pal().edge),
+        );
+        let rect = Rect::from_min_size(pos2(*x, at.y + 2.0), vec2(9.0, s + 6.0));
+        *x += 9.5;
+        return rect;
+    }
+    *x += s + 5.0;
+    Rect::from_min_size(pos2((*x - s - 5.0).round(), at.y + 2.0), vec2(s + 5.0, s + 6.0))
+}
+
+/// The heading of the window that changes bar `k`.
+fn bar_title(de: bool, k: usize) -> &'static str {
+    match k {
+        0 => tr(de, "Symbolleiste bearbeiten", "Edit the toolbar"),
+        1 => tr(de, "Vertikale Symbolleiste ändern", "Change vertical toolbar"),
+        _ => tr(de, "Eigene Befehle", "Your own commands"),
+    }
+}
+
 impl App {
     /// A bar file by its name: as it stands, or beside the settings file.
     fn bar_path(&self, file: &str) -> PathBuf {
@@ -447,7 +475,7 @@ impl App {
     /// The buttons of bar `k`: in a row from `at` with narrow gaps, or one below the other with a gap as an empty place.
     pub fn bar_draw(&mut self, ui: &egui::Ui, k: usize, at: Pos2) {
         let lk = look(&self.set, k);
-        let (s, px) = (lk.size, lk.small.unwrap_or(lk.size));
+        let s = lk.size;
         let list = std::mem::take(&mut self.bars[k]);
         let mut hit = None;
         let mut x = at.x + 1.0;
@@ -467,33 +495,12 @@ impl App {
                 .context_menu(|ui| button_menu(ui, None, state, list.len(), &mut act));
         }
         for (n, b) in list.iter().enumerate() {
-            let rect = if k == 0 {
-                if b.gap() {
-                    ui.painter().vline(
-                        (x + 4.5).floor() + 0.5,
-                        (at.y + 5.0)..=(at.y + s + 5.0),
-                        Stroke::new(1.0, more::pal().edge),
-                    );
-                    let gap = Rect::from_min_size(pos2(x, at.y + 2.0), vec2(9.0, s + 6.0));
-                    self.bar_gap(ui, gap, (k, n), b, state, &mut act);
-                    x += 9.5;
-                    continue;
-                }
-                x += s + 5.0;
-                Rect::from_min_size(pos2((x - s - 5.0).round(), at.y + 2.0), vec2(s + 5.0, s + 6.0))
-            } else {
-                Rect::from_min_size(pos2(at.x + 1.0, at.y + 1.0 + n as f32 * (s + 8.0)), vec2(s + 6.0, s + 6.0))
-            };
+            let rect = bar_place(ui, (k, n), b.gap(), s, at, &mut x);
             if b.gap() {
                 self.bar_gap(ui, rect, (k, n), b, state, &mut act);
                 continue;
             }
-            let tip = b.tip(self.de);
-            let resp = ctl(ui, rect, ("tool", k * 100 + n), Sense::click(), egui::Role::Button, &tip);
-            dnd::zone(rect, dnd::Zone::Btn(k, n));
-            let resp = if self.opts.tips { more::hint(resp, &tip) } else { resp };
-            frame(ui.painter(), rect, &lk, b.hit.is_some_and(|c| self.checked(c)), resp.hovered());
-            self.bar_paint(ui, rect, b, px);
+            let resp = self.bar_button(ui, rect, (k, n), b, &lk);
             resp.context_menu(|ui| button_menu(ui, Some(b), state, n, &mut act));
             if resp.clicked() {
                 hit = Some(n);
@@ -509,6 +516,17 @@ impl App {
         if let Some(b) = hit.and_then(|n| self.bars[k].get(n).cloned()) {
             self.bar_run(k, &b);
         }
+    }
+
+    /// One button of a bar: its picture and frame, its tip and its place for drops.
+    fn bar_button(&mut self, ui: &egui::Ui, rect: Rect, (k, n): (usize, usize), b: &Btn, lk: &Look) -> egui::Response {
+        let tip = b.tip(self.de);
+        let resp = ctl(ui, rect, ("tool", k * 100 + n), Sense::click(), egui::Role::Button, &tip);
+        dnd::zone(rect, dnd::Zone::Btn(k, n));
+        let resp = if self.opts.tips { more::hint(resp, &tip) } else { resp };
+        frame(ui.painter(), rect, lk, b.hit.is_some_and(|c| self.checked(c)), resp.hovered());
+        self.bar_paint(ui, rect, b, lk.small.unwrap_or(lk.size));
+        resp
     }
 
     /// The place of a gap: it takes drops and has the menu of the buttons.
@@ -749,14 +767,7 @@ impl App {
         let (mut ok, mut load, mut pick_cmd) = (false, false, false);
         let r = more::modal(ctx, "bar").show(ctx, |ui| {
             ui.set_width(600.0);
-            more::title(
-                ui,
-                match ed.k {
-                    0 => tr(de, "Symbolleiste bearbeiten", "Edit the toolbar"),
-                    1 => tr(de, "Vertikale Symbolleiste ändern", "Change vertical toolbar"),
-                    _ => tr(de, "Eigene Befehle", "Your own commands"),
-                },
-            );
+            more::title(ui, bar_title(de, ed.k));
             if ed.k < 2 {
                 bar_file_row(ui, de, &mut ed.file, &mut load);
                 bar_look_row(ui, de, ed);
@@ -789,10 +800,15 @@ impl App {
             self.bar_load(ed);
         }
         if ok {
-            match self.bar_keep(ed) {
-                Ok(()) => *keep = false,
-                Err(e) => ed.note = e,
-            }
+            self.bar_finish(ed, keep);
+        }
+    }
+
+    /// OK: the bar is kept and the window closes; what stops that is said in the note.
+    fn bar_finish(&mut self, ed: &mut Edit, keep: &mut bool) {
+        match self.bar_keep(ed) {
+            Ok(()) => *keep = false,
+            Err(e) => ed.note = e,
         }
     }
 

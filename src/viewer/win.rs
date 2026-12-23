@@ -108,10 +108,7 @@ impl App {
             let mut acts = vec![];
             let mut keep = true;
             if !inside {
-                w.v.keys(&ctx, &events, &mut acts);
-                if ui.input(|i| i.key_pressed(Key::Escape)) && !egui::Popup::is_any_open(&ctx) {
-                    keep = escape(&mut w.v, self.de);
-                }
+                keep = self.win_keys(ui, &mut w.v, &events, &mut acts);
             }
             ui.painter().rect_filled(ui.max_rect(), 0.0, more::pal().chrome);
             egui::Frame::new().inner_margin(4.0).show(ui, |ui| self.view_parts(ui, &mut w.v, None, &mut acts));
@@ -120,6 +117,15 @@ impl App {
             }
             keep
         })
+    }
+
+    /// The keys of a window of its own; Escape is not one of them while a menu is open. False = it closes.
+    fn win_keys(&self, ui: &egui::Ui, v: &mut Viewer, events: &[egui::Event], acts: &mut Vec<Act>) -> bool {
+        v.keys(ui.ctx(), events, acts);
+        if ui.input(|i| i.key_pressed(Key::Escape)) && !egui::Popup::is_any_open(ui.ctx()) {
+            return escape(v, self.de);
+        }
+        true
     }
 
     /// The viewer in front of the panels. False = it closes.

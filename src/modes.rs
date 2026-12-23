@@ -392,6 +392,20 @@ fn field_cmp(a: &Entry, b: &Entry, f: u8, notes: &HashMap<String, String>, x: &c
     }
 }
 
+/// The order turned around when `down`.
+fn rev(o: Ordering, down: bool) -> Ordering {
+    if down {
+        o.reverse()
+    } else {
+        o
+    }
+}
+
+/// The column a further order goes by when it is none of the user's own.
+fn stock_field(m: u8) -> u8 {
+    [12, 11, 0, 1][if m >= 10 { 0 } else { m.min(3) as usize }]
+}
+
 /// Sorts a panel's rows: by its own order or a column of the user's own, then by the further orders
 /// chosen for the panel, or else those of its view mode.
 pub fn sort(pan: &mut Panel) {
@@ -408,7 +422,6 @@ pub fn sort(pan: &mut Panel) {
     };
     load_fields(pan, true, |f| std::iter::once(m).chain(more.iter().map(|k| k.0)).any(|m| field_of(m) == Some(f)));
     let (notes, x) = (&pan.notes, &pan.x);
-    let rev = |o: Ordering, d: bool| if d { o.reverse() } else { o };
     pan.entries.sort_by(|a, b| {
         let plain = || mech::sort_cmp(a, b, base, d, method, like);
         if a.is_dir || b.is_dir || base == 4 || (field.is_none() && more.is_empty()) {
@@ -416,7 +429,7 @@ pub fn sort(pan: &mut Panel) {
         }
         let by = |m: u8| match field_of(m) {
             Some(f) => field_cmp(a, b, f, notes, x, method),
-            None => field_cmp(a, b, [12, 11, 0, 1][if m >= 10 { 0 } else { m.min(3) as usize }], notes, x, method),
+            None => field_cmp(a, b, stock_field(m), notes, x, method),
         };
         let mut o = rev(by(m), d);
         for (k, kd) in &more {

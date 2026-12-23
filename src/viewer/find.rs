@@ -33,26 +33,36 @@ fn hex(b: u8) -> String {
 
 /// The search over bytes; `chars` is the letter each byte is shown as.
 pub fn bytes(f: &Find, chars: &[char]) -> Result<Pat, String> {
-    let same = |a: char, b: char| a == b || (!f.case && a.to_lowercase().eq(b.to_lowercase()));
-    // every byte that shows the letter; one that no byte shows is never found
-    let letter = |c: char| -> String {
-        let hits: String = (0..=255u8).filter(|b| same(chars[*b as usize], c)).map(hex).collect();
-        if hits.is_empty() {
-            "[a&&b]".into()
-        } else {
-            format!("[{hits}]")
-        }
-    };
     let body: String = if f.regex {
-        // letters beyond ASCII are the bytes they are shown for
-        let byte = |c: char| (128..=255u8).find(|b| chars[*b as usize] == c).map_or(c.to_string(), hex);
-        f.text.chars().map(|c| if c.is_ascii() { c.to_string() } else { byte(c) }).collect()
+        regex_bytes(&f.text, chars)
     } else {
-        // a dot stands for what cannot be drawn, but only a dot is looked for
-        f.text.chars().map(|c| if c.is_ascii() && !c.is_alphabetic() { hex(c as u8) } else { letter(c) }).collect()
+        f.text.chars().map(|c| plain_byte(c, chars, f.case)).collect()
     };
     let body = if f.words { whole(&body, f) } else { body };
     build_bytes(&body, !f.case)
+}
+
+/// A letter of a plain search over bytes; `case` = upper and lower case differ.
+fn plain_byte(c: char, chars: &[char], case: bool) -> String {
+    // a dot stands for what cannot be drawn, but only a dot is looked for
+    if c.is_ascii() && !c.is_alphabetic() {
+        return hex(c as u8);
+    }
+    let same = |a: char, b: char| a == b || (!case && a.to_lowercase().eq(b.to_lowercase()));
+    // every byte that shows the letter; one that no byte shows is never found
+    let hits: String = (0..=255u8).filter(|b| same(chars[*b as usize], c)).map(hex).collect();
+    if hits.is_empty() {
+        "[a&&b]".into()
+    } else {
+        format!("[{hits}]")
+    }
+}
+
+/// A regular expression as one over bytes.
+fn regex_bytes(text: &str, chars: &[char]) -> String {
+    // letters beyond ASCII are the bytes they are shown for
+    let byte = |c: char| (128..=255u8).find(|b| chars[*b as usize] == c).map_or(c.to_string(), hex);
+    text.chars().map(|c| if c.is_ascii() { c.to_string() } else { byte(c) }).collect()
 }
 
 fn build_bytes(body: &str, any_case: bool) -> Result<Pat, String> {
