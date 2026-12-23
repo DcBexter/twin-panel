@@ -395,6 +395,14 @@ impl App {
         });
     }
 
+    /// Whether the program looks for updates by itself.
+    fn update_at_start(&mut self, on: bool) {
+        if on != (self.set.free(OFF) != "1") {
+            self.set.set_free(OFF, if on { "" } else { "1" });
+            self.save_conf();
+        }
+    }
+
     fn web(&mut self, url: &str) {
         if self.shot.is_none() {
             if let Err(e) = open::that_detached(url) {
@@ -513,6 +521,33 @@ impl About {
     }
 }
 
+/// Who made the program, where its source is and under which terms. Returns the address clicked.
+fn facts(ui: &mut egui::Ui, de: bool) -> Option<String> {
+    let mut link = None;
+    egui::Grid::new("about").num_columns(2).spacing([20.0, 6.0]).show(ui, |ui| {
+        for (what, text, url) in [
+            (tr(de, "Entwickelt von", "Made by"), "DcBexter", "https://github.com/DcBexter".to_string()),
+            (tr(de, "Quelltext", "Source code"), REPO, REPO.to_string()),
+            (tr(de, "Fehler melden", "Report a bug"), tr(de, "Auf GitHub", "On GitHub"), format!("{REPO}/issues")),
+            (
+                tr(de, "Bibliotheken", "Libraries"),
+                tr(de, "Lizenztexte herunterladen", "Download the licence texts"),
+                format!("{REPO}/releases/download/v{VERSION}/LIZENZEN.txt"),
+            ),
+        ] {
+            ui.label(what);
+            if ui.link(text).clicked() {
+                link = Some(url);
+            }
+            ui.end_row();
+        }
+        ui.label(tr(de, "Lizenz", "Licence"));
+        ui.label("MIT, Open Source");
+        ui.end_row();
+    });
+    link
+}
+
 impl form::Tool for About {
     fn show(&mut self, app: &mut App, ctx: &egui::Context, enter: bool) -> bool {
         let (de, icon) = (app.de, self.icon(ctx));
@@ -532,31 +567,7 @@ impl form::Tool for About {
             let text = "Dateimanager mit zwei Fenstern für Windows und Linux.";
             ui.label(tr(de, text, "File manager with two panels for Windows and Linux."));
             ui.add_space(4.0);
-            egui::Grid::new("about").num_columns(2).spacing([20.0, 6.0]).show(ui, |ui| {
-                for (what, text, url) in [
-                    (tr(de, "Entwickelt von", "Made by"), "DcBexter", "https://github.com/DcBexter".to_string()),
-                    (tr(de, "Quelltext", "Source code"), REPO, REPO.to_string()),
-                    (
-                        tr(de, "Fehler melden", "Report a bug"),
-                        tr(de, "Auf GitHub", "On GitHub"),
-                        format!("{REPO}/issues"),
-                    ),
-                    (
-                        tr(de, "Bibliotheken", "Libraries"),
-                        tr(de, "Lizenztexte herunterladen", "Download the licence texts"),
-                        format!("{REPO}/releases/download/v{VERSION}/LIZENZEN.txt"),
-                    ),
-                ] {
-                    ui.label(what);
-                    if ui.link(text).clicked() {
-                        link = Some(url);
-                    }
-                    ui.end_row();
-                }
-                ui.label(tr(de, "Lizenz", "Licence"));
-                ui.label("MIT, Open Source");
-                ui.end_row();
-            });
+            link = facts(ui, de);
             ui.add_space(4.0);
             ui.label(tr(
                 de,
@@ -571,18 +582,11 @@ impl form::Tool for About {
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 close |= main_button(ui, tr(de, "Schließen", "Close"));
-                if button(ui, tr(de, "Nach Updates suchen", "Look for updates")) {
-                    run = Some(0);
-                }
-                if button(ui, tr(de, "Andere Version …", "Another version …")) {
-                    run = Some(1);
-                }
+                let look = button(ui, tr(de, "Nach Updates suchen", "Look for updates")).then_some(0);
+                run = button(ui, tr(de, "Andere Version …", "Another version …")).then_some(1).or(look);
             });
         });
-        if looks != (app.set.free(OFF) != "1") {
-            app.set.set_free(OFF, if looks { "" } else { "1" });
-            app.save_conf();
-        }
+        app.update_at_start(looks);
         if let Some(url) = link {
             app.web(&url);
         }
