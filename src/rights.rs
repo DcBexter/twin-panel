@@ -52,6 +52,25 @@ pub fn name_of(grp: bool, id: u32) -> String {
     })
 }
 
+/// What the properties say about a file besides its size and date: owner, kind, room on the disk, target of a link.
+pub fn facts(path: &Path, link: &str, de: bool) -> String {
+    let Ok(m) = std::fs::metadata(path) else { return String::new() };
+    let mut s = format!("  {} : {}\n\n", name_of(false, m.uid()), name_of(true, m.gid()));
+    if !link.is_empty() {
+        s += &format!("{} {link}\n", tr(de, "Link auf:", "Link to:"));
+    }
+    s += &format!("{} {}\n", tr(de, "Typ:", "Type:"), super::sys::type_name(path));
+    if m.is_file() {
+        let room = super::mech::thousands(m.blocks() * 512, &super::wire::sys_fmt());
+        s += &format!("{} {room} Bytes\n", tr(de, "Belegt auf dem Datenträger:", "Room on the disk:"));
+    }
+    if let Ok(t) = m.created() {
+        let t: chrono::DateTime<chrono::Local> = t.into();
+        s += &format!("{} {}", tr(de, "Angelegt:", "Created:"), t.format("%d.%m.%Y %H:%M"));
+    }
+    s.trim_end().to_string()
+}
+
 /// The number behind a typed name or number; None = nothing typed.
 fn id_of(grp: bool, name: &str) -> io::Result<Option<u32>> {
     let name = name.trim();

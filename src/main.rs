@@ -1965,10 +1965,14 @@ impl App {
             } else {
                 format!("{} Bytes", mech::thousands(e.size, &self.opts.fmt))
             };
-            self.info(
-                tr(de, "Eigenschaften", "Properties"),
-                format!("{}\n{}\n{size}\n{}\n{}", e.name, dir.join(&e.name).display(), e.date, e.attr),
-            );
+            let path = dir.join(&e.name);
+            #[cfg_attr(any(windows, target_os = "macos"), allow(unused_mut))]
+            let mut text = format!("{}\n{}\n{size}\n{}\n{}", e.name, path.display(), e.date, e.attr);
+            #[cfg(all(unix, not(target_os = "macos")))]
+            if self.panels[a].zip.is_none() && self.panels[a].remote.is_none() {
+                text += &rights::facts(&path, &e.link, de);
+            }
+            self.info(tr(de, "Eigenschaften", "Properties"), text);
         }
     }
 

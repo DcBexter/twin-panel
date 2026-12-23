@@ -935,7 +935,10 @@ impl form::Tool for VersionWin {
         let tab = &mut self.tab;
         let (mut ok, mut open_props) = (false, false);
         let closed = form::window(ctx, "version", &title, 400.0, |ui| {
-            form::tabs(ui, tab, &names);
+            // the other tabs hold what only Windows files have
+            if cfg!(windows) {
+                form::tabs(ui, tab, &names);
+            }
             match *tab {
                 0 => general_tab(ui, de, &name, &general, &mut ro, &mut hid),
                 4 => details_tab(ui, de, &details),
@@ -1162,8 +1165,10 @@ mod tests {
         assert!(r.sees(Role::Label, "Ort:"));
         assert_eq!(form::state::<VersionWin>(&mut r.app.dlg).unwrap().size, 5);
         assert!(size_text(5, true).ends_with("(5 bytes)"));
-        r.click(Role::Button, "Details", 0);
-        assert!(r.sees(Role::Label, "Typ"));
+        if cfg!(windows) {
+            r.click(Role::Button, "Details", 0);
+            assert!(r.sees(Role::Label, "Typ"));
+        }
         r.click(Role::Button, "OK", 0);
         assert!(r.calm());
     }
