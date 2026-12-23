@@ -1,19 +1,19 @@
 //! Copying, moving and deleting beside the window: neither a big file nor a huge tree nor a slow drive stops it.
 //! The job (`fsops::Job`) decides and asks; what takes time runs here, one piece at a time, in a thread.
-#[cfg(unix)]
-use super::dir_mode;
 #[cfg(windows)]
 use super::wide;
 use super::{
-    copy_link, count_until, free_name, get_attrs, mech, oe, persist_new, same_dev, set_attrs, special, vol_info,
+    copy_link, count_until, dir_mode, free_name, get_attrs, mech, oe, persist_new, same_dev, set_attrs, set_mtime,
+    special, vol_info,
 };
-use super::{fs, io, AtomicBool, Duration, HashSet, Instant, OsString, Path, PathBuf, Read, Task, Write};
+use super::{
+    fs, io, AtomicBool, Duration, HashSet, Instant, JobConf, OsString, Path, PathBuf, Plan, Read, SystemTime, Task,
+    Write,
+};
 #[cfg(test)]
-use super::{walk, Job, Plan};
-#[cfg(all(test, windows))]
-use super::{Command, SystemTime};
+use super::{walk, Command, Job};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
-use std::sync::{mpsc, Arc};
+use std::sync::{mpsc, Arc, Mutex};
 
 pub(super) const ITSELF: &str = "cannot be copied or moved into itself";
 pub(super) const SAME: &str = "source and target are the same file";
@@ -54,6 +54,9 @@ pub(super) struct Ctl {
     /// kB/s; 0 = no limit
     pub rate: AtomicU32,
     pub bytes: AtomicU64,
+    /// a run of many tasks: the file at hand, and those that are done since the window last looked
+    pub at: Mutex<PathBuf>,
+    pub did: Mutex<Vec<Task>>,
 }
 
 impl Ctl {
@@ -100,6 +103,13 @@ pub(super) enum Made {
     /// the copy is made, but the original could not be removed
     Left(io::Error),
     Found(Box<Found>),
+    Ran(Box<Ran>),
+}
+
+/// How a run of many tasks ended: the one that did not simply work out, and those that were not begun.
+pub(super) struct Ran {
+    pub last: Option<(Task, io::Result<Made>)>,
+    pub rest: Vec<Task>,
 }
 
 /// The thread of a job. Dropping it ends the work and waits a moment, so that a half-written file is gone by then.
@@ -107,10 +117,10 @@ pub(super) enum Made {
 pub(super) struct Worker {
     pub ctl: Arc<Ctl>,
     now: Option<(Task, mpsc::Receiver<io::Result<Made>>)>,
+    since: Option<Instant>,
 }
 
 impl Worker {
-    // ponytail: a thread for each file; one that stays would save about 0.05 ms per file
     pub fn start(&mut self, task: Task, f: impl FnOnce(&Ctl) -> io::Result<Made> + Send + 'static) {
         let (tx, rx) = mpsc::channel();
         let ctl = self.ctl.clone();
@@ -118,10 +128,16 @@ impl Worker {
             let _ = tx.send(f(&ctl));
         });
         self.now = Some((task, rx));
+        self.since = Some(Instant::now());
     }
 
     pub fn busy(&self) -> bool {
         self.now.is_some()
+    }
+
+    /// Whether the work at hand takes its time, so that the window need not look again at once.
+    pub fn slow(&self) -> bool {
+        self.busy() && self.since.is_some_and(|t| t.elapsed() > Duration::from_millis(50))
     }
 
     /// The end of the work, if it comes within `wait`.
@@ -140,6 +156,13 @@ impl Drop for Worker {
         self.ctl.stop.store(true, Relaxed);
         if let Some((_, rx)) = &self.now {
             let _ = rx.recv_timeout(Duration::from_secs(2));
+        }
+        // what a run got done since the window last looked still belongs in the log
+        for t in self.ctl.did.lock().unwrap_or_else(|e| e.into_inner()).drain(..) {
+            let (kind, line) = t.line();
+            if !line.is_empty() {
+                crate::wire::log(kind, 0, &line);
+            }
         }
     }
 }
@@ -377,6 +400,78 @@ pub(super) fn sum(paths: &[PathBuf], ctl: &Ctl) -> io::Result<Made> {
     Ok(Made::Found(Box::new(Found { counts: Some(all), ..Default::default() })))
 }
 
+// ---- many tasks in one go ----
+
+/// Works off tasks that need no answer from the person, in their order. It stops at the first one that does, or
+/// that fails: the window goes on from there. Between two looks of the window hundreds of small files fit in.
+pub(super) fn run(tasks: Vec<Task>, conf: &JobConf, plan: &Plan, ctl: &Ctl) -> io::Result<Made> {
+    let mut all = tasks.into_iter();
+    let mut last = None;
+    while let Some(task) = all.next() {
+        if let (Some(p), Ok(mut at)) = (task.place(), ctl.at.lock()) {
+            *at = p.to_path_buf();
+        }
+        match ctl.go().map_or_else(|e| Some(Err(e)), |()| plain(&task, conf, plan, ctl)) {
+            Some(Ok(Made::Done)) => ctl.did.lock().unwrap_or_else(|e| e.into_inner()).push(task),
+            Some(res) => {
+                last = Some((task, res));
+                break;
+            }
+            None => return Ok(Made::Ran(Box::new(Ran { last, rest: std::iter::once(task).chain(all).collect() }))),
+        }
+    }
+    Ok(Made::Ran(Box::new(Ran { last, rest: all.collect() })))
+}
+
+/// One task of such a run; none = the window has to look at it.
+fn plain(task: &Task, conf: &JobConf, plan: &Plan, ctl: &Ctl) -> Option<io::Result<Made>> {
+    let done = |r: io::Result<()>| Some(r.map(|()| Made::Done));
+    match task {
+        Task::MkDir(p) => done(fs::create_dir_all(p)),
+        Task::DirLike { src, dst } => done(new_dir(src, dst)),
+        Task::DirTime { src, dst, new, time } => done(end_dir((src, dst), *new, *time, conf, plan)),
+        // a folder that is not empty may be one where something was left out
+        Task::RmDir(p) => rmdir(p).ok().map(|()| Ok(Made::Done)),
+        Task::Copy { src, dst, mv } => {
+            let free = fs::symlink_metadata(dst).is_err_and(|e| e.kind() == io::ErrorKind::NotFound);
+            if !free || (plan.skip_unread && fs::File::open(src).is_err()) {
+                return None;
+            }
+            let len = match fs::symlink_metadata(src) {
+                Ok(m) => m.len(),
+                Err(e) => return Some(Err(e)),
+            };
+            Some(make(&Order::new((src, dst), *mv, len, conf, plan), ctl))
+        }
+        _ => None,
+    }
+}
+
+/// A new folder for what `src` holds, with its rights.
+pub(super) fn new_dir(src: &Path, dst: &Path) -> io::Result<()> {
+    fs::create_dir_all(dst)?;
+    dir_mode(src, dst, true);
+    Ok(())
+}
+
+/// A copied folder has all its files.
+pub(super) fn end_dir(
+    (src, dst): (&Path, &Path),
+    new: bool,
+    time: Option<SystemTime>,
+    conf: &JobConf,
+    plan: &Plan,
+) -> io::Result<()> {
+    if new {
+        dress(src, dst, plan.ntfs)?;
+    }
+    if let (true, Some(t)) = (conf.dir_dates, time) {
+        // a time that cannot be set is no reason to call the copy failed
+        let _ = set_mtime(dst, t);
+    }
+    Ok(())
+}
+
 // ---- one file ----
 
 /// One file, link or special file on its way, after all questions are answered.
@@ -398,6 +493,27 @@ pub(super) struct Order {
     pub block: usize,
     /// the data goes to the disk before the copy counts as made
     pub sync: bool,
+}
+
+impl Order {
+    /// The copy of a file of `len` bytes to a place where nothing is yet.
+    pub fn new((src, dst): (&Path, &Path), mv: bool, len: u64, conf: &JobConf, plan: &Plan) -> Order {
+        let shell = conf.method == 2 && cfg!(windows);
+        let (block, sync) = conf.block(len, src, dst);
+        Order {
+            src: src.to_path_buf(),
+            dst: dst.to_path_buf(),
+            mv,
+            replace: false,
+            aside: false,
+            add: 0,
+            verify: conf.verify || plan.verify,
+            rights: plan.ntfs,
+            whole: (shell || (conf.method != 2 && conf.whole(src, dst))).then_some(shell),
+            block,
+            sync,
+        }
+    }
 }
 
 /// Copies or moves one file; what it counted is taken back when it fails.
@@ -1214,6 +1330,84 @@ mod tests {
         assert_eq!((names(t.path()), read(p("b")).unwrap()), (vec!["b".to_string()], b"123456".to_vec()));
         assert_eq!(say(true, &format!("x: {DIFFERS}")), "x: die Kopie weicht vom Original ab");
         assert_eq!(say(false, DIFFERS), DIFFERS);
+    }
+
+    #[test]
+    fn a_run_of_many_files_stops_clean_at_an_error_and_a_cancel() {
+        let t = tempfile::tempdir().unwrap();
+        let p = |n: &str| t.path().join(n);
+        const N: usize = 150;
+        for i in 0..N {
+            std::fs::create_dir_all(p(&format!("s/{}", i / 50))).unwrap();
+            write(p(&format!("s/{}/{i}", i / 50)), format!("text {i}")).unwrap();
+        }
+        // every file is whole on at least one side, and nothing else lies about
+        let whole = |to: &str| {
+            let mut there = 0;
+            for i in 0..N {
+                let (a, b) = (read(p(&format!("s/{}/{i}", i / 50))), read(p(&format!("{to}/{}/{i}", i / 50))));
+                let text = format!("text {i}").into_bytes();
+                assert!(a.as_ref().is_ok_and(|a| *a == text) || b.as_ref().is_ok_and(|b| *b == text), "{i}");
+                assert!(b.as_ref().is_err() || *b.as_ref().unwrap() == text, "{i}");
+                there += b.is_ok() as usize;
+            }
+            walk(t.path(), &mut |q, _| assert!(!q.to_string_lossy().contains(".twin-"), "{}", q.display()));
+            there
+        };
+        // a cancel in the midst of it
+        let mut j = Job::copy("t", vec![(p("s"), p("one"))], false);
+        while j.done() < 10 {
+            j.step(Duration::from_micros(100));
+        }
+        drop(j);
+        assert!(whole("one") >= 5);
+        // things in the way and a source that is gone: each is asked about, the others go on
+        std::fs::create_dir_all(p("two/1")).unwrap();
+        write(p("two/1/70"), "mine").unwrap();
+        let mut j = Job::copy("t", vec![], true);
+        j.unfold(list(&[(p("s"), p("two"))], Way::Move, "", &Ctl::default()).unwrap());
+        let gone = p("s/2/120");
+        std::fs::remove_file(&gone).unwrap();
+        assert_eq!((run(&mut j), j.ask.clone()), (Some(0), Some(p("two/1/70"))));
+        j.answer(false, false);
+        assert_eq!(run(&mut j), Some(7));
+        assert!(j.current.ends_with("120"), "{}", j.current);
+        j.answer(false, false);
+        assert_eq!((run(&mut j), j.errors.len()), (None, 1));
+        assert_eq!((read(p("two/1/70")).unwrap(), names(&p("s/1"))), (b"mine".to_vec(), vec!["70".to_string()]));
+        assert!(!p("s/0").exists() && !p("s/2").exists() && names(&p("two/2")).len() == 49);
+    }
+
+    /// `cargo test -- --ignored --nocapture small_files`: the time per file beside that of the system's own program.
+    /// The window is played: it looks at the job for 12 ms, and paints in between.
+    #[ignore = "a measurement"]
+    #[test]
+    fn small_files_against_the_systems_program() {
+        const N: u32 = 5000;
+        let t = tempfile::tempdir().unwrap();
+        let p = |n: &str| t.path().join(n);
+        for i in 0..N {
+            let d = p(&format!("s/{}", i / 500));
+            std::fs::create_dir_all(&d).unwrap();
+            write(d.join(format!("{i}.txt")), vec![7; 2000]).unwrap();
+        }
+        let each = |t: Instant| t.elapsed() / N;
+        for round in 0..2 {
+            let now = Instant::now();
+            let mut j = Job::copy("t", vec![(p("s"), p(&format!("own{round}")))], false);
+            while !j.step(Duration::from_millis(12)) {
+                std::thread::sleep(Duration::from_millis(if j.slow() { 40 } else { 4 }));
+            }
+            assert!(j.errors.is_empty());
+            let own = each(now);
+            let now = Instant::now();
+            let mut c = if cfg!(windows) { Command::new("robocopy") } else { Command::new("cp") };
+            c.args(if cfg!(windows) { ["/E", "/NFL"] } else { ["-r", "-p"] })
+                .arg(p("s"))
+                .arg(p(&format!("sys{round}")));
+            c.stdout(std::process::Stdio::null()).status().unwrap();
+            eprintln!("per file: {own:?}, the system's program {:?}", each(now));
+        }
     }
 
     #[cfg(windows)]

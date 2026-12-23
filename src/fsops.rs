@@ -1030,7 +1030,12 @@ pub enum Task {
         items: Vec<(PathBuf, PathBuf)>,
         way: Way,
     },
+    /// stands for the many tasks the thread works off in one go
+    Run,
 }
+
+/// The first run of a job takes so many tasks, the next ones more and more.
+const RUN: usize = 64;
 
 fn copy_line(src: &Path, dst: &Path, mv: bool) -> String {
     format!("{}: {} -> {}", if mv { "Move" } else { "Copy" }, src.display(), dst.display())
@@ -1048,12 +1053,26 @@ impl Task {
             Task::RmDir(p) => (2, format!("RemoveDir: {}", d(p))),
             Task::Delete { path, .. } => (1, format!("Delete: {}", d(path))),
             Task::Extract { dst, .. } | Task::Link { dst, .. } => (3, format!("Unpack: {}", d(dst))),
-            Task::DirTime { .. } | Task::Space(..) | Task::FolderEnd { .. } | Task::List { .. } => (2, String::new()),
+            Task::DirTime { .. } | Task::Space(..) | Task::FolderEnd { .. } | Task::List { .. } | Task::Run => {
+                (2, String::new())
+            }
         }
     }
 }
 
 impl Task {
+    /// The file or folder the window names while this task runs.
+    fn place(&self) -> Option<&Path> {
+        match self {
+            Task::Copy { src: p, .. }
+            | Task::MkDir(p)
+            | Task::DirLike { dst: p, .. }
+            | Task::DirTime { dst: p, .. }
+            | Task::RmDir(p) => Some(p),
+            _ => None,
+        }
+    }
+
     /// Whether this task needs the folder `d` at the target.
     fn below(&self, d: &Path) -> bool {
         match self {
@@ -1539,6 +1558,11 @@ pub struct Job {
     twice: HashMap<OsString, bool>,
     /// the bytes to copy, once they are listed
     sum: u64,
+    /// how many tasks the next run takes, and how many of the one under way are not done yet
+    run_len: usize,
+    ahead: usize,
+    /// the next task is one that a run gave back: the window looks at it
+    alone: bool,
     /// a synchronisation run: (ask before overwriting, verify); None for the other jobs
     pub sync: Option<(bool, bool)>,
 }
@@ -1643,7 +1667,7 @@ impl Job {
     }
 
     pub fn done(&self) -> usize {
-        self.total.saturating_sub(self.tasks.len())
+        self.total.saturating_sub(self.tasks.len() + self.ahead)
     }
 
     /// 0 to 1: by bytes when they are known, else by the number of steps.
@@ -1800,6 +1824,9 @@ impl Job {
                 self.landed(task, res);
                 continue;
             }
+            if self.start_run() {
+                continue;
+            }
             let Some(task) = self.tasks.pop_front() else {
                 self.carry_notes();
                 return true;
@@ -1816,13 +1843,64 @@ impl Job {
         }
     }
 
-    /// Whether the thread is still at it: the window need not look again at once.
-    pub fn busy(&self) -> bool {
-        self.work.busy()
+    /// Hands the next tasks to the thread in one go, as far as no question can come up before the first is done:
+    /// whatever has a target already is looked at here, one by one.
+    fn start_run(&mut self) -> bool {
+        let quiet = self.what < 2 && self.twice.is_empty() && !matches!(self.plan.over, 4..);
+        let free = |t: &Task| match t {
+            Task::Copy { dst, .. } => fs::symlink_metadata(dst).is_err(),
+            t => t.place().is_some(),
+        };
+        if std::mem::take(&mut self.alone) || !quiet || !self.tasks.front().is_some_and(free) {
+            return false;
+        }
+        let n = self.tasks.iter().take(self.run_len.max(RUN)).take_while(|t| t.place().is_some()).count();
+        let tasks: Vec<Task> = self.tasks.drain(..n).collect();
+        self.ahead = n;
+        let (conf, plan) = (self.conf, self.plan.clone());
+        self.work.start(Task::Run, move |ctl| filejob::run(tasks, &conf, &plan, ctl));
+        true
+    }
+
+    /// A run of tasks ended: the rest waits again, and the last one is looked at like one that ran alone.
+    fn ran(&mut self, r: filejob::Ran) {
+        self.count_done();
+        self.ahead = 0;
+        // short after a stop: what is there already in a big folder must not send all the rest to and fro each time
+        self.alone = r.last.is_none() && !r.rest.is_empty();
+        self.run_len = if r.rest.is_empty() { (self.run_len.max(RUN) * 4).min(RUN << 8) } else { RUN };
+        for t in r.rest.into_iter().rev() {
+            self.tasks.push_front(t);
+        }
+        if let Some((task, res)) = r.last {
+            self.current = task.place().map(|p| p.display().to_string()).unwrap_or_default();
+            if let Task::Copy { dst, .. } = &task {
+                self.cleared = Some((dst.clone(), false));
+            }
+            self.landed(task, res);
+        }
+    }
+
+    /// Settles the tasks of a run that are done by now.
+    fn count_done(&mut self) {
+        let did = std::mem::take(&mut *self.work.ctl.did.lock().unwrap_or_else(|e| e.into_inner()));
+        self.ahead = self.ahead.saturating_sub(did.len());
+        for task in did {
+            self.settle(task, Ok(true), false);
+        }
+    }
+
+    /// Whether the thread takes its time: the window need not look again at once.
+    pub fn slow(&self) -> bool {
+        self.work.slow()
     }
 
     /// The bytes copied so far, for the window that shows them.
     fn tally(&mut self) {
+        if self.ahead > 0 {
+            self.count_done();
+            self.current = self.work.ctl.at.lock().map(|p| p.display().to_string()).unwrap_or_default();
+        }
         if self.conf.precount && self.sum > 0 {
             self.size = Some((self.work.ctl.bytes.load(Ordering::Relaxed).min(self.sum), self.sum));
         }
@@ -1865,6 +1943,7 @@ impl Job {
                 self.fail(Task::Delete { path: src, trash: false }, e);
             }
             Ok(Made::Found(f)) => self.unfold(*f),
+            Ok(Made::Ran(r)) => self.ran(*r),
             Err(e) => self.settle(task, Err(e), false),
         }
     }
@@ -1992,21 +2071,14 @@ impl Job {
                 Ok(true)
             }
             Task::DirLike { src, dst } => {
-                let done = self.run_mkdir(dst)?;
-                dir_mode(src, dst, true);
-                Ok(done)
+                self.current = dst.display().to_string();
+                filejob::new_dir(src, dst).map(|()| true)
             }
             Task::DirTime { src, dst, new, time } => {
                 self.current = dst.display().to_string();
-                if *new {
-                    filejob::dress(src, dst, self.plan.ntfs)?;
-                }
-                if let (true, Some(t)) = (self.conf.dir_dates, time) {
-                    // a time that cannot be set is no reason to call the copy failed
-                    let _ = set_mtime(dst, *t);
-                }
-                Ok(true)
+                filejob::end_dir((src, dst), *new, *time, &self.conf, &self.plan).map(|()| true)
             }
+            Task::Run => Ok(true),
             Task::Delete { path, trash } => self.run_delete(path, *trash),
             Task::Extract { index, dst } => self.run_extract(*index, dst),
             Task::Link { index, dst } => self.run_link(*index, dst),
@@ -2085,20 +2157,11 @@ impl Job {
 
     /// What the thread is to do with the file of `len` bytes, now that all questions are answered.
     fn order(&mut self, src: &Path, to: &Path, mv: bool, aside: bool, len: u64) -> Order {
-        let shell = self.conf.method == 2 && cfg!(windows);
-        let (block, sync) = self.conf.block(len, src, to);
         Order {
-            src: src.to_path_buf(),
-            dst: to.to_path_buf(),
-            mv,
             replace: !aside && fs::symlink_metadata(to).is_ok(),
             aside,
             add: std::mem::take(&mut self.add),
-            verify: self.conf.verify || self.plan.verify,
-            rights: self.plan.ntfs,
-            whole: (shell || (self.conf.method != 2 && self.conf.whole(src, to))).then_some(shell),
-            block,
-            sync,
+            ..Order::new((src, to), mv, len, &self.conf, &self.plan)
         }
     }
 

@@ -742,7 +742,7 @@ impl App {
             }
             if !j.paused {
                 // at once while there is work, a little later while it waits
-                ctx.request_repaint_after(Duration::from_millis(40 * u64::from(j.busy())));
+                ctx.request_repaint_after(Duration::from_millis(40 * u64::from(j.slow())));
             }
         }
         None

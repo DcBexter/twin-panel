@@ -2446,7 +2446,7 @@ impl App {
     fn step_job(&mut self, ctx: &egui::Context) {
         let ends = self.job.as_mut().is_some_and(|j| j.step(Duration::from_millis(12)));
         // a big file: the window looks again now and then; many small ones: at once
-        let slow = self.job.as_ref().is_some_and(|j| j.busy() || j.paused || j.ask.is_some());
+        let slow = self.job.as_ref().is_some_and(|j| j.slow() || j.paused || j.ask.is_some());
         if ends {
             let job = self.job.take().unwrap();
             self.job_sound(&job);
