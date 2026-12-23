@@ -998,7 +998,8 @@ impl Viewer {
             let end = if a == b && a == 0 { self.text.len() } else { a };
             find::prev(&re, &self.text, end)
         } else {
-            find::next(&re, &self.text, a + (a != b) as usize)
+            // the next hit comes after the marked one, not inside it
+            find::next(&re, &self.text, b)
         };
         match hit {
             Some((p, e)) => {
@@ -2112,6 +2113,26 @@ mod tests {
             urls("see https://a.test/x) and ftp://b.test or http://c"),
             ["https://a.test/x", "ftp://b.test", "http://c"]
         );
+    }
+
+    #[test]
+    fn regex_search_and_jump() {
+        let s = conf::Settings::default();
+        let mut v = Viewer::open(&s, vec![Src::Mem("r.txt".into(), b"ab 12 cd 345\nx 9".to_vec(), false)], 0).unwrap();
+        v.find = Find { text: r"\d+".into(), regex: true, ..Default::default() };
+        let mut hits = vec![];
+        for _ in 0..3 {
+            v.search(false, true);
+            hits.push(v.selected(false));
+        }
+        assert_eq!(hits, ["12", "345", "9"]);
+        v.search(true, true);
+        assert_eq!(v.selected(false), "345");
+        v.find.text = "(".into();
+        v.search(false, true);
+        assert!(v.note.starts_with("Ungültiger Ausdruck:"), "{}", v.note);
+        v.jump(50.0);
+        assert_eq!(v.sel, (8, 8));
     }
 
     #[test]

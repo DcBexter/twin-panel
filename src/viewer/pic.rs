@@ -1,5 +1,5 @@
 //! Pictures of the viewer: decoding with size limits, animation frames, EXIF orientation, turning and mirroring.
-use super::egui::{self, ColorImage};
+use super::egui::ColorImage;
 use image::{AnimationDecoder, DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits};
 use std::io::{BufReader, Cursor};
 
@@ -110,6 +110,7 @@ pub fn step(frames: &[Frame], from: usize, elapsed: u64) -> (usize, u64) {
 
 #[cfg(test)]
 mod tests {
+    use super::super::egui;
     use super::*;
 
     #[test]
