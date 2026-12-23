@@ -99,7 +99,7 @@ pub(super) struct Worker {
 }
 
 impl Worker {
-    // ponytail: a thread for each file; one that stays would save about a tenth of a millisecond per file
+    // ponytail: a thread for each file; one that stays would save about 0.05 ms per file
     pub fn start(&mut self, task: Task, f: impl FnOnce(&Ctl) -> io::Result<Made> + Send + 'static) {
         let (tx, rx) = mpsc::channel();
         let ctl = self.ctl.clone();
@@ -389,7 +389,8 @@ pub(super) fn make(o: &Order, ctl: &Ctl) -> io::Result<Made> {
 fn make_it(o: &Order, ctl: &Ctl) -> io::Result<Made> {
     ctl.go()?;
     let md = fs::symlink_metadata(&o.src)?;
-    if let Some(d) = o.dst.parent() {
+    // looked at first: making what is there already takes three times as long
+    if let Some(d) = o.dst.parent().filter(|d| !d.is_dir()) {
         fs::create_dir_all(d)?;
     }
     match fs::symlink_metadata(&o.dst) {
