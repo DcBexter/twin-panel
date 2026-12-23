@@ -174,6 +174,7 @@ pub fn drive_buttons(
         if caption != name {
             resp.clone().on_hover_text(&name);
         }
+        super::drivelist::right_click(&resp, key, d);
         if resp.clicked() {
             chosen = Some(d.clone());
         }
@@ -201,8 +202,11 @@ fn other_drives(ui: &egui::Ui, p: &egui::Painter, key: usize, b: Rect, rest: &[P
     text(p, b.center().x, b.center().y, Align2::CENTER_CENTER, "…", black);
     egui::Popup::menu(&more_btn).show(|ui| {
         for root in rest {
-            if ui.button(drive_name(root)).clicked() {
+            let resp = ui.button(drive_name(root));
+            if resp.clicked() {
                 *chosen = Some(root.clone());
+            }
+            if resp.clicked() || super::drivelist::right_click(&resp, key, root) {
                 ui.close();
             }
         }

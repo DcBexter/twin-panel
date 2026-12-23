@@ -257,6 +257,7 @@ pub struct AppX {
     /// windows waiting behind the one they opened (the pack window behind the settings), the last on top
     pub back: Vec<Dlg>,
     pub sync_cd: bool,
+    pub drives: super::drivelist::Drives,
     /// a folder change that must not open a tab or pull the other panel along
     pub pass: bool,
     /// the next pasted text is a list of names to mark
@@ -974,7 +975,7 @@ pub fn fits(what: u8, is_dir: bool, cfg: bool) -> bool {
     }
 }
 
-fn with_sep(mut s: String) -> String {
+pub fn with_sep(mut s: String) -> String {
     if !s.ends_with(['/', '\\']) {
         s.push(if s.starts_with("ftp://") || s.starts_with("ftps://") { '/' } else { std::path::MAIN_SEPARATOR });
     }

@@ -14,6 +14,7 @@ mod confx;
 mod copydlg;
 mod dialogs;
 mod dnd;
+mod drivelist;
 mod extra;
 mod favs;
 mod filter;
@@ -2821,12 +2822,7 @@ impl App {
     /// The drop-down list of the drive box: one entry per drive.
     fn drive_menu(&mut self, resp: &egui::Response, i: usize) {
         egui::Popup::menu(resp).id(egui::Id::unique(("drives", i))).show(|ui| {
-            for d in &self.drives {
-                if ui.button(format!("[-{}-]", drive_name(d))).clicked() {
-                    self.drive_to = Some((i, d.clone()));
-                    ui.close();
-                }
-            }
+            self.drive_rows(ui, i);
         });
     }
 
@@ -3908,6 +3904,7 @@ impl eframe::App for App {
         if self.quick == Some(self.active) {
             self.quick = None;
         }
+        self.drive_frame(&ctx);
         // a drive was chosen: the panel shows the folder it showed there last, or the root when the settings say so
         if let Some((i, d)) = self.drive_to.take() {
             self.go = Some((i, self.drive_dir(&d)));

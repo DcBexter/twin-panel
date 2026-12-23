@@ -593,3 +593,29 @@ fn saved_searches_filter_and_colour() {
     r.key(Key::F10, CTRL);
     assert_eq!(r.names(0).len(), 4);
 }
+
+#[test]
+fn drives_show_their_size_and_have_a_menu() {
+    let mut r = Rig::plain("panel-drives", &[("sub/", "")]);
+    r.app.last_dir.clear();
+    let drive = r.app.drives[drive_index(&r.p(""), &r.app.drives).unwrap()].clone();
+    let head = format!("[-{}-]", drive_name(&drive));
+    r.key(Key::F1, egui::Modifiers::ALT);
+    // the drives answer from threads of their own
+    let end = Instant::now() + Duration::from_secs(20);
+    let row = loop {
+        r.settle();
+        let row = r.labels(Role::Button).into_iter().find(|l| l.starts_with(&head)).unwrap().to_string();
+        if row.contains("frei von") {
+            break row;
+        }
+        assert!(Instant::now() < end, "{row}");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let pos = at(&r, Role::Button, &row, 0);
+    right_click(&mut r, pos);
+    assert!(!r.popup());
+    r.click(Role::Button, "Im anderen Fenster öffnen", 0);
+    r.settle();
+    assert_eq!((r.dir(1), r.dir(0)), (drive.clone(), r.p("")));
+}

@@ -513,14 +513,20 @@ fn navigation() {
     r.key(Key::Escape, NONE);
     assert!(!r.popup());
     let was = r.dir(1);
+    let head = format!("[-{}-]", drive_name(&root));
+    let pick = |r: &mut Rig| {
+        // the drive's name and size stand behind its letter once they are known
+        let row = r.labels(Role::Button).into_iter().find(|l| l.starts_with(&head)).unwrap().to_string();
+        r.click(Role::Button, &row, 0);
+    };
     r.key(Key::F2, ALT);
-    r.click(Role::Button, &format!("[-{}-]", drive_name(&root)), 0);
+    pick(&mut r);
     if cfg!(windows) {
         assert_eq!(r.dir(1), was); // the folder last seen on that drive
     }
     r.set("operation.beim_laufwerkswechsel_immer", "1");
     r.key(Key::F2, ALT);
-    r.click(Role::Button, &format!("[-{}-]", drive_name(&root)), 0);
+    pick(&mut r);
     assert_eq!(r.dir(1), root);
 }
 
