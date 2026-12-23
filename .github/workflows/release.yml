@@ -129,9 +129,10 @@ jobs:
         include:
           - {image: 'ubuntu:22.04', name: ubuntu, install: 'apt-get update -q && apt-get install -qy xvfb /p/*.deb >/dev/null', remove: 'apt-get remove -qy twin-panel'}
           - {image: 'debian:12', name: debian, install: 'apt-get update -q && apt-get install -qy xvfb /p/*.deb >/dev/null', remove: 'apt-get remove -qy twin-panel'}
-          - {image: 'fedora:latest', name: fedora, install: 'dnf install -qy xorg-x11-server-Xvfb tar gzip /p/*.rpm', remove: 'dnf remove -qy --no-autoremove twin-panel'}
+          - {image: 'fedora:latest', name: fedora, install: 'dnf install -qy xorg-x11-server-Xvfb tar gzip /p/*.rpm && rpm -U --oldpackage --replacepkgs --nosignature /p/*.rpm', remove: 'dnf remove -qy --no-autoremove twin-panel'}
+          # rpm -U: so aktualisiert sich das Programm selbst (src/update.rs)
           # ohne Schrift startet kein Fenster, und das Abbild bringt keine mit
-          - {image: 'opensuse/tumbleweed', name: opensuse, install: 'zypper -nq install --allow-unsigned-rpm xvfb-run dejavu-fonts tar gzip /p/*.rpm', remove: 'zypper -nq remove twin-panel'}
+          - {image: 'opensuse/tumbleweed', name: opensuse, install: 'zypper -nq install --allow-unsigned-rpm xvfb-run dejavu-fonts tar gzip /p/*.rpm && rpm -U --oldpackage --replacepkgs --nosignature /p/*.rpm', remove: 'zypper -nq remove twin-panel'}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -151,7 +152,7 @@ jobs:
             show() { xvfb-run -a -s '-screen 0 1280x1024x24' \"\$1\" --screenshot \"\$2\"; test -s \"\$2\"; }
             show twin-panel /start/start.png
             $REMOVE
-            if command -v twin-panel; then exit 1; fi
+            if command -v twin-panel || ls -d /usr/share/doc/twin-panel; then exit 1; fi
             mkdir /tmp/archiv
             tar -xzf /p/*.tar.gz -C /tmp/archiv
             show /tmp/archiv/bin/twin-panel /tmp/archiv.png"

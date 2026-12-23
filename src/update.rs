@@ -222,7 +222,8 @@ fn install(de: bool, version: &str, watch: &Watch) -> Result<PathBuf, String> {
 fn install_package(kind: Kind, data: &[u8]) -> io::Result<()> {
     let (name, line): (_, &[&str]) = match kind {
         // the same on every system with such packages; what the new version needs in addition it names as an error
-        Kind::Rpm => ("twin-panel.rpm", &["rpm", "-U", "--oldpackage", "--replacepkgs"]),
+        // The packages are not signed, which rpm 6 (Fedora) refuses; `install` has checked the sum GitHub gives.
+        Kind::Rpm => ("twin-panel.rpm", &["rpm", "-U", "--oldpackage", "--replacepkgs", "--nosignature"]),
         _ => ("twin-panel.deb", &["apt-get", "install", "-y", "--allow-downgrades"]),
     };
     let dir = tempfile::tempdir()?;
