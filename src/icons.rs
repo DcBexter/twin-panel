@@ -25,7 +25,7 @@ const OF: &[(u8, &str)] = &[
     (44, "cm_MatchSrc"),
     (45, "cm_OpenNewTab"),
     (46, "cm_CloseCurrentTab"),
-    (47, "cm_UserSpec"),
+    (47, "cm_SrcUserSpec"),
     (47, "cm_QuickFilter"),
     (48, "cm_SpreadSelection"),
     (48, "cm_SelectAll"),
@@ -45,26 +45,26 @@ const OF: &[(u8, &str)] = &[
     (57, "cm_FtpDisconnect"),
     (58, "cm_VolumeId"),
     (59, "cm_EditComment"),
-    (59, "cm_Comments"),
+    (59, "cm_SrcComments"),
     (60, "cm_CreateShortcut"),
     (60, "cm_Associate"),
     (60, "cm_InternalAssociate"),
     (61, "cm_OpenDesktop"),
     (61, "cm_SysInfo"),
-    (62, "cm_ByName"),
-    (62, "cm_BySize"),
-    (62, "cm_ByExt"),
-    (62, "cm_ByDateTime"),
+    (62, "cm_SrcByName"),
+    (62, "cm_SrcBySize"),
+    (62, "cm_SrcByExt"),
+    (62, "cm_SrcByDateTime"),
     (63, "cm_SwitchDarkMode"),
     (64, "cm_HelpIndex"),
     (65, "cm_CheckForUpdates"),
     (66, "cm_CutToClipboard"),
     (67, "cm_PasteFromClipboard"),
     (68, "cm_OpenAsUser"),
-    (69, "cm_CustomViewMenu"),
+    (69, "cm_SrcCustomViewMenu"),
     (69, "cm_CustomColumnDlg"),
     (69, "cm_CustomColumnConfig"),
-    (70, "cm_QuickView"),
+    (70, "cm_SrcQuickView"),
     (71, "cm_OpenTransferManager"),
     (72, "cm_Keyboard"),
     (73, "cm_Exit"),
@@ -778,9 +778,8 @@ mod tests {
 
     #[test]
     fn pictures_name_real_commands() {
-        for (n, name) in OF {
-            assert!(*n < PICS && cmds::cmd_of(name).is_some(), "{name}");
-        }
+        let bad: Vec<_> = OF.iter().filter(|(n, c)| *n >= PICS || cmds::cmd_of(c).is_none()).collect();
+        assert!(bad.is_empty(), "{bad:?}");
         assert_eq!((pic_of(Cmd::Pack), cmds::cmd_of("cm_Delete").and_then(pic_of)), (Some(9), Some(32)));
     }
 }
