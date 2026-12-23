@@ -93,6 +93,24 @@ pub fn read() -> Option<Files> {
     got.filter(|f| !f.paths.is_empty())
 }
 
+/// The text on the clipboard when one of the masks asks for it with [X] or [X+], else empty: another program
+/// may have to be waited for.
+pub fn text_for(masks: &[&str]) -> String {
+    if !masks.iter().any(|m| m.contains("[X]") || m.contains("[X+]")) {
+        return String::new();
+    }
+    // the tests have the paths of their own files there, as the systems do
+    #[cfg(test)]
+    let got = FAKE.with(|c| {
+        let c = c.borrow();
+        let paths = c.as_ref()?.paths.iter().map(|p| p.display().to_string());
+        Some(paths.collect::<Vec<_>>().join("\r\n"))
+    });
+    #[cfg(not(test))]
+    let got = real::text();
+    got.unwrap_or_default()
+}
+
 /// Files that were cut and moved are gone from where the clipboard says.
 fn clear() {
     #[cfg(test)]
@@ -103,7 +121,7 @@ fn clear() {
 
 #[cfg(all(target_os = "macos", not(test)))]
 mod real {
-    // ponytail: the paths travel as text on macOS; files need the pasteboard of the system
+    // ponytail: the paths travel as text on macOS; files and the text of [X] need the pasteboard of the system
     pub fn write(_: &super::Files) -> bool {
         false
     }
@@ -111,6 +129,9 @@ mod real {
         None
     }
     pub fn clear() {}
+    pub fn text() -> Option<String> {
+        None
+    }
 }
 
 #[cfg(all(windows, not(test)))]
@@ -246,6 +267,27 @@ mod real {
             unsafe { EmptyClipboard() };
         }
     }
+
+    /// The text of the clipboard, up to its end mark.
+    pub fn text() -> Option<String> {
+        let _open = Open::new()?;
+        // SAFETY: the clipboard is open; the text is read up to its zero unit and the lock is given back
+        unsafe {
+            let mem = GetClipboardData(CF_UNICODETEXT);
+            if mem.is_null() {
+                return None;
+            }
+            let at = GlobalLock(mem).cast::<u16>();
+            if at.is_null() {
+                return None;
+            }
+            let units = std::slice::from_raw_parts(at, GlobalSize(mem) / 2);
+            let end = units.iter().position(|&u| u == 0).unwrap_or(units.len());
+            let text = String::from_utf16_lossy(&units[..end]);
+            GlobalUnlock(mem);
+            Some(text)
+        }
+    }
 }
 
 /// Wayland compositors that let programs manage the clipboard, and X11 for all others: a desktop without that
@@ -331,6 +373,13 @@ pub mod real {
         if !(on_wayland() && copy::clear(copy::ClipboardType::Regular, copy::Seat::All).is_ok()) {
             let _ = x11::own(Vec::new());
         }
+    }
+
+    /// The text of the clipboard: over Wayland when the compositor lets programs look, else over X11.
+    pub fn text() -> Option<String> {
+        let wayland = if on_wayland() { wl_get(TEXT[0]).ok().flatten() } else { None };
+        let raw = wayland.or_else(|| x11::Asker::new().ok()?.get(TEXT[2]));
+        raw.map(|b| String::from_utf8_lossy(&b).into_owned()).filter(|t| !t.is_empty())
     }
 
     /// The clipboard in one form; Err = this compositor shows it to nobody.

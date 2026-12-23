@@ -50,6 +50,12 @@ impl App {
         self.list_win(Of::Tabs(a), rows, self.tab[a]);
     }
 
+    /// The same list with the folders of the tabs instead of their titles.
+    pub fn list_tab_dirs(&mut self, a: usize) {
+        let rows = (0..self.tabs[a].len().max(1)).map(|k| self.tab_panel(a, k).shown()).collect();
+        self.list_win(Of::Tabs(a), rows, self.tab[a]);
+    }
+
     pub fn list_lines(&mut self) {
         self.list_win(Of::Lines, self.cmd_hist.clone(), 0);
     }

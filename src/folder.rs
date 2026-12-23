@@ -1,6 +1,6 @@
 //! The one folder with everything the program keeps: `%APPDATA%\TwinPanel`, on Linux `~/.config/twin-panel`.
 //! Versions before 0.4.0 had their files in several places; those come over at the start.
-use super::{conf_path, fsops, startargs, thumbs, Path, PathBuf};
+use super::{conf_path, fsops, renamer, startargs, thumbs, Path, PathBuf};
 use std::{fs, io, time::SystemTime};
 
 const CONF: &str = "twin-panel.conf";
@@ -40,7 +40,11 @@ fn pairs() -> Option<Vec<(PathBuf, PathBuf)>> {
     let conf = conf.into_iter().find(|p| cfg!(not(windows)) && p.exists()).or(Some(base()?.join(CONF)))?;
     let lists = var("LOCALAPPDATA").map_or(home.join(".local/share/twin-panel"), |l| l.join("TwinPanel"));
     let mut v = vec![(conf.clone(), new.clone())];
-    v.push((conf.with_file_name("renames-undo.txt"), new.with_file_name("renames-undo.txt")));
+    let undo = conf.with_file_name(renamer::UNDO_FILE);
+    // another program could have a file of this name there
+    if fs::read_to_string(&undo).map_or(!undo.exists(), |t| t.starts_with(renamer::UNDO_HEAD)) {
+        v.push((undo, new.with_file_name(renamer::UNDO_FILE)));
+    }
     v.push((lists.join("twin-panel.often"), new.with_file_name("twin-panel.often")));
     Some(v)
 }
@@ -115,7 +119,7 @@ pub fn arrive() {
     }
     backups(pairs[0].0.parent(), &dir);
     // where the often used folders and the thumbnails were
-    let mut old: Vec<_> = pairs[2].0.parent().map(Path::to_path_buf).into_iter().collect();
+    let mut old: Vec<_> = pairs.last().and_then(|p| p.0.parent()).map(Path::to_path_buf).into_iter().collect();
     if cfg!(not(windows)) {
         old.extend(var("XDG_CACHE_HOME").or_else(|| Some(fsops::home()?.join(".cache"))).map(|c| c.join("TwinPanel")));
     }

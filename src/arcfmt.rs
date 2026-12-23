@@ -680,11 +680,15 @@ mod tests {
         assert_eq!((sniff(&p("a.txt")), conf.kind_at(&p("a.txt"))), (None, None));
         // a dictionary beyond all reason is refused before it takes the memory
         let mut raw = Vec::new();
-        let mut o = lzma_rust2::XzOptions::with_preset(0);
-        o.lzma_options.dict_size = 1 << 30;
-        let mut w = lzma_rust2::XzWriter::new(&mut raw, o).unwrap();
+        let mut w = lzma_rust2::XzWriter::new(&mut raw, lzma_rust2::XzOptions::with_preset(0)).unwrap();
         w.write_all(b"x").unwrap();
         w.finish().unwrap();
+        assert!(single_read(Kind::Xz, &raw[..], &mut io::sink()).is_ok());
+        // its size is a byte of the block header, 36 = 1 GB; the check sum of the header follows
+        let head = 12..12 + (raw[12] as usize + 1) * 4 - 4;
+        raw[16] = 36;
+        let sum = crc32fast::hash(&raw[head.clone()]).to_le_bytes();
+        raw[head.end..head.end + 4].copy_from_slice(&sum);
         assert!(single_read(Kind::Xz, &raw[..], &mut io::sink()).is_err());
     }
 }

@@ -61,15 +61,26 @@ fn folder_steps(spec: &str) -> Option<Vec<Vec<&str>>> {
         .collect()
 }
 
+/// What is under the field of new names: the text it was worked out for, the names in short, and what the
+/// clipboard held then, so that the names made are the ones shown.
+#[derive(Default)]
+struct Seen {
+    text: String,
+    line: String,
+    clip: String,
+}
+
 /// The names a text for new ones stands for (see newnames.rs), or None when it is none.
-fn new_names(app: &App, text: &str) -> Option<Vec<String>> {
+pub fn new_names(app: &App, text: &str, clip: &str) -> Option<Vec<String>> {
     let p = &app.panels[app.active];
     let cur = p.cur().filter(|e| e.name != "..");
+    let now = chrono::Local::now();
     let from = newnames::From {
         dir: &p.dir,
         name: cur.map_or("", |e| e.name.as_str()),
         mtime: cur.map_or(0, |e| e.mtime),
-        now: chrono::Local::now().timestamp(),
+        now: (now.timestamp(), now.timestamp_subsec_millis()),
+        clip,
     };
     let taken = |n: &str| p.dir.join(n).symlink_metadata().is_ok();
     let all = newnames::Mask::new(text.trim())?.all(&from, &taken);
@@ -77,19 +88,20 @@ fn new_names(app: &App, text: &str) -> Option<Vec<String>> {
 }
 
 /// Under the field: what a text with placeholders will make. It is worked out again when the text changes.
-fn preview(ui: &mut egui::Ui, app: &App, text: &str, seen: &mut (String, String)) {
+fn preview(ui: &mut egui::Ui, app: &App, text: &str, seen: &mut Seen) {
     if !text.starts_with('<') {
         return;
     }
-    if seen.0 != text {
-        let line = match new_names(app, text).as_deref() {
+    if seen.text != text {
+        let clip = super::clip::text_for(&[text]);
+        let line = match new_names(app, text, &clip).as_deref() {
             Some([one]) => one.clone(),
             Some([first, .., last]) => format!("{first}  …  {last}"),
             _ => tr(app.de, "Ungültiger Name", "Invalid name").into(),
         };
-        *seen = (text.into(), line);
+        *seen = Seen { text: text.into(), line, clip };
     }
-    ui.add(egui::Label::new(seen.1.as_str()).truncate());
+    ui.add(egui::Label::new(seen.line.as_str()).truncate());
 }
 
 // ----- new folder (F7) -----
@@ -98,7 +110,7 @@ fn preview(ui: &mut egui::Ui, app: &App, text: &str, seen: &mut (String, String)
 pub struct FolderWin {
     text: String,
     fresh: bool,
-    seen: (String, String),
+    seen: Seen,
 }
 
 pub fn open_folder(app: &mut App) {
@@ -150,7 +162,7 @@ impl form::Tool for FolderWin {
         if !ok || self.text.trim().is_empty() {
             return true;
         }
-        let all = new_names(app, &self.text).map(|v| v.join("|"));
+        let all = new_names(app, &self.text, &self.seen.clip).map(|v| v.join("|"));
         let Some(steps) = all.as_deref().and_then(folder_steps) else {
             app.error(tr(de, "Ungültiger Name", "Invalid name"));
             return true;
@@ -182,15 +194,17 @@ impl form::Tool for FolderWin {
 
 /// "Welche Datei bearbeiten:": the file is made if it is not there, then the editor opens it.
 pub struct FileWin {
+    /// the new file opens in the editor
+    edit: bool,
     text: String,
     fresh: bool,
     pick: form::Pick,
-    seen: (String, String),
+    seen: Seen,
 }
 
-pub fn open_file(app: &mut App) {
+pub fn open_file(app: &mut App, edit: bool) {
     let text = String::new();
-    app.tool(FileWin { text, fresh: true, pick: form::Pick::default(), seen: Default::default() });
+    app.tool(FileWin { edit, text, fresh: true, pick: form::Pick::default(), seen: Default::default() });
 }
 
 impl FileWin {
@@ -198,7 +212,7 @@ impl FileWin {
     fn create(&self, app: &mut App) -> bool {
         let de = app.de;
         let a = app.active;
-        let Some(names) = new_names(app, &self.text) else {
+        let Some(names) = new_names(app, &self.text, &self.seen.clip) else {
             app.error(tr(de, "Ungültiger Name", "Invalid name"));
             return true;
         };
@@ -215,7 +229,10 @@ impl FileWin {
         app.reload();
         app.panels[a].resort(names.last().map(String::as_str));
         // several new files are only made: that many editors are no help
-        let edit = |_| if let [one] = &names[..] { fsops::edit(&dir.join(one), &app.opts.editor) } else { Ok(()) };
+        let edit = |_| match &names[..] {
+            [one] if self.edit => fsops::edit(&dir.join(one), &app.opts.editor),
+            _ => Ok(()),
+        };
         if let Err(e) = made.and_then(edit) {
             app.error(e);
             return true;

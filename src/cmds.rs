@@ -30,8 +30,9 @@ pub enum X {
     CurSel(u8),
     /// 0 cut, 1 copy, 2 paste
     Clip(u8),
-    /// names to the clipboard: 0 plain, 1 with path, 2 with network path; with details; with a header row
-    Names(u8, bool, bool),
+    /// names to the clipboard: 0 plain, 1 with path, 2 with network path; the sum of the columns (1 name, 2 size,
+    /// 4 date, 8 attributes); with a header row
+    Names(u8, u8, bool),
     /// path to the clipboard: 0 source, 1 target, 2 the folders of the marked files
     PathClip(u8),
     SelFromClip,
@@ -106,6 +107,8 @@ pub enum X {
     Text(&'static str),
     Browser,
     SearchAlone,
+    /// the search in the folder under the cursor
+    SearchHere,
     QuickOff,
     ConfFile,
     SaveAll,
@@ -149,6 +152,8 @@ pub enum Q {
     ToFile(bool, bool, u8),
     MkDirOther,
     TabName,
+    /// the text the drive list shows for the drive in `AppX::ask_word`
+    DriveText,
     /// the parameters of a button that asks for them
     BarPar,
     /// the text behind the command in `AppX::ask_word`
@@ -184,6 +189,9 @@ pub struct PanelX {
     pub sort_kept: Option<(Order, Vec<Order>)>,
     /// the file filter to come back to
     pub filter_kept: Option<(String, bool)>,
+    /// the text of some files is still being read for the filter, and for the rules that pick a view mode
+    pub looking: bool,
+    pub mode_open: bool,
     /// the folder `quick`, `only` and `branch_of` belong to
     pub at: PathBuf,
     /// tab: 0 free, 1 locked, 2 locked but folder changes allowed
@@ -306,6 +314,10 @@ pub struct AppX {
     pub mode_runs: Option<(std::time::Instant, u8)>,
     /// the fonts in use: file, name, size of the list, main window and dialog fonts
     pub fonts: [Option<(String, String, f32)>; 7],
+    /// when answers about the text in files go into the lists again
+    pub look_next: Option<Instant>,
+    /// switches set for this run alone, by their key: how they stand, and what the settings file keeps
+    pub unsaved: HashMap<&'static str, (bool, bool)>,
     pub icon_lib: String,
     /// the list of folders open under a part of a path line
     pub crumb: Option<more::Crumb>,
@@ -341,6 +353,10 @@ pub struct AppX {
     pub ask_word: String,
     /// the window fills the screen when it opens
     pub maxed: bool,
+    /// the first frame has looked whether the window is on a screen
+    pub placed: bool,
+    /// pixels per point of the main window, known from the first frame on
+    pub scale: f32,
     /// from the settings file: the order each panel had, and the name its cursor stood on
     pub start_sort: [String; 2],
     pub start_at: [Option<String>; 2],
@@ -375,6 +391,9 @@ pub struct Row {
     /// b'j' works, b't' works in part, b'n' only says why not
     pub state: u8,
 }
+
+/// All columns of `X::Names`.
+pub const DETAILS: u8 = 15;
 
 const J: u8 = b'j';
 const T: u8 = b't';
@@ -596,16 +615,16 @@ const BASE: &[(&str, u8, Cmd, u8)] = &[
     ("cm_PasteFromClipboard", 0, C(X::Clip(2)), J),
     ("cm_CopyNamesToClip", 0, Cmd::CopyNames, J),
     ("cm_CopyFullNamesToClip", 0, Cmd::CopyPaths, J),
-    ("cm_CopyNetNamesToClip", 0, C(X::Names(2, false, false)), J),
+    ("cm_CopyNetNamesToClip", 0, C(X::Names(2, 1, false)), J),
     ("cm_CopyPathOfFilesToClip", 0, C(X::PathClip(2)), J),
     ("cm_CopySrcPathToClip", 0, C(X::PathClip(0)), J),
     ("cm_CopyTrgPathToClip", 0, C(X::PathClip(1)), J),
     ("cm_CopyFileDetailsToClip", 0, Cmd::CopyDetails, J),
-    ("cm_CopyFpFileDetailsToClip", 0, C(X::Names(1, true, false)), J),
-    ("cm_CopyNetFileDetailsToClip", 0, C(X::Names(2, true, false)), J),
-    ("cm_CopyHdrFileDetailsToClip", 0, C(X::Names(0, true, true)), J),
-    ("cm_CopyHdrFpFileDetailsToClip", 0, C(X::Names(1, true, true)), J),
-    ("cm_CopyHdrNetFileDetailsToClip", 0, C(X::Names(2, true, true)), J),
+    ("cm_CopyFpFileDetailsToClip", 0, C(X::Names(1, DETAILS, false)), J),
+    ("cm_CopyNetFileDetailsToClip", 0, C(X::Names(2, DETAILS, false)), J),
+    ("cm_CopyHdrFileDetailsToClip", 0, C(X::Names(0, DETAILS, true)), J),
+    ("cm_CopyHdrFpFileDetailsToClip", 0, C(X::Names(1, DETAILS, true)), J),
+    ("cm_CopyHdrNetFileDetailsToClip", 0, C(X::Names(2, DETAILS, true)), J),
     // FTP
     ("cm_FtpConnect", 0, Cmd::FtpList, J),
     ("cm_FtpNew", 0, Cmd::FtpNew, J),
@@ -685,7 +704,7 @@ const BASE: &[(&str, u8, Cmd, u8)] = &[
     ("cm_SysInfo", 0, Cmd::SysInfo, J),
     ("cm_OpenTransferManager", 0, Cmd::Transfers, J),
     ("cm_SearchFor", 0, Cmd::Search, J),
-    ("cm_SearchForInCurDir", 0, Cmd::Search, J),
+    ("cm_SearchForInCurDir", 0, C(X::SearchHere), J),
     ("cm_SearchStandalone", 0, C(X::SearchAlone), J),
     ("cm_FileSync", 0, Cmd::Sync, J),
     ("cm_Associate", 0, Cmd::Assoc, J),
@@ -1126,18 +1145,21 @@ fn win_cmd(ctx: &egui::Context, k: u8) {
 }
 
 /// The top folders of the differing files per side: a file is marked where it is newer or the only one.
-fn differing_tops(rows: Vec<tools::SyncRow>) -> [HashSet<String>; 2] {
+/// Of equal age and unequal size it is both. `how`: 0 so, 1 only those the other side does not have, 2 those and the
+/// ones of another size.
+fn differing_tops(rows: Vec<tools::SyncRow>, how: u8) -> [HashSet<String>; 2] {
     let mut sets: [HashSet<String>; 2] = Default::default();
     for row in rows {
         // in a subfolder, its top folder
         let top = row.rel.split(['/', '\\']).next().unwrap_or_default().to_string();
-        match (row.l, row.r) {
-            (Some(_), None) => sets[0].insert(top),
-            (None, Some(_)) => sets[1].insert(top),
-            (Some(x), Some(y)) if x.1 > y.1 => sets[0].insert(top),
-            (Some(x), Some(y)) if x.1 < y.1 => sets[1].insert(top),
-            _ => false,
+        let (l, r) = match (row.l, row.r) {
+            (Some(x), Some(y)) if how == 0 && x.1 != y.1 => (x.1 > y.1, x.1 < y.1),
+            (Some(x), Some(y)) => (how != 1 && x.0 != y.0, how != 1 && x.0 != y.0),
+            (l, r) => (l.is_some(), r.is_some()),
         };
+        for (set, _) in sets.iter_mut().zip([l, r]).filter(|s| s.1) {
+            set.insert(top.clone());
+        }
     }
     sets
 }
@@ -1326,24 +1348,28 @@ impl App {
         p.cur().filter(|e| e.name != "..").map(|e| p.dir.join(&e.name))
     }
 
-    /// The marked names as text rows: 0 plain, 1 with path, 2 with network path; with size, date, attributes; with a header.
-    fn rows_text(&self, path: u8, details: bool, header: bool) -> String {
+    /// The marked names as text rows: 0 plain, 1 with path, 2 with network path; `cols` as in `X::Names`; with a header.
+    fn rows_text(&self, path: u8, cols: u8, header: bool) -> String {
         let p = &self.panels[self.active];
         let base = match path {
             0 => String::new(),
             1 => with_sep(p.shown()),
             _ => with_sep(sys::net_name(&p.dir)),
         };
+        let line = |cells: [&str; 4]| {
+            let on = cells.iter().enumerate().filter(|c| cols >> c.0 & 1 == 1).map(|c| *c.1);
+            on.collect::<Vec<_>>().join("\t")
+        };
         let mut out = Vec::new();
         if header {
-            out.push(tr(self.de, "Name\tGröße\tDatum\tAttribute", "Name\tSize\tDate\tAttributes").to_string());
+            let (de, en) = (["Name", "Größe", "Datum", "Attribute"], ["Name", "Size", "Date", "Attributes"]);
+            out.push(line(if self.de { de } else { en }));
         }
         for n in p.targets() {
-            let mut row = format!("{base}{n}");
-            if let Some(e) = p.entries.iter().find(|e| e.name == n).filter(|_| details) {
-                row += &format!("\t{}\t{}\t{}", e.size, e.date, e.attr);
-            }
-            out.push(row);
+            let row = p.entries.iter().find(|e| e.name == n);
+            let size = row.map_or(String::new(), |e| e.size.to_string());
+            let (date, attr) = row.map_or(("", ""), |e| (&e.date, &e.attr));
+            out.push(line([&format!("{base}{n}"), &size, date, attr]));
         }
         out.join("\r\n")
     }
@@ -1684,7 +1710,8 @@ impl App {
                 Ok(())
             }
             "SAVESELECTION" | "SAVEDETAILS" => {
-                let body = self.rows_text(0, t.up == "SAVEDETAILS", has('H')) + "\r\n";
+                let cols = if t.up == "SAVEDETAILS" { DETAILS } else { 1 };
+                let body = self.rows_text(0, cols, has('H')) + "\r\n";
                 let enc = if has('A') { 1 } else { 2 * u8::from(has('W')) };
                 self.write_asked(t.file, list_bytes(&body, enc));
                 Ok(())
@@ -1982,6 +2009,7 @@ impl App {
                 self.panels[a].x.title = text.chars().take(100).collect();
                 self.save_conf();
             }
+            Q::DriveText => self.drive_text(text),
             Q::Text => {
                 let word = std::mem::take(&mut self.x.ask_word);
                 if !text.is_empty() {
@@ -2001,24 +2029,15 @@ impl App {
         if text.is_empty() {
             return;
         }
-        let body = self.rows_text(0, details, header) + "\r\n";
+        let body = self.rows_text(0, if details { DETAILS } else { 1 }, header) + "\r\n";
         self.write_asked(&dir.join(text), list_bytes(&body, enc));
     }
 
     /// The filter typed for the panel `a`: the quick filter, or the file pattern.
     /// Side `a` lists only the files that fit: wildcards, a regular expression or a saved search.
     pub fn filter_set(&mut self, a: usize, pat: &str) {
-        match find::Filter::new(&self.set, pat, self.de) {
-            Err(e) => return self.error(e),
-            Ok(f) if f.reads_files() => {
-                let text = tr(
-                    self.de,
-                    "Eine Suche nach Text in Dateien ist als Filter zu langsam. Bitte über die Dateisuche ausführen.",
-                    "A search for text in files is too slow for a filter. Please run it in the search window.",
-                );
-                return self.info(tr(self.de, "Filter", "Filter"), text);
-            }
-            Ok(_) => {}
+        if let Err(e) = find::Filter::new(&self.set, pat, self.de) {
+            return self.error(e);
         }
         let p = &mut self.panels[a];
         p.x.filter = if pat == "*.*" || pat == "*" { String::new() } else { pat.to_string() };
@@ -2114,6 +2133,10 @@ impl App {
             X::HelpCmds => self.info(tr(de, "Befehle und Platzhalter", "Commands and marks"), tr(de, CMDS_DE, CMDS_EN)),
             X::Browser => picks::pick_command(self, |app, n| app.cmdline = n.to_string()),
             X::SearchAlone => self.search_alone(&h),
+            X::SearchHere => match self.file_at() {
+                Some(p) if p.is_dir() => self.search_in(p.display().to_string()),
+                _ => self.search(),
+            },
             X::QuickOff => {
                 self.quick = None;
                 self.qcache = None;
@@ -2121,7 +2144,7 @@ impl App {
             X::ConfFile => self.conf_file(),
             X::SaveAll => self.save_conf(),
             X::Dark(k) => self.dark(k),
-            X::CmpSub => self.cmp_sub(&h),
+            X::CmpSub => self.cmp_sub(0),
             X::Security(_) => self.security(&h),
             X::Version => self.version_cmd(),
             X::Keep => self.exec_keep(),
@@ -2369,7 +2392,8 @@ impl App {
         }
     }
 
-    fn toggle_vis(&mut self, key: &'static str) {
+    pub fn toggle_vis(&mut self, key: &'static str) {
+        self.x.unsaved.remove(key);
         let on = self.set.on(key);
         self.set.set(key, if on { "0" } else { "1" });
         self.opts_changed();
@@ -2651,17 +2675,18 @@ impl App {
         self.save_conf();
     }
 
-    fn cmp_sub(&mut self, h: &Here) {
+    /// Marks what differs, folders with all they hold; `how` as in `differing_tops`.
+    pub fn cmp_sub(&mut self, how: u8) {
         let (l, r) = (self.panels[0].dir.clone(), self.panels[1].dir.clone());
         if self.panels.iter().any(|p| p.remote.is_some() || p.zip.is_some()) {
             return;
         }
-        self.spawn(tr(h.de, "Verzeichnisse vergleichen", "Compare directories"), move |stop, _| {
+        self.spawn(tr(self.de, "Verzeichnisse vergleichen", "Compare directories"), move |stop, _| {
             let rows = match tools::sync_plan(&l, &r, true, stop) {
                 Ok(rows) => rows,
                 Err(e) => return fail(e),
             };
-            let sets = differing_tops(rows);
+            let sets = differing_tops(rows, how);
             Out::Then(Box::new(move |app: &mut App| {
                 for (p, set) in app.panels.iter_mut().zip(&sets) {
                     for e in &mut p.entries {

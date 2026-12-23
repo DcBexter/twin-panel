@@ -10,7 +10,7 @@ cd folder  changes the folder, also with ~, %variable%, archives, ftp://... and 
 *program  starts as administrator
 
 NUMBERS AND NAMES BEHIND THEM
-Switches such as cm_SwitchHidSys, cm_SrcQuickview, cm_DirBranch: 1 on, 2 off, no number toggles
+Switches such as cm_SwitchHidSys, cm_SrcQuickview, cm_DirBranch: 1 on, 2 off, no number toggles; plus 4 (cm_SwitchHidSys, cm_Vis...): only until the program ends
 cm_SrcByName, cm_SrcSortByCol3: 1 upwards, 2 downwards; plus 4 (for columns 8): as a further order; 8 remember, 9 bring back
 cm_SrcActivateTab1 5  the fifth tab, -1 the last      cm_SwitchToNextTab 1  the tab shown before
 cm_OpenDriveByIndex 2  the second drive, -1 the last      cm_SrcOpenDrives d  a drive; \ its root, . one folder up
@@ -18,17 +18,21 @@ cm_100Percent 60  width of the active panel      cm_50Percent 10  wider by that 
 cm_SrcViewModeList name, cm_SrcCustomViewMenu name  view mode or columns by name or number
 cm_SelectAll 2  every second row from the cursor on      cm_Select 3  three rows; -1 without moving the cursor
 cm_GoToFirstFile 1  the file behind the first one
-cm_CompareDirs 1  only what the other side lacks, 2 other sizes too
+cm_CompareDirs 1  only what the other side lacks, 2 other sizes too; also cm_CompareDirsWithSubdirs
 cm_SrcUserSpec 8  remember the filter, 9 bring it back
-cm_Exit 1  restart, 16 as administrator
+cm_Exit 1  restart, 16 as administrator, plus 4: keep folders and tabs in any case
+cm_SrcTabsList 1  folders instead of titles      cm_CloseAllTabs 2  locked ones too, 3 after a question      cm_DirectoryHotlist 2  for the right, 3 the left, 5 the other panel
+cm_CopyFileDetailsToClip 3  the sum of the columns: 1 name, 2 size, 4 date, 8 attributes; 1 alone all of them with a header
+cm_SearchForInCurDir d  search on the drive      cm_EditNewFile 1  only make it      cm_RereadSource 2  choose the fitting view again
 
 SWITCHES FOR FILE COMMANDS
 cm_Copy /O1T="d:\target\"W="*.txt"G  O answer for files that exist (0 ask, 1 replace, 2 leave out ...), T target, W file types, V verify, R keep paths, S leave out what cannot be read, A into all marked folders, B2 into the queue, G at once
 cm_RenMov, cm_CreateShortcut  the same      cm_UnpackFiles  also D with paths, S a folder per archive
-cm_PackFiles /E="7z"T="d:\a.7z"G  E packer, D paths, R subfolders, M move, A an archive per file, P="..." password, Z5 rate
+cm_PackFiles /E="7z"T="d:\a.7z"G  E packer, D paths, R subfolders, M move, A an archive per file, P="..." password, C0 the old ZIP encryption, C3 AES, O answer for files that exist, F="..." switches for 7-Zip, Z5 rate
 cm_MkDir /N="a|b"GL2  names, G without a window, L1 cursor on it, L2 open it, S="base folder"
-cm_Edit /N="a.txt"C  C make it if it is missing; L0 do not open, L2 with the program of the file type
-cm_List /T7 file  kind of view and file
+cm_Edit /N="a.txt"C  C make it if it is missing, T="folder" from the template of the same ending; L0 do not open, L2 with the program of the file type, V="print" in its way
+N=<<1-3>name[C].txt>  placeholders as in the window, for cm_MkDir too
+cm_List /T7 file  kind of view and file; A ANSI, S DOS, V variable width, C1251 code page, N no pictures
 
 COMMANDS WITH TEXT
 SELECTFILES *.txt *.doc  mark; letters right behind it: D folders only, B both, U unmark, L R T left, right, other panel, S folders only with Shift

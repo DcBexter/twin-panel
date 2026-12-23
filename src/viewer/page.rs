@@ -15,6 +15,63 @@ pub enum Enc {
     Utf8,
     /// true = the high byte comes first
     Utf16(bool),
+    /// letters of one or two bytes
+    Multi(Arc<Pairs>),
+}
+
+/// The letters of a code page with one or two bytes a letter (Chinese, Japanese, Korean).
+pub struct Pairs {
+    /// 256 letters for a byte that stands alone, then 256 for each first byte from 0x81 on
+    all: Vec<char>,
+    /// the first bytes, and the lowest second one
+    first: fn(u8) -> bool,
+    second: u8,
+}
+
+/// Bytes below this are never a part of a longer letter in any of these code pages: line ends, blanks, most marks.
+const ALONE: u8 = 0x30;
+/// How far a place that is surely the start of a letter is looked for.
+// ponytail: a text without a single blank or mark in this many bytes can show wrong letters where a part begins
+const REACH: usize = 64 << 10;
+
+impl Pairs {
+    /// The letters of code page `cp`, asked for with `decode` in one go; None when it is not one of these.
+    pub fn new(cp: u32, decode: impl Fn(&[u8]) -> Option<String>) -> Option<Pairs> {
+        let first: fn(u8) -> bool = match cp {
+            932 => |b| matches!(b, 0x81..=0x9F | 0xE0..=0xFC),
+            936 | 949 | 950 => |b| matches!(b, 0x81..=0xFE),
+            1361 => |b| matches!(b, 0x84..=0xD3 | 0xD8..=0xDE | 0xE0..=0xF9),
+            _ => return None,
+        };
+        let second = if cp == 1361 { 0x31 } else { 0x40 };
+        let ones = (0x80..=0xFFu8).filter(|b| !first(*b)).map(|b| (usize::from(b), vec![b]));
+        let twos = (0x81..=0xFEu8)
+            .filter(|b| first(*b))
+            .flat_map(|a| (second..=0xFE).map(move |b| (256 * (usize::from(a) - 0x80) + usize::from(b), vec![a, b])));
+        let asked: Vec<(usize, Vec<u8>)> = ones.chain(twos).collect();
+        let lines: Vec<&[u8]> = asked.iter().map(|a| &a.1[..]).collect();
+        let text = decode(&lines.join(&b'\n'))?;
+        let mut all: Vec<char> = (0..128u8).map(char::from).collect();
+        all.resize(256 * 128, '\u{fffd}');
+        for ((at, _), line) in asked.iter().zip(text.split('\n')) {
+            let mut c = line.chars();
+            // one that is no letter comes back as nothing, or as its second byte alone
+            if let (Some(l), None) = (c.next(), c.next()) {
+                all[*at] = if l.is_ascii() || l.is_control() { '\u{fffd}' } else { l };
+            }
+        }
+        all[128..].iter().any(|c| *c != '\u{fffd}').then_some(Pairs { all, first, second })
+    }
+
+    /// The first letter of `b` and its bytes.
+    fn next(&self, b: &[u8]) -> (char, usize) {
+        match b {
+            [a, s, ..] if (self.first)(*a) && *s >= self.second => {
+                (self.all[256 * (usize::from(*a) - 0x80) + usize::from(*s)], 2)
+            }
+            _ => (self.all[usize::from(b[0])], 1),
+        }
+    }
 }
 
 /// Columns a character takes at column `col`: a tab goes on to the next multiple of 8.
@@ -31,6 +88,7 @@ impl Enc {
     pub fn len(&self, b: &[u8]) -> usize {
         match self {
             Enc::One(_) => 1,
+            Enc::Multi(p) => b.first().map_or(1, |_| p.next(b).1),
             Enc::Utf8 if b.first().is_none_or(u8::is_ascii) => 1,
             Enc::Utf8 => match b[..b.len().min(4)].utf8_chunks().next() {
                 Some(c) => c.valid().chars().next().map_or(c.invalid().len(), char::len_utf8).max(1),
@@ -62,6 +120,15 @@ impl Enc {
             Enc::One(_) if b.is_ascii() => String::from_utf8_lossy(b),
             Enc::One(t) => b.iter().map(|c| t[*c as usize]).collect::<String>().into(),
             Enc::Utf8 => String::from_utf8_lossy(b),
+            Enc::Multi(p) => {
+                let (mut at, mut t) = (0, String::with_capacity(b.len()));
+                while at < b.len() {
+                    let (c, n) = p.next(&b[at..]);
+                    t.push(c);
+                    at += n;
+                }
+                t.into()
+            }
             Enc::Utf16(_) => {
                 let units: Vec<u16> = (0..b.len() / 2).filter_map(|i| self.unit(b, 2 * i)).collect();
                 String::from_utf16_lossy(&units).into()
@@ -78,13 +145,32 @@ impl Enc {
         }
     }
 
+    /// How many bytes `sync` wants to see.
+    pub fn reach(&self) -> usize {
+        if matches!(self, Enc::Multi(_)) {
+            REACH
+        } else {
+            4
+        }
+    }
+
     /// The first place from `at` on where a letter starts; `b` are the bytes there.
     pub fn sync(&self, at: usize, b: &[u8]) -> usize {
         match self {
             Enc::One(_) => at,
             Enc::Utf8 => at + b.iter().take(3).take_while(|c| **c & 0xC0 == 0x80).count(),
             Enc::Utf16(_) => at + at % 2,
+            Enc::Multi(_) => at + b.iter().take(REACH).position(|c| *c < ALONE).unwrap_or(0),
         }
+    }
+
+    /// The first place from `to` on where a letter starts, in bytes that begin with one.
+    pub fn walk(&self, b: &[u8], to: usize) -> usize {
+        let mut at = 0;
+        while at < to.min(b.len()) {
+            at += self.len(&b[at..]);
+        }
+        at.min(b.len())
     }
 
     /// Where the line that begins at `from` in `b` ends, and where the next one begins.
@@ -308,6 +394,34 @@ mod tests {
         assert_eq!(Walk::new(&Enc::Utf8, bad, &text).to(text.find('b').unwrap()), 6);
         assert_eq!(Enc::Utf8.sync(5, "ä".as_bytes().split_at(1).1), 6);
         assert_eq!(Enc::Utf16(false).rows(b"a\0b", 0, 80).len(), 1);
+    }
+
+    /// Two made-up letters: 0x81 0x41 is 'ß', 0x82 with anything up to 0x7E 'é'; 0xB1 alone is 'ñ'.
+    pub fn made_up() -> Enc {
+        let one = |l: &[u8]| match l {
+            [0x81, 0x41] => "ß",
+            [0x82, 0x40..=0x7E] => "é",
+            [0xB1] => "ñ",
+            // what the system gives for no letter: the second byte alone
+            [_, 0x42] => "B",
+            _ => "",
+        };
+        let ask = |b: &[u8]| Some(b.split(|c| *c == b'\n').map(one).collect::<Vec<_>>().join("\n"));
+        assert!(Pairs::new(1252, ask).is_none() && Pairs::new(932, |_| None).is_none());
+        Enc::Multi(Arc::new(Pairs::new(932, ask).unwrap()))
+    }
+
+    #[test]
+    fn letters_of_one_and_two_bytes() {
+        let enc = made_up();
+        let b = b"a\x81\x41\x82\x7C\xB1z\x83\x42\x81";
+        assert_eq!(enc.text(b), "aßéñz\u{fffd}\u{fffd}");
+        assert_eq!((enc.len(&b[1..]), enc.len(&b[5..]), enc.len(b"\x81\n"), enc.len(b"")), (2, 1, 1, 1));
+        // a part that begins inside of a letter goes on at the next byte that can only stand alone
+        assert_eq!((enc.sync(2, b"\x41 \x81"), enc.sync(2, b"\x41\x82"), enc.walk(b, 4)), (3, 2, 5));
+        // the second byte of a letter is no '|' and no blank: rows break between letters
+        let rows = enc.rows(b"\x82\x7C\x82\x7C\x82\x7C x\n\x82\x7C", 0, 3);
+        assert_eq!(rows, [(0, 6), (6, 8), (9, 11)]);
     }
 
     #[test]

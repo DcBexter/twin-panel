@@ -1769,6 +1769,8 @@ pub struct Req {
     pub sfx: bool,
     /// the packed files are removed
     pub mv: bool,
+    /// switches for 7-Zip itself, each one argument
+    pub more: Vec<String>,
 }
 
 /// The path as the archive shows it: in the short form when `short` is set.
@@ -1819,7 +1821,7 @@ pub fn own_way(req: &Req, conf: &Conf) -> bool {
     match req.kind {
         Kind::Zip => conf.own_pack[0] && !conf.zip_7z && plain,
         // parts and self-extracting files are made by the program
-        Kind::Seven => conf.own_pack[1] && plain,
+        Kind::Seven => conf.own_pack[1] && plain && req.more.is_empty(),
         k => k.is_own(),
     }
 }
@@ -1865,7 +1867,11 @@ pub fn pack_line(req: &Req, conf: &Conf) -> io::Result<(PathBuf, Vec<String>, Pa
         let mut v =
             vec![on(true, "a"), on(true, if zip { "-tzip" } else { "-t7z" }), on(true, "-y"), Some(format!("-mx={l}"))];
         if !zip {
-            v.extend(conf.seven_sw.iter().cloned().map(Some));
+            // the run's own switch takes the place of the one from the settings; anything else would be a file name
+            let more = || req.more.iter().filter(|m| m.starts_with('-'));
+            let key = |s: &str| s.split('=').next().unwrap_or(s).to_lowercase();
+            let kept = conf.seven_sw.iter().filter(|s| !more().any(|m| key(m) == key(s)));
+            v.extend(kept.chain(more()).cloned().map(Some));
             v.extend([on(has_pw && req.how.hide, "-mhe=on"), on(req.sfx, "-sfx")]);
         }
         v.extend([with(has_pw, format!("-p{pw}")), with(vol > 0, format!("-v{vol}m")), on(req.mv, "-sdel")]);
@@ -2041,6 +2047,7 @@ mod tests {
             volume: 0,
             sfx: false,
             mv: false,
+            more: vec![],
         }
     }
 
@@ -2447,6 +2454,10 @@ mod tests {
             line(&r(Kind::Seven, "x.7z"), &c),
             "7zg.exe a -t7z -y -mx=9 -m0=LZMA2:d=64m -mhe=on -ppw -v10m -sdel x.7z a.txt"
         );
+        // a switch of the run itself stands for the one of the settings; what is none is left out
+        let own = Req { more: vec!["-m0=PPMd".into(), "b.txt".into()], volume: 0, ..r(Kind::Seven, "x.7z") };
+        assert_eq!(line(&own, &c), "7zg.exe a -t7z -y -mx=9 -m0=PPMd -mhe=on -ppw -sdel x.7z a.txt");
+        assert!(!own_way(&own, &c));
         // ZIP: in parts through the 7-Zip program; else the ZIP program, with one of two sets of switches
         assert_eq!(line(&r(Kind::Zip, "x.zip"), &c), "7zg.exe a -tzip -y -mx=9 -ppw -v10m -sdel x.zip a.txt");
         let plain = Req {

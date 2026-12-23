@@ -2,8 +2,8 @@
 //! the folder tree, tabs, saved settings, FTP, and the tools of the Files, Mark, Commands and Net menus.
 use super::{
     assoc, attrdlg, bars, cmds, cmpdlg, egui, favs, fsops, ftpdlg, mech, modes, more, mpsc, picks, pos2, renamer,
-    startargs, syncdlg, tools, tr, App, Arc, Ask, Busy, Cmd, Dlg, Duration, Job, Key, Mutex, Out, Panel, Path, PathBuf,
-    Tree, TOOLS,
+    startargs, syncdlg, sys, tools, tr, App, Arc, Ask, Busy, Cmd, Dlg, Duration, Job, Key, Mutex, Out, Panel, Path,
+    PathBuf, Tree, TOOLS,
 };
 use std::collections::HashSet;
 use std::io::{self, Write};
@@ -175,7 +175,7 @@ pub fn parse_pos(v: &str) -> Option<[f32; 4]> {
     if !(640.0..=20000.0).contains(&w) || !(360.0..=20000.0).contains(&h) {
         return None;
     }
-    // ponytail: a place saved on a screen that is gone stays off-screen; check against the screens if that bites
+    // whether a screen is there is asked where a window opens, see `sys::on_screen`
     if !(x.abs() <= 100000.0 && y.abs() <= 100000.0) {
         (x, y) = (f32::NAN, f32::NAN);
     }
@@ -358,7 +358,14 @@ impl App {
         if self.vertical {
             put_line(out, "vertical", "1".into());
         }
-        for (k, v) in self.set.lines() {
+        // a switch set for this run alone is written as it was before
+        let mut set = self.set.clone();
+        for (k, (temp, kept)) in self.x.unsaved.iter().filter(|u| *u.0 != "hidden") {
+            if set.on(k) == *temp {
+                set.set(k, if *kept { "1" } else { "0" });
+            }
+        }
+        for (k, v) in set.lines() {
             put_line(out, &format!("set.{k}"), v);
         }
         for (k, v) in self.set.free_lines() {
@@ -1225,10 +1232,7 @@ impl App {
             if self.in_zip() {
                 return;
             }
-            let hidden = self.hidden;
-            let p = &mut self.panels[a];
-            p.branch = false;
-            p.tree = Some(Tree::new(&p.dir, hidden));
+            self.tree_set(a);
         } else {
             self.panels[a].tree = None;
         }
@@ -1285,6 +1289,21 @@ impl App {
         }
     }
 
+    /// The first frame: a window restored onto a screen that is gone moves to the middle of the screen.
+    pub fn place_window(&mut self, ctx: &egui::Context) {
+        self.x.scale = ctx.pixels_per_point();
+        if self.x.placed {
+            return;
+        }
+        let Some(outer) = ctx.input(|i| i.viewport().outer_rect) else { return };
+        self.x.placed = true;
+        if !sys::on_screen(outer.min.x, outer.min.y, ctx.pixels_per_point()) {
+            if let Some(cmd) = egui::ViewportCommand::center_on_screen(ctx) {
+                ctx.send_viewport_cmd(cmd);
+            }
+        }
+    }
+
     fn save_position(&mut self, ctx: &egui::Context, de: bool) {
         let (outer, inner) = ctx.input(|i| (i.viewport().outer_rect, i.viewport().inner_rect));
         let size = inner.map_or(ctx.content_rect().size(), |r| r.size());
@@ -1305,6 +1324,30 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A window restored to a place without a screen moves to the middle, once; one on a screen stays.
+    #[test]
+    fn window_of_a_missing_screen_comes_back() {
+        let moves = |x: f32| {
+            let mut app = App::new(Some(std::env::temp_dir().join("unused.png")));
+            let ctx = egui::Context::default();
+            let mut input = egui::RawInput::default();
+            let me = input.viewports.entry(egui::ViewportId::ROOT).or_default();
+            me.outer_rect = Some(egui::Rect::from_min_size(pos2(x, 10.0), egui::vec2(800.0, 600.0)));
+            me.monitor_size = Some(egui::vec2(1920.0, 1080.0));
+            let mut sent = 0;
+            for _ in 0..2 {
+                let mut out = ctx.run_ui(input.clone(), |ui| app.place_window(ui.ctx()));
+                out.textures_delta.clear();
+                let all = &out.viewport_output[&egui::ViewportId::ROOT].commands;
+                sent += all.iter().filter(|c| matches!(c, egui::ViewportCommand::OuterPosition(_))).count();
+            }
+            sent
+        };
+        assert_eq!(moves(10.0), 0);
+        // elsewhere the system itself places windows
+        assert_eq!(moves(-90000.0), usize::from(cfg!(windows)));
+    }
 
     #[test]
     fn saved_window_positions() {

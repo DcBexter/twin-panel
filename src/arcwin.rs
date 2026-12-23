@@ -450,6 +450,7 @@ impl App {
             volume: 0,
             sfx: false,
             mv,
+            more: vec![],
         }];
         self.x.pack_names = None;
         self.pack_next();

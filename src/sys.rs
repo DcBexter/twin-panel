@@ -50,6 +50,39 @@ extern "system" {
 #[repr(C)]
 struct Point(i32, i32);
 
+#[cfg(windows)]
+#[link(name = "user32")]
+extern "system" {
+    fn MapVirtualKeyW(code: u32, kind: u32) -> u32;
+}
+
+/// What the key with the virtual number `vk` types on the keyboard in use, and its place (scan code).
+#[cfg(windows)]
+pub fn key_place(vk: u32) -> (Option<char>, u32) {
+    // SAFETY: plain numbers in and out; 2 = to the character (the highest bit marks an accent), 0 = to the scan code
+    let (c, place) = unsafe { (MapVirtualKeyW(vk, 2), MapVirtualKeyW(vk, 0)) };
+    (char::from_u32(c).filter(|c| *c != '\0'), place)
+}
+
+/// Elsewhere there is no such number: the key is taken for the one of a US keyboard.
+#[cfg(not(windows))]
+pub fn key_place(vk: u32) -> (Option<char>, u32) {
+    let us = [
+        (0xBA, ';'),
+        (0xBB, '='),
+        (0xBC, ','),
+        (0xBD, '-'),
+        (0xBE, '.'),
+        (0xBF, '/'),
+        (0xC0, '`'),
+        (0xDB, '['),
+        (0xDC, '\\'),
+        (0xDD, ']'),
+        (0xDE, '\''),
+    ];
+    (us.iter().find(|k| k.0 == vk).map(|k| k.1), 0)
+}
+
 /// Whether the title bar of a window at `x`, `y` (in points, `k` pixels each) can be reached on a screen that is there.
 /// Elsewhere than on Windows the desktop itself brings a lost window back.
 pub fn on_screen(x: f32, y: f32, k: f32) -> bool {
@@ -142,6 +175,8 @@ extern "system" {
         used: *mut i32,
     ) -> i32;
     fn GetACP() -> u32;
+    #[cfg_attr(test, allow(dead_code))]
+    fn GetOEMCP() -> u32;
     fn LocalFree(mem: *mut std::ffi::c_void) -> *mut std::ffi::c_void;
     fn GetDriveTypeW(root: *const u16) -> u32;
     fn GetShortPathNameW(long: *const u16, short: *mut u16, cap: u32) -> u32;
@@ -379,6 +414,18 @@ fn shell(verb: &str, file: impl AsRef<std::ffi::OsStr>) -> io::Result<()> {
         Ok(())
     } else {
         Err(io::Error::last_os_error())
+    }
+}
+
+/// The way `verb` a file type offers ("print", "edit"); a verb the system does not have for it is an error.
+/// ponytail: only Windows names such ways, elsewhere the file just opens
+pub fn open_verb(p: &Path, verb: &str) -> io::Result<()> {
+    #[cfg(windows)]
+    return shell(verb, p);
+    #[cfg(not(windows))]
+    {
+        let _ = verb;
+        open::that_detached(p)
     }
 }
 
@@ -717,6 +764,27 @@ pub fn run_keep(dir: &Path, line: &str) -> io::Result<()> {
     c.current_dir(dir).spawn().map(|_| ())
 }
 
+/// The number of the code page behind 0 and 1, the system's Windows and DOS sets.
+pub fn page(cp: u32) -> u32 {
+    #[cfg(all(windows, not(test)))]
+    // SAFETY: the calls take nothing
+    return match cp {
+        0 => unsafe { GetACP() },
+        1 => unsafe { GetOEMCP() },
+        n => n,
+    };
+    #[cfg(any(not(windows), test))]
+    cp
+}
+
+/// Like `decode`, for bytes some of which may be no letters: those are left out or come as a sign for "unknown".
+pub fn decode_loose(cp: u32, b: &[u8]) -> Option<String> {
+    #[cfg(windows)]
+    return decode(cp, b);
+    #[cfg(not(windows))]
+    iconv(&format!("CP{cp}"), "UTF-8", b, true).map(|o| String::from_utf8_lossy(&o).into_owned())
+}
+
 /// Bytes of code page `cp` as text; 0, 1 and 2 are the system's Windows, DOS and Mac sets.
 /// None = the system cannot tell; for 0 and 1 the callers then use the Western tables of their own.
 pub fn decode(cp: u32, b: &[u8]) -> Option<String> {
@@ -746,7 +814,7 @@ pub fn decode(cp: u32, b: &[u8]) -> Option<String> {
             20866 => "KOI8-R".to_string(),
             n => format!("CP{n}"),
         };
-        iconv(&name, "UTF-8", b).map(|o| String::from_utf8_lossy(&o).into_owned())
+        iconv(&name, "UTF-8", b, false).map(|o| String::from_utf8_lossy(&o).into_owned())
     }
 }
 
@@ -782,15 +850,17 @@ pub fn encode(cp: u32, s: &str) -> Option<Vec<u8>> {
             20866 => "KOI8-R".to_string(),
             n => format!("CP{n}"),
         };
-        iconv("UTF-8", &name, s.as_bytes())
+        iconv("UTF-8", &name, s.as_bytes(), false)
     }
 }
 
 /// Runs the system's iconv from one set to another; None when it is missing or fails.
+/// `loose`: it leaves out what is no letter, and says at the end that it did.
 #[cfg(not(windows))]
-fn iconv(from: &str, to: &str, data: &[u8]) -> Option<Vec<u8>> {
+fn iconv(from: &str, to: &str, data: &[u8], loose: bool) -> Option<Vec<u8>> {
     use std::process::Stdio;
     let mut child = Command::new("iconv")
+        .args(loose.then_some("-c"))
         .args(["-f", from, "-t", to])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -806,7 +876,7 @@ fn iconv(from: &str, to: &str, data: &[u8]) -> Option<Vec<u8>> {
     });
     let o = child.wait_with_output().ok()?;
     let _ = t.join();
-    o.status.success().then_some(o.stdout)
+    (o.status.success() || loose && !o.stdout.is_empty()).then_some(o.stdout)
 }
 
 #[cfg(windows)]

@@ -1,6 +1,6 @@
 //! Panels and commands played through the keys: Shift with the page keys marks a range, command chains,
 //! and the panels' names in a line the command line runs.
-use super::e2e::{Rig, CTRL, NONE, SHIFT};
+use super::e2e::{Rig, ALT, CTRL, NONE, SHIFT};
 use super::*;
 use egui::{Event, Modifiers as M, PointerButton, Pos2, Role};
 
@@ -400,6 +400,32 @@ fn typed_places_and_names_completed_by_the_keyboard() {
     assert!(!r.marked(0).is_empty());
     r.text("+");
     assert!(r.calm() && r.marked(0).is_empty());
+    // Ctrl+*: a sign the main keyboard types with Shift, on 8 or on the key right of Ü
+    let rec = |key: &str, cmd: &str| vec![key.to_string(), cmd.to_string(), String::new()];
+    r.app.set.set_recs("keys", &[rec("CTRL+*", "cm_SelectAll"), rec("ALT+*", "cm_ClearAll")]);
+    r.app.wired_changed();
+    let ctrl_shift = CTRL | SHIFT;
+    for key in [Key::Num8, Key::CloseBracket] {
+        r.key(key, ctrl_shift);
+        assert!(!r.marked(0).is_empty(), "{key:?}");
+        r.run(vec![egui::Event::Text("*".into())], ALT);
+        r.settle();
+        assert!(r.marked(0).is_empty());
+    }
+    // a command for the key itself comes first
+    r.app.set.set_recs("keys", &[rec("CTRL+*", "cm_SelectAll"), rec("CTRL+SHIFT+8", "cm_ClearAll")]);
+    r.app.wired_changed();
+    r.key(Key::CloseBracket, ctrl_shift);
+    assert!(!r.marked(0).is_empty());
+    r.key(Key::Num8, ctrl_shift);
+    assert!(r.marked(0).is_empty());
+    // keys that type a sign are called by their place on a US keyboard
+    r.app.set.set_recs("keys", &[rec("CTRL+;", "cm_SelectAll"), rec("ALT+,", "cm_ClearAll")]);
+    r.app.wired_changed();
+    r.key(Key::Semicolon, CTRL);
+    assert!(!r.marked(0).is_empty());
+    r.key(Key::Comma, ALT);
+    assert!(r.marked(0).is_empty());
 }
 
 #[test]
@@ -594,9 +620,9 @@ fn saved_searches_filter_and_colour() {
     assert_eq!((r.names(0), r.app.panels[0].x.filter.as_str()), (vec!["..", "sub", "big.txt"], ">Big"));
     r.app.filter_set(0, "<^sm.*t$");
     assert_eq!(r.names(0), ["..", "sub", "small.txt"]);
+    // text in files: the files come in once they were read
     r.app.filter_set(0, ">Text");
-    assert_eq!(r.said().0, "Filter");
-    r.key(Key::Escape, NONE);
+    until(&mut r, |r| r.names(0) == ["..", "sub", "big.txt", "small.txt"]);
     r.key(Key::F10, CTRL);
     assert_eq!(r.names(0).len(), 4);
 }
@@ -625,4 +651,160 @@ fn drives_show_their_size_and_have_a_menu() {
     r.click(Role::Button, "Im anderen Fenster öffnen", 0);
     r.settle();
     assert_eq!((r.dir(1), r.dir(0)), (drive.clone(), r.p("")));
+    // a text of one's own in place of the volume's name; an empty one brings that back
+    for text in ["Ablage", ""] {
+        r.key(Key::F1, egui::Modifiers::ALT);
+        let row = r.labels(Role::Button).into_iter().find(|l| l.starts_with(&head)).unwrap().to_string();
+        let pos = at(&r, Role::Button, &row, 0);
+        right_click(&mut r, pos);
+        r.click(Role::Button, "Text in der Laufwerksliste...", 0);
+        r.settle();
+        r.key(Key::A, CTRL);
+        r.key(Key::Delete, NONE);
+        r.text(text);
+        r.key(Key::Enter, NONE);
+        r.key(Key::F1, egui::Modifiers::ALT);
+        let named = |l: &&str| l.starts_with(&format!("{head}  Ablage"));
+        assert_eq!(r.labels(Role::Button).into_iter().any(|l| named(&l)), !text.is_empty());
+        r.key(Key::Escape, NONE);
+    }
+}
+
+/// What the settings file would hold for the switch `k` now.
+fn kept(r: &Rig, k: &str) -> bool {
+    r.app.conf_extra().lines().any(|l| l == format!("set.{k}=1"))
+}
+
+#[test]
+fn a_switch_with_four_on_top_is_not_kept() {
+    let mut r = Rig::new("panel-unsaved", &[("a.txt", "1")]);
+    let run = |r: &mut Rig, line: &str| {
+        r.app.run_typed(line);
+        r.settle();
+    };
+    let k = modes::AUTO;
+    let on = |r: &Rig| (r.app.set.on(k), kept(r, k));
+    let line = |n: u8| format!("cm_SwitchAutoViewModeSwitch {n}").replace("cm_Switch", "cm_Toggle");
+    assert_eq!(on(&r), (false, false));
+    run(&mut r, &line(5));
+    assert_eq!(on(&r), (true, false), "on, but only for this run");
+    run(&mut r, &line(4));
+    assert_eq!(on(&r), (false, false));
+    run(&mut r, &line(5));
+    run(&mut r, &line(1));
+    assert_eq!(on(&r), (true, false), "it was on already");
+    run(&mut r, &line(2));
+    run(&mut r, &line(1));
+    assert_eq!(on(&r), (true, true), "switched without the 4 it is kept");
+    run(&mut r, &line(6));
+    assert_eq!(on(&r), (false, true));
+}
+
+#[test]
+fn numbers_behind_more_commands() {
+    let files = [("in/a.md", "1"), ("in/b.txt", "22"), ("tpl/x.txt", "Hello"), ("out/b.txt", "1"), ("out/a.md", "1")];
+    let mut r = Rig::new("panel-more", &files);
+    let run = |r: &mut Rig, line: &str| {
+        r.app.run_typed(line);
+        r.settle();
+        r.wait();
+    };
+    r.go(0, "in");
+    r.go(1, "out");
+    // columns of a list: the name is 1, the size 2
+    r.mark(&["b.txt"]);
+    run(&mut r, "cm_CopyFpFileDetailsToClip 3");
+    assert_eq!(r.copied.last().unwrap(), &format!("{}b.txt\t2", cmds::with_sep(r.app.panels[0].shown())));
+    run(&mut r, "cm_CopyFileDetailsToClip 1");
+    assert!(r.copied.last().unwrap().starts_with("Name\tGröße\tDatum\tAttribute\r\nb.txt\t2\t"));
+    // another size is a difference on both sides; what is there on both is none for 1
+    for (n, left) in [("", vec!["b.txt"]), (" 1", vec![]), (" 2", vec!["b.txt"])] {
+        for p in ["in/b.txt", "out/b.txt", "in/a.md", "out/a.md"] {
+            fsops::set_mtime(&r.p(p), std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_600_000_000)).unwrap();
+        }
+        r.app.reload();
+        run(&mut r, &format!("cm_CompareDirsWithSubdirs{n}"));
+        assert_eq!((r.marked(0), r.marked(1)), (left.clone(), left), "{n:?}");
+        r.app.dlg = Dlg::None;
+    }
+    // names with placeholders, made from a template of the same ending; one that is there stays as it is
+    let tpl = r.p("tpl").display().to_string();
+    run(&mut r, &format!("cm_Edit /N=<<1-2>n[C].txt>L0T=\"{tpl}\""));
+    assert_eq!((r.read("in/n1.txt"), r.read("in/n2.txt")), ("Hello".into(), "Hello".into()));
+    run(&mut r, &format!("cm_Edit /N=\"b.txt|c.log\"L0T=\"{tpl}\""));
+    assert_eq!((r.read("in/b.txt"), r.read("in/c.log")), ("22".into(), "".into()));
+}
+
+#[test]
+fn locked_tabs_close_after_a_question() {
+    let mut r = Rig::new("panel-locked", &[("a/x", "1"), ("b/x", "1")]);
+    let run = |r: &mut Rig, line: &str| {
+        r.app.run_typed(line);
+        r.settle();
+    };
+    for d in ["a", "b"] {
+        run(&mut r, "cm_OpenNewTab");
+        r.go(0, d);
+    }
+    run(&mut r, "cm_ToggleLockCurrentTab");
+    r.app.tab_switch(0, 0);
+    run(&mut r, "cm_SrcTabsList 1");
+    let dir = r.p("a").display().to_string();
+    assert!(r.nodes.iter().any(|n| n.1.label().is_some_and(|l| l.eq_ignore_ascii_case(&dir))), "folders, not titles");
+    r.key(Key::Escape, NONE);
+    run(&mut r, "cm_CloseAllTabs 3");
+    assert_eq!(r.app.tabs[0].len(), 3);
+    r.key(Key::Enter, NONE);
+    assert!(r.app.tabs[0].len() < 2);
+}
+
+/// Runs frames until `want` holds.
+fn until(r: &mut Rig, mut want: impl FnMut(&mut Rig) -> bool) {
+    let t = Instant::now();
+    while !want(r) {
+        assert!(t.elapsed() < Duration::from_secs(20), "it never came: {:?}", r.names(0));
+        std::thread::sleep(Duration::from_millis(10));
+        r.run(vec![], NONE);
+    }
+}
+
+#[test]
+fn text_in_files_filters_colours_and_picks_views() {
+    let files = [("in/a.txt", "needle"), ("in/b.txt", "hay"), ("in/c.txt", "more needles"), ("other/x.txt", "hay")];
+    let mut r = Rig::plain("panel-text", &files);
+    let q = crate::find::Query { text_on: true, text: "needle".into(), ..Default::default() };
+    r.app.set.set_recs("searches", &[q.rec("Needle")]);
+    r.app.set.set_recs("types", &[vec![">Needle".into(), "#ff0000".into()]]);
+    let rec = |f: &[&str]| f.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+    r.app.set.set_recs("modes", &[rec(&["-"]), rec(&["Brief", "1"])]);
+    r.app.set.set_recs("rules", &[rec(&["R", "1", "", ">Needle"])]);
+    r.set("farben.nach_typ", "1");
+    r.set(modes::AUTO, "1");
+    let red = |r: &Rig| {
+        let all = r.app.panels[0].entries.iter();
+        let red = all.filter(|e| more::row_colors(&r.app.opts, 0, e, false).1 == egui::Color32::RED);
+        red.map(|e| e.name.clone()).collect::<Vec<_>>()
+    };
+    r.go(0, "other");
+    r.app.went(0, Path::new(""));
+    r.app.panels[0].dir = r.p("in");
+    r.app.reload();
+    r.app.went(0, &r.p("other"));
+    until(&mut r, |r| red(r) == ["a.txt", "c.txt"] && r.app.panels[0].mode == 1);
+    r.app.filter_set(0, ">Needle");
+    assert_eq!(r.names(0), ["..", "a.txt", "c.txt"], "known by now");
+    // a file that changes is read again, the others are not
+    fsops::set_mtime(&r.p("in/a.txt"), std::time::UNIX_EPOCH + Duration::from_secs(1_600_000_000)).unwrap();
+    std::fs::write(r.p("in/b.txt"), "a needle now").unwrap();
+    r.app.reload();
+    assert!(r.app.panels[0].x.looking);
+    until(&mut r, |r| r.names(0) == ["..", "a.txt", "b.txt", "c.txt"] && !r.app.panels[0].x.looking);
+    // a view mode may show the folder tree, and another one the list again
+    r.app.set.set_recs("modes", &[rec(&["-"]), rec(&["Brief", "1"]), rec(&["Tree", "5"])]);
+    r.app.opts_changed();
+    r.app.mode_set(0, 2);
+    r.settle();
+    assert!(r.app.panels[0].tree.is_some());
+    r.app.mode_set(0, 1);
+    assert!(r.app.panels[0].tree.is_none());
 }

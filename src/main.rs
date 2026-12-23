@@ -71,6 +71,7 @@ mod renamer;
 #[cfg(all(unix, not(target_os = "macos")))]
 mod rights;
 mod runas;
+mod sound;
 mod startargs;
 mod syncdlg;
 mod sys;
@@ -616,6 +617,8 @@ struct ListOpts {
     /// the saved searches, and the patterns of the colours by type: a filter, a colour or a rule can name a search
     saved: Vec<(String, find::Query)>,
     types: Vec<String>,
+    /// what those searches found in the text of files
+    looks: filter::Looks,
 }
 
 #[derive(Clone, Default)]
@@ -1076,6 +1079,9 @@ fn path_text(pan: &Panel) -> String {
         shown.push(sep);
     }
     shown += if pan.x.filter.is_empty() { "*.*" } else { &pan.x.filter };
+    if pan.x.looking {
+        shown += " …";
+    }
     shown
 }
 
@@ -1228,7 +1234,7 @@ impl App {
             let s = format!(
                 "lang={}\nhidden={}\nleft={}\nright={}\n",
                 if self.de { "de" } else { "en" },
-                self.hidden as u8,
+                self.x.unsaved.get("hidden").map_or(self.hidden, |u| u.1) as u8,
                 self.kept_dir(0).display(),
                 self.kept_dir(1).display()
             ) + &self.conf_extra();
@@ -1586,6 +1592,7 @@ impl App {
     }
 
     fn keys(&mut self, ctx: &egui::Context) {
+        let star = wired::num_star();
         if !self.idle(ctx) || self.rename.is_some() || ctx.egui_wants_keyboard_input() {
             return;
         }
@@ -1607,10 +1614,18 @@ impl App {
             self.x.qfocus = self.quick_keys(ctx, &events);
             return;
         }
+        let m = ctx.input(|i| if i.focused { i.modifiers } else { Default::default() });
+        if star && m.ctrl {
+            self.own_key(Some("*"), Key::Plus, m);
+        }
         for e in events {
             match e {
-                // Alt with a key arrives as text too on Windows; the key itself is handled below
-                egui::Event::Text(_) if ctx.input(|i| i.modifiers.alt && !i.modifiers.ctrl) => {}
+                // Alt with a key arrives as text too on Windows; the key itself is handled below, but the * has none
+                egui::Event::Text(s) if ctx.input(|i| i.modifiers.alt && !i.modifiers.ctrl) => {
+                    if s == "*" {
+                        self.own_key(Some("*"), Key::Plus, egui::Modifiers::ALT);
+                    }
+                }
                 // without Ctrl and Alt these three arrive as text; a layout may need Shift for them, so a command
                 // for the key with Shift counts first, then the one without
                 egui::Event::Text(s)
@@ -1930,11 +1945,7 @@ impl App {
                 let zip = self.panels[a].zip.clone();
                 self.goto(o, dir, zip, None);
             }
-            Cmd::Hidden => {
-                self.hidden ^= true;
-                self.reload();
-                self.save_conf();
-            }
+            Cmd::Hidden => self.toggle_hidden(),
             Cmd::CopyNames => ctx.copy_text(names.join("\n")),
             Cmd::CopyPaths => {
                 ctx.copy_text(names.iter().map(|n| dir.join(n).display().to_string()).collect::<Vec<_>>().join("\n"))
@@ -2042,7 +2053,7 @@ impl App {
         if self.panels[self.active].zip.is_some() {
             self.arc_ask_new(false);
         } else if !self.in_zip() {
-            attrdlg::open_file(self);
+            attrdlg::open_file(self, true);
         }
     }
 
@@ -2084,6 +2095,20 @@ impl App {
             let f = find::Find::new(self);
             self.tool(f);
         }
+    }
+
+    /// The search window with `dir` as the place to look in.
+    fn search_in(&mut self, dir: String) {
+        let mut f = find::Find::new(self);
+        f.q.dirs = dir;
+        self.tool(f);
+    }
+
+    fn toggle_hidden(&mut self) {
+        self.x.unsaved.remove("hidden");
+        self.hidden ^= true;
+        self.reload();
+        self.save_conf();
     }
 
     fn select_group(&mut self, on: bool) {
@@ -4124,6 +4149,7 @@ impl eframe::App for App {
         let ctx = ui.ctx().clone();
         let had = !matches!(self.dlg, Dlg::None);
         self.look(&ctx);
+        self.place_window(&ctx);
         self.screenshot(&ctx);
         self.clip_frame(&ctx);
         #[cfg(all(unix, not(target_os = "macos")))]
@@ -4131,6 +4157,7 @@ impl eframe::App for App {
         self.keys(&ctx);
         self.work(&ctx);
         self.watch_frame(&ctx, ctx.input(|i| i.focused));
+        self.looks_frame(&ctx);
         self.update_frame(&ctx);
         self.import_frame();
         self.ftp_frame(&ctx);
@@ -4268,6 +4295,8 @@ fn main() -> eframe::Result {
     }
     viewport = saved_position(viewport, &conf);
     let mut options = eframe::NativeOptions::default();
+    #[cfg(windows)]
+    wired::watch_num_star(&mut options);
     if let Some(path) = &shot {
         make_shot_dir(path);
         (viewport, options) = picture_mode(viewport, options);
@@ -4303,9 +4332,9 @@ fn saved_position(viewport: egui::ViewportBuilder, conf: &str) -> egui::Viewport
     let Some([x, y, w, h]) = conf.lines().find_map(|l| extra::parse_pos(l.strip_prefix("pos=")?)) else {
         return viewport;
     };
+    // the screen it was on can be gone: `place_window` looks in the first frame, when the scale is known
     let viewport = viewport.with_inner_size([w, h]);
-    // the screen it was on can be gone by now
-    if x.is_finite() && y.is_finite() && sys::on_screen(x, y, 1.0) {
+    if x.is_finite() && y.is_finite() {
         viewport.with_position([x, y])
     } else {
         viewport
