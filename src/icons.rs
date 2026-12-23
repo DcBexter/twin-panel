@@ -446,6 +446,102 @@ impl Pen<'_> {
         }
     }
 
+    /// A waste bin.
+    fn bin(&self) {
+        self.b(3.0, 5.0, 10.0, 10.0, GRY);
+        self.b(2.0, 3.0, 12.0, 2.0, INK);
+        self.b(6.0, 1.0, 4.0, 2.0, INK);
+        for x in [5.0, 7.5, 10.0] {
+            self.b(x, 7.0, 1.0, 6.0, WHT);
+        }
+    }
+
+    /// A gear wheel.
+    fn gear(&self) {
+        for n in 0..8 {
+            let a = n as f32 * std::f32::consts::FRAC_PI_4;
+            self.l(8.0 + 3.0 * a.cos(), 8.0 + 3.0 * a.sin(), 8.0 + 7.0 * a.cos(), 8.0 + 7.0 * a.sin(), INK);
+        }
+        self.disc(8.0, 8.0, 4.8, INK);
+        self.disc(8.0, 8.0, 2.0, WHT);
+    }
+
+    /// A tab with a plus, or with a cross.
+    fn tab_mark(&self, add: bool) {
+        self.b(1.0, 6.0, 14.0, 8.0, GRY);
+        self.b(2.0, 3.0, 6.0, 4.0, GRY);
+        self.b(3.0, 4.0, 4.0, 3.0, WHT);
+        self.b(2.0, 7.0, 12.0, 6.0, WHT);
+        if add {
+            self.plus(11.5, 4.0, GRN);
+        } else {
+            self.cross(11.5, 4.0);
+        }
+    }
+
+    /// The dots of a selection with a plus or a minus.
+    fn dots_mark(&self, add: bool) {
+        self.dots();
+        self.b(1.0, 9.0, 3.0, 3.0, BLU);
+        if add {
+            self.plus(11.5, 10.5, GRN);
+        } else {
+            self.b(8.5, 9.8, 6.0, 1.8, CRM);
+        }
+    }
+
+    /// A sheet with the number sign.
+    fn number_sheet(&self) {
+        self.page(3.0, 2.0, GRY);
+        for d in [0.0, 3.0] {
+            self.l(5.0, 6.0 + d, 10.5, 6.0 + d, BLU);
+            self.l(6.3 + d * 0.9, 4.0, 5.8 + d * 0.9, 11.0, BLU);
+        }
+    }
+
+    /// A drive on the network; `off` = crossed out.
+    fn net_drive(&self, off: bool) {
+        self.drive();
+        self.b(7.2, 2.0, 1.6, 6.0, BLU);
+        self.b(2.0, 3.5, 12.0, 1.6, BLU);
+        if off {
+            self.cross(8.0, 4.3);
+        }
+    }
+
+    /// A crescent moon.
+    fn moon(&self) {
+        // a disc without the part a second one covers, line by line
+        for row in 0..26 {
+            let y = 1.5 + row as f32 * 0.5;
+            let half = |mid: f32, r: f32| (r * r - (y - mid).powi(2)).max(0.0).sqrt();
+            let (a, b, cut) = (8.0 - half(8.0, 6.5), 8.0 + half(8.0, 6.5), half(5.5, 5.5));
+            self.b(a, y, (if cut > 0.0 { b.min(11.0 - cut) } else { b } - a).max(0.0), 0.5, INK);
+        }
+    }
+
+    /// A blue disc with an arrow up, or with a question mark.
+    fn ball(&self, up: bool) {
+        self.disc(8.0, 8.0, 7.0, BLU);
+        if up {
+            self.b(7.0, 6.0, 2.0, 6.0, WHT);
+            self.tri([(4.0, 8.0), (8.0, 3.5), (12.0, 8.0)], WHT);
+        } else {
+            let font = FontId::proportional(12.0 * self.k);
+            self.p.text(self.o + vec2(8.0, 8.0) * self.k, Align2::CENTER_CENTER, "?", font, WHT);
+        }
+    }
+
+    /// A magnifying glass with a plus or a minus.
+    fn magnifier(&self, plus: bool) {
+        self.ring(6.5, 6.5, 4.5, INK);
+        self.l(10.0, 10.0, 14.5, 14.5, INK);
+        self.b(4.0, 5.8, 5.0, 1.5, BLU);
+        if plus {
+            self.b(5.8, 4.0, 1.5, 5.0, BLU);
+        }
+    }
+
     /// The pictures of the commands that are not on the standard bars.
     fn draw_more(&self, ic: u8) {
         match ic {
@@ -455,14 +551,7 @@ impl Pen<'_> {
                 self.l(3.7, 2.3, 13.7, 12.3, CRM);
                 self.l(12.3, 2.3, 2.3, 12.3, CRM);
             }
-            33 => {
-                self.b(3.0, 5.0, 10.0, 10.0, GRY);
-                self.b(2.0, 3.0, 12.0, 2.0, INK);
-                self.b(6.0, 1.0, 4.0, 2.0, INK);
-                for x in [5.0, 7.5, 10.0] {
-                    self.b(x, 7.0, 1.0, 6.0, WHT);
-                }
-            }
+            33 => self.bin(),
             34 => self.shape(
                 &[
                     (8.0, 1.0),
@@ -504,14 +593,7 @@ impl Pen<'_> {
                 self.l(6.0, 8.0, 3.5, 10.0, WHT);
                 self.l(7.5, 10.5, 11.5, 10.5, WHT);
             }
-            40 => {
-                for n in 0..8 {
-                    let a = n as f32 * std::f32::consts::FRAC_PI_4;
-                    self.l(8.0 + 3.0 * a.cos(), 8.0 + 3.0 * a.sin(), 8.0 + 7.0 * a.cos(), 8.0 + 7.0 * a.sin(), INK);
-                }
-                self.disc(8.0, 8.0, 4.8, INK);
-                self.disc(8.0, 8.0, 2.0, WHT);
-            }
+            40 => self.gear(),
             41 => {
                 self.page(3.0, 2.0, BLU);
                 self.b(7.0, 4.0, 1.5, 1.5, BLU);
@@ -533,30 +615,12 @@ impl Pen<'_> {
                 self.b(5.0, 6.0, 6.0, 1.5, INK);
                 self.b(5.0, 9.0, 6.0, 1.5, INK);
             }
-            45 | 46 => {
-                self.b(1.0, 6.0, 14.0, 8.0, GRY);
-                self.b(2.0, 3.0, 6.0, 4.0, GRY);
-                self.b(3.0, 4.0, 4.0, 3.0, WHT);
-                self.b(2.0, 7.0, 12.0, 6.0, WHT);
-                if ic == 45 {
-                    self.plus(11.5, 4.0, GRN);
-                } else {
-                    self.cross(11.5, 4.0);
-                }
-            }
+            45 | 46 => self.tab_mark(ic == 45),
             47 => {
                 self.shape(&[(1.0, 2.0), (15.0, 2.0), (9.5, 8.0), (6.5, 8.0)], BLU);
                 self.b(6.5, 8.0, 3.0, 6.0, BLU);
             }
-            48 | 49 => {
-                self.dots();
-                self.b(1.0, 9.0, 3.0, 3.0, BLU);
-                if ic == 48 {
-                    self.plus(11.5, 10.5, GRN);
-                } else {
-                    self.b(8.5, 9.8, 6.0, 1.8, CRM);
-                }
-            }
+            48 | 49 => self.dots_mark(ic == 48),
             50 => {
                 self.shape(
                     &[
@@ -600,13 +664,7 @@ impl Pen<'_> {
                 self.b(3.0, 7.0, 10.0, 8.0, YEL2);
                 self.b(7.2, 9.5, 1.6, 3.0, INK);
             }
-            53 => {
-                self.page(3.0, 2.0, GRY);
-                for d in [0.0, 3.0] {
-                    self.l(5.0, 6.0 + d, 10.5, 6.0 + d, BLU);
-                    self.l(6.3 + d * 0.9, 4.0, 5.8 + d * 0.9, 11.0, BLU);
-                }
-            }
+            53 => self.number_sheet(),
             54 => {
                 self.b(6.0, 1.0, 4.0, 4.0, BLU);
                 self.arrow((8.0, 5.0), (3.0, 11.0), INK);
@@ -621,14 +679,7 @@ impl Pen<'_> {
                 self.arrow((13.0, 4.0), (9.0, 10.0), INK);
                 self.b(5.0, 11.0, 6.0, 4.0, BLU);
             }
-            56 | 57 => {
-                self.drive();
-                self.b(7.2, 2.0, 1.6, 6.0, BLU);
-                self.b(2.0, 3.5, 12.0, 1.6, BLU);
-                if ic == 57 {
-                    self.cross(8.0, 4.3);
-                }
-            }
+            56 | 57 => self.net_drive(ic == 57),
             58 => {
                 self.tri([(8.0, 2.0), (14.0, 9.0), (2.0, 9.0)], INK);
                 self.b(2.0, 11.0, 12.0, 2.5, INK);
@@ -657,25 +708,8 @@ impl Pen<'_> {
                     self.b(1.0, 2.0 + 3.3 * n as f32, w, 2.0, BLU);
                 }
             }
-            63 => {
-                // a disc without the part a second one covers, line by line
-                for row in 0..26 {
-                    let y = 1.5 + row as f32 * 0.5;
-                    let half = |mid: f32, r: f32| (r * r - (y - mid).powi(2)).max(0.0).sqrt();
-                    let (a, b, cut) = (8.0 - half(8.0, 6.5), 8.0 + half(8.0, 6.5), half(5.5, 5.5));
-                    self.b(a, y, (if cut > 0.0 { b.min(11.0 - cut) } else { b } - a).max(0.0), 0.5, INK);
-                }
-            }
-            64 | 65 => {
-                self.disc(8.0, 8.0, 7.0, BLU);
-                if ic == 65 {
-                    self.b(7.0, 6.0, 2.0, 6.0, WHT);
-                    self.tri([(4.0, 8.0), (8.0, 3.5), (12.0, 8.0)], WHT);
-                } else {
-                    let font = FontId::proportional(12.0 * self.k);
-                    self.p.text(self.o + vec2(8.0, 8.0) * self.k, Align2::CENTER_CENTER, "?", font, WHT);
-                }
-            }
+            63 => self.moon(),
+            64 | 65 => self.ball(ic == 65),
             66 => {
                 self.l(4.0, 1.0, 10.0, 11.0, GRY);
                 self.l(12.0, 1.0, 6.0, 11.0, GRY);
@@ -744,14 +778,7 @@ impl Pen<'_> {
                 self.b(3.0, 8.0, 6.0, 1.5, BLU);
                 self.b(3.0, 11.0, 9.0, 1.5, BLU);
             }
-            77 | 78 => {
-                self.ring(6.5, 6.5, 4.5, INK);
-                self.l(10.0, 10.0, 14.5, 14.5, INK);
-                self.b(4.0, 5.8, 5.0, 1.5, BLU);
-                if ic == 77 {
-                    self.b(5.8, 4.0, 1.5, 5.0, BLU);
-                }
-            }
+            77 | 78 => self.magnifier(ic == 77),
             79 => {
                 self.page(3.0, 2.0, GRY);
                 self.tri([(5.0, 5.0), (11.0, 8.0), (5.0, 11.0)], GRN);
