@@ -2016,6 +2016,8 @@ mod tests {
 
     #[test]
     fn copy_move_pack_unpack_roundtrip() {
+        // a step ends early, as soon as something is asked: a busy machine gets its time
+        const LONG: Duration = Duration::from_secs(20);
         let base = std::env::temp_dir().join(format!("twin-panel-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&base);
         fs::create_dir_all(base.join("src/sub")).unwrap();
@@ -2058,9 +2060,9 @@ mod tests {
 
         // deleting for good asks about a folder that is not empty; without the question it just goes
         let mut j = Job::delete("d", vec![base.join("moved")], false);
-        assert!(!j.step(Duration::from_millis(50)) && j.why == 3 && j.ask.is_some());
+        assert!(!j.step(LONG) && j.why == 3 && j.ask.is_some());
         j.answer(false, false);
-        assert!(j.step(Duration::from_millis(50)) && base.join("moved").exists());
+        assert!(j.step(LONG) && base.join("moved").exists());
         let mut j = Job::delete("d", vec![base.join("moved")], false);
         j.conf.ask_nonempty = false;
         run(j);
@@ -2071,7 +2073,7 @@ mod tests {
         set_attrs(&base.join("ro.txt"), [Some(true), None, None, None]).unwrap();
         let mut j = Job::copy("c", vec![(base.join("src/a.txt"), base.join("ro.txt"))], false);
         j.conf.verify = true;
-        assert!(!j.step(Duration::from_millis(50)) && j.why == 1);
+        assert!(!j.step(LONG) && j.why == 1);
         j.answer(true, true);
         run(j);
         assert_eq!(fs::read(base.join("ro.txt")).unwrap(), b"hello");
@@ -2222,7 +2224,7 @@ mod count_tests {
         let mut j = Job::copy("c", vec![(base.join("one.txt"), base.join("to/one.txt"))], false);
         j.tasks.push_front(Task::Space(base.join("to")));
         j.total += 1;
-        assert!(!j.step(Duration::from_millis(50)));
+        assert!(!j.step(Duration::from_secs(20)));
         assert_eq!((j.why, j.ask.clone()), (6, Some(base.join("to"))));
         j.answer(false, false);
         run(j);

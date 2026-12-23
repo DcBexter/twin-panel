@@ -106,11 +106,18 @@ fn a_job_pauses_goes_to_the_background_and_holds_up_the_end() {
     let big = "x".repeat(200 << 10);
     let mut r = two("bg", &[("l/big.bin", &big), ("l/small.txt", "s"), ("r/", "")]);
     r.app.set.set_free("transfer.limit", "1");
-    r.app.set.set_free("transfer.kbs", "50");
+    r.app.set.set_free("transfer.kbs", "4");
     r.on("big.bin");
     send(&mut r, Key::F5, "");
     r.click(Role::Button, "Pause", 0);
     assert!(r.app.job.as_ref().unwrap().paused);
+    // a line that comes above the buttons leaves them their ids, or a click under way would be lost
+    let id = |r: &Rig| r.find(Role::Button, "Abbrechen", 0).unwrap().0;
+    let before = id(&r);
+    let job = r.app.job.as_mut().unwrap();
+    job.size = if job.size.is_some() { None } else { Some((1, 2)) };
+    r.run(vec![], NONE);
+    assert_eq!(id(&r), before);
     r.click(Role::Button, "Fortsetzen", 0);
     r.click(Role::Button, "Im Hintergrund", 0);
     assert!(r.app.job.is_none() && r.app.bg.len() == 1 && r.app.bg[0].beside);

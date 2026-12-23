@@ -1881,7 +1881,7 @@ impl App {
         }
     }
 
-    /// Counts the files, folders and bytes of the marked names in the background, and what they take on the drive.
+    /// Counts the files, folders and bytes of the marked names in the background.
     fn calc_space(&mut self, names: &[String], dir: &Path) {
         if names.is_empty() || self.in_zip() {
             return;
@@ -3250,19 +3250,22 @@ impl App {
             }
             overask::show(ui, de, job, &self.opts.th, &self.opts.fmt);
             ui.separator();
-            copydlg::speed_row(ui, de, &mut now);
-            ui.horizontal(|ui| {
-                let pause = if job.paused { tr(de, "Fortsetzen", "Resume") } else { tr(de, "Pause", "Pause") };
-                job.paused ^= more::push(ui, pause);
-                if more::push_if(ui, free, tr(de, "Im Hintergrund", "Background")) {
-                    act = Some(JobAct::Beside);
-                }
-                if queue && more::push_if(ui, free, tr(de, "Hinten einreihen", "To the queue")) {
-                    act = Some(JobAct::Queue);
-                }
-                if more::push(ui, tr(de, "Abbrechen", "Cancel")) {
-                    act = Some(JobAct::Cancel);
-                }
+            // ids of their own: lines that come and go above must not take a click away from these
+            ui.scope_builder(egui::UiBuilder::new().scope_id(egui::Id::unique("job.controls")), |ui| {
+                copydlg::speed_row(ui, de, &mut now);
+                ui.horizontal(|ui| {
+                    let pause = if job.paused { tr(de, "Fortsetzen", "Resume") } else { tr(de, "Pause", "Pause") };
+                    job.paused ^= more::push(ui, pause);
+                    if more::push_if(ui, free, tr(de, "Im Hintergrund", "Background")) {
+                        act = Some(JobAct::Beside);
+                    }
+                    if queue && more::push_if(ui, free, tr(de, "Hinten einreihen", "To the queue")) {
+                        act = Some(JobAct::Queue);
+                    }
+                    if more::push(ui, tr(de, "Abbrechen", "Cancel")) {
+                        act = Some(JobAct::Cancel);
+                    }
+                });
             });
         });
         copydlg::set_limit(self, limit, now);
@@ -4330,8 +4333,15 @@ mod tests {
             let modifiers = egui::Modifiers { shift, ..Default::default() };
             vec![egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers }]
         };
-        let idle =
-            |app: &mut App, run: &mut dyn FnMut(&mut App, Vec<egui::Event>)| (0..8).for_each(|_| run(app, vec![]));
+        let idle = |app: &mut App, run: &mut dyn FnMut(&mut App, Vec<egui::Event>)| {
+            (0..8).for_each(|_| run(app, vec![]));
+            // a job works in a thread
+            let t = Instant::now();
+            while app.job.as_ref().is_some_and(|j| j.ask.is_none()) && t.elapsed() < Duration::from_secs(20) {
+                std::thread::sleep(Duration::from_millis(1));
+                run(app, vec![]);
+            }
+        };
 
         idle(&mut app, &mut run);
         run(&mut app, key(Key::ArrowDown, false)); // from [..] to one.txt
