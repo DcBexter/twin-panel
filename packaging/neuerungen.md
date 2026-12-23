@@ -1,5 +1,5 @@
-## Neu in 0.4.3
+## Neu in 0.4.4
 
-- **Einfacher installieren:** Der Installer für Windows stellt keine Fragen mehr. Starten, auf **Installieren** klicken, fertig.
-- **Alles in einem Ordner:** Unter Linux liegen jetzt auch die Vorschaubilder bei den Einstellungen in `~/.config/twin-panel`. Der alte Speicher in `~/.cache` wird beim Start aufgeräumt.
-- **openSUSE:** Das Paket wird vor jeder Version auch dort ausprobiert.
+- **Ordner wählen:** Beim ersten Installieren unter Windows lässt sich der Ordner wieder aussuchen. Bei Updates bleibt er, wie er ist.
+- **Fedora:** Updates aus dem Programm heraus funktionieren wieder. Wer eine frühere Version hat, installiert diese einmal von Hand mit `sudo dnf install ./Twin-Panel-Linux-x86_64.rpm`.
+- **Entfernen in Fedora:** Es bleibt kein leerer Ordner mehr zurück.

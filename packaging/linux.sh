@@ -60,6 +60,7 @@ cp -a $root/usr %{buildroot}/
 /usr/share/applications/twin-panel.desktop
 /usr/share/icons/hicolor/256x256/apps/twin-panel.png
 /usr/share/icons/hicolor/scalable/apps/twin-panel.svg
+%dir /usr/share/doc/twin-panel
 %license /usr/share/doc/twin-panel/copyright
 %doc /usr/share/doc/twin-panel/LIZENZEN.txt
 SPEC
