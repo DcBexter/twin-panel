@@ -435,7 +435,11 @@ pub fn quiet(c: &mut Command) -> &mut Command {
 /// A program that runs unseen and hands back what it printed.
 pub fn output(c: &mut Command) -> io::Result<String> {
     let o = quiet(c).output()?;
-    let text = String::from_utf8_lossy(&o.stdout).trim().to_string();
+    #[cfg(unix)]
+    let text = crate::raw::Raw::text(<std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(&o.stdout));
+    #[cfg(windows)]
+    let text = String::from_utf8_lossy(&o.stdout);
+    let text = text.trim().to_string();
     if o.status.success() || !text.is_empty() {
         Ok(text)
     } else {
@@ -558,7 +562,8 @@ pub fn shortcut(target: &Path, link: &Path) -> io::Result<()> {
     }
 }
 
-/// Starts a file as another user; the system asks for the name and password.
+/// Starts a file as another user; the system asks for the name and password. (Linux: `runas::linux`)
+#[cfg(any(windows, target_os = "macos"))]
 pub fn open_as(path: &Path) -> io::Result<()> {
     #[cfg(windows)]
     return shell("runasuser", path);
@@ -615,7 +620,7 @@ pub fn net_name(path: &Path) -> String {
         s
     }
     #[cfg(not(windows))]
-    path.display().to_string()
+    crate::raw::Raw::text(path)
 }
 
 /// The text fields of a program file's version block as (name, text): versions, product, copyright,

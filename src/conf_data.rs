@@ -1,6 +1,8 @@
 //! The settings: what is on each page of their window, and the value each setting starts with.
 //! The keys are in the settings files of the users: they stay as they are, whatever the texts say.
 
+const LINUX: bool = cfg!(all(unix, not(target_os = "macos")));
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Kind {
     Check,
@@ -269,7 +271,11 @@ pub const PAGES: &[Page] = &[
         head("Besondere Fälle", "Special cases"),
         check("symbole.zeige_symbole_fuer_3", "Eigene Symbole von Ordnern auf Laufwerken", "Own icons of folders on drives"),
         check("symbole.zeige_symbole_fuer_2", "Eigene Symbole von Systemordnern wie Netzwerk", "Own icons of system folders such as the network"),
-        check("symbole.zeige_standard_ordner", "Grundsymbole von Windows verwenden", "Use the basic icons of Windows"),
+        check(
+            "symbole.zeige_standard_ordner",
+            if LINUX { "Symbolthema des Desktops verwenden" } else { "Grundsymbole von Windows verwenden" },
+            if LINUX { "Use the icon theme of the desktop" } else { "Use the basic icons of Windows" },
+        ),
         check("symbole.zeige_overlay_symbole", "Zusatzzeichen darstellen, etwa den Pfeil bei Verknüpfungen", "Draw extra marks, such as the arrow of shortcuts"),
         check("symbole.zeige_auf_versteckt", "Verstecktes mit ! kennzeichnen", "Mark hidden entries with !"),
         check("symbole.gedimmte_versteckte_dateien", "Verstecktes blasser zeichnen", "Draw hidden entries paler"),

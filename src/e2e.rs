@@ -3734,8 +3734,14 @@ fn panels_follow_the_disk() {
         (vec!["..", "a.txt", "b.txt", "m.txt"], vec!["..", "a.txt", "b.txt", "m.txt"], vec!["a.txt"])
     );
 
-    // the watcher: a new file shows by itself, below the others when asked for; the status line keeps its counts
+    // what changed between reading the list and the first look of the watcher is not lost
+    std::fs::write(r.p("early"), "").unwrap();
     r.app.set.set("refresh.refresh_beim_erzeugen", "1");
+    until(&mut r, |r| r.names(0).contains(&"early") && r.names(1).contains(&"early"));
+    std::fs::remove_file(r.p("early")).unwrap();
+    until(&mut r, |r| !r.names(0).contains(&"early") && !r.names(1).contains(&"early"));
+
+    // the watcher: a new file shows by itself, below the others when asked for; the status line keeps its counts
     r.app.set.set("refresh.neue_dateien_am", "1");
     until(&mut r, |r| r.app.x.watch.ready(false));
     std::fs::write(r.p("0.txt"), "0").unwrap();

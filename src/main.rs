@@ -68,6 +68,7 @@ mod places;
 mod picks_data;
 mod place;
 mod props;
+mod raw;
 mod renamer;
 #[cfg(all(unix, not(target_os = "macos")))]
 mod rights;
@@ -76,10 +77,12 @@ mod sound;
 mod startargs;
 mod syncdlg;
 mod sys;
+mod theme;
 mod thumbs;
 mod tools;
 #[cfg(all(unix, not(target_os = "macos")))]
 mod trashwin;
+mod tray;
 mod update;
 mod viewer;
 mod views;
@@ -87,6 +90,7 @@ mod watch;
 mod wire;
 mod wired;
 
+use crate::raw::{At, Raw};
 use eframe::egui::{
     self, pos2, vec2, Align2, Color32, FontId, Key, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, UiBuilder,
 };
@@ -667,6 +671,7 @@ impl Panel {
     }
 
     fn load(&mut self, hidden: bool, focus: Option<&str>) -> std::io::Result<()> {
+        self.x.read_at = Some(std::time::SystemTime::now());
         if self.tree.is_some() {
             // ponytail: the tree is rebuilt down to the folder; other opened branches close on a reread
             self.tree = Some(Tree::new(&self.dir, hidden));
@@ -738,8 +743,8 @@ impl Panel {
     /// The names as the list shows them: the short 8.3 names, or old names in small letters. Names with a path in front stay.
     fn short_names(v: &mut [Entry], dir: &Path, list: &ListOpts) {
         for e in v.iter_mut().filter(|e| !e.name.contains(['/', '\\'])) {
-            let mut s = match sys::short_path(&dir.join(&e.name)).file_name() {
-                Some(n) if list.short => n.to_string_lossy().into_owned(),
+            let mut s = match sys::short_path(&dir.at(&e.name)).file_name() {
+                Some(n) if list.short => n.text(),
                 _ => e.name.clone(),
             };
             if list.low83 && mech::old83(&s) {
@@ -821,7 +826,7 @@ impl Panel {
             }
             return format!("ftp://{host}{path}");
         }
-        let mut s = self.dir.display().to_string();
+        let mut s = self.dir.text();
         if cfg!(windows) && s.as_bytes().get(1) == Some(&b':') {
             s = s[..1].to_lowercase() + &s[1..];
         }
@@ -871,7 +876,7 @@ fn drive_caption(path: &str) -> String {
 }
 
 fn drive_name(p: &Path) -> String {
-    let s = p.display().to_string();
+    let s = p.text();
     if cfg!(windows) {
         s.chars().take(1).collect::<String>().to_lowercase()
     } else {
@@ -1071,7 +1076,7 @@ fn view_sources(p: &Panel, names: Vec<String>) -> Vec<viewer::Src> {
         .into_iter()
         .map(|n| match &p.zip {
             Some((z, pre)) => viewer::Src::Zip(z.clone(), format!("{pre}{n}")),
-            None => viewer::Src::File(p.dir.join(n)),
+            None => viewer::Src::File(p.dir.at(n)),
         })
         .collect()
 }
@@ -1132,8 +1137,8 @@ impl App {
                 match line.split_once('=') {
                     Some(("lang", v)) => de = v != "en",
                     Some(("hidden", v)) => hidden = v == "1",
-                    Some(("left", v)) if Path::new(v).is_dir() => dirs[0] = v.into(),
-                    Some(("right", v)) if Path::new(v).is_dir() => dirs[1] = v.into(),
+                    Some(("left", v)) if raw::path(v).is_dir() => dirs[0] = raw::path(v),
+                    Some(("right", v)) if raw::path(v).is_dir() => dirs[1] = raw::path(v),
                     Some((k, v)) => more.push((k.into(), v.into())),
                     None => {}
                 }
@@ -1372,9 +1377,9 @@ impl App {
         match (zip, e.is_dir) {
             (Some((z, pre)), true) => self.goto(a, dir, Some((z, format!("{pre}{}/", e.name))), None),
             (Some((z, pre)), false) => self.arc_open(z, &pre, &e.name),
-            (None, true) => self.goto(a, dir.join(&e.name), None, None),
-            (None, false) if self.opts.zip_dirs && pack::openable(&self.pack_conf(), &dir.join(&e.name)) => {
-                let z = dir.join(&e.name);
+            (None, true) => self.goto(a, dir.at(&e.name), None, None),
+            (None, false) if self.opts.zip_dirs && pack::openable(&self.pack_conf(), &dir.at(&e.name)) => {
+                let z = dir.at(&e.name);
                 self.arc_then(z.clone(), move |app: &mut App| app.goto(a, dir, Some((z, String::new())), None))
             }
             (None, false) => {
@@ -1383,9 +1388,9 @@ impl App {
                     return;
                 }
                 #[cfg(all(unix, not(target_os = "macos")))]
-                return self.start_file(&dir, &dir.join(&e.name));
+                return self.start_file(&dir, &dir.at(&e.name));
                 #[cfg(any(windows, target_os = "macos"))]
-                if let Err(err) = open::that_detached(dir.join(&e.name)) {
+                if let Err(err) = open::that_detached(dir.at(&e.name)) {
                     self.error(err);
                 }
             }
@@ -1418,7 +1423,7 @@ impl App {
                     let cut = inner.rfind('/').map_or(0, |i| i + 1);
                     return self.goto(a, dir, Some((outer, inner[..cut].into())), Some(&inner[cut..]));
                 }
-                let name = z.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                let name = z.file_name().unwrap_or_default().text();
                 self.goto(a, dir, None, Some(&name));
             }
             Some((z, pre)) => {
@@ -1431,7 +1436,7 @@ impl App {
             }
             None => {
                 if let Some(up) = dir.parent() {
-                    let name = dir.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                    let name = dir.file_name().unwrap_or_default().text();
                     self.goto(a, up.to_path_buf(), None, Some(&name));
                 }
             }
@@ -1445,7 +1450,7 @@ impl App {
         let Some((names, at)) = view_names(p, cur_only) else {
             return;
         };
-        let (ext, path) = (mech::split_name(&names[at]).1.to_lowercase(), p.dir.join(&names[at]));
+        let (ext, path) = (mech::split_name(&names[at]).1.to_lowercase(), p.dir.at(&names[at]));
         let on = |k: &str| viewer::val(&self.set, k) == "1";
         let other = viewer::val(&self.set, "view.ext");
         let own = if p.remote.is_none() { thumbs::viewer_line(&self.set, &names[at], &path) } else { None };
@@ -1561,7 +1566,7 @@ impl App {
         if p.zip.is_some() || p.remote.is_some() {
             return;
         }
-        let paths: Vec<PathBuf> = p.targets().iter().map(|n| p.dir.join(n)).collect();
+        let paths: Vec<PathBuf> = p.targets().iter().map(|n| p.dir.at(n)).collect();
         if !paths.is_empty() {
             let files = clip::Files { paths, cut };
             if !clip::write(&files) {
@@ -1572,7 +1577,7 @@ impl App {
     }
 
     fn clip_paths(paths: &[PathBuf]) -> String {
-        paths.iter().map(|q| q.display().to_string()).collect::<Vec<_>>().join("\n")
+        paths.iter().map(|q| q.text()).collect::<Vec<_>>().join("\n")
     }
 
     fn paste(&mut self, clipboard: &str) {
@@ -1763,7 +1768,7 @@ impl App {
                 // name (with Shift: full path) into the command line
                 let p = &self.panels[self.active];
                 if let Some(e) = p.cur() {
-                    let s = if m.shift { p.dir.join(&e.name).display().to_string() } else { e.name.clone() };
+                    let s = if m.shift { p.dir.at(&e.name).text() } else { e.name.clone() };
                     self.cmdline += &if s.contains(' ') { format!("\"{s}\" ") } else { format!("{s} ") };
                 }
                 None
@@ -1956,9 +1961,7 @@ impl App {
             }
             Cmd::Hidden => self.toggle_hidden(),
             Cmd::CopyNames => ctx.copy_text(names.join("\n")),
-            Cmd::CopyPaths => {
-                ctx.copy_text(names.iter().map(|n| dir.join(n).display().to_string()).collect::<Vec<_>>().join("\n"))
-            }
+            Cmd::CopyPaths => ctx.copy_text(names.iter().map(|n| dir.at(n).text()).collect::<Vec<_>>().join("\n")),
             Cmd::CalcSpace => self.calc_space(&names, &dir),
             Cmd::NewFile => self.new_file(),
             Cmd::Rename => self.rename_one(&names),
@@ -1969,7 +1972,7 @@ impl App {
                 Ask::Cd,
                 tr(de, "Verzeichnis wechseln", "Change directory"),
                 tr(de, "Pfad:", "Path:").into(),
-                dir.display().to_string(),
+                dir.text(),
             ),
             Cmd::Exit if overask::working(self) => self.x.quit = true,
             Cmd::Exit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
@@ -2012,7 +2015,7 @@ impl App {
 
     /// F4-style viewing with the external viewer; without one, or inside an archive, the internal viewer shows it.
     fn view_ext(&mut self, a: usize, dir: &Path) {
-        let cur = self.panels[a].cur().filter(|e| !e.is_dir).map(|e| dir.join(&e.name));
+        let cur = self.panels[a].cur().filter(|e| !e.is_dir).map(|e| dir.at(&e.name));
         match cur {
             // the program of the file's type stands in for a viewer nobody set
             #[cfg(all(unix, not(target_os = "macos")))]
@@ -2035,7 +2038,7 @@ impl App {
             return self.arc_edit(arc, format!("{pre}{name}"));
         }
         if !self.in_zip() {
-            if let Err(e) = fsops::edit(&dir.join(name), &self.opts.editor) {
+            if let Err(e) = fsops::edit(&dir.at(name), &self.opts.editor) {
                 self.error(e);
             }
         }
@@ -2080,7 +2083,7 @@ impl App {
             return;
         }
         let trash = to_bin && self.opts.trash;
-        copydlg::open_delete(self, names.iter().map(|n| dir.join(n)).collect(), trash);
+        copydlg::open_delete(self, names.iter().map(|n| dir.at(n)).collect(), trash);
     }
 
     /// Unpack the marked archives (or the one under the cursor) into the other panel's folder; inside an archive it is copying out.
@@ -2091,7 +2094,7 @@ impl App {
         }
         let conf = self.pack_conf();
         let arcs: Vec<PathBuf> =
-            names.iter().map(|n| dir.join(n)).filter(|p| p.is_file() && conf.kind_at(p).is_some()).collect();
+            names.iter().map(|n| dir.at(n)).filter(|p| p.is_file() && conf.kind_at(p).is_some()).collect();
         if arcs.is_empty() {
             return self.info(
                 "ZIP",
@@ -2153,7 +2156,7 @@ impl App {
         }
         let (de, fmt) = (self.de, self.opts.fmt);
         let title = tr(de, "Speicherbedarf", "Occupied space");
-        let paths: Vec<PathBuf> = names.iter().map(|n| dir.join(n)).collect();
+        let paths: Vec<PathBuf> = names.iter().map(|n| dir.at(n)).collect();
         self.spawn(title, move |stop, note| {
             let mut all = (0, 0, 0);
             for p in &paths {
@@ -2195,7 +2198,7 @@ impl App {
             } else {
                 format!("{} Bytes", mech::thousands(e.size, &self.opts.fmt))
             };
-            let path = dir.join(&e.name);
+            let path = dir.at(&e.name);
             #[cfg_attr(any(windows, target_os = "macos"), allow(unused_mut))]
             let mut text = format!("{}\n{}\n{size}\n{}\n{}", e.name, path.display(), e.date, e.attr);
             #[cfg(all(unix, not(target_os = "macos")))]
@@ -2342,7 +2345,7 @@ impl App {
         let dir = self.panels[a].dir.clone();
         let names = self.panels[a].targets();
         let text = text.trim();
-        let full = |t: &str| dir.join(t); // an absolute path replaces dir
+        let full = |t: &str| dir.at(t); // an absolute path replaces dir
         match ask {
             Ask::Copy => {
                 let title = tr(de, "Kopieren", "Copy");
@@ -2364,8 +2367,8 @@ impl App {
                     let items = names
                         .iter()
                         .map(|n| {
-                            let to = if into { dst.join(extra::leaf(n)) } else { dst.clone() };
-                            (dir.join(n), to)
+                            let to = if into { dst.at(extra::leaf(n)) } else { dst.clone() };
+                            (dir.at(n), to)
                         })
                         .collect();
                     self.land = None;
@@ -2394,8 +2397,8 @@ impl App {
             return self.arc_rename(arc, &pre, &old, new);
         }
         // in the branch view the name carries its sub-folder: the file stays in it
-        let land = Path::new(&old).with_file_name(new).to_string_lossy().into_owned();
-        let (from, to) = (p.dir.join(&old), p.dir.join(&land));
+        let land = raw::path(&old).with_file_name(raw::path(new)).text();
+        let (from, to) = (p.dir.at(&old), p.dir.at(&land));
         // a different existing file must not be replaced silently (same file = only upper/lower case changed)
         let taken = std::fs::symlink_metadata(&to).is_ok() && !same_file::is_same_file(&from, &to).unwrap_or(false);
         let res = if taken {
@@ -4139,6 +4142,8 @@ impl eframe::App for App {
     /// The folders, the order and the cursor as they are now; of several copies only the first one, so that a window
     /// left open for long does not undo what was changed in another.
     fn on_exit(&mut self) {
+        #[cfg(all(unix, not(target_os = "macos")))]
+        clip::real::hand_over();
         if self.x.first {
             self.save_conf();
         }
@@ -4255,13 +4260,13 @@ fn main() -> eframe::Result {
     if let Some(code) = admin::helper() {
         std::process::exit(code);
     }
-    let args: Vec<String> = std::env::args().collect();
+    let args: Vec<String> = std::env::args_os().map(|a| a.text()).collect();
     // a window of its own that starts with the search in this folder
     let search = args
         .iter()
         .position(|a| a == "--search")
         .and_then(|i| args.get(i + 1))
-        .map(PathBuf::from)
+        .map(|d| raw::path(d))
         .filter(|d| d.is_dir());
     let cwd = std::env::current_dir().unwrap_or_default();
     let start = startargs::parse(&args, &cwd);
@@ -4325,6 +4330,7 @@ fn main() -> eframe::Result {
             #[cfg(all(unix, not(target_os = "macos")))]
             if app.shot.is_none() {
                 bus::serve(&mut app, &cc.egui_ctx);
+                tray::window(cc);
             }
             apply_args(&mut app, &args, page, search);
             startargs::apply(&mut app, &start);

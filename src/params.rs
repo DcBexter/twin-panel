@@ -3,6 +3,7 @@
 use super::cmds::{self, Row, X};
 use super::{arcedit::Clash, arch, attrdlg, copydlg, extra, fsops, fsops::home, modes, sys, viewer};
 use super::{egui, tr, App, Cmd, Dlg, HashMap, Path, PathBuf};
+use crate::raw::{self, At, Raw};
 use std::iter::Peekable;
 use std::str::Chars;
 use std::time::{Duration, Instant};
@@ -492,7 +493,7 @@ impl App {
             Cmd::Edit | Cmd::NewFile => self.edit_param(arg),
             Cmd::View | Cmd::ViewCur => self.view_param(arg),
             Cmd::ViewExt => {
-                let file = self.panels[i].dir.join(arg.trim_matches('"'));
+                let file = self.panels[i].dir.at(arg.trim_matches('"'));
                 if let Err(e) = fsops::edit(&file, &self.opts.viewer) {
                     self.error(e);
                 }
@@ -548,22 +549,22 @@ impl App {
         let Some(list) = self.made_names(list) else { return };
         let a = self.active;
         let dir = self.panels[a].dir.clone();
-        let base = dir.join(sw(&s, 'S').or(sw(&s, 's')).unwrap_or_default());
+        let base = dir.at(sw(&s, 'S').or(sw(&s, 's')).unwrap_or_default());
         let mut errs = Vec::new();
         if sw(&s, 's').is_some() && !base.is_dir() {
             errs.push(base.display().to_string());
         } else {
             for n in &list {
-                if let Err(e) = std::fs::create_dir_all(base.join(n)) {
+                if let Err(e) = std::fs::create_dir_all(base.at(n)) {
                     errs.push(format!("{n}: {e}"));
                 }
             }
         }
         self.reload();
-        let last = base.join(&list[list.len() - 1]);
+        let last = base.at(&list[list.len() - 1]);
         match sw(&s, 'L') {
             Some("1") => {
-                let name = last.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                let name = last.file_name().unwrap_or_default().text();
                 self.panels[a].resort(Some(&name));
             }
             Some("2") if last.is_dir() => self.goto(a, last, None, None),
@@ -589,7 +590,7 @@ impl App {
         let verb = sw(&s, 'V').unwrap_or_default();
         let how = sw(&s, 'L').unwrap_or(if make && list.len() > 1 { "0" } else { "1" });
         for n in &list {
-            let p = dir.join(n);
+            let p = dir.at(n);
             let made = if make { make_file(&p, like.as_deref()) } else { Ok(()) };
             let done = made.and_then(|_| match how {
                 "0" => Ok(()),
@@ -612,7 +613,7 @@ impl App {
         let s = switches(first, viewer::PRESET);
         let name = if s.is_some() { rest } else { arg }.trim().trim_matches('"');
         let name = if name.is_empty() { self.cursor_name(self.active) } else { name.to_string() };
-        self.view_file(self.panels[self.active].dir.join(name), &s.unwrap_or_default());
+        self.view_file(self.panels[self.active].dir.at(name), &s.unwrap_or_default());
     }
 
     /// The internal viewer with the file `p`; `how`: the switches that say how it shows it.
@@ -631,20 +632,20 @@ impl App {
         let Dlg::Pack(mut d) = std::mem::replace(&mut self.dlg, Dlg::None) else { return };
         let kind = sw(s, 'E').and_then(|e| arch::KINDS.iter().position(|k| k.1.eq_ignore_ascii_case(e)));
         d.kind = kind.unwrap_or(d.kind);
-        let old = PathBuf::from(d.target.split_once(':').map_or(d.target.as_str(), |t| t.1));
+        let old = raw::path(d.target.split_once(':').map_or(d.target.as_str(), |t| t.1));
         let mut to = old.clone();
         if let Some(t) = sw(s, 'T') {
             // no name of its own: the usual one, in this folder or in the one before the dot
             let folder = t.strip_suffix('.').filter(|t| t.is_empty() || t.ends_with(['/', '\\']));
             to = match (folder, t.is_empty()) {
-                (None, false) => dir.join(t),
-                (f, _) => dir.join(f.unwrap_or("")).join(old.file_name().unwrap_or_default()),
+                (None, false) => dir.at(t),
+                (f, _) => dir.at(f.unwrap_or("")).join(old.file_name().unwrap_or_default()),
             };
         }
         if kind.is_some() && (to == old || sw(s, 'T').is_none_or(|t| t.is_empty() || t.ends_with('.'))) {
             to.set_extension(arch::KINDS[d.kind].2);
         }
-        d.target = format!("{}:{}", arch::KINDS[d.kind].1, to.display());
+        d.target = format!("{}:{}", arch::KINDS[d.kind].1, to.text());
         for (k, v) in [
             ('D', &mut d.paths),
             ('R', &mut d.recurse),

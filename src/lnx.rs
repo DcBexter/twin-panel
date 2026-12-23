@@ -3,11 +3,13 @@
 #![cfg(all(unix, not(target_os = "macos")))]
 
 use super::{apps, fsops};
+use crate::raw::{self, At};
 use std::cell::RefCell;
 use std::ffi::{OsStr, OsString};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Mutex;
 
 /// Terminal programs, the desktop's own choice first, with the words that come before a command line.
 const TERMINALS: [(&str, &[&str]); 21] = [
@@ -62,20 +64,45 @@ fn executable(p: &Path) -> bool {
     std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
 }
 
+/// What a thread has to tell the person once the window looks: what went wrong with a program started before.
+static LATE: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+pub fn tell(text: &str) {
+    LATE.lock().unwrap_or_else(|e| e.into_inner()).push(text.to_string());
+}
+
+/// The oldest thing that was told and not shown yet.
+pub fn told() -> Option<String> {
+    let mut late = LATE.lock().unwrap_or_else(|e| e.into_inner());
+    (!late.is_empty()).then(|| late.remove(0))
+}
+
 /// Starts a program that lives on without this one. Its end is waited for in a thread, so that no dead process stays.
 pub fn start(c: &mut Command) -> io::Result<()> {
+    start_then(c, |_| ())
+}
+
+/// The same; `then` gets the exit code in that thread.
+pub fn start_then(c: &mut Command, then: impl FnOnce(Option<i32>) + Send + 'static) -> io::Result<()> {
     #[cfg(test)]
     {
         let words = std::iter::once(c.get_program()).chain(c.get_args());
         let words = words.map(|w| w.to_string_lossy().into_owned()).collect();
         STARTED.with(|s| s.borrow_mut().push(words));
+        drop(then);
         Ok(())
     }
     #[cfg(not(test))]
     {
         use std::os::unix::process::CommandExt;
-        let mut child = c.process_group(0).stdin(std::process::Stdio::null()).spawn()?;
-        std::thread::spawn(move || child.wait());
+        let mut child = match c.process_group(0).stdin(std::process::Stdio::null()).spawn() {
+            Ok(c) => c,
+            Err(e) => {
+                then(None);
+                return Err(e);
+            }
+        };
+        std::thread::spawn(move || then(child.wait().ok().and_then(|s| s.code())));
         Ok(())
     }
 }
@@ -117,7 +144,7 @@ pub fn in_terminal(argv: &[OsString]) -> io::Result<Command> {
 
 /// The command that runs a shell line in a terminal; a shell stays there afterwards, so that its output can be read.
 pub fn terminal_keep(line: &str) -> io::Result<Command> {
-    in_terminal(&["sh".into(), "-c".into(), format!("{line}\nexec \"${{SHELL:-sh}}\"").into()])
+    in_terminal(&["sh".into(), "-c".into(), raw::path(&format!("{line}\nexec \"${{SHELL:-sh}}\"")).into()])
 }
 
 /// A terminal window that opens in `dir`.
@@ -171,9 +198,9 @@ pub fn run_program(dir: &Path, path: &Path) -> io::Result<()> {
 /// Runs a command line: a program with a window as it is, everything else in a terminal.
 pub fn run_line(dir: &Path, line: &str) -> io::Result<()> {
     let first = apps::words(line).into_iter().find(|w| !w.contains('=')).unwrap_or_default();
-    let prog = if first.contains('/') { Some(dir.join(&first)) } else { on_path(&first) };
+    let prog = if first.contains('/') { Some(dir.at(&first)) } else { on_path(&first) };
     let mut plain = Command::new("sh");
-    plain.arg("-c").arg(line).current_dir(dir);
+    plain.arg("-c").arg(raw::path(line)).current_dir(dir);
     if prog.is_some_and(|p| graphical(&p)) {
         return start(&mut plain);
     }

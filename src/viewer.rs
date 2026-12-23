@@ -3,6 +3,7 @@ use super::{
     conf, egui, fsops, more, sys, tools, tr, vec2, views, App, Color32, Dlg, FontId, Key, Path, PathBuf, Rect, Sense,
     Stroke, VIEW_MAX,
 };
+use crate::raw::{At, Raw};
 use page::Enc;
 use std::borrow::Cow;
 use std::cell::Cell;
@@ -353,7 +354,7 @@ impl Drop for Scanning {
 }
 
 fn file_name(p: &Path) -> String {
-    p.file_name().map_or_else(|| p.display().to_string(), |n| n.to_string_lossy().into_owned())
+    p.file_name().map_or_else(|| p.text(), |n| n.text())
 }
 
 fn ext_of(name: &str) -> String {
@@ -1944,8 +1945,8 @@ impl App {
         let de = self.de;
         let base = self.panels[self.active].dir.clone();
         let here = |v: &Viewer| match v.list.get(v.at) {
-            Some(Src::File(p)) => p.display().to_string(),
-            _ => base.join(&v.title).display().to_string(),
+            Some(Src::File(p)) => p.text(),
+            _ => base.join(&v.title).text(),
         };
         match a {
             Act::Close => return false,
@@ -2092,7 +2093,7 @@ fn ask_download(v: &mut Viewer, base: &Path) {
             last.chars().map(|c| if c.is_alphanumeric() || "._-".contains(c) { c } else { '_' }).collect();
         let name = name.trim_start_matches('.');
         v.url = u;
-        v.ask(4, base.join(if name.is_empty() { "download" } else { name }).display().to_string());
+        v.ask(4, base.join(if name.is_empty() { "download" } else { name }).text());
     }
 }
 
@@ -2102,7 +2103,7 @@ fn prompt_ok(v: &mut Viewer, base: &Path, de: bool) {
         return;
     };
     let text = text.trim().to_string();
-    let path = base.join(&text);
+    let path = base.at(&text);
     let exists = tr(
         de,
         "Die Datei gibt es schon. Noch einmal OK überschreibt sie.",

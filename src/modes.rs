@@ -7,6 +7,7 @@ use super::{
     arrow, cmds, conf, ctl, egui, mech, more, pos2, rgb, sys, text, tr, vec2, views, Align2, App, Cmd, Color32, Entry,
     HashMap, Opts, Panel, Path, Rect, Sense, Stroke, StrokeKind, TOOLS,
 };
+use crate::raw::{At, Raw};
 use std::cmp::Ordering;
 
 /// The switch that lets the rules pick a view mode for every folder.
@@ -260,7 +261,7 @@ fn missing(pan: &Panel, all: bool, known: impl Fn(&str) -> bool) -> Vec<String> 
 /// Created and last-access times, owner and group, read once per folder: for the rows in view, or for all of them.
 pub fn load_times(pan: &mut Panel, all: bool) {
     for n in missing(pan, all, |n| pan.x.times.contains_key(n)) {
-        let t = details(&pan.dir.join(&n));
+        let t = details(&pan.dir.at(&n));
         pan.x.times.insert(n, t);
     }
 }
@@ -287,13 +288,13 @@ fn load_fields(pan: &mut Panel, all: bool, asks: impl Fn(u8) -> bool) {
         for n in missing(pan, all, |n| pan.x.dims.contains_key(n)) {
             let ext = mech::split_name(&n).1.to_lowercase();
             let pic = views::PIC_EXT.contains(&ext.as_str());
-            let d = pic.then(|| image::image_dimensions(pan.dir.join(&n)).ok()).flatten().unwrap_or_default();
+            let d = pic.then(|| image::image_dimensions(pan.dir.at(&n)).ok()).flatten().unwrap_or_default();
             pan.x.dims.insert(n, d);
         }
     }
     if asks(VERSION) {
         for n in missing(pan, all, |n| pan.x.versions.contains_key(n)) {
-            let found = sys::version_strings(&pan.dir.join(&n)).into_iter().find(|v| v.0 == "FileVersion");
+            let found = sys::version_strings(&pan.dir.at(&n)).into_iter().find(|v| v.0 == "FileVersion");
             pan.x.versions.insert(n, found.map_or(String::new(), |v| v.1));
         }
     }
@@ -324,7 +325,7 @@ pub fn field_text(e: &Entry, f: u8, pan: &Panel, o: &Opts) -> String {
     let part = |s: String, n: usize| s.splitn(2, ' ').nth(n).unwrap_or("").to_string();
     let sized = !e.is_dir || e.sized;
     let (stem, ext) = if e.is_dir { (e.shown(), "") } else { mech::split_name(e.shown()) };
-    let path = || pan.dir.join(&e.name).display().to_string();
+    let path = || pan.dir.at(&e.name).text();
     match f {
         0 if !sized => "<DIR>".into(),
         0 => mech::size_text(e.size, o.size_fmt, &o.fmt),
@@ -355,7 +356,7 @@ pub fn field_text(e: &Entry, f: u8, pan: &Panel, o: &Opts) -> String {
         VERSION => pan.x.versions.get(&e.name).cloned().unwrap_or_default(),
         LINK => e.link.clone(),
         OWNER | GROUP => owner(times, e, f),
-        _ => pan.dir.join(&e.name).parent().map_or(String::new(), |p| p.display().to_string()),
+        _ => pan.dir.at(&e.name).parent().map_or(String::new(), |p| p.text()),
     }
 }
 
@@ -676,7 +677,7 @@ pub fn cols_list(
 
 /// A folder fits a rule's pattern: the folder itself or, with a star at the end, anything below it.
 fn dir_fits(pat: &str, dir: &Path) -> bool {
-    let d = dir.display().to_string();
+    let d = dir.text();
     let sep = std::path::MAIN_SEPARATOR;
     let with = format!("{}{sep}", d.trim_end_matches(sep));
     pat.is_empty() || mech::wild_one(pat, &d) || mech::wild_one(pat, &with)
@@ -976,7 +977,7 @@ impl App {
             load_times(p, true);
         } else if p.remote.is_none() && p.zip.is_none() {
             for e in p.entries.iter().filter(|e| e.selected) {
-                let t = details(&p.dir.join(&e.name));
+                let t = details(&p.dir.at(&e.name));
                 p.x.times.insert(e.name.clone(), t);
             }
         }

@@ -3,6 +3,7 @@
 use super::{find, form, ftpdlg, pack, sys, tr, App, Dlg, Path, PathBuf};
 use crate::more;
 use crate::place::{at, Place};
+use crate::raw::{self, Raw};
 use crate::tools::{self, CmpOpts, DiffRow};
 use eframe::egui::{self, text::LayoutJob, Color32, FontId, Sense, Stroke, StrokeKind};
 use std::fs;
@@ -548,7 +549,7 @@ impl Chooser {
             .flatten()
             .flatten()
             .filter(|e| e.path().is_file())
-            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .map(|e| e.file_name().text())
             .collect();
         files.sort_by_key(|f| f.to_lowercase());
         Chooser { side, dir, files, sel: None }
@@ -1175,7 +1176,7 @@ impl Cmp {
 
     /// Opens the file list for side `s`, in the folder its field names (else the active panel's folder).
     fn chooser_at(&mut self, app: &App, s: usize) {
-        let typed = Path::new(self.paths[s].trim());
+        let typed = &raw::path(self.paths[s].trim());
         let dir = if typed.is_file() {
             typed.parent().map(Path::to_path_buf).unwrap_or_default()
         } else if typed.is_dir() {
@@ -1246,7 +1247,7 @@ pub fn start(app: &mut App) {
 /// Opens the window with these two files.
 pub fn start_with(app: &mut App, l: PathBuf, r: PathBuf) {
     let mut w = Cmp::new(app);
-    w.paths = [l.display().to_string(), r.display().to_string()];
+    w.paths = [l.text(), r.text()];
     w.begin = true;
     app.tool(w);
 }
@@ -1693,7 +1694,7 @@ impl Cmp {
         let (mut done, mut close, mut to_pick) = (None, false, false);
         let esc = form::window(ctx, "cmp-file", tr(de, "Datei wählen", "Choose a file"), 520.0, |ui| {
             ui.horizontal(|ui| {
-                ui.label(c.dir.display().to_string());
+                ui.label(c.dir.text());
                 if ui.button(tr(de, "Ordner...", "Folder...")).clicked() {
                     to_pick = true;
                 }
@@ -1702,7 +1703,7 @@ impl Cmp {
             chooser_buttons(ui, de, &mut c, &mut done, &mut close);
         });
         if let Some(p) = done {
-            self.paths[c.side] = p.display().to_string();
+            self.paths[c.side] = p.text();
         } else if to_pick {
             self.pick.open(app, &c.dir);
             self.chooser = Some(c);

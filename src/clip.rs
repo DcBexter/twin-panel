@@ -369,6 +369,11 @@ pub mod real {
         parse(x.get(GNOME), || x.get(LIST), || x.get(KDE).is_some_and(|b| b.starts_with(b"1")))
     }
 
+    /// The program ends: what it put on the clipboard stays there if the desktop has a manager for it.
+    pub fn hand_over() {
+        let _ = x11::hand_over();
+    }
+
     pub fn clear() {
         if !(on_wayland() && copy::clear(copy::ClipboardType::Regular, copy::Seat::All).is_ok()) {
             let _ = x11::own(Vec::new());
@@ -405,6 +410,8 @@ pub mod real {
 
     mod x11 {
         use super::{Duration, Instant, WAIT};
+        use std::sync::mpsc::{channel, Receiver};
+        use std::sync::{Arc, Mutex};
         use x11rb::connection::{Connection, RequestConnection};
         use x11rb::protocol::xproto::*;
         use x11rb::protocol::Event;
@@ -427,42 +434,110 @@ pub mod real {
             Ok(c.intern_atom(false, name.as_bytes())?.reply()?.atom)
         }
 
+        /// What this program put on the clipboard last, and how to hear that the clipboard manager has it.
+        struct Held {
+            c: Arc<RustConnection>,
+            win: Window,
+            forms: Vec<Atom>,
+            /// closed as soon as another program has the clipboard
+            saved: Receiver<()>,
+        }
+
+        static HELD: Mutex<Option<Held>> = Mutex::new(None);
+
+        /// Leaves the clipboard to the desktop's manager, if there is one, before the program ends.
+        pub fn hand_over() -> Res<()> {
+            let Some(h) = HELD.lock().map_err(|e| e.to_string())?.take() else { return Ok(()) };
+            let c = &h.c;
+            let owner = |name: &str| Res::Ok(c.get_selection_owner(atom(c, name)?)?.reply()?.owner);
+            if owner("CLIPBOARD")? != h.win || owner("CLIPBOARD_MANAGER")? == NONE {
+                return Ok(());
+            }
+            let (manager, save, slot) =
+                (atom(c, "CLIPBOARD_MANAGER")?, atom(c, "SAVE_TARGETS")?, atom(c, "TWIN_PANEL")?);
+            c.change_property32(PropMode::REPLACE, h.win, slot, AtomEnum::ATOM, &h.forms)?;
+            c.convert_selection(h.win, manager, save, slot, CURRENT_TIME)?;
+            c.flush()?;
+            // meanwhile the thread below answers the manager; one that hangs does not hold up the end for long
+            let _ = h.saved.recv_timeout(WAIT);
+            Ok(())
+        }
+
         /// Takes the clipboard and answers for it until another program takes it. Without forms it is just emptied.
         pub fn own(forms: Vec<(&'static str, Vec<u8>)>) -> Res<()> {
             let (c, win) = open()?;
             let clip = atom(&c, "CLIPBOARD")?;
-            let targets = atom(&c, "TARGETS")?;
+            let names = Names { targets: atom(&c, "TARGETS")?, multiple: atom(&c, "MULTIPLE")? };
             let forms = forms.into_iter().map(|(n, d)| Ok((atom(&c, n)?, d))).collect::<Res<Vec<_>>>()?;
             c.set_selection_owner(win, clip, CURRENT_TIME)?;
             if c.get_selection_owner(clip)?.reply()?.owner != win {
                 return Err("the clipboard stays with another program".into());
             }
-            // ponytail: the clipboard is empty once the program has ended, unless the desktop has a manager for it
+            let mut held = HELD.lock().map_err(|e| e.to_string())?;
+            *held = None;
+            // ponytail: without a manager (and under Wayland, which knows no handing over) the clipboard is empty once
+            // the program has ended
             if !forms.is_empty() {
-                std::thread::spawn(move || while matches!(serve(&c, targets, &forms), Ok(true)) {});
+                let (tx, saved) = channel();
+                let c = Arc::new(c);
+                *held = Some(Held { c: c.clone(), win, forms: forms.iter().map(|f| f.0).collect(), saved });
+                std::thread::spawn(move || loop {
+                    match c.wait_for_event() {
+                        // a program that is gone again is no reason to stop
+                        Ok(Event::SelectionRequest(r)) => drop(serve(&c, &names, &forms, &r)),
+                        // the manager's answer to hand_over
+                        Ok(Event::SelectionNotify(_)) => drop(tx.send(())),
+                        Ok(Event::SelectionClear(_)) | Err(_) => return,
+                        Ok(_) => {}
+                    }
+                });
             }
             Ok(())
         }
 
-        /// Answers one event; false = the clipboard belongs to another program now.
-        fn serve(c: &RustConnection, targets: Atom, forms: &[(Atom, Vec<u8>)]) -> Res<bool> {
-            let r = match c.wait_for_event()? {
-                Event::SelectionClear(_) => return Ok(false),
-                Event::SelectionRequest(r) => r,
-                _ => return Ok(true),
-            };
+        struct Names {
+            targets: Atom,
+            multiple: Atom,
+        }
+
+        /// Lays one form into a property of the program that asks; false = there is no such form.
+        fn put(c: &RustConnection, n: &Names, forms: &[(Atom, Vec<u8>)], at: (Window, Atom), form: Atom) -> Res<bool> {
+            // ponytail: one piece per answer; a list beyond the server's limit (16 MB as a rule) is refused
+            let fits = |f: &&(Atom, Vec<u8>)| f.0 == form && f.1.len() + 64 < c.maximum_request_bytes();
+            if form == n.targets {
+                let all: Vec<Atom> = forms.iter().map(|f| f.0).chain([n.targets, n.multiple]).collect();
+                c.change_property32(PropMode::REPLACE, at.0, at.1, AtomEnum::ATOM, &all)?;
+            } else if let Some((_, data)) = forms.iter().find(fits) {
+                c.change_property8(PropMode::REPLACE, at.0, at.1, form, data)?;
+            } else {
+                return Ok(false);
+            }
+            Ok(true)
+        }
+
+        /// Several forms at once: the property holds pairs of a form and the property it is to go to. Managers ask so.
+        fn put_all(c: &RustConnection, n: &Names, forms: &[(Atom, Vec<u8>)], win: Window, prop: Atom) -> Res<bool> {
+            let asked = c.get_property(false, win, prop, AtomEnum::ANY, 0, 512)?.reply()?;
+            let mut pairs: Vec<Atom> = asked.value32().map(Iterator::collect).unwrap_or_default();
+            for p in pairs.as_chunks_mut::<2>().0 {
+                if p[1] != NONE && !put(c, n, forms, (win, p[1]), p[0])? {
+                    p[1] = NONE;
+                }
+            }
+            c.change_property32(PropMode::REPLACE, win, prop, asked.type_, &pairs)?;
+            Ok(!pairs.is_empty())
+        }
+
+        /// Answers a program that asks for the clipboard.
+        fn serve(c: &RustConnection, n: &Names, forms: &[(Atom, Vec<u8>)], r: &SelectionRequestEvent) -> Res<()> {
             // old programs name no property and expect the name of the target
             let mut prop = if r.property == NONE { r.target } else { r.property };
-            // ponytail: one piece per answer; a list beyond the server's limit (16 MB as a rule) is refused
-            if r.target == targets {
-                let mut all: Vec<Atom> = forms.iter().map(|f| f.0).collect();
-                all.push(targets);
-                c.change_property32(PropMode::REPLACE, r.requestor, prop, AtomEnum::ATOM, &all)?;
-            } else if let Some((_, data)) =
-                forms.iter().find(|f| f.0 == r.target && f.1.len() + 64 < c.maximum_request_bytes())
-            {
-                c.change_property8(PropMode::REPLACE, r.requestor, prop, r.target, data)?;
+            let done = if r.target == n.multiple {
+                r.property != NONE && put_all(c, n, forms, r.requestor, prop)?
             } else {
+                put(c, n, forms, (r.requestor, prop), r.target)?
+            };
+            if !done {
                 prop = NONE;
             }
             let note = SelectionNotifyEvent {
@@ -476,7 +551,7 @@ pub mod real {
             };
             c.send_event(false, r.requestor, EventMask::NO_EVENT, note)?;
             c.flush()?;
-            Ok(true)
+            Ok(())
         }
 
         /// Asks the program that owns the clipboard.
@@ -559,6 +634,29 @@ pub mod real {
         }
         clear();
         assert_eq!(read(), None);
+    }
+
+    /// Copies as a program that then ends; run it with a clipboard manager, see `files_stay_after_the_end`.
+    #[cfg(test)]
+    #[test]
+    #[ignore]
+    fn copies_and_ends() {
+        assert!(write(&Files { paths: vec!["/tmp/a b ü.txt".into(), "/tmp/c".into()], cut: true }));
+        hand_over();
+    }
+
+    /// Needs a display and a clipboard manager (cinnamon-settings-daemon has one), so it is run by hand:
+    /// `xvfb-run sh -c 'csd-clipboard & sleep 2; cargo test files_stay_after_the_end -- --ignored'`.
+    #[cfg(test)]
+    #[test]
+    #[ignore]
+    fn files_stay_after_the_end() {
+        let me = std::env::current_exe().unwrap();
+        let ran = std::process::Command::new(me).args(["copies_and_ends", "--ignored"]).status().unwrap();
+        assert!(ran.success());
+        let end = Instant::now() + 5 * WAIT;
+        while read().is_none() && Instant::now() < end {}
+        assert_eq!(read(), Some(Files { paths: vec!["/tmp/a b ü.txt".into(), "/tmp/c".into()], cut: true }));
     }
 
     #[cfg(test)]

@@ -1,6 +1,7 @@
 //! What a person may type as a place: folders with variables, "~" or a file pattern, archives and folders in them,
 //! network and server addresses.
 use super::{fsops, ftpdlg, wire, App, Panel, Path, PathBuf};
+use crate::raw::{self, At, Raw};
 
 /// A typed folder: variables and a leading ~ (the home folder) are expanded; a relative one is taken from `dir`.
 pub fn typed_path(dir: &Path, text: &str) -> PathBuf {
@@ -14,7 +15,7 @@ pub fn typed_path(dir: &Path, text: &str) -> PathBuf {
         Some(rest) if rest.is_empty() || rest.starts_with(['/', '\\']) => {
             fsops::home().unwrap_or_default().join(rest.trim_start_matches(['/', '\\']))
         }
-        _ => PathBuf::from(t),
+        _ => raw::path(&t),
     };
     dir.join(p)
 }
@@ -30,7 +31,7 @@ impl Panel {
     pub fn spot(&self) -> PathBuf {
         match (self.far(), &self.zip) {
             (Some(far), _) => far.into(),
-            (None, Some((zip, inner))) => zip.join(inner),
+            (None, Some((zip, inner))) => zip.at(inner),
             (None, None) => self.dir.clone(),
         }
     }
@@ -48,7 +49,7 @@ impl Panel {
 impl App {
     /// Side `i` goes to a place of the history.
     pub fn go_spot(&mut self, i: usize, spot: &Path) {
-        let text = spot.display().to_string();
+        let text = spot.text();
         if is_address(&text) {
             ftpdlg::open_address(self, &text, Some(i));
         } else if spot.is_dir() {
@@ -73,14 +74,14 @@ impl App {
         }
         // in an archive a relative path goes on from its folder
         let base = match &self.panels[i].zip {
-            Some((z, inner)) => z.join(inner),
+            Some((z, inner)) => z.at(inner),
             None => self.panels[i].dir.clone(),
         };
         let p = plain(&typed_path(&base, text));
         if p.is_dir() {
             return self.goto(i, p, None, None);
         }
-        let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let name = p.file_name().map(|n| n.text()).unwrap_or_default();
         if name.contains(['*', '?']) {
             if let Some(up) = p.parent().filter(|u| u.is_dir()) {
                 return self.open_pattern(i, up.to_path_buf(), name);
@@ -92,10 +93,10 @@ impl App {
         };
         let dir = file.parent().map(Path::to_path_buf).unwrap_or_default();
         if self.pack_conf().kind(&file.to_string_lossy()).is_none() {
-            let name = file.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            let name = file.file_name().unwrap_or_default().text();
             return self.goto(i, dir, None, Some(&name));
         }
-        let rest = p.strip_prefix(&file).unwrap_or(Path::new("")).to_string_lossy().replace('\\', "/");
+        let rest = p.strip_prefix(&file).unwrap_or(Path::new("")).text().replace('\\', "/");
         let inner = if rest.is_empty() { rest } else { format!("{}/", rest.trim_end_matches('/')) };
         self.arc_then(file.clone(), move |app: &mut App| app.goto(i, dir, Some((file, inner)), None));
     }

@@ -7,6 +7,7 @@ use super::{
     bars, cmds, conf_path, drive_name, drivelist, egui, extra, favs, find, form, ftp, ftpdlg, more, props, renamer,
     startargs, tools, tr, wire, wired, App, Dlg, HashMap, Out, Path, PathBuf,
 };
+use crate::raw::At;
 use std::fs;
 
 /// "1": the question at the start was answered.
@@ -1649,7 +1650,7 @@ impl App {
     /// The menu entry: with the file found, the one under the cursor, or an empty field.
     pub fn import_open(&mut self) {
         let p = &self.panels[self.active];
-        let here = p.cur().filter(|e| e.name.to_lowercase().ends_with(".ini")).map(|e| p.dir.join(&e.name));
+        let here = p.cur().filter(|e| e.name.to_lowercase().ends_with(".ini")).map(|e| p.dir.at(&e.name));
         match here.filter(|f| f.is_file()).or_else(find) {
             Some(f) => self.import_read(f, false),
             None => self.tool(Import::new(String::new(), None, false)),

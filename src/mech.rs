@@ -1,5 +1,6 @@
 //! Rules and numbers of the lists: formats, sorting, masks, copy block sizes.
 use crate::fsops::Entry;
+use crate::raw::Raw;
 use std::cmp::Ordering;
 
 /// Copy blocks in kBytes: small files on the same disk and on another one, then big files likewise.
@@ -94,8 +95,8 @@ pub fn date_extra(f: &Fmt) -> usize {
 pub fn tab_title(dir: &std::path::Path, drive: bool, max: usize) -> String {
     let mut s = match dir.file_name() {
         Some(n) if drive && cfg!(windows) => format!("{}:{}", crate::drive_name(dir), n.to_string_lossy()),
-        Some(n) => n.to_string_lossy().into_owned(),
-        None => dir.display().to_string(),
+        Some(n) => n.text(),
+        None => dir.text(),
     };
     if max > 0 && s.chars().count() > max {
         s = s.chars().take(max).collect::<String>() + "..";

@@ -5,6 +5,7 @@ use super::{
     admin, codec, egui, extra, form, fsops, mech, more, newnames, preselect, props, sys, tools, tr, App, Dlg, Out,
     Path, PathBuf,
 };
+use crate::raw::{At, Raw};
 use std::{fs, io};
 
 /// The "±" button: keeps the text in the drop-down of the field `name`, or takes it out when it is there.
@@ -142,7 +143,7 @@ pub fn new_names(app: &App, text: &str, clip: &str, many: bool) -> Option<Vec<St
     };
     let taken = |n: &str| {
         let n = if many { split_bar(n).concat() } else { n.to_string() };
-        p.dir.join(n).symlink_metadata().is_ok()
+        p.dir.at(n).symlink_metadata().is_ok()
     };
     let all = newnames::Mask::new(text.trim())?.all(&from, &taken);
     (!all.is_empty()).then_some(all)
@@ -287,7 +288,7 @@ impl FileWin {
         };
         let dir = app.panels[a].dir.clone();
         let make = |n: &String| {
-            let p = dir.join(n); // an absolute path replaces the folder
+            let p = dir.at(n); // an absolute path replaces the folder
             let new = || fs::OpenOptions::new().write(true).create_new(true).open(&p).map(|_| ());
             if p.exists() {
                 return Ok(());
@@ -299,7 +300,7 @@ impl FileWin {
         app.panels[a].resort(names.last().map(String::as_str));
         // several new files are only made: that many editors are no help
         let edit = |_| match &names[..] {
-            [one] if self.edit => fsops::edit(&dir.join(one), &app.opts.editor),
+            [one] if self.edit => fsops::edit(&dir.at(one), &app.opts.editor),
             _ => Ok(()),
         };
         if let Err(e) = made.and_then(edit) {
@@ -351,7 +352,7 @@ impl form::Tool for FileWin {
         // the tree chosen: the folder goes in front of the name that was typed
         if let Some(d) = self.pick.show(app, ctx, enter) {
             let name = self.text.rsplit(['\\', '/']).next().unwrap_or("").to_string();
-            self.text = d.join(name).display().to_string();
+            self.text = d.at(name).text();
         }
         if closed || cancel {
             return false;
@@ -377,9 +378,9 @@ pub fn open_label(app: &mut App) {
     let a = app.active;
     let dir = app.panels[a].dir.clone();
     #[cfg(all(unix, not(target_os = "macos")))]
-    let root = crate::disks::root_of(&dir).display().to_string();
+    let root = crate::disks::root_of(&dir).text();
     #[cfg(any(windows, target_os = "macos"))]
-    let root = dir.ancestors().last().unwrap_or(&dir).display().to_string();
+    let root = dir.ancestors().last().unwrap_or(&dir).text();
     let text = app.panels[a].vol.0.clone();
     app.tool(LabelWin { text, fresh: true, dir, root });
 }
@@ -460,7 +461,7 @@ pub fn open_comment(app: &mut App) {
         return;
     };
     let dir = app.panels[a].dir.clone();
-    let parent = dir.join(&name).parent().unwrap_or(&dir).to_path_buf();
+    let parent = dir.at(&name).parent().unwrap_or(&dir).to_path_buf();
     let leaf = crate::extra::leaf(&name).to_string();
     let text = tools::notes(&parent).remove(&leaf).unwrap_or_default();
     let dos = tools::note_conf().dos;
@@ -556,18 +557,9 @@ pub struct Files {
 pub fn open_work(app: &mut App, work: Work) {
     let Some(file) = app.cur_file() else { return };
     let Some(dst) = app.other_dir() else { return };
-    let src = file.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    let src = file.file_name().unwrap_or_default().text();
     let size = SIZES[0].0.to_string();
-    app.tool(Files {
-        work,
-        file,
-        src,
-        dst: dst.display().to_string(),
-        size,
-        flag: false,
-        kind: 0,
-        pick: form::Pick::default(),
-    });
+    app.tool(Files { work, file, src, dst: dst.text(), size, flag: false, kind: 0, pick: form::Pick::default() });
 }
 
 /// Deletes the files (not the folders) directly in `dir`.
@@ -623,7 +615,7 @@ impl Files {
         let de = app.de;
         let title = self.title(de);
         let dir = app.panels[app.active].dir.clone();
-        let dst = dir.join(self.dst.trim()); // an absolute path replaces the folder
+        let dst = dir.at(self.dst.trim()); // an absolute path replaces the folder
         if !dst.is_dir() {
             app.error(format!("{}: {}", dst.display(), tr(de, "kein Verzeichnis", "not a folder")));
             return true;
@@ -631,7 +623,7 @@ impl Files {
         match self.work {
             Work::Split => self.split_run(app, title, dst),
             Work::Combine => {
-                let src = dir.join(self.src.trim());
+                let src = dir.at(self.src.trim());
                 let ext = src.extension().unwrap_or_default().to_string_lossy().to_lowercase();
                 if ext != "001" && ext != "crc" {
                     let text = tr(
@@ -643,7 +635,7 @@ impl Files {
                     return true;
                 }
                 app.spawn(title, move |stop, _| match tools::combine(&src, &dst, stop) {
-                    Ok(p) => Out::Msg(title.into(), p.display().to_string(), true),
+                    Ok(p) => Out::Msg(title.into(), p.text(), true),
                     Err(e) => extra::fail(e),
                 });
                 false
@@ -652,16 +644,16 @@ impl Files {
                 let kind = [codec::Kind::Mime, codec::Kind::Uu, codec::Kind::Xx][self.kind.min(2)];
                 let file = self.file.clone();
                 app.spawn(title, move |_, _| match tools::encode_file(&file, &dst, kind) {
-                    Ok(p) => Out::Msg(title.into(), p.display().to_string(), true),
+                    Ok(p) => Out::Msg(title.into(), p.text(), true),
                     Err(e) => extra::fail(e),
                 });
                 false
             }
             Work::Decode => {
-                let src = dir.join(self.src.trim());
+                let src = dir.at(self.src.trim());
                 let rename = self.flag;
                 app.spawn(title, move |_, _| match tools::decode_file(&src, &dst, rename) {
-                    Ok(p) => Out::Msg(title.into(), p.display().to_string(), true),
+                    Ok(p) => Out::Msg(title.into(), p.text(), true),
                     Err(e) => extra::fail(e),
                 });
                 false
@@ -729,12 +721,12 @@ impl form::Tool for Files {
     fn show(&mut self, app: &mut App, ctx: &egui::Context, enter: bool) -> bool {
         let de = app.de;
         let title = self.title(de);
-        let name = self.file.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let name = self.file.file_name().unwrap_or_default().text();
         let presets: Vec<String> = std::iter::once(AUTO).chain(SIZES.iter().map(|s| s.0)).map(str::to_string).collect();
         // the other panel's file, for the ">>" of the combine window
         let other = {
             let o = 1 - app.active;
-            app.panels[o].cur().filter(|e| !e.is_dir).map(|e| app.panels[o].dir.join(&e.name))
+            app.panels[o].cur().filter(|e| !e.is_dir).map(|e| app.panels[o].dir.at(&e.name))
         };
         let mut c = FilesClicks { ok: enter && !self.pick.is_open(), ..Default::default() };
         let closed = form::window(ctx, "files", title, 420.0, |ui| {
@@ -742,16 +734,16 @@ impl form::Tool for Files {
         });
         if c.take {
             if let Some(f) = other {
-                self.src = f.display().to_string();
+                self.src = f.text();
             }
         }
         if c.tree {
-            let at = app.panels[app.active].dir.join(self.dst.trim());
+            let at = app.panels[app.active].dir.at(self.dst.trim());
             self.pick.open(app, &at);
         }
         // the folder chosen in the tree goes into the field
         if let Some(d) = self.pick.show(app, ctx, enter) {
-            self.dst = d.display().to_string();
+            self.dst = d.text();
         }
         if closed || c.cancel {
             return false;
@@ -939,7 +931,7 @@ pub fn open_sum(app: &mut App, names: Vec<String>, dir: PathBuf) {
     let method = METHODS.iter().position(|&a| a == saved).unwrap_or(0);
     let stem = match names.as_slice() {
         [one] => one.clone(),
-        _ => dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or("checksums".into()),
+        _ => dir.file_name().map(|n| n.text()).unwrap_or("checksums".into()),
     };
     let path = format!("{stem}.{}", saved.extension());
     let enabled = |key| app.set.free(key) == "1";
@@ -969,7 +961,7 @@ impl SumWin {
             return true;
         }
         let jobs = self.sum_jobs(tools::sum_ext(algo), name);
-        let outs: Vec<PathBuf> = jobs.iter().map(|j| self.dir.join(&j.0)).collect();
+        let outs: Vec<PathBuf> = jobs.iter().map(|j| self.dir.at(&j.0)).collect();
         if self.clashing(&outs) {
             app.error(tr(
                 de,
@@ -1012,7 +1004,7 @@ impl SumWin {
         let mut jobs = Vec::new();
         let mut rest = Vec::new();
         for n in &self.names {
-            let is_dir = self.dir.join(n).is_dir();
+            let is_dir = self.dir.at(n).is_dir();
             if (is_dir && self.each_dir) || (!is_dir && self.each_file) {
                 jobs.push((format!("{n}.{ext}"), vec![n.clone()]));
             } else {
@@ -1027,7 +1019,7 @@ impl SumWin {
 
     /// True when an output is also an input, or two outputs are the same file.
     fn clashing(&self, outs: &[PathBuf]) -> bool {
-        let inputs: std::collections::HashSet<_> = self.names.iter().map(|n| self.dir.join(n)).collect();
+        let inputs: std::collections::HashSet<_> = self.names.iter().map(|n| self.dir.at(n)).collect();
         let mut unique = std::collections::HashSet::new();
         outs.iter().any(|p| inputs.contains(p) || !unique.insert(p))
     }
@@ -1072,7 +1064,7 @@ impl SumRun {
         let (mut n, mut errs) = (0, Vec::new());
         for ((_, names), out) in self.jobs.iter().zip(&self.outs) {
             if let Ok(mut s) = note.lock() {
-                *s = out.display().to_string();
+                *s = out.text();
             }
             let opt = tools::SumOpt { overwrite: self.confirmed.contains(out), ..self.opt };
             match tools::checksum_create(&self.dir, names, self.algo, out, opt, stop) {
@@ -1221,7 +1213,7 @@ impl form::Tool for CheckWin {
         let (mut close, title) = (enter, self.title.clone());
         let closed = form::window(ctx, "sumcheck", &title, 460.0, |ui| {
             let v = &self.v;
-            let path = self.file.display().to_string();
+            let path = self.file.text();
             ui.add(egui::Label::new(&path).truncate()).on_hover_text(&path);
             ui.label(format!(
                 "{} {}, {} {}, {} {}, {} {}",
@@ -1356,7 +1348,7 @@ fn cursor_of(app: &App, other: bool) -> Option<PathBuf> {
     if p.zip.is_some() || p.remote.is_some() {
         return None;
     }
-    p.cur().filter(|e| !e.is_dir && e.name != "..").map(|e| p.dir.join(&e.name))
+    p.cur().filter(|e| !e.is_dir && e.name != "..").map(|e| p.dir.at(&e.name))
 }
 
 impl AttrWin {

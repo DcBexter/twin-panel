@@ -2,6 +2,7 @@
 //! counter, saved settings, the list of files, the run with its undo and the result list.
 //! `new_name` reads the masks for one file; the window draws the list and calls the engine.
 use super::{conf, ctl, egui, pos2, props, tr, App, HashMap, Panel, Path, PathBuf, Rect, RED};
+use crate::raw::{self, At, Raw};
 use crate::{form, fsops, more, tools};
 use chrono::TimeZone;
 use std::cell::RefCell;
@@ -269,7 +270,7 @@ fn property(spec: &str, src: &Src) -> Option<String> {
     }
     let i =
         props::PROPS.iter().position(|p| p.en == name).or_else(|| props::PROPS.iter().position(|p| p.de == name))?;
-    let path = src.dir.join(src.name);
+    let path = src.dir.at(src.name);
     let Ok(md) = fs::metadata(&path) else {
         return Some(String::new());
     };
@@ -283,7 +284,7 @@ fn folder(dir: &Path, spec: &str) -> Option<String> {
     let names: Vec<String> = dir
         .components()
         .filter(|c| !matches!(c, std::path::Component::RootDir))
-        .map(|c| c.as_os_str().to_string_lossy().replace([':', '\\'], ""))
+        .map(|c| c.as_os_str().text().replace([':', '\\'], ""))
         .collect();
     let at: usize = n.trim_start_matches('+').parse().ok()?;
     let i = if n.starts_with('+') { at } else { names.len().wrapping_sub(at + 1) };
@@ -350,7 +351,7 @@ fn source(t: &str, src: &Src) -> Option<(Option<i64>, Option<u32>)> {
             thread_local! {
                 static SEEN: RefCell<HashMap<(PathBuf, i64), Option<i64>>> = RefCell::default();
             }
-            let path = src.dir.join(src.name);
+            let path = src.dir.at(src.name);
             SEEN.with_borrow_mut(|m| *m.entry((path, src.mtime)).or_insert_with_key(|k| taken(&k.0)))
         }
         _ => return None,
@@ -721,12 +722,11 @@ fn bad_part(p: &str) -> bool {
 
 /// The key that tells two file names apart: the full path, without case on Windows only.
 fn target_key(dir: &Path, n: &str) -> String {
-    let full: PathBuf = dir.join(n).components().collect();
-    let s = full.to_string_lossy();
+    let full: PathBuf = dir.at(n).components().collect();
     if cfg!(windows) {
-        s.to_lowercase()
+        full.text().to_lowercase()
     } else {
-        s.into_owned()
+        full.text()
     }
 }
 
@@ -751,7 +751,7 @@ fn number_dupes(items: &[Item], news: &mut [String]) {
         loop {
             let cand = if ext.is_empty() { format!("{base}-{no}") } else { format!("{base}-{no}.{ext}") };
             let ck = target_key(&it.dir, &cand);
-            if !taken.contains(&ck) && !taken_name(&it.dir.join(&cand)) {
+            if !taken.contains(&ck) && !taken_name(&it.dir.at(&cand)) {
                 taken.insert(ck);
                 *n = cand;
                 break;
@@ -775,7 +775,7 @@ pub struct Item {
 
 impl Item {
     fn path(&self) -> PathBuf {
-        self.dir.join(&self.name)
+        self.dir.at(&self.name)
     }
 
     /// The file is at `path` now, maybe in another folder.
@@ -794,14 +794,14 @@ pub fn items(p: &Panel, names: &[String]) -> Vec<Item> {
         .filter(|e| wanted.contains(e.name.as_str()))
         .enumerate()
         .map(|(ord, e)| {
-            let path = Path::new(&e.name);
+            let path = raw::path(&e.name);
             let dir = match path.parent() {
                 Some(sub) if !sub.as_os_str().is_empty() => p.dir.join(sub),
                 _ => p.dir.clone(),
             };
             Item {
                 dir,
-                name: path.file_name().map_or_else(|| e.name.clone(), |s| s.to_string_lossy().into_owned()),
+                name: path.file_name().map_or_else(|| e.name.clone(), |s| s.text()),
                 is_dir: e.is_dir,
                 size: e.size,
                 mtime: e.mtime,
@@ -832,15 +832,13 @@ fn clash(
     if bad_name(new) {
         return Some(tr(de, "ungültiger Name", "invalid name"));
     }
-    if it.dir.join(new).starts_with(it.path()) {
+    if it.dir.at(new).starts_with(it.path()) {
         return Some(tr(de, "läge in sich selbst", "would lie in itself"));
     }
     if count[&key(&it.dir, new)] > 1 {
         return Some(tr(de, "doppelt", "duplicate"));
     }
-    if key(&it.dir, new) != key(&it.dir, &it.name)
-        && !olds.contains(&key(&it.dir, new))
-        && taken_name(&it.dir.join(new))
+    if key(&it.dir, new) != key(&it.dir, &it.name) && !olds.contains(&key(&it.dir, new)) && taken_name(&it.dir.at(new))
     {
         return Some(tr(de, "Name schon vergeben", "name taken"));
     }
@@ -908,7 +906,7 @@ fn inside_renamed(renamed: &HashMap<PathBuf, usize>, dir: &Path, i: usize) -> bo
 }
 
 fn base_name(p: &Path) -> String {
-    p.file_name().map_or_else(String::new, |s| s.to_string_lossy().into_owned())
+    p.file_name().map_or_else(String::new, |s| s.text())
 }
 
 /// Moves every (from, to) pair. Each name goes through a temporary name first, so swaps work.
@@ -1136,11 +1134,14 @@ fn undo_record(pairs: &[(PathBuf, PathBuf)]) -> Vec<Undo> {
 
 /// A path as a field of the undo file, and back: a tab or line break in a name would tear the line.
 fn field(p: &Path) -> Option<String> {
-    Some(p.to_str()?.replace('%', "%25").replace('\t', "%09").replace('\n', "%0A").replace('\r', "%0D"))
+    let text = p.text();
+    // Windows has names that no text leads back to
+    (raw::path(&text) == p).then_some(())?;
+    Some(text.replace('%', "%25").replace('\t', "%09").replace('\n', "%0A").replace('\r', "%0D"))
 }
 
 fn unfield(s: &str) -> PathBuf {
-    s.replace("%09", "\t").replace("%0A", "\n").replace("%0D", "\r").replace("%25", "%").into()
+    raw::path(&s.replace("%09", "\t").replace("%0A", "\n").replace("%0D", "\r").replace("%25", "%"))
 }
 
 /// The text of the undo file: per run its head and one line per file, tab-separated. None when a
@@ -1210,7 +1211,7 @@ fn as_left(r: &Undo) -> bool {
 
 /// The text of a file of names. A file over 1 MiB is no list of names and is not read.
 fn read_names(path: &str, de: bool) -> Result<String, String> {
-    let p = Path::new(path.trim());
+    let p = &raw::path(path.trim());
     let md = fs::metadata(p).map_err(|e| format!("{}: {e}", p.display()))?;
     if md.len() > 1 << 20 {
         return Err(tr(de, "Datei zu groß für eine Namenliste", "File too big for a name list").into());
@@ -1406,7 +1407,7 @@ impl Renamer {
             .iter()
             .zip(rows.iter())
             .filter(|(it, r)| r.new != it.name)
-            .map(|(it, r)| (it.path(), it.dir.join(&r.new)))
+            .map(|(it, r)| (it.path(), it.dir.at(&r.new)))
             .collect();
         if pairs.is_empty() {
             self.status = Some((tr(de, "Kein Name ändert sich.", "No name changes.").into(), false));
@@ -1426,7 +1427,7 @@ impl Renamer {
             Ok(()) => {
                 for (it, row) in self.items.iter_mut().zip(rows.iter()) {
                     if row.new != it.name {
-                        it.put(&it.dir.join(&row.new));
+                        it.put(&it.dir.at(&row.new));
                     }
                 }
                 self.status = Some((format!("{n} {}", tr(de, "Namen umbenannt.", "names renamed.")), false));
@@ -1922,7 +1923,7 @@ impl Renamer {
         // with a byte order mark every editor reads the umlauts
         fs::write(&p, format!("\u{feff}{text}\n"))?;
         fsops::edit(&p, editor)?;
-        let path = p.display().to_string();
+        let path = p.text();
         self.list_file = Some(p);
         Ok(path)
     }
@@ -2095,7 +2096,7 @@ fn list_texts(it: &Item, row: &Row) -> [String; 6] {
         .single()
         .map(|d| d.format("%d.%m.%Y %H:%M:%S").to_string())
         .unwrap_or_default();
-    [it.name.clone(), ext, row.new.clone(), size, date, it.dir.display().to_string()]
+    [it.name.clone(), ext, row.new.clone(), size, date, it.dir.text()]
 }
 
 /// The entries of the saved-settings box: the hint, the defaults, the saved names, save and delete.

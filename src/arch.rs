@@ -5,6 +5,7 @@ use super::{
     PathBuf, Tree, RED,
 };
 use crate::arcedit::Clash;
+use crate::raw::{self, At, Raw};
 use pack::Kind;
 use std::io;
 
@@ -424,9 +425,9 @@ fn separate_reqs(
     };
     srcs.into_iter()
         .map(|s| {
-            let n = s.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            let n = s.file_name().unwrap_or_default().text();
             let stem = if is_folder(&s) { n.as_str() } else { mech::split_name(&n).0 };
-            let target = arc.with_file_name(format!("{stem}{end}"));
+            let target = arc.with_file_name(raw::path(&format!("{stem}{end}")));
             req(target, vec![s])
         })
         .collect()
@@ -610,11 +611,11 @@ fn pack_target(de: bool, dir: &Path, d: &Draft, conf: &pack::Conf) -> Result<Tar
         fail(de, "Bitte einen Namen für das Archiv angeben.", "Please name the archive.")?;
     }
     let slot = pre.unwrap_or(d.kind);
-    let mut arc = dir.join(rest);
-    let mut name = arc.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    let mut arc = dir.at(rest);
+    let mut name = arc.file_name().unwrap_or_default().text();
     if !name.contains('.') {
         name = format!("{name}.{}", KINDS[slot].2);
-        arc.set_file_name(&name);
+        arc.set_file_name(raw::path(&name));
     }
     let kind = match pre {
         Some(n) => KINDS[n].3,
@@ -740,16 +741,16 @@ impl App {
                 let from = here.zip.as_ref().map_or(&here.dir, |z| &z.0);
                 let stem = match names.as_slice() {
                     [one] => mech::split_name(extra::leaf(one)).0.to_string(),
-                    _ => from.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or("archive".into()),
+                    _ => from.file_name().map(|n| n.text()).unwrap_or("archive".into()),
                 };
-                (self.panels[o].dir.join(stem_of(&stem).to_string() + ".zip"), None)
+                (self.panels[o].dir.at(stem_of(&stem).to_string() + ".zip"), None)
             }
         };
         let conf = self.pack_conf();
         let there = inside.as_ref().and_then(|i| conf.kind_at(&i.0));
         let kind = KINDS.iter().position(|k| Some(k.3) == there).unwrap_or(0);
         self.dlg = Dlg::Pack(Box::new(Draft {
-            srcs: names.iter().map(|n| dir.join(n)).collect(),
+            srcs: names.iter().map(|n| dir.at(n)).collect(),
             target: format!("{}:{}", KINDS[kind].1, path.display()),
             kind,
             inside,
@@ -1114,7 +1115,7 @@ impl App {
             d.tree = None;
             if let Some(dir) = pick {
                 let (k, rest) = split_target(&d.target);
-                let to = dir.join(extra::leaf(rest));
+                let to = dir.at(extra::leaf(rest));
                 d.target = format!("{}:{}", KINDS[k.unwrap_or(d.kind)].1, to.display());
             }
         }
@@ -1131,7 +1132,7 @@ impl App {
     /// The folder tree of the pack window, opened at the folder the target names.
     fn open_tree(&self, d: &mut Draft) {
         let rest = split_target(&d.target).1;
-        let at = self.panels[self.active].dir.join(rest);
+        let at = self.panels[self.active].dir.at(rest);
         d.tree = Some(Tree::new(at.parent().unwrap_or(&at), self.hidden));
     }
 

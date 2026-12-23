@@ -2,6 +2,7 @@
 //! lists a place, takes files out of it into a folder of its own, and carries files between two places.
 use super::ftplink::{self, Link};
 use super::{arcedit, arcwin, extra, form, fsops, ftp, ftpcopy, pack, tools, tr, viewer, App, Arc, Dlg, Path, PathBuf};
+use crate::raw::{self, At, Raw};
 use extra::rjoin;
 use fsops::{Entry, Job};
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -94,19 +95,18 @@ impl Desk<'_> {
 
 /// `rel` ('/' between the parts) below the folder `base`.
 pub fn at(base: &Path, rel: &str) -> PathBuf {
-    rel.split('/').fold(base.to_path_buf(), |p, c| p.join(c))
+    rel.split('/').fold(base.to_path_buf(), |p, c| p.at(c))
 }
 
 /// The archive a path leads into, and what it names in there ("a/b.txt", "" = the archive itself).
 pub fn in_archive(p: &Path, kind: impl Fn(&str) -> bool) -> Option<(PathBuf, String)> {
     // with a separator at its end a file is none
-    let text = p.to_string_lossy();
-    let p = Path::new(text.trim_end_matches(std::path::is_separator));
+    let p: PathBuf = p.components().collect();
     let arc = p.ancestors().find(|a| a.is_file())?;
     if !kind(&arc.file_name()?.to_string_lossy()) {
         return None;
     }
-    let inner = p.strip_prefix(arc).ok()?.components().map(|c| c.as_os_str().to_string_lossy().into_owned());
+    let inner = p.strip_prefix(arc).ok()?.components().map(|c| c.as_os_str().text());
     Some((arc.into(), inner.collect::<Vec<_>>().join("/")))
 }
 
@@ -150,7 +150,7 @@ impl Place {
             let path = path.trim_end_matches('/');
             return Some(Place::Ftp(link, if path.is_empty() { "/".into() } else { path.into() }));
         }
-        let p = Path::new(text);
+        let p = &raw::path(text);
         if text.is_empty() || p.is_dir() {
             return (!text.is_empty()).then(|| Place::Dir(p.into()));
         }
@@ -161,7 +161,7 @@ impl Place {
     /// The path as the fields of the tools show it.
     pub fn shown(app: &App, i: usize) -> String {
         match Place::of(app, i) {
-            Place::Dir(d) => d.display().to_string(),
+            Place::Dir(d) => d.text(),
             _ => app.panels[i].shown(),
         }
     }
@@ -169,8 +169,8 @@ impl Place {
     /// The whole path of the file `rel` of this place, as `parse` reads it again.
     pub fn text(&self, rel: &str) -> String {
         match self {
-            Place::Dir(d) => at(d, rel).display().to_string(),
-            Place::Arc(zip, pre) => at(zip, &format!("{pre}{rel}")).display().to_string(),
+            Place::Dir(d) => at(d, rel).text(),
+            Place::Arc(zip, pre) => at(zip, &format!("{pre}{rel}")).text(),
             Place::Ftp(link, dir) => address(&link.end) + &rjoin(dir, rel),
         }
     }

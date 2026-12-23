@@ -4,6 +4,7 @@ use super::{
     params::{sw, sw_on},
     preselect, sys, tr, App, Dlg, Out, Path, PathBuf,
 };
+use crate::raw::{At, Raw};
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, Mutex};
 
@@ -287,20 +288,20 @@ impl CopyWin {
     fn own_target(&self) -> String {
         let one = self.names.len() == 1;
         let to = if one && self.kind == Kind::Link {
-            lnk(self.to.join(extra::leaf(&self.names[0])))
+            lnk(self.to.at(extra::leaf(&self.names[0])))
         } else if one && !self.single_dir {
-            self.to.join(extra::leaf(&self.names[0]))
+            self.to.at(extra::leaf(&self.names[0]))
         } else {
             self.to.join("*.*")
         };
-        to.display().to_string()
+        to.text()
     }
 
     /// The drop-down of the target field: kept entries, the full target, its parent, the folders, the history.
     fn targets(&self, set: &conf::Settings) -> Vec<String> {
         let sep = std::path::MAIN_SEPARATOR;
         let mut own = vec![self.own_target(), format!("{}{sep}", self.to.join("..").display())];
-        own.extend(self.subs.iter().map(|s| format!("{}{sep}", self.to.join(s).display())));
+        own.extend(self.subs.iter().map(|s| format!("{}{sep}", self.to.at(s).display())));
         let kept = form::history(set, KEEP_TO);
         let hist = form::history(set, HIST_TO);
         merged(&[&kept, &own, &hist])
@@ -352,7 +353,7 @@ pub fn open_copy(app: &mut App, kind: Kind) {
             .entries
             .iter()
             .filter(|e| e.selected && e.is_dir && e.name != "..")
-            .map(|e| to.join(&e.name))
+            .map(|e| to.at(&e.name))
             .collect(),
         target: String::new(),
         only: String::new(),
@@ -360,7 +361,7 @@ pub fn open_copy(app: &mut App, kind: Kind) {
         branch: app.panels[a].branch,
         single_dir,
         fresh: true,
-        count: count_bg(names.iter().map(|n| from.join(n)).collect()),
+        count: count_bg(names.iter().map(|n| from.at(n)).collect()),
         open: false,
         over: if app.opts.ask_overwrite { 0 } else { 1 },
         skip_unread: app.set.free("copy.skip_unread") == "1",
@@ -396,7 +397,7 @@ pub fn open_dropped(app: &mut App, paths: Vec<PathBuf>, o: usize) {
     let paths: Vec<PathBuf> = paths.into_iter().filter(|p| p.file_name().is_some()).collect();
     let Some(from) = paths.first().and_then(|p| p.parent()).map(Path::to_path_buf) else { return };
     // names below that folder; what comes from elsewhere keeps its whole path
-    let name = |p: &PathBuf| p.strip_prefix(&from).unwrap_or(p).to_string_lossy().into_owned();
+    let name = |p: &PathBuf| p.strip_prefix(&from).unwrap_or(p).text();
     let names: Vec<String> = paths.iter().map(name).collect();
     let single_dir = paths.len() == 1 && paths[0].is_dir();
     let to = app.panels[o].dir.clone();
@@ -441,12 +442,10 @@ fn initial_target(app: &App, win: &CopyWin, a: usize, remote: Option<(String, St
             format!("{}{host}{}/", if host.starts_with("ftps://") { "" } else { "ftp://" }, path.trim_end_matches('/'))
         }
         None if win.kind == Kind::Link => win.targets(&app.set).first().cloned().unwrap_or_default(),
-        None if win.names.len() == 1 && !win.single_dir && !folder_only => {
-            win.to.join(extra::leaf(&win.names[0])).display().to_string()
-        }
+        None if win.names.len() == 1 && !win.single_dir && !folder_only => win.to.at(extra::leaf(&win.names[0])).text(),
         // a download from a server: the folder itself, as it always was
         None if app.panels[a].remote.is_some() => format!("{}{}", win.to.display(), std::path::MAIN_SEPARATOR),
-        None => win.to.join("*.*").display().to_string(),
+        None => win.to.join("*.*").text(),
     }
 }
 
@@ -471,7 +470,7 @@ impl CopyWin {
             self.copy_out_of_archive(app, queue, &t, &zip, &pre);
             return false;
         }
-        let dst = self.from.join(&t);
+        let dst = self.from.at(&t);
         let into = self.goes_into(&t, &dst, mask.is_some());
         let items = self.items_for(into, &dst, mask.as_deref());
         if self.kind == Kind::Link {
@@ -495,7 +494,7 @@ impl CopyWin {
         };
         let title = if mv { tr(app.de, "Bewegen", "Move") } else { tr(app.de, "Kopieren", "Copy") };
         // a moved name that is renamed lands under the new name (the cursor follows it)
-        app.land = dst.file_name().filter(|_| mv && !into).map(|n| n.to_string_lossy().into_owned());
+        app.land = dst.file_name().filter(|_| mv && !into).map(|n| n.text());
         app.queue = queue;
         app.start(fsops::Job::copy_plan(title, items, mv, plan));
         app.save_conf();
@@ -516,7 +515,7 @@ impl CopyWin {
     fn goes_into(&self, t: &str, dst: &Path, masked: bool) -> bool {
         t.is_empty()
             || t.ends_with(std::path::is_separator)
-            || (dst.is_dir() && !(self.names.len() == 1 && fsops::case_only(&self.from.join(&self.names[0]), dst)))
+            || (dst.is_dir() && !(self.names.len() == 1 && fsops::case_only(&self.from.at(&self.names[0]), dst)))
             || self.names.len() > 1
             || masked
             || (self.all && !self.marked.is_empty())
@@ -525,7 +524,7 @@ impl CopyWin {
     /// The (source, target) pairs of the copy: one per name and folder, or the one target when the copy goes under a new name.
     fn items_for(&self, into: bool, dst: &Path, mask: Option<&str>) -> Vec<(PathBuf, PathBuf)> {
         if !into {
-            return vec![(self.from.join(&self.names[0]), dst.to_path_buf())];
+            return vec![(self.from.at(&self.names[0]), dst.to_path_buf())];
         }
         let relative = self.relative && self.branch && mask.is_none();
         let folders: Vec<PathBuf> =
@@ -535,8 +534,8 @@ impl CopyWin {
             for n in &self.names {
                 let leaf = extra::leaf(n);
                 let name = mask.map_or_else(|| leaf.to_string(), |m| apply_mask(m, leaf));
-                let to = f.join(if relative { n.as_str() } else { name.as_str() });
-                items.push((self.from.join(n), to));
+                let to = f.at(if relative { n.as_str() } else { name.as_str() });
+                items.push((self.from.at(n), to));
             }
         }
         items
@@ -544,7 +543,7 @@ impl CopyWin {
 
     /// Copies out of an open archive: the entries are unpacked into the target folder.
     fn copy_out_of_archive(&self, app: &mut App, queue: bool, t: &str, zip: &Path, pre: &str) {
-        let dst = self.from.join(t);
+        let dst = self.from.at(t);
         // the folders of the archive come along, as they always did; files of a branch view arrive side by side
         let paths = !self.branch || self.relative;
         let plan = fsops::Plan { over: self.over as u8, only: only_of(&self.only), paths, ..Default::default() };
@@ -686,7 +685,7 @@ impl form::Tool for CopyWin {
             self.pick.open(app, &self.to);
         }
         if let Some(dir) = self.pick.show(app, ctx, enter) {
-            self.target = dir.join("*.*").display().to_string();
+            self.target = dir.join("*.*").text();
         }
         if closed || clicks.cancel {
             return false;
@@ -1034,7 +1033,7 @@ pub struct UnpackWin {
 
 /// Opens the unpack window for the archives `arcs`; `other` is the folder the other panel shows.
 pub fn open_unpack(app: &mut App, arcs: Vec<PathBuf>, other: PathBuf) {
-    let to = other.display().to_string();
+    let to = other.text();
     let base = arcs.first().and_then(|a| a.parent()).map(Path::to_path_buf).unwrap_or_default();
     // several archives side by side would mix their files
     let each = arcs.len() > 1;
@@ -1150,7 +1149,7 @@ impl UnpackWin {
         form::remember(&mut app.set, "unpack.only", &self.only);
         app.save_conf();
         let to = self.to.trim();
-        let dst = self.base.join(to.strip_suffix("*.*").unwrap_or(to));
+        let dst = self.base.at(to.strip_suffix("*.*").unwrap_or(to));
         let plan = fsops::Plan {
             over: self.over as u8,
             only: only_of(&self.only),
@@ -1215,7 +1214,7 @@ pub fn open_delete(app: &mut App, paths: Vec<PathBuf>, trash: bool) {
     let de = app.de;
     let text = match (paths.len(), paths.first()) {
         (1, Some(p)) => {
-            let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let name = p.file_name().map(|n| n.text()).unwrap_or_default();
             let what = if p.is_dir() {
                 tr(de, "das markierte Verzeichnis", "the marked folder")
             } else {

@@ -43,6 +43,11 @@ fn group(id: Result<u32, &str>) -> Option<(u32, String)> {
     }
 }
 
+/// The number of the user called `name`.
+pub fn user(name: &str) -> Option<u32> {
+    passwd(Err(name)).map(|u| u.0)
+}
+
 /// The name of a user (`grp` false) or a group; the number when nobody has it.
 pub fn name_of(grp: bool, id: u32) -> String {
     thread_local!(static KNOWN: RefCell<HashMap<(bool, u32), String>> = RefCell::default());

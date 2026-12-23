@@ -4,6 +4,7 @@ use super::{
     cmds, cmpdlg, conf, conf_path, confx, egui, fsops, hash, mech, modes, sys, tr, viewer, views, wire, Duration,
     Instant, Opts, Path, PathBuf,
 };
+use crate::raw::{self, Raw};
 use image::DynamicImage;
 use std::fs;
 use std::io;
@@ -184,9 +185,9 @@ fn secs(t: SystemTime) -> u64 {
 
 /// The store's file for the picture of `src` at this size.
 fn slot(db: &Path, src: &Path, size: u32) -> PathBuf {
-    let p = src.to_string_lossy();
+    let p = src.text();
     let mut h = hash::Hasher::new(hash::Algo::Md5);
-    h.update(if cfg!(windows) { p.to_lowercase() } else { p.into_owned() }.as_bytes());
+    h.update(if cfg!(windows) { p.to_lowercase() } else { p }.as_bytes());
     db.join(format!("{}_{size}.png", h.finish()))
 }
 
@@ -203,7 +204,7 @@ fn index(pic: &Path, src: &Path) {
         return;
     };
     if let Ok(mut f) = fs::File::options().create(true).append(true).open(dir.join(INDEX)) {
-        let _ = writeln!(f, "{}\t{}", name.to_string_lossy(), src.display());
+        let _ = writeln!(f, "{}\t{}", name.to_string_lossy(), src.text());
     }
 }
 
@@ -254,7 +255,7 @@ pub fn clean(db: &Path, deleted: bool, discs: bool, away: bool) -> io::Result<(u
         let Some((file, src)) = line.split_once('\t') else {
             continue;
         };
-        let (pic, src) = (db.join(file), Path::new(src));
+        let (pic, src) = (db.join(file), &raw::path(src));
         // a line whose picture went another way is just dropped
         if !own_name(file) || !pic.is_file() || keep.contains(&line) {
             continue;
@@ -280,7 +281,7 @@ pub fn clean(db: &Path, deleted: bool, discs: bool, away: bool) -> io::Result<(u
 /// Runs a program unseen, to its end or for `WAIT`. True = it ended well.
 fn run(prog: &str, args: &[String]) -> bool {
     let mut c = Command::new(prog);
-    c.args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    c.args(args.iter().map(|a| raw::path(a))).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     let Ok(mut child) = sys::quiet(&mut c).spawn() else {
         return false;
     };
@@ -309,7 +310,7 @@ fn by_program(prog: &str, params: &str, path: &Path, size: u32) -> Option<Dynami
 fn by_words(prog: &str, words: Vec<String>, marks: [&str; 3], path: &Path, size: u32) -> Option<DynamicImage> {
     let id: String = format!("{:?}", std::thread::current().id()).chars().filter(char::is_ascii_digit).collect();
     let out = std::env::temp_dir().join(format!("twin-panel-thumb-{}-{id}.png", std::process::id()));
-    let (file, to, s) = (path.display().to_string(), out.display().to_string(), size.to_string());
+    let (file, to, s) = (path.text(), out.text(), size.to_string());
     // the file comes last: its name may hold a mark itself
     let args: Vec<String> =
         words.into_iter().map(|a| a.replace(marks[0], &to).replace(marks[1], &s).replace(marks[2], &file)).collect();
@@ -369,7 +370,7 @@ pub fn system(path: &Path, size: u32) -> Option<DynamicImage> {
     {
         // the name is the MD5 sum of the file's address, written the way the desktops do
         let mut uri = String::from("file://");
-        for b in path.to_string_lossy().bytes() {
+        for &b in path.as_os_str().as_encoded_bytes() {
             match b {
                 b'A'..=b'Z'
                 | b'a'..=b'z'
@@ -408,13 +409,18 @@ pub fn system(path: &Path, size: u32) -> Option<DynamicImage> {
             .map(|k| cache.join("thumbnails").join(k).join(&name))
             .find(|p| age(p).is_some_and(|t| Some(t) >= age(path)));
         // no other program has looked at the file yet: the desktop's own maker for its type does it
-        pic.and_then(|p| image::open(p).ok()).or_else(|| {
-            let mut words = crate::apps::Env::system().thumbnailer(&crate::apps::mime_of(path))?;
-            words.iter_mut().filter(|w| *w == "%u").for_each(|w| w.clone_from(&uri));
-            let prog = words.remove(0);
-            by_words(&prog, words, ["%o", "%s", "%i"], path, size)
-        })
+        pic.and_then(|p| image::open(p).ok())
+            .or_else(|| by_maker(&crate::apps::Env::system(), &crate::apps::mime_of(path), path, size))
     }
+}
+
+/// A small picture by the desktop's own maker for the type.
+#[cfg(all(unix, not(target_os = "macos")))]
+pub fn by_maker(env: &crate::apps::Env, mime: &str, path: &Path, size: u32) -> Option<DynamicImage> {
+    let mut words = env.thumbnailer(mime)?;
+    words.iter_mut().filter(|w| *w == "%u").for_each(|w| *w = crate::clip::uri(path));
+    let prog = words.remove(0);
+    by_words(&prog, words, ["%o", "%s", "%i"], path, size)
 }
 
 fn head_text(path: &Path) -> Option<String> {

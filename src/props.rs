@@ -2,6 +2,7 @@
 //! (and, for some, set). They are built in and
 //! their source is called "intern".
 use super::{mech, sound, sys, tools, tr, HashMap, Path, PathBuf};
+use crate::raw::Raw;
 use chrono::{Datelike, Timelike};
 use std::time::SystemTime;
 use std::{fs, io};
@@ -214,7 +215,7 @@ fn num(n: i64) -> Val {
 
 /// The value of property `i` for one file.
 pub fn get(i: usize, path: &Path, md: &fs::Metadata, cx: &mut Cx) -> Val {
-    let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    let name = path.file_name().unwrap_or_default().text();
     let (stem, ext) = if md.is_dir() { (name.as_str(), "") } else { mech::split_name(&name) };
     let dir = path.parent().unwrap_or(Path::new(""));
     let a = bits(path, md);
@@ -234,7 +235,7 @@ pub fn get(i: usize, path: &Path, md: &fs::Metadata, cx: &mut Cx) -> Val {
                 .cloned()
                 .unwrap_or_default(),
         ),
-        "Path" => text(dir.display().to_string()),
+        "Path" => text(dir.text()),
         "Size" => num(if md.is_dir() { 0 } else { md.len() as i64 }),
         "Creation date" => date_val(md.created()),
         "Creation time" => time_val(md.created()),
@@ -310,7 +311,7 @@ fn partner(cx: &mut Cx, dir: &Path, stem: &str, ext: &str) -> bool {
 fn folder_names(dir: &Path) -> HashMap<String, Vec<String>> {
     let mut names: HashMap<String, Vec<String>> = HashMap::new();
     for e in fs::read_dir(dir).into_iter().flatten().flatten() {
-        let other = e.file_name().to_string_lossy().into_owned();
+        let other = e.file_name().text();
         let (st, ex) = mech::split_name(&other);
         names.entry(st.to_ascii_lowercase()).or_default().push(ex.to_ascii_lowercase());
     }

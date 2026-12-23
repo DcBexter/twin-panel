@@ -5,6 +5,7 @@ use super::{
     renamer, startargs, syncdlg, sys, tools, tr, App, Arc, Ask, Busy, Cmd, Dlg, Duration, Job, Key, Mutex, Out, Panel,
     Path, PathBuf, Tree, TOOLS,
 };
+use crate::raw::{self, At, Raw};
 use std::collections::HashSet;
 use std::io::{self, Write};
 
@@ -127,7 +128,7 @@ impl Tree {
             if self.cur > n {
                 self.cur += kids.len();
             }
-            self.rows.splice(n + 1..n + 1, kids.into_iter().map(|k| (path.join(k), depth + 1, false)));
+            self.rows.splice(n + 1..n + 1, kids.into_iter().map(|k| (path.at(k), depth + 1, false)));
         }
         self.rows[n].2 = !open;
     }
@@ -364,7 +365,7 @@ impl App {
         if self.opts.hist_save {
             for (i, p) in self.panels.iter().enumerate() {
                 for h in p.hist.iter().filter(|h| **h != p.dir) {
-                    put_line(out, &format!("hist{i}"), h.display().to_string());
+                    put_line(out, &format!("hist{i}"), h.text());
                 }
             }
         }
@@ -447,7 +448,7 @@ impl App {
         // lock and own title follow the tab they belong to
         for (k, t) in tabs.iter().enumerate() {
             let t = if k == self.tab[i] { &self.panels[i] } else { t };
-            put_line(out, &format!("tab{i}"), t.dir.display().to_string());
+            put_line(out, &format!("tab{i}"), t.dir.text());
             if let Some(far) = t.far() {
                 put_line(out, &format!("tabr{i}"), far);
             }
@@ -517,7 +518,7 @@ impl App {
             "hist0" | "hist1" => {
                 let p = &mut self.panels[side];
                 if (Path::new(v).is_absolute() || places::is_address(v)) && p.hist.len() < 10000 {
-                    p.hist.insert(p.hist.len() - 1, v.into());
+                    p.hist.insert(p.hist.len() - 1, raw::path(v));
                     p.hist_pos = p.hist.len() - 1;
                 }
             }
@@ -916,7 +917,7 @@ impl App {
     /// The plain file under the cursor; none = a message says so.
     pub fn cur_file(&mut self) -> Option<PathBuf> {
         let p = &self.panels[self.active];
-        let f = p.cur().filter(|e| !e.is_dir && p.zip.is_none() && p.remote.is_none()).map(|e| p.dir.join(&e.name));
+        let f = p.cur().filter(|e| !e.is_dir && p.zip.is_none() && p.remote.is_none()).map(|e| p.dir.at(&e.name));
         if f.is_none() {
             let (title, text) = (
                 tr(self.de, "Datei", "File"),
@@ -971,7 +972,7 @@ impl App {
         let made = std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
-            .open(dir.join(text))
+            .open(dir.at(text))
             .and_then(|mut f| f.write_all((marked.join("\n") + "\n").as_bytes()));
         match made {
             Ok(()) => self.reload_keep(),
@@ -981,7 +982,7 @@ impl App {
 
     /// Marks the files of panel `a` whose names the file `text` in the folder `dir` lists.
     fn selection_file_read(&mut self, a: usize, dir: &Path, text: &str, de: bool) {
-        let listed = match fsops::read_head(&dir.join(text), None, 4 << 20) {
+        let listed = match fsops::read_head(&dir.at(text), None, 4 << 20) {
             Ok(b) => cmds::list_text(&b),
             Err(e) => return self.error(format!("{text}\n{e}")),
         };
@@ -1116,16 +1117,14 @@ impl App {
         if s.names.is_empty() || self.in_zip() {
             return;
         }
-        attrdlg::open_attr(self, s.names.iter().map(|n| s.dir.join(n)).collect(), &arg);
+        attrdlg::open_attr(self, s.names.iter().map(|n| s.dir.at(n)).collect(), &arg);
     }
 
     fn test_zip(&mut self, s: Scope) {
         let conf = self.pack_conf();
         let mut zips: Vec<PathBuf> = match &self.panels[s.a].zip {
             Some((z, _)) => vec![z.clone()],
-            None => {
-                s.names.iter().map(|n| s.dir.join(n)).filter(|p| p.is_file() && conf.kind_at(p).is_some()).collect()
-            }
+            None => s.names.iter().map(|n| s.dir.at(n)).filter(|p| p.is_file() && conf.kind_at(p).is_some()).collect(),
         };
         if zips.is_empty() {
             return self.info(
@@ -1140,7 +1139,7 @@ impl App {
     fn open_with_cmd(&mut self) {
         let Some(f) = self.cur_file() else { return };
         let dir = f.parent().map(|p| p.to_path_buf()).unwrap_or_default();
-        let name = f.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let name = f.file_name().unwrap_or_default().text();
         if !assoc::open_with(self, &dir, &name) {
             assoc::system_open_with(self, &f);
         }
@@ -1160,7 +1159,7 @@ impl App {
         if self.in_zip() {
             return;
         }
-        let file = s.cur.as_ref().map(|n| s.dir.join(n)).filter(|f| f.is_file());
+        let file = s.cur.as_ref().map(|n| s.dir.at(n)).filter(|f| f.is_file());
         let mut list = self.panels[s.a].shown() + "\n\n";
         for e in self.panels[s.a].entries.iter().filter(|e| e.name != "..") {
             let size = if e.is_dir { "<DIR>".to_string() } else { mech::thousands(e.size, &self.opts.fmt) };
@@ -1203,7 +1202,7 @@ impl App {
         if self.in_zip() {
             return;
         }
-        let name = s.cur.filter(|n| s.dir.join(n).is_file()).unwrap_or(tr(s.de, "auswahl.txt", "selection.txt").into());
+        let name = s.cur.filter(|n| s.dir.at(n).is_file()).unwrap_or(tr(s.de, "auswahl.txt", "selection.txt").into());
         let label = tr(s.de, "Datei mit einem Namen pro Zeile:", "File with one name per line:");
         self.input(
             Ask::SelFromFile,
@@ -1307,7 +1306,7 @@ impl App {
             return;
         }
         let de = s.de;
-        let path = s.cur.map(|n| s.dir.join(n)).filter(|f| f.is_dir()).unwrap_or(s.dir);
+        let path = s.cur.map(|n| s.dir.at(n)).filter(|f| f.is_dir()).unwrap_or(s.dir);
         let own_page = cfg!(any(windows, target_os = "macos"));
         let question = match (own_page, on) {
             (true, _) => tr(

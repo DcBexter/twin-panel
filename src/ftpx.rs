@@ -4,6 +4,7 @@ use super::{
     cmds, copydlg, egui, extra, fsops, ftp, ftpcopy, ftplink, ftptemp, mech, tools, tr, watch, wire, App, Arc, Ask,
     Cmd, Dlg, Duration, Entry, Instant, Mutex, Out, PathBuf, VIEW_MAX,
 };
+use crate::raw::At;
 use extra::{ok_name, rjoin, say};
 use ftp::{split_path, Item};
 use ftpcopy::{cancelled, Flow, Kit};
@@ -310,7 +311,7 @@ impl App {
     /// Copies what is marked on the server to `t` on this computer.
     fn ftp_download(&mut self, link: Arc<Link>, from: &str, t: &str, kit: Kit) {
         let p = &self.panels[self.active];
-        let (picked, dst) = (p.picked(), p.dir.join(t)); // an absolute path replaces the folder
+        let (picked, dst) = (p.picked(), p.dir.at(t)); // an absolute path replaces the folder
         let into = picked.len() > 1 || t.is_empty() || t.ends_with(['/', '\\']) || dst.is_dir();
         let place = |it: &Item| if into { dst.join(&it.name) } else { dst.clone() };
         let items = picked.into_iter().map(|it| (rjoin(from, &it.name), it.clone(), place(&it))).collect();
@@ -320,7 +321,7 @@ impl App {
     /// Copies `names` in the folder `dir` of this computer to `path` on the server.
     fn ftp_upload(&mut self, link: Arc<Link>, path: String, dir: PathBuf, names: Vec<String>, kit: Kit) {
         // the branch view lists files with their folder: they arrive side by side
-        let items: Vec<(PathBuf, String)> = names.iter().map(|n| (dir.join(n), extra::leaf(n).to_string())).collect();
+        let items: Vec<(PathBuf, String)> = names.iter().map(|n| (dir.at(n), extra::leaf(n).to_string())).collect();
         self.ftp_transfer(verb(self.de, kit.mv), kit, vec![link], move |f, l| {
             let (path, into) = landing(&l[0], f.stop, &path, items.len() == 1)?;
             let to = |n: String| if into { rjoin(&path, &n) } else { path.clone() };

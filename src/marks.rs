@@ -3,6 +3,7 @@
 //! comparison takes, B parts of the path, L F D a file that lists the marked ones, |name| the environment.
 //! Small letters give the short names of DOS. Behind a mark, `:~start,length` takes a part of its text.
 use super::{cmds, extra, mech, sys, tr, App, Path};
+use crate::raw::{At, Raw};
 use std::{fs, io};
 
 /// How the marks after it are read; `X x Q` change it on the way, the others count wherever they stand.
@@ -87,8 +88,8 @@ impl Marks<'_> {
     }
 
     fn short(&self, i: usize, n: &str) -> String {
-        let p = sys::short_path(&self.app.panels[i].dir.join(n));
-        p.file_name().filter(|_| !n.is_empty()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+        let p = sys::short_path(&self.app.panels[i].dir.at(n));
+        p.file_name().filter(|_| !n.is_empty()).map(|n| n.text()).unwrap_or_default()
     }
 
     fn folder(&self, i: usize, short: bool) -> String {
@@ -96,11 +97,11 @@ impl Marks<'_> {
         match (&p.zip, &p.remote) {
             (Some((z, inner)), _) if self.zip => {
                 let inner = inner.trim_end_matches('/').replace('/', std::path::MAIN_SEPARATOR_STR);
-                if inner.is_empty() { z.clone() } else { z.join(inner) }.display().to_string()
+                if inner.is_empty() { z.clone() } else { z.join(inner) }.text()
             }
             (_, Some(_)) if short => p.shown(),
-            _ if short => sys::short_path(&p.dir).display().to_string(),
-            _ => p.dir.display().to_string(),
+            _ if short => sys::short_path(&p.dir).text(),
+            _ => p.dir.text(),
         }
     }
 
@@ -139,8 +140,8 @@ impl Marks<'_> {
                 vals: vec![if c == 'v' { self.cursor(i) } else { name(self.cursor(i)) }],
             },
             'V' => {
-                let full = self.app.panels[i].dir.join(self.cursor(i));
-                Hit { len: 1, what: What::Name, vals: vec![full.display().to_string()] }
+                let full = self.app.panels[i].dir.at(self.cursor(i));
+                Hit { len: 1, what: What::Name, vals: vec![full.text()] }
             }
             'O' | 'o' => Hit { len: 1, what: What::Name, vals: vec![mech::split_name(&name(self.cursor(i))).0.into()] },
             'E' | 'e' => Hit { len: 1, what: What::Name, vals: vec![mech::split_name(&name(self.cursor(i))).1.into()] },
@@ -194,8 +195,8 @@ impl Marks<'_> {
         if name.is_empty() {
             return name;
         }
-        let p = self.app.panels[i].dir.join(name);
-        if short { sys::short_path(&p) } else { p }.display().to_string()
+        let p = self.app.panels[i].dir.at(name);
+        if short { sys::short_path(&p) } else { p }.text()
     }
 
     /// The name of one folder of the path, for what follows `%B`: counted from the end, with `+` from the start;
@@ -207,16 +208,13 @@ impl Marks<'_> {
         let i = self.side(how == Some('T'));
         let mut dir = self.app.panels[i].dir.clone();
         if matches!(how, None | Some('+')) {
-            dir = dir.join(self.cursor(i)).parent().map(Path::to_path_buf).unwrap_or(dir);
+            dir = dir.at(self.cursor(i)).parent().map(Path::to_path_buf).unwrap_or(dir);
         }
         if short {
             dir = sys::short_path(&dir);
         }
-        let parts: Vec<String> = dir
-            .components()
-            .filter(|c| *c != std::path::Component::RootDir)
-            .map(|c| c.as_os_str().to_string_lossy().into_owned())
-            .collect();
+        let parts: Vec<String> =
+            dir.components().filter(|c| *c != std::path::Component::RootDir).map(|c| c.as_os_str().text()).collect();
         let n = digit.unwrap_or(0) as usize;
         let part = match (how, digit) {
             (Some('+'), None) => parts.first().cloned(),
@@ -236,12 +234,12 @@ impl Marks<'_> {
         let (a, o) = (self.side(false), self.side(true));
         let sides = if self.both { vec![(a, self.names(a)), (o, self.marked(o))] } else { vec![(a, self.names(a))] };
         for (i, n) in sides.into_iter().flat_map(|(i, v)| v.into_iter().map(move |n| (i, n))) {
-            let mut full = self.app.panels[i].dir.join(&n);
+            let mut full = self.app.panels[i].dir.at(&n);
             if kind.is_lowercase() {
                 full = sys::short_path(&full);
             }
-            let file = full.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or(n);
-            text += &if kind.eq_ignore_ascii_case(&'L') { full.display().to_string() } else { file };
+            let file = full.file_name().map(|n| n.text()).unwrap_or(n);
+            text += &if kind.eq_ignore_ascii_case(&'L') { full.text() } else { file };
             text += if cfg!(windows) { "\r\n" } else { "\n" };
         }
         let data = match set {
@@ -254,7 +252,7 @@ impl Marks<'_> {
         let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let path = std::env::temp_dir().join(format!("twin-panel-{}-{n}.lst", std::process::id()));
         fs::write(&path, data)?;
-        Ok(path.display().to_string())
+        Ok(path.text())
     }
 }
 
