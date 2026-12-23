@@ -1004,8 +1004,8 @@ fn search(names: &str, text: &str, flags: &str) -> (find::Query, bool) {
         q.size_op = part(6).parse().ok().filter(|o| *o < 3).unwrap_or(0);
     }
     let sign = |c: u8| [Some(false), Some(true)].get(c.wrapping_sub(b'0') as usize).copied().flatten();
-    for k in 0..5 {
-        q.attrs[k] = sign(digit(9, k));
+    for (k, a) in q.attrs.iter_mut().take(5).enumerate() {
+        *a = sign(digit(9, k));
     }
     q.attrs[5] = sign(digit(1, 5));
     q.attr_on = q.attrs.iter().any(Option::is_some);

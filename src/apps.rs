@@ -499,8 +499,26 @@ impl Program {
         OsString::from_vec(out)
     }
 
+    /// The entry puts file names into a line for a shell, and the shell would take this name for more than a name.
+    fn shell_reads(&self, file: &Path) -> bool {
+        let words = words(&self.exec);
+        let shell = |w: &String| matches!(w.rsplit('/').next(), Some("sh" | "bash" | "dash" | "zsh" | "ksh" | "fish"));
+        let inside = |w: &String| w.len() > 2 && ["%f", "%F", "%u", "%U"].iter().any(|c| w.contains(c));
+        let plain = |c: char| c.is_alphanumeric() || " /._-+,=@:%".contains(c);
+        words.iter().any(shell) && words.iter().any(inside) && !file.to_string_lossy().chars().all(plain)
+    }
+
     /// Opens the files with this program; `dir` is where it starts.
     pub fn open(&self, files: &[PathBuf], dir: &Path) -> io::Result<()> {
+        if let Some(f) = files.iter().find(|f| self.shell_reads(f)) {
+            let text = format!(
+                "{}: {}\nDieses Programm liest Dateinamen als Befehl. Bitte die Datei vorher umbenennen.\n\
+                 This program reads file names as a command. Please rename the file first.",
+                self.name,
+                f.display()
+            );
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, text));
+        }
         for argv in self.commands(files) {
             let mut c = if self.terminal { lnx::in_terminal(&argv)? } else { command_of(&argv) };
             lnx::start(c.current_dir(dir)).map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", self.name)))?;
@@ -1070,6 +1088,18 @@ mod tests {
         assert_eq!(new, "# note\n[Default Applications]\ntext/plain=c.desktop;\nimage/png=a.desktop\n\n[Other]\nx=1\n");
         assert_eq!(edit_list("", "A", "m", "v;"), "[A]\nm=v;\n");
         assert_eq!(edit_list("[A]\nm=v;\n", "A", "m", ""), "[A]\n");
+    }
+
+    #[test]
+    fn a_shell_never_gets_a_name_it_would_run() {
+        let p = |exec: &str| Program { name: "x".into(), exec: exec.into(), ..Default::default() };
+        let (bad, good) = (PathBuf::from("/x/a$(touch y).png"), PathBuf::from("/x/Übung 1.png"));
+        for exec in ["sh -c \"view %f\"", "env A=1 /bin/bash -c \"view '%u'\""] {
+            assert!(p(exec).open(std::slice::from_ref(&bad), Path::new("/")).is_err());
+            assert!(!p(exec).shell_reads(&good));
+        }
+        // a name that is a word of its own is never read by the shell
+        assert!(!p("sh -c \"view \\\"$1\\\"\" x %f").shell_reads(&bad) && !p("view --file=%f").shell_reads(&bad));
     }
 
     #[test]
