@@ -1022,10 +1022,8 @@ fn archives() {
         r.key(Key::Escape, NONE);
         assert!(r.calm());
     }
-    for (key, m) in [(Key::F7, ALT), (Key::L, CTRL)] {
-        r.key(key, m);
-        zip_note(&mut r);
-    }
+    r.key(Key::L, CTRL);
+    zip_note(&mut r);
 
     // copying out of the archive
     r.go(0, "out");

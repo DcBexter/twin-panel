@@ -106,6 +106,7 @@ impl App {
             Cmd::Props => self.ftp_props(a, &path),
             Cmd::CalcSpace if any => self.ftp_space(a, link, path),
             Cmd::Move | Cmd::Delete | Cmd::DeleteHard | Cmd::CalcSpace => {}
+            Cmd::Sync | Cmd::Diff => return false,
             c if same_on_a_server(c) => return false,
             _ => {
                 let text = tr(de, "Das geht auf einem FTP-Server nicht.", "This does not work on an FTP server.");

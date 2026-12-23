@@ -41,6 +41,7 @@ mod panes;
 mod picks;
 #[rustfmt::skip]
 mod picks_data;
+mod place;
 mod props;
 mod renamer;
 mod syncdlg;
@@ -1889,7 +1890,7 @@ impl App {
     }
 
     fn search(&mut self) {
-        if !self.in_zip() {
+        if self.panels[self.active].remote.is_none() || !self.in_zip() {
             let f = find::Find::new(self);
             self.tool(f);
         }
@@ -3688,10 +3689,8 @@ fn refused_by_ftp(c: Cmd) -> bool {
             | Cmd::Combine
             | Cmd::Encode
             | Cmd::Decode
-            | Cmd::Sync
             | Cmd::CmpDirs
             | Cmd::CmpHide
-            | Cmd::Diff
             | Cmd::Match
     )
 }
@@ -4021,6 +4020,8 @@ mod e2e;
 mod e2e_archive;
 #[cfg(test)]
 mod e2e_ftp;
+#[cfg(test)]
+mod e2e_tools;
 #[cfg(test)]
 mod e2e_viewer;
 

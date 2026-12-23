@@ -22,10 +22,22 @@ pub struct Link {
 }
 
 /// A new listing for a panel: the connection, the folder it showed, the folder listed now, what is in it.
-type Fresh = (Arc<Link>, String, String, Vec<Item>);
+pub type Fresh = (Arc<Link>, String, String, Vec<Item>);
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+impl PartialEq for Link {
+    fn eq(&self, other: &Link) -> bool {
+        self.end == other.end && self.name() == other.name()
+    }
+}
+
+impl std::fmt::Debug for Link {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str(&self.end)
+    }
 }
 
 impl Link {
@@ -126,6 +138,16 @@ fn list_near(c: &mut Ftp, path: &str) -> io::Result<(String, Vec<Item>)> {
             r => return r.map(|v| (at, v)),
         }
     }
+}
+
+/// Lists the folder of a panel again after work on its server, also when that was stopped.
+pub fn listed(shown: Option<(Arc<Link>, String)>) -> Option<Fresh> {
+    let (link, path) = shown?;
+    let got = link.run(&AtomicBool::new(false), |c| {
+        c.forget();
+        list_near(c, &path)
+    });
+    got.ok().map(|(at, items)| (link, path, at, items))
 }
 
 /// The rights as a Unix listing shows them, e.g. "drwxr-xr-x"; empty when the server gave none.
@@ -266,15 +288,7 @@ impl App {
         let shown = [0, 1].map(|i| self.panels[i].server());
         self.ftp_spawn(title, move |stop, note| {
             let res = work(stop, note);
-            let calm = AtomicBool::new(false); // the folders are listed even when the work was stopped
-            let fresh = shown.map(|s| {
-                let (link, path) = s?;
-                let got = link.run(&calm, |c| {
-                    c.forget();
-                    list_near(c, &path)
-                });
-                got.ok().map(|(at, items)| (link, path, at, items))
-            });
+            let fresh = shown.map(listed);
             let stopped = stop.load(Relaxed);
             Out::Then(Box::new(move |app| {
                 app.ftp_fresh(fresh);
@@ -288,7 +302,7 @@ impl App {
     }
 
     /// Puts new listings into the panels that still show those folders.
-    fn ftp_fresh(&mut self, fresh: [Option<Fresh>; 2]) {
+    pub fn ftp_fresh(&mut self, fresh: [Option<Fresh>; 2]) {
         for (p, f) in self.panels.iter_mut().zip(fresh) {
             let Some((link, path, at, items)) = f else { continue };
             if p.server().is_some_and(|(l, now)| Arc::ptr_eq(&l, &link) && now == path) {

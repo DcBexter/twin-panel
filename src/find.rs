@@ -1,15 +1,25 @@
 //! The search window, saved searches, and the selection types built from them.
 use super::{
-    conf, egui, extra, form, fsops, hash, mech, ops, pack, preselect, props, sys, tools, tr, vec2, viewer, App, Arc,
-    AtomicU8, Entry, HashMap, Key, Mutex, Ordering, Path, PathBuf,
+    conf, copydlg, egui, extra, form, fsops, hash, mech, more, ops, pack, place, preselect, props, sys, tools, tr,
+    vec2, viewer, App, Arc, AtomicU8, Dlg, Entry, HashMap, Key, Mutex, Ordering, Path, PathBuf,
 };
+use crate::place::Place;
 use chrono::Datelike;
 use regex::{Regex, RegexBuilder};
+use std::collections::BTreeSet;
+use std::io::Read as _;
 use std::sync::atomic::AtomicBool;
 use std::{fs, io};
 
 /// Files are read whole for the text search, up to this size.
 const TEXT_MAX: u64 = 64 << 20;
+/// Bigger files are searched block by block. Each block starts OVERLAP bytes before the end of the last one,
+/// so a match that crosses a border is found.
+// ponytail: a match longer than OVERLAP that crosses a border is missed
+const BLOCK: usize = 16 << 20;
+const OVERLAP: usize = 1 << 20;
+/// So near to a border of a block a match is not taken when its pattern asks what stands beside it.
+const EDGE: usize = 8;
 /// The bytes of a file that are summed first when duplicates by content are looked for.
 const HEAD_MAX: u64 = 64 << 10;
 /// How many earlier result lists "<" goes back through.
@@ -216,7 +226,7 @@ fn ago(n: u64, unit: usize) -> i64 {
     t.map_or(0, |t| t.timestamp())
 }
 
-fn parse_hex(s: &str) -> Option<Vec<u8>> {
+pub fn parse_hex(s: &str) -> Option<Vec<u8>> {
     let d: Vec<u32> = s.chars().filter(|c| !c.is_whitespace()).map(|c| c.to_digit(16)).collect::<Option<_>>()?;
     (!d.is_empty() && d.len().is_multiple_of(2)).then(|| d.chunks(2).map(|p| (p[0] * 16 + p[1]) as u8).collect())
 }
@@ -366,6 +376,10 @@ pub struct Job {
     rules: Vec<props::Rule>,
     text_props: Vec<usize>,
     cx: props::Cx,
+    /// the pattern asks for the start or end of a word or of the text
+    edges: bool,
+    /// a search that is stopped does not read a big file to its end
+    stop: tools::Stop,
 }
 
 impl Job {
@@ -390,6 +404,10 @@ impl Job {
             },
             text_props: if q.enc[5] { prop_list(&q.text_props) } else { Vec::new() },
             cx: props::Cx::default(),
+            // ponytail: a "^" or "$" that is meant as itself costs nothing but a second look at the borders
+            edges: q.words
+                || (q.text_regex && ["^", "$", "\\b", "\\B", "\\A", "\\z"].iter().any(|e| q.text.contains(e))),
+            stop: Default::default(),
             q: q.clone(),
         })
     }
@@ -472,25 +490,70 @@ impl Job {
                 return true;
             }
         }
-        // ponytail: the file is read whole and once more per ticked character set, so files over 64 MB are passed by; search block by block if they matter
-        md.len() <= TEXT_MAX && fs::read(path).is_ok_and(|b| self.in_bytes(&b))
+        if md.len() <= TEXT_MAX {
+            fs::read(path).is_ok_and(|b| self.in_bytes(&b))
+        } else {
+            self.in_blocks(path)
+        }
+    }
+
+    /// The text search in a file read block by block (every block is `BLOCK` bytes after the carried
+    /// `OVERLAP`). The block starts stay even, so UTF-16 text keeps its alignment.
+    fn in_blocks(&self, path: &Path) -> bool {
+        let Ok(mut f) = fs::File::open(path) else {
+            return false;
+        };
+        let (mut block, mut first, mut big) = (Vec::new(), true, false);
+        while !self.stop.load(Ordering::Relaxed) {
+            let Ok(got) = io::Read::take(&mut f, BLOCK as u64).read_to_end(&mut block) else {
+                return false;
+            };
+            big |= first && block.starts_with(&[0xFE, 0xFF]);
+            let last = got < BLOCK;
+            if self.in_part(&block, first, last) {
+                return true;
+            }
+            if last {
+                return false;
+            }
+            // each block tells the byte order again
+            let mark: &[u8] = if big { &[0xFE, 0xFF] } else { &[] };
+            block = [mark, &block[block.len() - OVERLAP..]].concat();
+            first = false;
+        }
+        false
     }
 
     fn has(&self, hay: &str) -> bool {
-        self.text_re.as_ref().is_some_and(|r| r.is_match(hay))
+        self.has_part(hay, true, true)
+    }
+
+    /// The pattern in a part of a text; `first` and `last` = the part begins or ends with the text.
+    fn has_part(&self, hay: &str, first: bool, last: bool) -> bool {
+        let Some(re) = &self.text_re else { return false };
+        if !self.edges || (first && last) {
+            return re.is_match(hay);
+        }
+        // where the text was cut it only seems to begin or end; the next block has that place in its middle
+        re.find_iter(hay).any(|m| (first || m.start() >= EDGE) && (last || m.end() + EDGE <= hay.len()))
     }
 
     /// The text search in the bytes of a file, read by each ticked character set.
     pub fn in_bytes(&self, b: &[u8]) -> bool {
+        self.in_part(b, true, true)
+    }
+
+    fn in_part(&self, b: &[u8], first: bool, last: bool) -> bool {
         if let Some(h) = &self.hex {
             return b.windows(h.len()).any(|w| w == &h[..]);
         }
         let e = self.q.enc;
+        let has = |s: String| self.has_part(&s, first, last);
         // no box ticked reads like the first one
-        ((e[0] || !e.contains(&true)) && self.has(&sys::decode(0, b).unwrap_or_else(|| tools::plain_dec(b, false))))
-            || (e[1] && self.has(&sys::decode(1, b).unwrap_or_else(|| tools::plain_dec(b, true))))
-            || (e[2] && self.has(&utf16(b)))
-            || (e[3] && self.has(&String::from_utf8_lossy(b)))
+        ((e[0] || !e.contains(&true)) && has(sys::decode(0, b).unwrap_or_else(|| tools::plain_dec(b, false))))
+            || (e[1] && has(sys::decode(1, b).unwrap_or_else(|| tools::plain_dec(b, true))))
+            || (e[2] && has(utf16(b)))
+            || (e[3] && has(String::from_utf8_lossy(b).into_owned()))
     }
 }
 
@@ -520,6 +583,7 @@ impl Run {
     pub fn start(q: &Query, roots: Vec<PathBuf>, flat: bool, de: bool) -> Result<Run, String> {
         let sh = Arc::new(Shared::default());
         let mut w = Walk { job: Job::new(q, de)?, sh: sh.clone(), cand: Vec::new() };
+        w.job.stop = sh.stop.clone();
         std::thread::spawn(move || {
             w.go(roots, flat);
             w.sh.done.store(true, Ordering::Relaxed);
@@ -576,11 +640,12 @@ impl Walk {
 
     /// One file or folder on a drive: the question, and a look inside when it is an archive.
     fn one(&mut self, path: &Path, md: &fs::Metadata) {
-        if self.job.fits(path, md) {
+        // a search that was stopped within the file has no answer for it
+        if self.job.fits(path, md) && !self.stopped() {
             self.hit(Hit { path: path.to_path_buf(), is_dir: md.is_dir(), arch: None }, md.len());
         }
-        if self.job.q.archives && md.is_file() && pack::kind(&path.to_string_lossy()).is_some() && self.job.plain() {
-            self.archive(path);
+        if self.job.q.archives && md.is_file() && pack::kind(&path.to_string_lossy()).is_some() {
+            self.archive(path, String::new(), -1);
         }
     }
 
@@ -607,31 +672,53 @@ impl Walk {
         }
     }
 
-    /// The files inside an archive by name, size, time and text.
-    fn archive(&mut self, zip: &Path) {
+    /// The files inside an archive, from the folder `pre` on ("" or "a/b/"), `depth` folders deep.
+    fn archive(&mut self, zip: &Path, pre: String, depth: i32) {
         // ponytail: the archive is opened once per folder in it, and other formats than ZIP are copied first; read the list once if big archives get slow
-        let mut stack = vec![String::new()];
-        while let Some(pre) = stack.pop() {
+        let mut stack = vec![(pre, 0)];
+        while let Some((pre, level)) = stack.pop() {
             if self.stopped() {
                 return;
             }
+            *self.sh.at.lock().unwrap() = zip.join(&pre).display().to_string();
             let Ok(list) = fsops::list_zip(zip, &pre) else { continue };
             for e in list {
-                let inner = format!("{pre}{}", e.name);
-                if e.is_dir {
-                    stack.push(format!("{inner}/"));
+                if e.is_dir && (depth < 0 || level < depth) {
+                    stack.push((format!("{pre}{}/", e.name), level + 1));
                 }
-                if !self.job.light(&e.name, e.is_dir, e.size, e.mtime) {
-                    continue;
-                }
-                if self.job.has_text()
-                    && fsops::read_head(zip, Some(&inner), TEXT_MAX).is_ok_and(|b| self.job.in_bytes(&b))
-                        == self.job.q.not
-                {
-                    continue;
-                }
-                let path = inner.split('/').fold(zip.to_path_buf(), |p, c| p.join(c));
-                self.hit(Hit { path, is_dir: e.is_dir, arch: Some((zip.to_path_buf(), inner)) }, e.size);
+                self.packed(zip, &pre, e);
+            }
+        }
+    }
+
+    /// One entry of an archive by name, size, time and text.
+    fn packed(&mut self, zip: &Path, pre: &str, e: Entry) {
+        if !self.job.plain() || !self.job.light(&e.name, e.is_dir, e.size, e.mtime) {
+            return;
+        }
+        let inner = format!("{pre}{}", e.name);
+        // ponytail: of an entry the first 64 MB are searched
+        if self.job.has_text()
+            && fsops::read_head(zip, Some(&inner), TEXT_MAX).is_ok_and(|b| self.job.in_bytes(&b)) == self.job.q.not
+        {
+            return;
+        }
+        let path = inner.split('/').fold(zip.to_path_buf(), |p, c| p.join(c));
+        self.hit(Hit { path, is_dir: e.is_dir, arch: Some((zip.to_path_buf(), inner)) }, e.size);
+    }
+
+    /// A root of the search that lies in an archive: a folder is gone through, a file (or with `flat`
+    /// also a folder) is asked itself.
+    fn in_archive(&mut self, zip: &Path, inner: &str, flat: bool) {
+        let (up, name) = inner.rsplit_once('/').map_or(("", inner), |(u, n)| (u, n));
+        let up = if up.is_empty() { String::new() } else { format!("{up}/") };
+        let own = fsops::list_zip(zip, &up).ok().and_then(|l| l.into_iter().find(|e| e.name == name));
+        match own {
+            Some(e) if flat || !e.is_dir => self.packed(zip, &up, e),
+            None if !inner.is_empty() => {}
+            _ => {
+                let pre = if inner.is_empty() { String::new() } else { format!("{inner}/") };
+                self.archive(zip, pre, self.job.q.depth);
             }
         }
     }
@@ -650,12 +737,30 @@ impl Walk {
         let text = sys::output(&mut c).and_then(|_| fs::read(&out));
         let _ = fs::remove_file(&out);
         let Ok(text) = text else { return false };
+        let text = String::from_utf8_lossy(&text).into_owned();
+        self.each_line(root, text.lines().map(|l| l.trim_start_matches('\u{feff}').trim()));
+        true
+    }
+
+    /// The index search of Linux: plocate or locate lists the names below `root` that still exist
+    /// (`-e`); each of them is then asked here like a file the walk found.
+    fn locate(&mut self, prog: &Path, root: &Path) -> bool {
+        let mut c = std::process::Command::new(prog);
+        c.args(["-0", "-e", "--"]).arg(locate_pattern(root));
+        *self.sh.at.lock().unwrap() = root.display().to_string();
+        let Ok(text) = sys::output(&mut c) else { return false };
+        self.each_line(root, text.split('\0').filter(|l| !l.is_empty()));
+        true
+    }
+
+    /// Asks each listed path (below `root`, within the depth) the question of the search.
+    fn each_line<'a>(&mut self, root: &Path, lines: impl Iterator<Item = &'a str>) {
         let depth = self.job.q.depth;
-        for line in String::from_utf8_lossy(&text).lines() {
+        for line in lines {
             if self.stopped() {
                 break;
             }
-            let p = Path::new(line.trim_start_matches('\u{feff}').trim());
+            let p = Path::new(line);
             let level = p.strip_prefix(root).map_or(0, |r| r.components().count());
             if level == 0 || (depth >= 0 && level as i32 > depth + 1) {
                 continue;
@@ -664,16 +769,23 @@ impl Walk {
                 self.one(p, &md);
             }
         }
-        true
     }
 
     fn go(&mut self, roots: Vec<PathBuf>, flat: bool) {
         let es = if self.job.q.everything { ops::es_exe() } else { None };
+        let loc = if self.job.q.everything && es.is_none() { locate_exe() } else { None };
         for r in roots {
-            let Ok(md) = fs::metadata(&r) else { continue };
+            let Ok(md) = fs::metadata(&r) else {
+                if let Some((zip, inner)) = archive_of(&r) {
+                    self.in_archive(&zip, &inner, flat);
+                }
+                continue;
+            };
             if flat || !md.is_dir() {
                 self.one(&r, &md);
-            } else if !es.as_ref().is_some_and(|es| self.everything(es, &r)) {
+            } else if !es.as_ref().is_some_and(|es| self.everything(es, &r))
+                && !loc.as_ref().is_some_and(|p| self.locate(p, &r))
+            {
                 self.tree(&r);
             }
         }
@@ -821,6 +933,13 @@ enum Act {
     Load,
     Save,
     Delete,
+    /// the chosen hits go to the clipboard, as paths or as names
+    CopyPaths,
+    CopyNames,
+    /// the chosen hits are copied to a folder that is asked for
+    CopyTo,
+    /// the chosen files on disk are deleted, after the question
+    DelHits,
 }
 
 /// The search window (Alt+F7).
@@ -858,6 +977,12 @@ pub struct Find {
     fresh: bool,
     /// the list scrolls to the chosen line
     jump: bool,
+    /// the hits picked with Ctrl or Shift, 1-based like `sel`; the cursor hit counts too
+    picks: BTreeSet<usize>,
+    /// the folder asked for to copy the chosen hits to
+    copy_to: Option<String>,
+    /// hits were deleted: those that are gone leave the list
+    prune: bool,
 }
 
 /// A "+" with the properties to tick; `list` holds their English names with "," between them.
@@ -913,11 +1038,11 @@ fn day_menu(ui: &mut egui::Ui, de: bool, s: &mut String) {
 
 impl Find {
     pub fn new(app: &App) -> Find {
-        let p = &app.panels[app.active];
+        let (p, at) = (&app.panels[app.active], Place::of(app, app.active));
         Find {
-            q: Query { dirs: p.dir.display().to_string(), ..Default::default() },
-            marked: p.entries.iter().filter(|e| e.selected).map(|e| p.dir.join(&e.name)).collect(),
-            es: ops::es_exe().is_some(),
+            q: Query { dirs: Place::shown(app, app.active), ..Default::default() },
+            marked: p.entries.iter().filter(|e| e.selected).map(|e| at.text(&e.name).into()).collect(),
+            es: ops::es_exe().is_some() || locate_exe().is_some(),
             fresh: true,
             ..Default::default()
         }
@@ -966,6 +1091,78 @@ impl Find {
         if let Some(l) = from.pop() {
             to.push(std::mem::replace(&mut self.list, l));
             (self.sel, self.counts) = (0, (0, 0, 0));
+            self.picks.clear();
+        }
+    }
+
+    /// A click on hit `i` (1-based): plain selects it alone, Ctrl toggles it, Shift takes the hits from the cursor to it.
+    fn click(&mut self, i: usize, ctrl: bool, shift: bool) {
+        if shift {
+            let (a, b) = (self.sel.min(i), self.sel.max(i));
+            self.picks = (a.max(1)..=b).collect();
+        } else if ctrl {
+            // the cursor hit is picked too once a second one is added
+            if self.picks.is_empty() && self.sel > 0 {
+                self.picks.insert(self.sel);
+            }
+            if !self.picks.remove(&i) {
+                self.picks.insert(i);
+            }
+        } else {
+            self.picks.clear();
+        }
+        self.sel = i;
+    }
+
+    /// The hits the actions work on, as indices into `list`: the picked ones, else the cursor hit.
+    fn chosen(&self) -> Vec<usize> {
+        let picked: Vec<usize> =
+            if self.picks.is_empty() { vec![self.sel] } else { self.picks.iter().copied().collect() };
+        let mut v: Vec<usize> = picked
+            .into_iter()
+            .filter(|&k| k > 0 && self.list.get(k - 1).is_some_and(|h| !h.path.as_os_str().is_empty()))
+            .map(|k| k - 1)
+            .collect();
+        v.sort_unstable();
+        v.dedup();
+        v
+    }
+
+    /// The text the clipboard gets for the chosen hits: their paths, or their names.
+    fn chosen_text(&self, names: bool) -> String {
+        self.chosen()
+            .into_iter()
+            .map(|k| {
+                let p = &self.list[k].path;
+                if names {
+                    p.file_name().unwrap_or_default().to_string_lossy().into_owned()
+                } else {
+                    p.display().to_string()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// The keys of the hits while no text field has the keyboard.
+    fn hit_keys(&mut self, ctx: &egui::Context) -> Act {
+        let (del, f5, copy, all) = ctx.input(|i| {
+            let ctrl = i.modifiers.command || i.modifiers.ctrl;
+            (
+                i.key_pressed(Key::Delete) || i.key_pressed(Key::F8),
+                i.key_pressed(Key::F5),
+                ctrl && i.key_pressed(Key::C) || i.events.contains(&egui::Event::Copy),
+                ctrl && i.key_pressed(Key::A),
+            )
+        });
+        if all {
+            self.picks = (1..=self.list.len()).collect();
+        }
+        match (del, f5, copy) {
+            (true, ..) => Act::DelHits,
+            (_, true, _) => Act::CopyTo,
+            (.., true) => Act::CopyPaths,
+            _ => Act::None,
         }
     }
 
@@ -985,11 +1182,7 @@ impl Find {
     /// The folders to search: the hits found so far, the marked entries, or the typed folders.
     fn roots(&self, here: &Path) -> Vec<PathBuf> {
         if self.within {
-            self.list
-                .iter()
-                .filter(|h| h.arch.is_none() && !h.path.as_os_str().is_empty())
-                .map(|h| h.path.clone())
-                .collect()
+            self.list.iter().filter(|h| !h.path.as_os_str().is_empty()).map(|h| h.path.clone()).collect()
         } else if self.q.only_marked && !self.marked.is_empty() {
             self.marked.clone()
         } else {
@@ -1013,6 +1206,7 @@ impl Find {
             }
         }
         self.newer.clear();
+        self.picks.clear();
         (self.run, self.sel, self.counts, self.complete) = (Some(run), 0, (0, 0, 0), false);
     }
 
@@ -1092,7 +1286,8 @@ impl Find {
             ui.add_enabled(!self.marked.is_empty(), marked);
         });
         ui.horizontal(|ui| {
-            ui.add_enabled(self.es, egui::Checkbox::new(&mut q.everything, "'Everything'"));
+            let index = if cfg!(windows) { "'Everything'" } else { "plocate" };
+            ui.add_enabled(self.es, egui::Checkbox::new(&mut q.everything, index));
             ui.checkbox(&mut q.archives, tr(de, "Auch in Archiven", "In archives too"));
         });
         ui.horizontal(|ui| {
@@ -1350,7 +1545,7 @@ impl Find {
 
     fn results(&mut self, ui: &mut egui::Ui, de: bool, running: bool, counts: &str, foot: &str, act: &mut Act) {
         self.results_nav(ui, de, running);
-        self.hit_list(ui, counts, act);
+        self.hit_list(ui, de, counts, act);
         self.results_buttons(ui, de, act);
         ui.add(egui::Label::new(foot).truncate());
     }
@@ -1376,7 +1571,7 @@ impl Find {
         });
     }
 
-    fn hit_list(&mut self, ui: &mut egui::Ui, counts: &str, act: &mut Act) {
+    fn hit_list(&mut self, ui: &mut egui::Ui, de: bool, counts: &str, act: &mut Act) {
         let row = ui.spacing().interact_size.y;
         let mut area = egui::ScrollArea::vertical().id_salt("find_hits").max_height(230.0).auto_shrink(false);
         if std::mem::take(&mut self.jump) {
@@ -1391,13 +1586,18 @@ impl Find {
                         ui.allocate_space(vec2(1.0, row));
                         continue;
                     };
-                    let r = ui.selectable_label(self.sel == i, text);
-                    if r.clicked() || r.double_clicked() {
-                        self.sel = i;
+                    let r = ui.selectable_label(self.sel == i || self.picks.contains(&i), text);
+                    let m = ui.input(|x| x.modifiers);
+                    if r.clicked() {
+                        self.click(i, m.ctrl || m.command, m.shift);
+                    } else if r.secondary_clicked() && !self.picks.contains(&i) {
+                        self.click(i, false, false);
                     }
                     if r.double_clicked() {
+                        self.sel = i;
                         *act = Act::Goto;
                     }
+                    r.context_menu(|ui| hit_menu(ui, de, act));
                 }
             });
         });
@@ -1422,10 +1622,121 @@ impl Find {
     }
 }
 
+/// The index search program of Linux (plocate, or locate), where one is installed.
+fn locate_exe() -> Option<PathBuf> {
+    if cfg!(windows) {
+        return None;
+    }
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    for name in ["plocate", "locate"] {
+        if let Some(p) = std::env::split_paths(&path).map(|d| d.join(name)).find(|p| p.is_file()) {
+            return Some(p);
+        }
+    }
+    None
+}
+
+/// The pattern of the names below `root`: its path with every sign meant as itself, a slash, and anything.
+fn locate_pattern(root: &Path) -> String {
+    let mut p = String::new();
+    for c in root.to_string_lossy().trim_end_matches('/').chars() {
+        if matches!(c, '*' | '?' | '[' | ']' | '\\') {
+            p.push('\\');
+        }
+        p.push(c);
+    }
+    p + "/*"
+}
+
+/// The archive a folder to search in lies in, and the folder in there.
+fn archive_of(p: &Path) -> Option<(PathBuf, String)> {
+    place::in_archive(p, |n| pack::kind(n).is_some())
+}
+
+/// The menu of a hit: the actions on the chosen hits.
+fn hit_menu(ui: &mut egui::Ui, de: bool, act: &mut Act) {
+    let items = [
+        (Act::View, tr(de, "Anzeigen (F3)", "View (F3)")),
+        (Act::Edit, tr(de, "Bearbeiten (F4)", "Edit (F4)")),
+        (Act::Goto, tr(de, "Gehe zu", "Go to file")),
+        (Act::CopyTo, tr(de, "Kopieren nach ... (F5)", "Copy to ... (F5)")),
+        (Act::CopyPaths, tr(de, "Pfade kopieren (Strg+C)", "Copy paths (Ctrl+C)")),
+        (Act::CopyNames, tr(de, "Namen kopieren", "Copy names")),
+        (Act::DelHits, tr(de, "Löschen (Entf)", "Delete (Del)")),
+    ];
+    for (a, label) in items {
+        if ui.button(label).clicked() {
+            *act = a;
+            ui.close();
+        }
+    }
+}
+
+/// Runs `then` with the paths of the hits. Files that lie in archives are unpacked to a folder of their own
+/// first, which stays until the program ends; folders in archives are left out.
+fn with_files(app: &mut App, hits: Vec<Hit>, then: impl FnOnce(&mut App, Vec<PathBuf>) + Send + 'static) {
+    let mut packed: Vec<(PathBuf, Vec<String>)> = Vec::new();
+    let mut paths = Vec::new();
+    for h in hits {
+        match h.arch {
+            None => paths.push(h.path),
+            Some(_) if h.is_dir => {}
+            Some((zip, inner)) => match packed.iter_mut().find(|p| p.0 == zip) {
+                Some(p) => p.1.push(inner),
+                None => packed.push((zip, vec![inner])),
+            },
+        }
+    }
+    if packed.is_empty() {
+        return then(app, paths);
+    }
+    let places: Vec<Place> = packed.iter().map(|p| Place::Arc(p.0.clone(), String::new())).collect();
+    let unpack = move |desk: &mut place::Desk| -> io::Result<_> {
+        let dir = tempfile::Builder::new().prefix("twin-panel-").tempdir()?;
+        for (n, (zip, names)) in packed.iter().enumerate() {
+            // two archives can have the same name
+            let to = dir.path().join((n + 1).to_string()).join(zip.file_stem().unwrap_or_default());
+            let names: Vec<&str> = names.iter().map(String::as_str).collect();
+            Place::Arc(zip.clone(), String::new()).local(&names, &to, desk)?;
+            paths.extend(names.iter().map(|n| place::at(&to, n)));
+        }
+        Ok((dir, paths))
+    };
+    app.with_places(&places, move |app: &mut App| {
+        let title = tr(app.de, "Entpacken", "Unpack");
+        app.at_desk(title, unpack, move |app, res| match res {
+            Ok((dir, paths)) => {
+                app.x.unpacked.push(dir);
+                then(app, paths);
+            }
+            Err(e) => app.show_job_errors(&[e.to_string()]),
+        });
+    });
+}
+
+/// The files with their place in `dir`; hits of the same name from several folders are numbered.
+fn free_names(paths: Vec<PathBuf>, dir: &Path) -> Vec<(PathBuf, PathBuf)> {
+    let mut used = BTreeSet::new();
+    let mut out = Vec::new();
+    for p in paths {
+        let name = p.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let (stem, ext) = mech::split_name(&name);
+        let ext = if ext.is_empty() { String::new() } else { format!(".{ext}") };
+        let mut to = name.clone();
+        let mut n = 1;
+        while !used.insert(to.to_lowercase()) {
+            n += 1;
+            to = format!("{stem} ({n}){ext}");
+        }
+        out.push((p, dir.join(to)));
+    }
+    out
+}
+
 /// The folders of a search exist and are named; otherwise the error names the first one missing.
 fn roots_ok(app: &mut App, roots: &[PathBuf]) -> bool {
     let de = app.de;
-    if let Some(gone) = roots.iter().find(|r| !r.exists()) {
+    if let Some(gone) = roots.iter().find(|r| !r.exists() && archive_of(r).is_none()) {
         app.error(format!("{}\n{}", gone.display(), tr(de, "Verzeichnis nicht gefunden.", "Directory not found.")));
         return false;
     }
@@ -1578,7 +1889,16 @@ impl Find {
             *act = Act::Edit;
         }
         if free && step != 0 {
-            self.sel = (self.sel as i64 + step).clamp(0, self.list.len() as i64) as usize;
+            let to = (self.sel as i64 + step).clamp(0, self.list.len() as i64) as usize;
+            if ctx.input(|i| i.modifiers.shift) && to > 0 {
+                // the picked hits grow or shrink with the cursor
+                let (from, last) = (self.picks.first().copied(), self.picks.last().copied());
+                let start = if last == Some(self.sel) { from } else { last }.unwrap_or(self.sel).max(1);
+                self.picks = (start.min(to)..=start.max(to)).collect();
+            } else {
+                self.picks.clear();
+            }
+            self.sel = to;
             self.jump = true;
         }
     }
@@ -1603,6 +1923,16 @@ impl Find {
                 let at = PathBuf::from(self.q.dirs.split(';').next().unwrap_or("").trim());
                 self.pick.open(app, &at);
             }
+            // while a search runs its list only grows
+            Act::DelHits if running => {}
+            Act::DelHits => self.delete_chosen(app),
+            Act::CopyTo => {
+                let other = &app.panels[1 - app.active];
+                let plain = other.zip.is_none() && other.remote.is_none();
+                let to = if plain { other.dir.display().to_string() } else { String::new() };
+                self.copy_to = (!self.chosen().is_empty()).then_some(to);
+            }
+            Act::CopyPaths | Act::CopyNames => {}
             Act::Drives => self.open_drives(),
             Act::Load => {
                 if let Some((_, q)) = saved(&app.set).into_iter().nth(self.saved_sel) {
@@ -1617,11 +1947,22 @@ impl Find {
     }
 
     fn edit(&self, app: &mut App) {
-        if let Some(h) = self.hit().filter(|h| !h.is_dir && h.arch.is_none()) {
-            if let Err(e) = fsops::edit(&h.path, &app.opts.editor) {
-                app.error(e);
+        let Some(h) = self.hit().filter(|h| !h.is_dir).cloned() else { return };
+        let packed = h.arch.is_some();
+        with_files(app, vec![h], move |app, paths| {
+            for p in paths {
+                if let Err(e) = fsops::edit(&p, &app.opts.editor) {
+                    app.show_job_errors(&[e.to_string()]);
+                } else if packed {
+                    let text = tr(
+                        app.de,
+                        "Die Datei liegt in einem Archiv: Der Editor zeigt eine Kopie. Änderungen kommen nicht in das Archiv.",
+                        "The file is in an archive: the editor shows a copy. Changes do not go into the archive.",
+                    );
+                    app.over_tool(Dlg::Info { title: "ZIP".into(), text: text.into() });
+                }
             }
-        }
+        });
     }
 
     /// "neue Suche": the fields start empty again; the marked files and the engine stay.
@@ -1630,19 +1971,76 @@ impl Find {
         *self = Find { q, marked, es, fresh: true, ..Default::default() };
     }
 
-    /// The hits without the archive entries and the gaps go to the panel; true when that happened.
-    fn feed_hits(&self, app: &mut App) -> bool {
+    /// The chosen files on disk go to the question whether to delete them. The window waits behind it.
+    fn delete_chosen(&mut self, app: &mut App) {
         let paths: Vec<PathBuf> = self
-            .list
-            .iter()
-            .filter(|h| h.arch.is_none() && !h.path.as_os_str().is_empty())
-            .map(|h| h.path.clone())
+            .chosen()
+            .into_iter()
+            .filter(|&k| self.list[k].arch.is_none())
+            .map(|k| self.list[k].path.clone())
             .collect();
-        if paths.is_empty() {
+        if !paths.is_empty() {
+            self.prune = true;
+            copydlg::open_delete(app, paths, app.opts.trash);
+        }
+    }
+
+    /// After a deletion: hits that are no longer there leave the list.
+    fn drop_gone(&mut self) {
+        let there = |h: &Hit| h.arch.is_some() || h.path.as_os_str().is_empty() || h.path.symlink_metadata().is_ok();
+        let old = self.list.len();
+        self.list.retain(there);
+        if self.list.len() < old {
+            self.picks.clear();
+            (self.sel, self.counts) = (self.sel.min(self.list.len()), (0, 0, 0));
+        }
+    }
+
+    /// The window that asks where the chosen hits are copied to.
+    fn copy_window(&mut self, app: &mut App, ctx: &egui::Context, enter: bool) {
+        let de = app.de;
+        let Some(mut to) = self.copy_to.take() else { return };
+        let (mut ok, mut cancel) = (enter, false);
+        let shut = form::window(ctx, "find_copy", tr(de, "Kopieren", "Copy"), 380.0, |ui| {
+            ui.label(format!(
+                "{} {}",
+                self.chosen().len(),
+                tr(de, "Treffer kopieren in den Ordner:", "finds to the folder:")
+            ));
+            ui.add(egui::TextEdit::singleline(&mut to).desired_width(f32::INFINITY));
+            ui.horizontal(|ui| {
+                ok |= more::push(ui, "OK");
+                cancel = more::push(ui, tr(de, "Abbrechen", "Cancel"));
+            });
+        });
+        if !ok {
+            self.copy_to = (!shut && !cancel).then_some(to);
+            return;
+        }
+        let dir = PathBuf::from(to.trim());
+        let hits: Vec<Hit> = self.chosen().into_iter().map(|k| self.list[k].clone()).collect();
+        if !dir.is_dir() || hits.iter().any(|h| h.is_dir && dir.starts_with(&h.path)) {
+            app.error(format!("{}\n{}", dir.display(), tr(de, "Dorthin geht es nicht.", "This is no place for them.")));
+            return;
+        }
+        with_files(app, hits, move |app, paths| {
+            let items = free_names(paths, &dir);
+            app.start(fsops::Job::copy(tr(app.de, "Kopieren", "Copy"), items, false));
+        });
+    }
+
+    /// The hits go to the panel, those in archives as unpacked copies; true when that happened.
+    /// Picked hits go alone when there are some.
+    fn feed_hits(&self, app: &mut App) -> bool {
+        let all: Vec<usize> = (0..self.list.len()).collect();
+        let at = if self.picks.is_empty() { all } else { self.chosen() };
+        let hits: Vec<Hit> =
+            at.into_iter().map(|k| self.list[k].clone()).filter(|h| !h.path.as_os_str().is_empty()).collect();
+        if hits.iter().all(|h| h.is_dir && h.arch.is_some()) {
             return false;
         }
         let a = app.active;
-        app.feed(a, paths);
+        with_files(app, hits, move |app, paths| app.feed(a, paths));
         true
     }
 
@@ -1738,10 +2136,13 @@ impl Find {
 impl form::Tool for Find {
     fn show(&mut self, app: &mut App, ctx: &egui::Context, enter: bool) -> bool {
         let de = app.de;
+        if std::mem::take(&mut self.prune) {
+            self.drop_gone();
+        }
         self.poll_results(ctx);
         self.recount();
         let running = self.run.is_some() && !self.complete;
-        let sub = self.pick.is_open() || self.drives.is_some() || self.naming.is_some();
+        let sub = self.pick.is_open() || self.drives.is_some() || self.naming.is_some() || self.copy_to.is_some();
         let free = !sub && ctx.memory(|m| m.focused().is_none());
         let own_enter = enter && !sub;
         let hist = ["find.pat", "find.dirs", "find.text"].map(|n| form::history(&app.set, n));
@@ -1769,9 +2170,20 @@ impl form::Tool for Find {
         if self.run.is_some() && !sub {
             self.nav_keys(ctx, free, &mut act);
         }
+        let act = if free && act == Act::None { self.hit_keys(ctx) } else { act };
         let act = self.final_act(act, closed, own_enter, free, sub);
+        match act {
+            Act::CopyPaths => ctx.copy_text(self.chosen_text(false)),
+            Act::CopyNames => ctx.copy_text(self.chosen_text(true)),
+            _ => {}
+        }
+        let started = act == Act::Start;
         if self.apply(app, act, running, &names) {
             return false;
+        }
+        if let Some(f) = ctx.memory(|m| m.focused()).filter(|_| started) {
+            // the keys are for the hits from now on
+            ctx.memory_mut(|m| m.surrender_focus(f));
         }
         // the windows on top of this one come after it, so they are in front;
         // the Enter that opened one of them is not its answer
@@ -1780,6 +2192,7 @@ impl form::Tool for Find {
             self.q.dirs = dir.display().to_string();
         }
         self.drives_window(ctx, de, enter);
+        self.copy_window(app, ctx, enter);
         !self.naming_window(app, ctx, enter)
     }
 }
@@ -2093,6 +2506,69 @@ mod tests {
         assert_eq!(found(&rule(false, &[(name, 0, "c.t")]), &root), ["sub/c.txt"]);
         assert!(found(&rule(false, &[(name, 0, "c.t"), (name, 0, "b.d")]), &root).is_empty());
         assert_eq!(found(&rule(true, &[(name, 0, "c.t"), (name, 0, "b.d")]), &root), ["b.doc", "sub/c.txt"]);
+    }
+
+    #[test]
+    fn index_search_pattern_and_program() {
+        assert_eq!(locate_pattern(Path::new("/home/u/")), "/home/u/*");
+        assert_eq!(locate_pattern(Path::new("/")), "/*", "the root itself gives the root slash");
+        assert_eq!(locate_pattern(Path::new("/a.b[1]*")), r"/a.b\[1\]\*/*", "special characters are literal");
+        assert!(!cfg!(windows) || locate_exe().is_none(), "no index program on Windows");
+    }
+
+    #[test]
+    fn picks_with_click_ctrl_and_shift() {
+        let hit = |n: &str| Hit { path: PathBuf::from(n), ..Default::default() };
+        let mut f = Find { list: vec![hit("a"), hit("b"), hit("c"), Hit::default()], ..Default::default() };
+        f.sel = 1;
+        assert_eq!(f.chosen(), [0], "the cursor hit alone");
+        f.click(3, false, true);
+        assert_eq!(f.chosen(), [0, 1, 2], "Shift takes the hits from the cursor on");
+        f.click(2, true, false);
+        assert_eq!(f.chosen(), [0, 2], "Ctrl takes one out again");
+        assert_eq!(f.chosen_text(true), "a\nc");
+        f.click(4, false, false);
+        assert!(f.chosen().is_empty(), "a gap is never chosen");
+    }
+
+    #[test]
+    fn text_in_a_file_over_the_block_size() {
+        let r = Rig::new("find-blocks", &[]);
+        // the word sits across the border of the first block; a second word lies in the last block
+        let mut body = vec![b'.'; BLOCK - 3];
+        body.extend_from_slice(b"needle");
+        body.extend(vec![b'.'; BLOCK]);
+        body.extend_from_slice(b"needle2");
+        let big = r.p("big.txt");
+        fs::write(&big, &body).unwrap();
+        let job = |text: &str| super::Job::new(&Query { text_on: true, text: text.into(), ..q() }, false).unwrap();
+        let md = big.metadata().unwrap();
+        assert!(job("needle").in_blocks(&big));
+        assert!(job("needle2").in_blocks(&big));
+        assert!(!job("absent").in_blocks(&big));
+        assert!(job("needle").text_in(&big, &md));
+        // where a block is cut no word begins or ends: "need" stands only inside of others
+        let words =
+            |t: &str| super::Job::new(&Query { text_on: true, text: t.into(), words: true, ..q() }, false).unwrap();
+        assert!(!words("need").in_blocks(&big) && words("needle2").in_blocks(&big));
+        let mut body = vec![b'x'; BLOCK * 2];
+        body[BLOCK - OVERLAP - 1] = b' ';
+        body[BLOCK - 6..BLOCK + 1].copy_from_slice(b" cut-a ");
+        fs::write(&big, &body).unwrap();
+        assert!(words("cut-a").in_blocks(&big) && !words("cut").in_part(b"xx cut", true, false));
+        // text with a big-endian mark is read as such in each block
+        let mut wide: Vec<u8> = vec![0xFE, 0xFF];
+        wide.extend([0, b'.'].repeat(BLOCK / 2));
+        wide.extend("needle".encode_utf16().flat_map(u16::to_be_bytes));
+        fs::write(&big, &wide).unwrap();
+        let mut enc = [false; 6];
+        enc[2] = true;
+        let q = Query { text_on: true, text: "needle".into(), enc, ..q() };
+        assert!(super::Job::new(&q, false).unwrap().in_blocks(&big));
+        // a search that was stopped reads no further
+        let halted = super::Job::new(&q, false).unwrap();
+        halted.stop.store(true, Ordering::Relaxed);
+        assert!(!halted.in_blocks(&big));
     }
 
     #[test]

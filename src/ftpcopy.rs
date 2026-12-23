@@ -69,7 +69,7 @@ pub enum Rule {
 }
 
 /// What a copy takes along from the window.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct Kit {
     pub de: bool,
     asks: Asks,
@@ -602,7 +602,8 @@ impl Flow<'_> {
         Ok(None)
     }
 
-    fn make_dir(&mut self, link: &Link, path: &str) -> io::Result<()> {
+    /// Makes a folder on the server unless it is there.
+    pub fn make_dir(&mut self, link: &Link, path: &str) -> io::Result<()> {
         if !self.kit.only.is_empty() {
             return Ok(()); // made when a fitting file comes
         }

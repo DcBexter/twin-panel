@@ -828,7 +828,7 @@ impl App {
         match c {
             Cmd::Attr => self.attr_dialog(s),
             Cmd::TestZip => self.test_zip(s),
-            Cmd::Diff => self.start_diff(),
+            Cmd::Diff => cmpdlg::start(self),
             Cmd::Assoc => assoc::open_system(self),
             Cmd::InternalAssoc => assoc::open_list(self),
             Cmd::OpenWith => self.open_with_cmd(),
@@ -931,13 +931,6 @@ impl App {
         }
         zips.reverse();
         self.test_arcs(zips, String::new());
-    }
-
-    fn start_diff(&mut self) {
-        if self.in_zip() {
-            return;
-        }
-        cmpdlg::start(self);
     }
 
     fn open_with_cmd(&mut self) {

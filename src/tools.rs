@@ -564,7 +564,7 @@ pub fn plain_enc(s: &str, dos: bool) -> Option<Vec<u8>> {
         .collect()
 }
 
-fn note_text(b: &[u8], dos: bool) -> String {
+pub fn note_text(b: &[u8], dos: bool) -> String {
     let wide = |r: &[u8], f: fn([u8; 2]) -> u16| {
         String::from_utf16_lossy(&r.as_chunks::<2>().0.iter().map(|&c| f(c)).collect::<Vec<_>>())
     };
@@ -725,14 +725,26 @@ pub struct CmpOpts {
     pub ignore_spaces: bool,
     /// Lines that occur very often (empty lines, lone braces) are no anchors of the alignment.
     pub ignore_often: bool,
+    /// Spaces and tabs do not count at all.
+    pub no_spaces: bool,
+    /// Blank lines that only one side has are no difference.
+    pub ignore_blank: bool,
+    /// The end of a line counts too: a line keeps the CR of its CR LF.
+    pub line_ends: bool,
+}
+
+/// Whether a line has nothing to see.
+pub fn blank(s: &str) -> bool {
+    s.trim().is_empty()
 }
 
 /// A line as the comparison sees it.
 pub fn key(s: &str, o: &CmpOpts) -> String {
     let mut k = String::with_capacity(s.len());
+    let s = if o.line_ends { s } else { s.strip_suffix('\r').unwrap_or(s) };
     for c in s.chars() {
         let blank = c == ' ' || c == '\t';
-        if !(o.ignore_spaces && blank && k.ends_with(' ')) {
+        if !(blank && (o.no_spaces || (o.ignore_spaces && k.ends_with(' ')))) {
             k.push(if o.ignore_spaces && blank { ' ' } else { c });
         }
     }
@@ -781,33 +793,32 @@ pub fn diff_lines(
         if i < pa || j < pb || i >= a.len() || j >= b.len() {
             continue;
         }
-        seg(&a[pa..i], &ka[pa..i], &b[pb..j], &kb[pb..j], &often, stop, &mut rows)?;
+        seg([&a[pa..i], &b[pb..j]], [&ka[pa..i], &kb[pb..j]], &often, o.ignore_blank, stop, &mut rows)?;
         rows.push(DiffRow { l: Some(a[i].clone()), r: Some(b[j].clone()) });
         (pa, pb) = (i + 1, j + 1);
     }
-    seg(&a[pa..], &ka[pa..], &b[pb..], &kb[pb..], &often, stop, &mut rows)?;
+    seg([&a[pa..], &b[pb..]], [&ka[pa..], &kb[pb..]], &often, o.ignore_blank, stop, &mut rows)?;
     Ok(rows)
 }
 
 /// The rows without sync points: equal lines at both ends, the LCS of the anchors in the middle.
 fn seg(
-    a: &[String],
-    ka: &[String],
-    b: &[String],
-    kb: &[String],
+    [a, b]: [&[String]; 2],
+    [ka, kb]: [&[String]; 2],
     often: &HashSet<String>,
+    skip_blank: bool,
     stop: &Stop,
     rows: &mut Vec<DiffRow>,
 ) -> io::Result<()> {
     let ok = |k: &str| !often.contains(k);
-    let pre = ka.iter().zip(kb).take_while(|(x, y)| x == y && ok(x)).count();
+    let pre = ka.iter().zip(kb).take_while(|(x, y)| x == y).count();
     let suf = ka[pre..].iter().rev().zip(kb[pre..].iter().rev()).take_while(|(x, y)| x == y && ok(x)).count();
     rows.extend((0..pre).map(|k| DiffRow { l: Some(a[k].clone()), r: Some(b[k].clone()) }));
     let (ma, mb) = (&ka[pre..ka.len() - suf], &kb[pre..kb.len() - suf]);
     let anchors = lcs(ma, mb, &ok, stop)?;
     let (mut x, mut y) = (0, 0);
     for (i, j) in anchors.into_iter().chain([(ma.len(), mb.len())]) {
-        gap(&a[pre + x..pre + i], &b[pre + y..pre + j], rows);
+        gap(&a[pre + x..pre + i], &b[pre + y..pre + j], skip_blank, rows);
         if i < ma.len() {
             rows.push(DiffRow { l: Some(a[pre + i].clone()), r: Some(b[pre + j].clone()) });
         }
@@ -818,9 +829,55 @@ fn seg(
     Ok(())
 }
 
-/// Lines between two anchors, paired by position.
-fn gap(a: &[String], b: &[String], rows: &mut Vec<DiffRow>) {
-    rows.extend((0..a.len().max(b.len())).map(|k| DiffRow { l: a.get(k).cloned(), r: b.get(k).cloned() }));
+/// Lines between two anchors, paired by position. When blank lines do not count, they stand alone and
+/// the lines with text are paired.
+fn gap(a: &[String], b: &[String], skip_blank: bool, rows: &mut Vec<DiffRow>) {
+    let (mut x, mut y) = (0, 0);
+    while x < a.len() || y < b.len() {
+        let (l, r) = (a.get(x), b.get(y));
+        let lone = |s: Option<&String>, t: Option<&String>| {
+            skip_blank && s.is_some_and(|s| blank(s)) && !t.is_some_and(|t| blank(t))
+        };
+        let (l, r) = if lone(l, r) {
+            (l, None)
+        } else if lone(r, l) {
+            (None, r)
+        } else {
+            (l, r)
+        };
+        rows.push(DiffRow { l: l.cloned(), r: r.cloned() });
+        x += usize::from(l.is_some());
+        y += usize::from(r.is_some());
+    }
+}
+
+/// The pairs of lines that stand exactly once in both texts and keep their order: the anchors of texts too
+/// long for the table of `lcs`.
+fn unique_pairs(a: &[String], b: &[String], ia: &[usize], ib: &[usize]) -> Vec<(usize, usize)> {
+    let mut seen: HashMap<&str, [Vec<usize>; 2]> = HashMap::new();
+    for (side, (t, idx)) in [(a, ia), (b, ib)].into_iter().enumerate() {
+        for &i in idx {
+            seen.entry(&t[i]).or_default()[side].push(i);
+        }
+    }
+    let once = seen.values().filter(|[x, y]| x.len() == 1 && y.len() == 1);
+    let mut p: Vec<(usize, usize)> = once.map(|[x, y]| (x[0], y[0])).collect();
+    p.sort_unstable();
+    // the longest run of them that also rises on the right side: `tails[n]` ends the best run of n + 1 pairs
+    let mut tails: Vec<usize> = Vec::new();
+    let mut prev = vec![None; p.len()];
+    for k in 0..p.len() {
+        let n = tails.partition_point(|&t| p[t].1 < p[k].1);
+        prev[k] = n.checked_sub(1).map(|m| tails[m]);
+        match tails.get_mut(n) {
+            Some(t) => *t = k,
+            None => tails.push(k),
+        }
+    }
+    let mut out: Vec<(usize, usize)> =
+        std::iter::successors(tails.last().copied(), |&k| prev[k]).map(|k| p[k]).collect();
+    out.reverse();
+    out
 }
 
 /// Index pairs of a longest common subsequence of the keys that may be anchors.
@@ -828,9 +885,19 @@ fn lcs(a: &[String], b: &[String], ok: &impl Fn(&str) -> bool, stop: &Stop) -> i
     let ia: Vec<usize> = (0..a.len()).filter(|&i| ok(&a[i])).collect();
     let ib: Vec<usize> = (0..b.len()).filter(|&j| ok(&b[j])).collect();
     let (n, m) = (ia.len(), ib.len());
-    // ponytail: above 16 million line pairs the middle takes no anchors and is paired by position; a Myers diff would keep the anchors
     if n as u64 * m as u64 > 16_000_000 {
-        return Ok(vec![]);
+        // too long for the table: the lines that occur once split the text, each part is done on its own.
+        // ponytail: a part without any such line is paired by position
+        let (mut out, mut x, mut y) = (Vec::new(), 0, 0);
+        let once = unique_pairs(a, b, &ia, &ib);
+        for (i, j) in once.iter().copied().chain((!once.is_empty()).then_some((a.len(), b.len()))) {
+            out.extend(lcs(&a[x..i], &b[y..j], ok, stop)?.into_iter().map(|(p, q)| (x + p, y + q)));
+            if i < a.len() {
+                out.push((i, j));
+            }
+            (x, y) = (i + 1, j + 1);
+        }
+        return Ok(out);
     }
     // the lengths stay below 65,536: min(n, m)^2 <= n * m <= 16 million
     let w = m + 1;
