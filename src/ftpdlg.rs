@@ -1593,6 +1593,20 @@ impl Details {
                 ui.add(egui::TextEdit::singleline(field).hint_text(hint).desired_width(230.0));
             });
         }
+        // no PKCS#12: the small crate for it rests since 2022, the kept one stands on unfinished versions of others
+        if [&self.e.cert, &self.e.key].iter().any(|f| is_pkcs12(f)) {
+            ui.label(tr(
+                de,
+                "Dateien .p12 und .pfx gehen hier nicht. So wird eine PEM-Datei daraus:",
+                "Files .p12 and .pfx do not work here. This makes a PEM file of one:",
+            ));
+            ui.monospace("openssl pkcs12 -in me.p12 -out me.pem -nodes");
+            ui.label(tr(
+                de,
+                "Der Schlüssel steht darin offen: Die Datei gehört in einen Ordner, den nur Sie lesen können.",
+                "The key is readable in it: the file belongs in a folder that only you can read.",
+            ));
+        }
         if let Some(p) = f.pin.clone() {
             ui.horizontal(|ui| {
                 label(ui, tr(de, "Vertrautes Zertifikat:", "Trusted certificate:"));
@@ -1602,6 +1616,12 @@ impl Details {
         }
     }
 }
+/// A certificate with its key in the form Windows and browsers export.
+fn is_pkcs12(file: &str) -> bool {
+    let f = file.trim().to_lowercase();
+    f.ends_with(".p12") || f.ends_with(".pfx")
+}
+
 impl form::Tool for Details {
     fn show(&mut self, app: &mut App, ctx: &egui::Context, enter: bool) -> bool {
         if self.pick.is_open() {
@@ -2163,6 +2183,12 @@ mod tests {
     /// The stand-in server's command log.
     fn seen(fs: &ftp::FakeFs) -> String {
         String::from_utf8(fs.lock().unwrap().get("/.seen").cloned().flatten().unwrap()).unwrap()
+    }
+
+    #[test]
+    fn certificates_of_the_wrong_kind_are_known_by_their_name() {
+        assert!(is_pkcs12(" C:\\me.PFX ") && is_pkcs12("/me.p12"));
+        assert!(!is_pkcs12("") && !is_pkcs12("/p12/me.pem"));
     }
 
     #[test]
