@@ -104,9 +104,15 @@ pub fn tab_title(dir: &std::path::Path, drive: bool, max: usize) -> String {
 }
 
 /// Quick search: does `name` fit what was typed? `begin`: the name must start with it; `end`: the part
-/// before the extension must end with it; neither: it may stand anywhere. Case does not count.
+/// before the extension must end with it; neither: it may stand anywhere. Case does not count; * and ? stand for
+/// any characters and for one.
 pub fn quick_match(name: &str, typed: &str, begin: bool, end: bool) -> bool {
     let (n, t) = (name.to_lowercase(), typed.to_lowercase());
+    if t.contains(['*', '?']) {
+        let pat = format!("{}{t}{}", if begin { "" } else { "*" }, if end { "" } else { "*" });
+        let whole = if end { split_name(&n).0 } else { &n };
+        return glob(&pat.chars().collect::<Vec<_>>(), &whole.chars().collect::<Vec<_>>());
+    }
     (!begin || n.starts_with(&t)) && (!end || split_name(&n).0.ends_with(&t)) && (begin || end || n.contains(&t))
 }
 

@@ -1237,6 +1237,14 @@ pub fn start(app: &mut App) {
     app.tool(w);
 }
 
+/// Opens the window with these two files.
+pub fn start_with(app: &mut App, l: PathBuf, r: PathBuf) {
+    let mut w = Cmp::new(app);
+    w.paths = [l.display().to_string(), r.display().to_string()];
+    w.begin = true;
+    app.tool(w);
+}
+
 /// Opens the comparison of two files that another window chose; that one waits behind it.
 pub fn open_places(app: &mut App, l: (Place, String), r: (Place, String)) {
     let mut w = Cmp::new(app);

@@ -78,8 +78,7 @@ fn sync_with_an_archive() {
             ("dir/both.txt", "newer"),
         ],
     );
-    let mut job = Job::pack("", &["both.txt", "sub", "gone.txt"].map(|n| r.p("src").join(n)), &r.p("a.zip")).unwrap();
-    while !job.step(Duration::from_secs(1)) {}
+    fsops::zip_up(&["both.txt", "sub", "gone.txt"].map(|n| r.p("src").join(n)), &r.p("a.zip"), 6);
     // the file in the folder is newer than the one in the archive
     let later = std::time::SystemTime::now() + Duration::from_secs(100);
     fsops::set_mtime(&r.p("dir/both.txt"), later).unwrap();
@@ -220,8 +219,7 @@ fn cmp(r: &mut Rig) -> &mut cmpdlg::Cmp {
 fn compare_with_a_file_in_an_archive_and_save() {
     let mut r =
         Rig::plain("tools-cmpzip", &[("src/in/a.txt", "one\r\n2\r\nthree\r\n"), ("dir/a.txt", "one\ntwo\nthree\n")]);
-    let mut job = Job::pack("", &[r.p("src/in")], &r.p("z.zip")).unwrap();
-    while !job.step(Duration::from_secs(1)) {}
+    fsops::zip_up(&[r.p("src/in")], &r.p("z.zip"), 6);
     // the left panel stands in the archive, the right one in the folder
     r.key(Key::F2, NONE);
     for name in ["z.zip", "in"] {
@@ -316,8 +314,7 @@ fn found(r: &mut Rig) -> Vec<String> {
 fn finds_in_an_archive_are_fed_and_copied() {
     let files = [("src/in/n.txt", "needle"), ("src/in/deep/n.txt", "other"), ("src/top.txt", "top"), ("to/", "")];
     let mut r = Rig::plain("tools-findzip", &files);
-    let mut job = Job::pack("", &[r.p("src/in"), r.p("src/top.txt")], &r.p("z.zip")).unwrap();
-    while !job.step(Duration::from_secs(1)) {}
+    fsops::zip_up(&[r.p("src/in"), r.p("src/top.txt")], &r.p("z.zip"), 6);
     r.go(1, "to");
     r.key(Key::F2, NONE);
     for name in ["z.zip", "in"] {

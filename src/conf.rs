@@ -347,6 +347,8 @@ pub fn list_opts(s: &Settings) -> ListOpts {
         ignore: if s.on("ignorier.folgende_dateien_und") { wired::ignore_lines(s) } else { vec![] },
         margin: if s.on("operation.extra_zeilen_unterhalb") { s.num("operation.extra_zeilen", 0, 99) } else { 0 },
         views: modes::parse(s),
+        saved: super::find::saved(s),
+        types: more::type_colors(s).into_iter().map(|t| t.0).collect(),
     }
 }
 

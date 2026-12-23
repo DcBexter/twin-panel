@@ -32,6 +32,8 @@ pub struct Entry {
     pub sys: bool,
     /// what the list shows when that is not the name (8.3 forms); empty = the name itself
     pub short: String,
+    /// which of the colours by type a saved search gives it
+    pub tint: Option<usize>,
 }
 
 impl Entry {
@@ -655,15 +657,33 @@ pub fn list_paths(dir: &Path, names: &[String]) -> Vec<Entry> {
     out
 }
 
-/// All files below `dir`, named by their path relative to it (branch view).
-pub fn list_branch(dir: &Path, show_hidden: bool) -> io::Result<Vec<Entry>> {
+/// A linked folder that leads back to one it lies in: following it would never end.
+fn leads_up(link: &Path) -> bool {
+    let is_link = fs::symlink_metadata(link).is_ok_and(|m| m.file_type().is_symlink());
+    is_link
+        && match (link.canonicalize(), link.parent().map(Path::canonicalize)) {
+            (Ok(to), Some(Ok(from))) => from.starts_with(to),
+            _ => true,
+        }
+}
+
+/// How many files of a branch view are read on the spot; the rest is read beside the window's work.
+pub const BRANCH_FIRST: usize = 20_000;
+/// ponytail: a list ends at two million files, about half a gigabyte of memory
+pub const BRANCH_MOST: usize = 2_000_000;
+
+/// The files below `dir`, named by their path relative to it (branch view), up to about `most` of them.
+/// `seen` hears how many there are so far; false ends the search.
+pub fn list_branch(dir: &Path, show_hidden: bool, most: usize, seen: impl Fn(usize) -> bool) -> io::Result<Vec<Entry>> {
     let sep = std::path::MAIN_SEPARATOR;
     let mut out: Vec<Entry> = Vec::new();
     let mut stack = vec![String::new()];
     while let Some(rel) = stack.pop() {
-        // ponytail: cut off at 50,000 files and 32 levels (a link may point back up)
-        if out.len() >= 50_000 {
+        if out.len() >= most {
             break;
+        }
+        if !seen(out.len()) {
+            return Err(io::ErrorKind::Interrupted.into());
         }
         let v = match list_dir(&dir.join(&rel), show_hidden) {
             Ok(v) => v,
@@ -675,7 +695,7 @@ pub fn list_branch(dir: &Path, show_hidden: bool) -> io::Result<Vec<Entry>> {
             if !e.is_dir {
                 e.order = out.len();
                 out.push(e);
-            } else if rel.matches(sep).count() < 32 {
+            } else if rel.matches(sep).count() < 128 && !leads_up(&dir.join(&e.name)) {
                 stack.push(format!("{}{sep}", e.name));
             }
         }
@@ -906,11 +926,6 @@ pub enum Task {
         index: usize,
         dst: PathBuf,
     },
-    ZipAdd {
-        src: PathBuf,
-        name: String,
-    },
-    ZipDir(String),
     /// a folder of the archive, and its time and rights once its files are in it
     Folder {
         index: usize,
@@ -958,8 +973,6 @@ impl Task {
             Task::RmDir(p) => (2, format!("RemoveDir: {}", d(p))),
             Task::Delete { path, .. } => (1, format!("Delete: {}", d(path))),
             Task::Extract { dst, .. } | Task::Link { dst, .. } => (3, format!("Unpack: {}", d(dst))),
-            Task::ZipAdd { src, .. } => (3, format!("Pack: {}", d(src))),
-            Task::ZipDir(name) => (3, format!("Pack: {name}")),
             Task::DirTime { .. } | Task::Space(..) | Task::FolderEnd { .. } | Task::List { .. } => (2, String::new()),
         }
     }
@@ -996,7 +1009,6 @@ pub struct JobConf {
     /// a failure is asked about: again, or without it. Without a window to ask in it only goes into the report
     pub ask_errors: bool,
     /// 0 (stored) to 9
-    pub zip_level: i64,
     /// add everything up before the work begins: progress by bytes, and a question when the room is short
     pub precount: bool,
     /// 0 the usual way, 1 with big blocks for big files, 2 the system's file manager copies
@@ -1183,7 +1195,6 @@ impl Default for JobConf {
             ask_hidden: true,
             ask_nonempty: true,
             ask_errors: false,
-            zip_level: 6,
             precount: false,
             method: 0,
             blocks: mech::COPY_BLOCKS,
@@ -1394,7 +1405,6 @@ pub struct Job {
     pub errors: Vec<String>,
     work: Worker,
     zipr: Option<zip::ZipArchive<fs::File>>,
-    zipw: Option<zip::ZipWriter<fs::File>>,
     /// how many files were left out so far
     pub left_out: usize,
     pub zopt: ZipOpt,
@@ -1469,28 +1479,6 @@ impl Job {
         }
         job.tasks.extend(paths.into_iter().map(|path| Task::Delete { path, trash }));
         job.start(title)
-    }
-
-    /// A new ZIP file with the sources and all they hold, named from their folder on.
-    pub fn pack(title: &str, srcs: &[PathBuf], zip_path: &Path) -> io::Result<Job> {
-        if zip_path.exists() {
-            return Err(oe(format!("{} already exists", zip_path.display())));
-        }
-        let mut job =
-            Job { what: 3, zipw: Some(zip::ZipWriter::new(fs::File::create(zip_path)?)), ..Default::default() };
-        for (src, name, is_dir) in crate::pack::items(srcs, true, true, false, false) {
-            if src != zip_path {
-                job.tasks.push_back(if is_dir { Task::ZipDir(name) } else { Task::ZipAdd { src, name } });
-            }
-        }
-        Ok(job.start(title))
-    }
-
-    /// The end of a packing run: the archive is closed.
-    fn finish_zip(&mut self) {
-        if let Some(Err(e)) = self.zipw.take().map(|w| w.finish()) {
-            self.errors.push(e.to_string());
-        }
     }
 
     /// Unpacks what lies below `prefix`; `names` limits it to those entries directly below the prefix.
@@ -1742,7 +1730,6 @@ impl Job {
                 continue;
             }
             let Some(task) = self.tasks.pop_front() else {
-                self.finish_zip();
                 self.carry_notes();
                 return true;
             };
@@ -1861,7 +1848,7 @@ impl Job {
     /// A task that failed waits in front of the queue until the person says "again" or "skip".
     /// What only an archive can say about itself is no better the second time: that is just listed.
     fn fail(&mut self, task: Task, e: io::Error) {
-        let archive = matches!(task, Task::Extract { .. } | Task::ZipAdd { .. } | Task::ZipDir(_)) || self.what > 2;
+        let archive = self.what > 2;
         if !self.conf.ask_errors || self.all[7] == Some(false) || (archive && e.raw_os_error().is_none()) {
             return self.leave(task, &e.to_string());
         }
@@ -1946,8 +1933,6 @@ impl Job {
                 set_unix_mode(dst, f.unix_mode());
                 Ok(true)
             }
-            Task::ZipAdd { src, name } => self.run_zip_add(src, name),
-            Task::ZipDir(name) => self.run_zip_dir(name),
         }
     }
 
@@ -2156,18 +2141,16 @@ impl Job {
         made.into_temp_path().persist(&dst).map_err(|e| e.error)?;
         Ok(true)
     }
+}
 
-    fn run_zip_add(&mut self, src: &Path, name: &str) -> io::Result<bool> {
-        self.current = src.display().to_string();
-        let how = ZipOpt { level: Some(self.conf.zip_level), ..Default::default() };
-        let w = self.zipw.as_mut().ok_or_else(|| oe("archive not open"))?;
-        zip_put(w, src, name, &how, &AtomicBool::new(false)).map(|()| true)
-    }
-
-    fn run_zip_dir(&mut self, name: &str) -> io::Result<bool> {
-        let w = self.zipw.as_mut().ok_or_else(|| oe("archive not open"))?;
-        zip_dir(w, name, None, &ZipOpt::default()).map(|()| true)
-    }
+/// A new ZIP file with the sources and all they hold, for the tests.
+#[cfg(test)]
+pub fn zip_up(srcs: &[PathBuf], zip: &Path, level: i64) {
+    use crate::{arcedit, pack};
+    let c = arcedit::Change { add: pack::items(srcs, true, true, false, false), ..Default::default() };
+    let how = ZipOpt { level: Some(level), ..Default::default() };
+    let (stop, note) = (AtomicBool::new(false), Default::default());
+    arcedit::change((zip, pack::Kind::Zip), &pack::Conf::default(), &c, &how, &stop, &note).unwrap();
 }
 
 #[cfg(test)]
@@ -2229,7 +2212,7 @@ mod tests {
         assert_eq!(fs::read(base.join("copy/sub/b.bin")).unwrap().len(), 100_000);
         assert_eq!(count(&base.join("copy")), (2, 2, 100_005));
 
-        run(Job::pack("p", &[base.join("copy")], &base.join("x.zip")).unwrap());
+        zip_up(&[base.join("copy")], &base.join("x.zip"), 6);
         let top = list_zip(&base.join("x.zip"), "").unwrap();
         assert_eq!(top.len(), 1);
         assert!(top[0].is_dir && top[0].name == "copy");
@@ -2282,9 +2265,7 @@ mod tests {
         j.conf.dir_dates = true;
         run(j);
         assert_eq!(fs::metadata(base.join("dated/sub")).unwrap().modified().unwrap(), old);
-        let mut j = Job::pack("p", &[base.join("src/sub")], &base.join("stored.zip")).unwrap();
-        j.conf.zip_level = 0;
-        run(j);
+        zip_up(&[base.join("src/sub")], &base.join("stored.zip"), 0);
         assert!(fs::metadata(base.join("stored.zip")).unwrap().len() > 100_000);
         assert!(fs::metadata(base.join("x.zip")).unwrap().len() < 10_000);
 
@@ -2367,8 +2348,7 @@ mod tests {
         fs::create_dir_all(t.path().join("src")).unwrap();
         fs::create_dir_all(&to).unwrap();
         fs::write(t.path().join("src/a.txt"), "from the archive").unwrap();
-        let mut j = Job::pack("p", &[t.path().join("src/a.txt")], &zip).unwrap();
-        while !j.step(Duration::from_millis(50)) {}
+        zip_up(&[t.path().join("src/a.txt")], &zip, 6);
         let a = to.join("a.txt");
         let put = |secs: u64| {
             fs::write(&a, "mine").unwrap();

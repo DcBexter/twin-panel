@@ -26,7 +26,7 @@ pub enum Front {
     Cols {
         at: Option<usize>,
         title: String,
-        cols: Vec<(String, String, bool, usize)>,
+        cols: Vec<ColRow>,
     },
     /// font number `n` (list, main window, dialogs): the system's fonts (name, file), the picked one, the size as typed
     Font {
@@ -219,7 +219,7 @@ impl Win {
         rule.resize(2 + 2 * subs, String::new());
         let hints = [
             tr(de, "Ordner, etwa *Fotos*", "Folder, such as *photos*"),
-            tr(de, "Dateien, etwa *.jpg", "Files, such as *.jpg"),
+            tr(de, "Dateien, etwa *.jpg oder >Suche", "Files, such as *.jpg or >search"),
         ];
         let w = (r.width() - 40.0) / 2.0;
         let mut changed = false;
@@ -307,14 +307,14 @@ impl Win {
         self.note.clear();
         match key {
             "spalten.neu" => {
-                let first = (tr(de, "Größe", "Size").to_string(), "80".to_string(), true, 0);
+                let first = (tr(de, "Größe", "Size").to_string(), "80".to_string(), true, "0".to_string());
                 self.front = Some(Front::Cols { at: None, title: String::new(), cols: vec![first] });
             }
             "spalten.bearbeiten" | "spalten.kopieren" | "spalten.loeschen" if s0 >= sets.len() => {
                 self.note = tr(de, "Erst einen Eintrag der Liste wählen.", "Pick an entry of the list first.").into();
             }
             "spalten.bearbeiten" => {
-                let col = |c: &[String]| (c[0].clone(), c[1].clone(), c[2] == "1", c[3].parse().unwrap_or(0));
+                let col = |c: &[String]| (c[0].clone(), c[1].clone(), c[2] == "1", c[3].clone());
                 let cols = sets[s0][1..].as_chunks::<4>().0.iter().map(|c| col(c)).collect();
                 self.front = Some(Front::Cols { at: Some(s0), title: sets[s0][0].clone(), cols });
             }
@@ -459,11 +459,11 @@ impl Win {
     }
 
     /// Writes the set of columns the window built: as the entry `at`, or as a new one at the end.
-    fn store_cols(&mut self, at: Option<usize>, title: &str, cols: &[(String, String, bool, usize)]) {
+    fn store_cols(&mut self, at: Option<usize>, title: &str, cols: &[ColRow]) {
         let mut rec = vec![title.trim().to_string()];
         for (cap, width, right, field) in cols {
             let w = width.trim().parse::<f32>().unwrap_or(80.0).clamp(10.0, 1000.0);
-            rec.extend([cap.clone(), format!("{w:.0}"), (*right as u8).to_string(), field.to_string()]);
+            rec.extend([cap.clone(), format!("{w:.0}"), (*right as u8).to_string(), field.clone()]);
         }
         let mut sets = self.set.recs("cols");
         match at.filter(|n| *n < sets.len()) {
@@ -590,13 +590,16 @@ fn file_row(ui: &mut egui::Ui, dir: &Path, name: &str, is_dir: bool, rep: &mut R
     }
 }
 
+/// A column as it is changed: caption, width, right-aligned, and the number of its field or a text with fields in it.
+type ColRow = (String, String, bool, String);
+
 /// The columns of a set: name, then per column its caption, width, alignment and field.
 fn cols_ui(
     ui: &mut egui::Ui,
     de: bool,
     cancel_text: &str,
     title: &mut String,
-    cols: &mut Vec<(String, String, bool, usize)>,
+    cols: &mut Vec<ColRow>,
     rep: &mut Reply,
 ) {
     ui.strong(tr(de, "Benutzerdefinierte Spalten", "Custom columns"));
@@ -620,7 +623,7 @@ fn cols_ui(
     }
     ui.horizontal(|ui| {
         if ui.add_enabled(cols.len() < 20, egui::Button::new(tr(de, "Spalte hinzufügen", "Add column"))).clicked() {
-            cols.push((tr(de, "Datum und Zeit", "Date and time").into(), "110".into(), false, 1));
+            cols.push((tr(de, "Datum und Zeit", "Date and time").into(), "110".into(), false, "1".into()));
         }
         rep.done = more::push(ui, "OK");
         rep.cancel = ui.button(cancel_text).clicked();
@@ -628,25 +631,40 @@ fn cols_ui(
 }
 
 /// One row of the columns window; `gone` takes the row's number when its Remove button is pressed.
-fn column_row(ui: &mut egui::Ui, de: bool, n: usize, c: &mut (String, String, bool, usize), gone: &mut Option<usize>) {
+fn column_row(ui: &mut egui::Ui, de: bool, n: usize, c: &mut ColRow, gone: &mut Option<usize>) {
     ui.add(egui::TextEdit::singleline(&mut c.0).char_limit(40).desired_width(130.0));
     ui.add(egui::TextEdit::singleline(&mut c.1).char_limit(4).desired_width(40.0));
     ui.checkbox(&mut c.2, "");
     let name = |f: usize| tr(de, modes::FIELDS[f].0, modes::FIELDS[f].1);
-    c.3 = c.3.min(modes::FIELDS.len() - 1);
-    let shown = name(c.3);
-    let combo = egui::ComboBox::from_id_salt(("field", n)).width(170.0).selected_text(shown).show_ui(ui, |ui| {
-        for f in 0..modes::FIELDS.len() {
-            if ui.selectable_label(f == c.3, name(f)).clicked() {
-                // a caption nobody typed follows the content
-                if c.0.is_empty() || modes::FIELDS.iter().any(|x| x.0 == c.0 || x.1 == c.0) {
-                    c.0 = name(f).into();
+    let field = c.3.parse::<usize>().ok().map(|f| f.min(modes::FIELDS.len() - 1));
+    let own = tr(de, "Eigener Text ...", "Text of your own ...");
+    let shown = field.map_or(own, name);
+    ui.horizontal(|ui| {
+        let combo = egui::ComboBox::from_id_salt(("field", n)).width(170.0).selected_text(shown).show_ui(ui, |ui| {
+            for f in 0..modes::FIELDS.len() {
+                if ui.selectable_label(Some(f) == field, name(f)).clicked() {
+                    // a caption nobody typed follows the content
+                    if c.0.is_empty() || modes::FIELDS.iter().any(|x| x.0 == c.0 || x.1 == c.0) {
+                        c.0 = name(f).into();
+                    }
+                    c.3 = f.to_string();
                 }
-                c.3 = f;
             }
+            if ui.selectable_label(field.is_none(), own).clicked() {
+                // begins with the field that was chosen
+                c.3 = field.map_or(c.3.clone(), |f| format!("[{}]", name(f)));
+            }
+        });
+        combo.response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, shown));
+        if field.is_none() {
+            let hint = tr(
+                de,
+                "Angaben in eckigen Klammern, z. B. [Größe] vom [Datum]",
+                "Fields in brackets, for example [Size] of [Date]",
+            );
+            ui.add(egui::TextEdit::singleline(&mut c.3).char_limit(200).desired_width(200.0)).on_hover_text(hint);
         }
     });
-    combo.response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, shown));
     if ui.button(tr(de, "Entfernen", "Remove")).clicked() {
         *gone = Some(n);
     }

@@ -10,13 +10,14 @@ Strg+\  Hauptverzeichnis
 Strg+Links / Strg+Rechts  Ordner unter dem Cursor im anderen Fenster zeigen
 Alt+Links / Alt+Rechts  zurück / vorwärts
 Alt+Ab  besuchte Ordner      Alt+Umschalt+Ab  alle besuchten Ordner
+In diesen Listen: tippen sucht      Entf  entfernen      Strg+Enter  in neuem Tab
 Alt+F1 / Alt+F2  Laufwerk links / rechts wählen
 Alt+F11 / Alt+F12  Pfadzeile links / rechts
 Strg+D  Verzeichnismenü      Alt+F10  Verzeichnisbaum zum Wechseln
 Strg+I  ins andere Fenster wechseln
 Strg+U  Fenster tauschen      Strg+Umschalt+U  samt Tabs tauschen
 F2, Strg+R  neu einlesen
-Strg+Alt+Buchstaben  Cursor auf den Namen, der so beginnt (Schnellsuche, einstellbar)
+Strg+Alt+Buchstaben  Cursor auf den Namen, der so beginnt (Schnellsuche, einstellbar; * und ? gelten)
 
 DATEIEN
 F3  anzeigen      Umschalt+F3  nur die Datei unter dem Cursor
@@ -44,6 +45,16 @@ Umschalt+Num +  /  Umschalt+Num *  dasselbe mit Ordnern      Umschalt+Num -  nur
 Strg+A, Strg+Num +  alles markieren      Strg+Umschalt+Num +  auch die Ordner
 Strg+Num -  nichts markieren      Strg+Umschalt+Num -  nur bei Dateien aufheben
 Alt+Num +  /  Alt+Num -  Dateien mit derselben Endung markieren / aufheben
+Umschalt+Pfeile, Umschalt+Bild auf/ab, Umschalt+Pos1/Ende  bis dorthin markieren
+Umschalt+Klick  bis zur angeklickten Zeile markieren      Rechte Taste ziehen  Zeilen markieren (wenn sie markiert)
+
+MAUS
+Dateien ziehen  auf Ordner, Tabs, Laufwerke, Teile der Pfadzeile oder Schaltflächen: kopieren
+Mit Umschalt: verschieben      mit Strg+Umschalt: Verknüpfung      mit der rechten Taste: fragt, was geschehen soll
+Tab oder Schaltfläche ziehen  an einen anderen Platz, Tabs auch ins andere Fenster
+Rechtsklick auf eine Schaltfläche  ändern, kopieren, löschen      auf ein Laufwerk: Auswahl zum Öffnen
+Spaltenrand ziehen  Spalte breiter oder schmaler      Rand des Baums ziehen  Baum breiter
+Strg+Klick auf einen Spaltenkopf  zweite Sortierung dazu
 
 ANSICHT
 Strg+F1 / Strg+F2  kurz / lang
@@ -54,7 +65,7 @@ Strg+F8  Verzeichnisbaum      Strg+Umschalt+F8  Baum neben den Listen: einer, zw
 Strg+Q  Schnellansicht      Strg+Umschalt+Q  Schnellansicht in eigenem Fenster
 Strg+B  Zweigansicht      Strg+Umschalt+B  Zweigansicht der markierten Ordner
 Strg+F10 / Strg+F11 / Strg+F12  alle Dateien / nur Programme / eigener Filter
-Strg+S  Schnellfilter      Strg+Umschalt+S  letzter Schnellfilter
+Strg+S  Schnellfilter: tippen kürzt die Liste, * und ? gelten      Esc  alles zeigen      Strg+Umschalt+S  letzter Schnellfilter
 
 TABS
 Strg+T  neuer Tab      Strg+Umschalt+T  neuer Tab im Hintergrund
@@ -72,7 +83,7 @@ Strg+Umschalt+M  Übertragungsart wählen
 
 BEFEHLSZEILE
 Buchstaben  in die Befehlszeile schreiben
-Enter  ausführen      Esc  leeren
+Enter  ausführen      Esc  leeren      Pfeil ab / auf, Tab  Namen aus der Vorschlagsliste übernehmen
 Strg+Enter  Name unter dem Cursor anhängen      Strg+Umschalt+Enter  mit Pfad
 Strg+P  Pfad des Fensters anhängen
 Strg+E  voriger Befehl      Strg+Y  leeren

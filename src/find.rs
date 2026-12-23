@@ -277,7 +277,7 @@ fn office(path: &Path) -> io::Result<String> {
     Ok(out)
 }
 
-fn utf16(b: &[u8]) -> String {
+pub fn utf16(b: &[u8]) -> String {
     let (b, big) = match b {
         [0xFE, 0xFF, r @ ..] => (r, true),
         [0xFF, 0xFE, r @ ..] => (r, false),
@@ -2055,6 +2055,7 @@ impl Find {
         if self.saved_sel < all.len() {
             all.remove(self.saved_sel);
             app.set.set_recs("searches", &all);
+            app.opts_changed();
             app.save_conf();
         }
     }
@@ -2123,6 +2124,7 @@ impl Find {
                 q.dirs.clear();
             }
             save(&mut app.set, &name, &q);
+            app.opts_changed();
             app.save_conf();
             // a selection type is defined: back to the window that asked for it
             return self.define;
@@ -2204,9 +2206,18 @@ pub enum Filter {
     Saved(Box<Job>),
 }
 
+/// The pattern is more than wildcards: a regular expression or a saved search.
+pub fn special(pat: &str) -> bool {
+    pat.starts_with(['<', '>'])
+}
+
 impl Filter {
     /// "<..." is a regular expression, ">name" a saved search, anything else wildcards.
     pub fn new(set: &conf::Settings, pat: &str, de: bool) -> Result<Filter, String> {
+        Filter::with(&saved(set), pat, de)
+    }
+
+    pub fn with(saved: &[(String, Query)], pat: &str, de: bool) -> Result<Filter, String> {
         if let Some(src) = pat.strip_prefix('<') {
             let head = tr(de, "Fehler im regulären Ausdruck:", "Error in the regular expression:");
             RegexBuilder::new(src).case_insensitive(true).build().map(Filter::Re).map_err(|e| format!("{head}\n{e}"))
@@ -2217,8 +2228,8 @@ impl Filter {
                     tr(de, "Diesen Auswahltyp gibt es nicht.", "There is no selection type of this name.")
                 )
             };
-            let q = saved(set).into_iter().find(|s| s.0.eq_ignore_ascii_case(name.trim())).ok_or_else(gone)?.1;
-            Job::new(&q, de).map(|j| Filter::Saved(Box::new(j)))
+            let q = &saved.iter().find(|s| s.0.eq_ignore_ascii_case(name.trim())).ok_or_else(gone)?.1;
+            Job::new(q, de).map(|j| Filter::Saved(Box::new(j)))
         } else {
             Ok(Filter::Wild(pat.into()))
         }
@@ -2230,26 +2241,35 @@ impl Filter {
             Filter::Wild(p) => mech::wild(p, &e.name),
             Filter::Re(r) => r.is_match(extra::leaf(&e.name)),
             Filter::Saved(j) => {
+                if !j.light(extra::leaf(&e.name), e.is_dir, e.size, e.mtime) {
+                    return false; // the drive is asked only about files that can still fit
+                }
                 let file = dir.map(|d| d.join(&e.name));
                 match file.as_ref().and_then(|f| fs::metadata(f).ok()) {
                     Some(md) => j.fits(file.as_ref().unwrap(), &md),
-                    None => j.light(extra::leaf(&e.name), e.is_dir, e.size, e.mtime),
+                    None => true,
                 }
             }
         }
+    }
+
+    /// A saved search that looks for text inside the files: too slow for every reading of a folder.
+    pub fn reads_files(&self) -> bool {
+        matches!(self, Filter::Saved(j) if j.has_text())
     }
 }
 
 /// "Auswahl erweitern" and "Auswahl reduzieren" (Num + and Num -).
 pub struct Group {
-    on: bool,
+    /// mark (true) or unmark; None: only what fits is shown
+    on: Option<bool>,
     pub pat: String,
     sel: Option<usize>,
     fresh: bool,
 }
 
 impl Group {
-    pub fn new(on: bool, pat: String) -> Group {
+    pub fn new(on: Option<bool>, pat: String) -> Group {
         Group { on, pat, sel: None, fresh: true }
     }
 }
@@ -2290,10 +2310,10 @@ impl form::Tool for Group {
         let hist = form::history(&app.set, "sel");
         let names: Vec<String> = saved(&app.set).into_iter().map(|s| s.0).collect();
         let (mut ok, mut cancel, mut define) = (false, false, false);
-        let title = if self.on {
-            tr(de, "Auswahl erweitern", "Expand selection")
-        } else {
-            tr(de, "Auswahl reduzieren", "Shrink selection")
+        let title = match self.on {
+            Some(true) => tr(de, "Auswahl erweitern", "Expand selection"),
+            Some(false) => tr(de, "Auswahl reduzieren", "Shrink selection"),
+            None => tr(de, "Nur diese Dateien anzeigen", "Show only these files"),
         };
         let closed = form::window(ctx, "group", title, 392.0, |ui| {
             ui.label(tr(
@@ -2325,10 +2345,15 @@ impl form::Tool for Group {
             return true;
         }
         if ok && !self.pat.trim().is_empty() {
-            app.last_pat = self.pat.clone();
             form::remember(&mut app.set, "sel", &self.pat);
             app.save_conf();
-            app.mark(&self.pat, self.on);
+            match self.on {
+                Some(on) => {
+                    app.last_pat = self.pat.clone();
+                    app.mark(&self.pat, on);
+                }
+                None => app.filter_set(app.active, self.pat.trim()),
+            }
             return false;
         }
         !cancel && !closed

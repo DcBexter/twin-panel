@@ -1,8 +1,8 @@
 //! The two button bars: buttons of the user's own, bar files, and the window that changes them.
 use super::{
-    cmds, conf, conf_path, ctl, egui, extra, favs, fsops, icons, mech, more, picks, pos2, rgb, sys, text, tr, vec2,
-    wire, wired, Align2, App, Ask, Cmd, Color32, Dlg, FontId, HashMap, Path, PathBuf, Pos2, Rect, Sense, Stroke,
-    StrokeKind, Tool, GAP, SIDE, TOOLS,
+    cmds, conf, conf_path, ctl, dnd, egui, favs, icons, more, picks, pos2, rgb, runas, text, tr, vec2, wire, wired,
+    Align2, App, Ask, Cmd, Color32, Dlg, FontId, HashMap, Path, PathBuf, Pos2, Rect, Sense, Stroke, StrokeKind, Tool,
+    GAP, SIDE, TOOLS,
 };
 use std::{fs, io};
 
@@ -14,12 +14,12 @@ const HELP: (&str, &str) = (
 In den Parametern: %P Quellordner, %N Datei unter dem Cursor, %T Zielordner, %M Datei im Ziel, %O Name ohne Endung, \
 %E Endung, %S alle markierten Namen, %R die im Ziel, %L eine Datei mit der Liste der markierten Dateien samt Ordner, \
 %F nur mit den Namen (%UL, %UF in UTF-8, %WL, %WF in UTF-16), %% ein Prozentzeichen. Kleine Buchstaben geben die kurzen DOS-Namen. Ein ? am Anfang fragt vor dem Start. \
-Ein leeres Kommando ergibt einen Abstand.",
+Ein leeres Kommando ergibt einen Abstand. Alles Weitere steht unter Hilfe - Befehle und Platzhalter.",
     "Command: a program, a command such as cm_CopyNamesToClip, cd folder, or a toolbar file. \
 In the parameters: %P source folder, %N file under the cursor, %T target folder, %M file in the target, %O name without ending, \
 %E ending, %S all marked names, %R those in the target, %L a file that lists the marked files with their folder, \
 %F with the names alone (%UL, %UF in UTF-8, %WL, %WF in UTF-16), %% a percent sign. Small letters give the short names of DOS. A ? in front asks before the start. \
-An empty command makes a gap.",
+An empty command makes a gap. Everything else is under Help - Commands and marks.",
 );
 
 /// A button. No command = a gap.
@@ -66,8 +66,33 @@ impl Btn {
             ("", _) if self.gap() => tr(de, "(Abstand)", "(gap)").into(),
             ("", Some(t)) => tr(de, t.2, t.3).into(),
             ("", None) => format!("{} {}", self.cmd.trim(), self.par.trim()).trim().into(),
-            (t, _) => t.into(),
+            (t, _) => t.replace('|', "\n"),
         }
+    }
+
+    /// A button for a file or folder that was dropped on the bar.
+    pub fn for_path(p: &Path) -> Btn {
+        let tip = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let path = p.display().to_string();
+        let cmd = if p.is_dir() { format!("cd {path}") } else { path };
+        Btn { cmd, tip, ..Default::default() }
+    }
+
+    /// The folder a button goes to, when that is all it does.
+    pub fn folder(&self) -> Option<PathBuf> {
+        let line = format!("{} {}", self.cmd.trim(), self.par.trim());
+        favs::folder(line.trim()).map(|d| PathBuf::from(wire::expand(d))).filter(|d| d.is_dir())
+    }
+
+    /// The button works on the marked files by itself: a command of the program, or a program told their names.
+    pub fn takes_names(&self) -> bool {
+        self.internal() || self.par.replace("%%", "").contains('%')
+    }
+
+    /// A command of this program or of the user's own, not a program that is started.
+    fn internal(&self) -> bool {
+        let cmd = self.cmd.trim().to_ascii_lowercase();
+        self.hit.is_some() || ["cm_", "em_", "cd "].iter().any(|p| cmd.starts_with(p))
     }
 
     /// One line of the settings file.
@@ -157,23 +182,6 @@ pub fn file_read(text: &str) -> Vec<Btn> {
         .collect()
 }
 
-/// Text behind a mark: one that goes on right behind a folder belongs to its path.
-fn join(out: &mut String, text: &str, open: bool) {
-    if open && !text.is_empty() && !text.starts_with([' ', '"', '/', '\\', '\t', ',', ';']) {
-        // the quote moves behind the folder's separator
-        let quote = out.ends_with('"');
-        if quote {
-            out.pop();
-        }
-        // a backslash before the quote would keep it from closing
-        out.push(if quote && cfg!(windows) { '/' } else { std::path::MAIN_SEPARATOR });
-        if quote {
-            out.push('"');
-        }
-    }
-    out.push_str(text);
-}
-
 /// How a bar looks: the size of a button, the size of small pictures, flat until the mouse is over it, soft edges.
 struct Look {
     size: f32,
@@ -221,8 +229,11 @@ fn whole(file: &str) -> Option<PathBuf> {
 
 /// The picture in a file, or on Windows the symbol the system shows for it.
 fn load_pic(ctx: &egui::Context, file: &str) -> Option<egui::TextureHandle> {
-    // a picture inside a library ("file,3") is not read: the file's first symbol stands for it
-    let file = file.rsplit_once(',').filter(|(_, n)| n.trim().parse::<u32>().is_ok()).map_or(file, |f| f.0);
+    // "file,3" is a symbol inside a program or library
+    let (file, nth) = match file.rsplit_once(',').and_then(|(f, n)| Some((f, n.trim().parse::<i32>().ok()?))) {
+        Some((f, n)) => (f, Some(n)),
+        None => (file, None),
+    };
     let path = whole(file)?;
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or_default().to_lowercase();
     let img = if ["png", "jpg", "jpeg", "gif", "bmp"].contains(&ext.as_str()) {
@@ -232,11 +243,18 @@ fn load_pic(ctx: &egui::Context, file: &str) -> Option<egui::TextureHandle> {
     } else {
         #[cfg(windows)]
         {
-            let (w, h, px) = sys::shell_image(&path, 32, 4)?;
+            // the system's own picture of the file, unless one of its symbols is asked for by number
+            let (w, h, px) = match nth {
+                Some(n) => super::sys::icon_at(&path, n, 32)?,
+                None => super::sys::shell_image(&path, 32, 4)?,
+            };
             egui::ColorImage::from_rgba_premultiplied([w as usize, h as usize], &px)
         }
         #[cfg(not(windows))]
-        return None;
+        {
+            let _ = nth;
+            return None;
+        }
     };
     Some(ctx.load_texture("button", img, Default::default()))
 }
@@ -262,135 +280,6 @@ pub struct Edit {
 }
 
 impl App {
-    /// Parameters with the panels' names in place of their marks (see `value`); names of the
-    /// environment stay. Err: a name that a command line would take apart.
-    pub fn fill(&self, text: &str) -> Result<String, String> {
-        let (mut out, mut rest) = (String::new(), text);
-        // the text ends with a folder that nothing followed yet
-        let mut open = false;
-        while let Some((head, tail)) = rest.split_once('%') {
-            join(&mut out, head, open);
-            open &= head.is_empty();
-            if let Some((var, after)) =
-                tail.split_once('%').filter(|(v, _)| !v.is_empty() && std::env::var_os(v).is_some())
-            {
-                out += &format!("%{var}%");
-                (rest, open) = (after, false);
-                continue;
-            }
-            let Some((len, vals)) = self.value(tail).map_err(|e| e.to_string())? else {
-                out.push('%');
-                rest = tail.strip_prefix('%').unwrap_or(tail);
-                open = false;
-                continue;
-            };
-            // between quotes the line has already, the name stands as it is
-            let quoted = out.matches('"').count() % 2 == 1;
-            let q = if quoted { "" } else { "\"" };
-            for (n, v) in vals.iter().enumerate() {
-                let v = self.shell_text(v)?;
-                if n == 0 && open {
-                    // a name right behind its folder: one path
-                    out.truncate(out.len() - q.len());
-                    let sep = if out.ends_with(['/', '\\']) { "" } else { std::path::MAIN_SEPARATOR_STR };
-                    out += &format!("{sep}{v}{q}");
-                } else {
-                    out += &format!("{}{q}{v}{q}", if n > 0 { " " } else { "" });
-                }
-            }
-            open = "PpTt".contains(&tail[..1]);
-            rest = &tail[len..];
-        }
-        join(&mut out, rest, open);
-        Ok(out)
-    }
-
-    /// A name as it may stand between double quotes on a command line.
-    fn shell_text(&self, v: &str) -> Result<String, String> {
-        if cfg!(windows) && !extra::shell_safe(v) {
-            let why = tr(
-                self.de,
-                "Der Name enthält Zeichen, die in einer Befehlszeile etwas anderes bedeuten. Der Befehl wurde nicht gestartet.",
-                "The name contains characters that mean something else on a command line. The command was not started.",
-            );
-            return Err(format!("{v}\n{why}"));
-        }
-        if cfg!(windows) {
-            // a quote right after a backslash would not close
-            return Ok(if v.ends_with('\\') { format!("{v}.") } else { v.to_string() });
-        }
-        Ok(v.chars().flat_map(|c| "\"$`\\".contains(c).then_some('\\').into_iter().chain([c])).collect())
-    }
-
-    /// What the mark at the start of `t` stands for, and how long the mark is. None = not a mark.
-    /// P T folders, N M names under the cursor, O E name and ending, S R marked names (left: source, right:
-    /// target), L F D and with U or W in front: a file that lists them. Small letters: the short names of DOS.
-    fn value(&self, t: &str) -> io::Result<Option<(usize, Vec<String>)>> {
-        let a = self.active;
-        let name = |i: usize| self.panels[i].cur().map(|e| e.name.clone()).filter(|n| n != "..").unwrap_or_default();
-        let short = |i: usize, n: &str| {
-            let p = sys::short_path(&self.panels[i].dir.join(n));
-            p.file_name().filter(|_| !n.is_empty()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
-        };
-        let folder = |i: usize| self.panels[i].dir.display().to_string();
-        let mut c = t.chars();
-        let first = c.next();
-        let v = match first {
-            Some('P') => vec![folder(a)],
-            Some('T') => vec![folder(1 - a)],
-            Some('p') => vec![sys::short_path(&self.panels[a].dir).display().to_string()],
-            Some('t') => vec![sys::short_path(&self.panels[1 - a].dir).display().to_string()],
-            Some('N') => vec![name(a)],
-            Some('M') => vec![name(1 - a)],
-            Some('n') => vec![short(a, &name(a))],
-            Some('m') => vec![short(1 - a, &name(1 - a))],
-            Some('O') => vec![mech::split_name(&name(a)).0.to_string()],
-            Some('E') => vec![mech::split_name(&name(a)).1.to_string()],
-            Some('o') => vec![mech::split_name(&short(a, &name(a))).0.to_string()],
-            Some('e') => vec![mech::split_name(&short(a, &name(a))).1.to_string()],
-            Some('S') => self.panels[a].targets(),
-            Some('s') => self.panels[a].targets().iter().map(|n| short(a, n)).collect(),
-            Some('R') => self.panels[1 - a].targets(),
-            Some('r') => self.panels[1 - a].targets().iter().map(|n| short(1 - a, n)).collect(),
-            Some(k @ ('L' | 'l' | 'F' | 'f' | 'D' | 'd')) => vec![self.name_list(k, 'A')?],
-            Some(set @ ('U' | 'W')) => match c.next() {
-                Some(k @ ('L' | 'l' | 'F' | 'f')) => return Ok(Some((2, vec![self.name_list(k, set)?]))),
-                _ => return Ok(None),
-            },
-            _ => return Ok(None),
-        };
-        Ok(Some((1, v)))
-    }
-
-    /// Writes the marked names into a file for the program that is started; its path.
-    /// `kind`: L with folder, F names, D names in the letters of DOS. `set`: A the system's, U UTF-8, W UTF-16.
-    /// ponytail: the files stay in the temp folder, the program reads them after we return
-    fn name_list(&self, kind: char, set: char) -> io::Result<String> {
-        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-        let p = &self.panels[self.active];
-        let mut text = String::new();
-        for n in p.targets() {
-            let mut full = p.dir.join(&n);
-            if kind.is_lowercase() {
-                full = sys::short_path(&full);
-            }
-            let file = full.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or(n);
-            text += &if kind.eq_ignore_ascii_case(&'L') { full.display().to_string() } else { file };
-            text += if cfg!(windows) { "\r\n" } else { "\n" };
-        }
-        let data = match set {
-            'W' => [0xFEFF].into_iter().chain(text.encode_utf16()).flat_map(u16::to_le_bytes).collect(),
-            'A' if cfg!(windows) => {
-                sys::encode(u32::from(kind.eq_ignore_ascii_case(&'D')), &text).unwrap_or(text.into_bytes())
-            }
-            _ => text.into_bytes(),
-        };
-        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!("twin-panel-{}-{n}.lst", std::process::id()));
-        fs::write(&path, data)?;
-        Ok(path.display().to_string())
-    }
-
     /// A bar file by its name: as it stands, or beside the settings file.
     fn bar_path(&self, file: &str) -> PathBuf {
         let p = PathBuf::from(wire::expand(file.trim().trim_matches('"')));
@@ -422,8 +311,10 @@ impl App {
 
     /// Bar `k` shows the buttons of a file from now on.
     pub fn bar_open(&mut self, k: usize, file: &str) -> io::Result<()> {
-        self.bars[k] = self.bar_read(file)?;
-        let path = self.bar_path(file).display().to_string();
+        // "*" is the built-in bar
+        let own = file.trim() == "*";
+        self.bars[k] = if own { standard(k) } else { self.bar_read(file)? };
+        let path = if own { String::new() } else { self.bar_path(file).display().to_string() };
         self.set.set_free(&format!("bar.file{k}"), &path);
         self.save_conf();
         Ok(())
@@ -431,7 +322,8 @@ impl App {
 
     /// The buttons of a file as a list to pick from.
     pub fn bar_menu(&mut self, file: &str) -> io::Result<()> {
-        let list: Vec<Btn> = self.bar_read(file)?.into_iter().filter(|b| !b.gap()).collect();
+        let all = if file.trim() == "*" { standard(0) } else { self.bar_read(file)? };
+        let list: Vec<Btn> = all.into_iter().filter(|b| !b.gap()).collect();
         let options = list.iter().map(|b| b.tip(self.de)).collect();
         self.choose(tr(self.de, "Symbolleiste", "Toolbar"), options, move |app, n| app.bar_run(0, &list[n]));
         Ok(())
@@ -451,9 +343,13 @@ impl App {
             return;
         }
         if cmd.to_lowercase().ends_with(".bar") {
-            // a button that changes its bar to another one
-            if let Err(e) = self.bar_open(k, cmd) {
-                self.error(e);
+            // a button that shows another bar: as a list, or in the place of its own, with a way back in the menu
+            let back = (self.set.free(&format!("bar.file{k}")).to_string(), self.bars[k].clone());
+            let done = if b.show == 1 { self.bar_menu(cmd) } else { self.bar_open(k, cmd) };
+            match done {
+                Ok(()) if b.show != 1 => self.x.bar_back[k].push(back),
+                Ok(()) => {}
+                Err(e) => self.error(e),
             }
             return;
         }
@@ -487,22 +383,33 @@ impl App {
         {
             return self.run_line(&line);
         }
+        self.bar_start(b, &par);
+    }
+
+    /// Starts the program of a button; `par` is ready for the command line.
+    pub fn bar_start(&mut self, b: &Btn, par: &str) {
+        let cmd = b.cmd.trim();
+        // a leading `*` starts the program as administrator; a window size cannot go with that
+        let admin = cmd.starts_with('*');
         // a program whose path has blanks in it goes between quotes
-        let prog = wire::expand(cmd);
+        let prog = wire::expand(cmd.trim_start_matches('*'));
         let prog = if prog.contains(' ') && !prog.contains('"') && Path::new(&prog).exists() {
             format!("\"{prog}\"")
         } else {
             prog
         };
         let mut line = format!("{prog} {par}").trim().to_string();
-        if cfg!(windows) && b.show > 0 {
+        if cfg!(windows) && b.show > 0 && !admin {
             line = format!("{} {line}", ["/min", "/max"][b.show as usize - 1]);
+        }
+        if admin {
+            line.insert(0, '*');
         }
         let dir = match b.dir.trim() {
             "" => self.panels[self.active].dir.clone(),
             d => PathBuf::from(wire::expand(d)),
         };
-        if let Err(e) = fsops::run_cmd(&dir, &line) {
+        if let Err(e) = runas::start(&dir, &line, self.de) {
             self.error(e);
         }
     }
@@ -544,6 +451,21 @@ impl App {
         let list = std::mem::take(&mut self.bars[k]);
         let mut hit = None;
         let mut x = at.x + 1.0;
+        // the free place of the bar takes a button at the end
+        let room = if k == 0 {
+            vec2(ui.max_rect().right() - at.x, s + 10.0)
+        } else {
+            vec2(s + 8.0, ui.max_rect().bottom() - at.y)
+        };
+        let room = Rect::from_min_size(at, room);
+        dnd::zone(room, dnd::Zone::Btn(k, list.len()));
+        let state = (self.de, self.x.bar_clip.is_some(), !self.x.bar_back[k].is_empty());
+        let mut act = None;
+        // the column between the panels lies on the line that divides them, and the line has a menu of its own
+        if k == 0 {
+            ctl(ui, room, "toolroom", Sense::click(), egui::Role::Toolbar, tr(self.de, "Symbolleiste", "Toolbar"))
+                .context_menu(|ui| button_menu(ui, None, state, list.len(), &mut act));
+        }
         for (n, b) in list.iter().enumerate() {
             let rect = if k == 0 {
                 if b.gap() {
@@ -552,32 +474,104 @@ impl App {
                         (at.y + 5.0)..=(at.y + s + 5.0),
                         Stroke::new(1.0, more::pal().edge),
                     );
+                    let gap = Rect::from_min_size(pos2(x, at.y + 2.0), vec2(9.0, s + 6.0));
+                    self.bar_gap(ui, gap, (k, n), b, state, &mut act);
                     x += 9.5;
                     continue;
                 }
                 x += s + 5.0;
                 Rect::from_min_size(pos2((x - s - 5.0).round(), at.y + 2.0), vec2(s + 5.0, s + 6.0))
-            } else if b.gap() {
-                continue;
             } else {
                 Rect::from_min_size(pos2(at.x + 1.0, at.y + 1.0 + n as f32 * (s + 8.0)), vec2(s + 6.0, s + 6.0))
             };
+            if b.gap() {
+                self.bar_gap(ui, rect, (k, n), b, state, &mut act);
+                continue;
+            }
             let tip = b.tip(self.de);
             let resp = ctl(ui, rect, ("tool", k * 100 + n), Sense::click(), egui::Role::Button, &tip);
+            dnd::zone(rect, dnd::Zone::Btn(k, n));
             let resp = if self.opts.tips { more::hint(resp, &tip) } else { resp };
             frame(ui.painter(), rect, &lk, b.hit.is_some_and(|c| self.checked(c)), resp.hovered());
             self.bar_paint(ui, rect, b, px);
+            resp.context_menu(|ui| button_menu(ui, Some(b), state, n, &mut act));
             if resp.clicked() {
                 hit = Some(n);
             }
         }
         self.bars[k] = list;
+        if let Some((n, what)) = act {
+            self.bar_act(k, n, what);
+        }
         if k == 0 {
             self.panel_shortcuts(ui, &lk, at.y, x);
         }
         if let Some(b) = hit.and_then(|n| self.bars[k].get(n).cloned()) {
             self.bar_run(k, &b);
         }
+    }
+
+    /// The place of a gap: it takes drops and has the menu of the buttons.
+    fn bar_gap(
+        &self,
+        ui: &egui::Ui,
+        rect: Rect,
+        (k, n): (usize, usize),
+        b: &Btn,
+        state: (bool, bool, bool),
+        act: &mut Option<(usize, Act)>,
+    ) {
+        dnd::zone(rect, dnd::Zone::Btn(k, n));
+        ctl(ui, rect, ("tool", k * 100 + n), Sense::click(), egui::Role::Splitter, &b.tip(self.de))
+            .context_menu(|ui| button_menu(ui, Some(b), state, n, act));
+    }
+
+    /// What the menu of a button was asked for.
+    fn bar_act(&mut self, k: usize, n: usize, what: Act) {
+        let at = n.min(self.bars[k].len());
+        match what {
+            Act::Edit => {
+                self.bar_edit(k);
+                if let Dlg::Bar(ed) = &mut self.dlg {
+                    ed.pick = n;
+                }
+                return;
+            }
+            Act::Copy => return self.x.bar_clip = self.bars[k].get(n).cloned(),
+            Act::Admin => {
+                let Some(mut b) = self.bars[k].get(n).cloned() else { return };
+                b.cmd = format!("*{}", b.cmd.trim().trim_start_matches('*'));
+                return self.bar_run(k, &b);
+            }
+            Act::List => {
+                let file = self.bars[k].get(n).map(|b| b.cmd.trim().to_string()).unwrap_or_default();
+                if let Err(e) = self.bar_menu(&file) {
+                    self.error(e);
+                }
+                return;
+            }
+            Act::Back => {
+                if let Some((file, list)) = self.x.bar_back[k].pop() {
+                    self.bars[k] = list;
+                    self.set.set_free(&format!("bar.file{k}"), &file);
+                    self.save_conf();
+                }
+                return;
+            }
+            Act::Cut | Act::Delete if at < self.bars[k].len() => {
+                let b = self.bars[k].remove(at);
+                if what == Act::Cut {
+                    self.x.bar_clip = Some(b);
+                }
+            }
+            Act::Cut | Act::Delete => return,
+            Act::Paste => {
+                let Some(b) = self.x.bar_clip.clone() else { return };
+                self.bars[k].insert(at, b);
+            }
+            Act::Gap => self.bars[k].insert(at, Btn::default()),
+        }
+        self.bar_save(k);
     }
 
     // Keep both file lists usable from launch. The numbered controls are shortcuts
@@ -670,6 +664,18 @@ impl App {
                 ui.painter().image(t.id(), to, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
             }
         }
+    }
+
+    /// Bar `k` was changed outside its window: into its file, if it has one, and into the settings.
+    pub fn bar_save(&mut self, k: usize) {
+        let file = self.set.free(&format!("bar.file{k}")).trim().to_string();
+        if !file.is_empty() {
+            let path = self.bar_path(&file);
+            if let Err(e) = fs::write(&path, file_text(&self.bars[k])) {
+                self.error(format!("{}: {e}", path.display()));
+            }
+        }
+        self.save_conf();
     }
 
     pub fn bar_edit(&mut self, k: usize) {
@@ -913,6 +919,51 @@ fn bar_list_buttons(ui: &mut egui::Ui, de: bool, ed: &mut Edit) {
     });
 }
 
+/// What the menu of a toolbar button offers.
+#[derive(Clone, Copy, PartialEq)]
+enum Act {
+    Edit,
+    Cut,
+    Copy,
+    Paste,
+    Delete,
+    Gap,
+    List,
+    Admin,
+    Back,
+}
+
+/// The menu of button `b` at place `n` of a bar, or of the bar's free room. `state`: German, a button waits to be
+/// pasted, the bar replaced another one.
+fn button_menu(
+    ui: &mut egui::Ui,
+    b: Option<&Btn>,
+    (de, clip, back): (bool, bool, bool),
+    n: usize,
+    act: &mut Option<(usize, Act)>,
+) {
+    let cmd = b.map(|b| b.cmd.trim().to_lowercase()).unwrap_or_default();
+    let bar = cmd.ends_with(".bar");
+    let program = !bar && b.is_some_and(|b| !b.gap() && !b.internal() && b.folder().is_none());
+    let rows = [
+        (true, "Ändern...", "Change...", Act::Edit),
+        (bar, "Als Liste öffnen", "Open as a list", Act::List),
+        (program, "Als Administrator starten", "Run as administrator", Act::Admin),
+        (b.is_some(), "Ausschneiden", "Cut", Act::Cut),
+        (b.is_some(), "Kopieren", "Copy", Act::Copy),
+        (clip, "Einfügen", "Paste", Act::Paste),
+        (b.is_some(), "Löschen", "Delete", Act::Delete),
+        (true, "Abstand einfügen", "Insert gap", Act::Gap),
+        (back, "Vorige Symbolleiste", "Previous toolbar", Act::Back),
+    ];
+    for (_, d, e, a) in rows.into_iter().filter(|r| r.0) {
+        if ui.button(tr(de, d, e)).clicked() {
+            *act = Some((n, a));
+            ui.close();
+        }
+    }
+}
+
 /// The commands of the user's own by their names; a click picks one.
 fn own_rows(ui: &mut egui::Ui, ed: &mut Edit) {
     egui::ScrollArea::vertical().id_salt("own").max_height(180.0).show(ui, |ui| {
@@ -947,7 +998,10 @@ fn bar_fields(ui: &mut egui::Ui, de: bool, b: &mut Btn, pics: &mut bool, pick_cm
     ui.horizontal(|ui| bar_wide(ui, "Tooltip:", &mut b.tip));
     ui.horizontal(|ui| {
         let (mut small, mut big) = (b.show == 1, b.show == 2);
-        if ui.checkbox(&mut small, tr(de, "Als Symbol", "As a symbol")).changed() {
+        if ui
+            .checkbox(&mut small, tr(de, "Als Symbol (Leiste: als Liste)", "As a symbol (toolbar: as a list)"))
+            .changed()
+        {
             b.show = u8::from(small);
         }
         if ui.checkbox(&mut big, tr(de, "maximiert", "maximised")).changed() {

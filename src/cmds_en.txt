@@ -1,0 +1,70 @@
+WHERE THEY WORK
+In the command line, on keys, in aliases, buttons, commands of your own (em_...), in the start menu and in the favourites.
+
+COMMANDS
+cm_Name  a command of the program; the toolbar editor lists them under "Commands..."
+cm_Name 1  with a number or a name behind it, see below
+cm_A,cm_B,cd x  several in a row; each waits until the one before is done
+cm_Wait 500  a pause in milliseconds before the next one
+cd folder  changes the folder, also with ~, %variable%, archives, ftp://... and a pattern such as d:\pictures\*.jpg
+*program  starts as administrator
+
+NUMBERS AND NAMES BEHIND THEM
+Switches such as cm_SwitchHidSys, cm_SrcQuickview, cm_DirBranch: 1 on, 2 off, no number toggles
+cm_SrcByName, cm_SrcSortByCol3: 1 upwards, 2 downwards; plus 4 (for columns 8): as a further order; 8 remember, 9 bring back
+cm_SrcActivateTab1 5  the fifth tab, -1 the last      cm_SwitchToNextTab 1  the tab shown before
+cm_OpenDriveByIndex 2  the second drive, -1 the last      cm_SrcOpenDrives d  a drive; \ its root, . one folder up
+cm_100Percent 60  width of the active panel      cm_50Percent 10  wider by that much
+cm_SrcViewModeList name, cm_SrcCustomViewMenu name  view mode or columns by name or number
+cm_SelectAll 2  every second row from the cursor on      cm_Select 3  three rows; -1 without moving the cursor
+cm_GoToFirstFile 1  the file behind the first one
+cm_CompareDirs 1  only what the other side lacks, 2 other sizes too
+cm_SrcUserSpec 8  remember the filter, 9 bring it back
+cm_Exit 1  restart, 16 as administrator
+
+SWITCHES FOR FILE COMMANDS
+cm_Copy /O1T="d:\target\"W="*.txt"G  O answer for files that exist (0 ask, 1 replace, 2 leave out ...), T target, W file types, V verify, R keep paths, S leave out what cannot be read, A into all marked folders, B2 into the queue, G at once
+cm_RenMov, cm_CreateShortcut  the same      cm_UnpackFiles  also D with paths, S a folder per archive
+cm_PackFiles /E="7z"T="d:\a.7z"G  E packer, D paths, R subfolders, M move, A an archive per file, P="..." password, Z5 rate
+cm_MkDir /N="a|b"GL2  names, G without a window, L1 cursor on it, L2 open it, S="base folder"
+cm_Edit /N="a.txt"C  C make it if it is missing; L0 do not open, L2 with the program of the file type
+cm_List /T7 file  kind of view and file
+
+COMMANDS WITH TEXT
+SELECTFILES *.txt *.doc  mark; letters right behind it: D folders only, B both, U unmark, L R T left, right, other panel, S folders only with Shift
+OPENTABS file, APPENDTABS file  load or add tabs, with L or R for one side
+SAVETABS file  the tabs of one side, SAVETABS2 of both; L or R names the first
+OPENCUSTOMVIEW title  columns, with L R S T B for the side
+SAVESELECTION, SAVEDETAILS file  marked names, with details; A ANSI, W UTF-16, H header row
+LOADSELECTION file, LOADLIST file  load a selection or a list; patterns such as *.txt are allowed
+ZIPFROMLIST options archive list  -m move, -o replace, -os keep what is there, -on replace only older ones, -9 rate, -c1password
+OPENBAR1, OPENBAR2, OPENBARMENU file  toolbar at the top, between the panels, as a menu; * the built-in one
+FTPOPEN name, SYNCOPEN name, LOADSEARCH name, MULTIRENAME name  open what was saved
+If the text is missing, the program asks for it.
+
+MARKS
+%P %T  folder of the source, the target      %N %M  file under the cursor in source, target
+%O %E  name without ending, ending      %V  file with folder
+%S %R  all marked names in source, target; %S3 the first three, %S+2 the second, %S+2-4 the second to fourth, %S-1 the last
+"before%Sbetween%Eafter"  text added to each name
+%C1 %C2  the pair for a comparison, %C3 to %C9 further marked ones
+%L %F %D  a file that lists the marked ones: with folder, names only, in the letters of DOS; %UL %UF UTF-8, %WL %WF UTF-16
+%B  name of the folder, %B1 of the one above; %B+1 counted from the start, %BT of the target
+%A  what stands behind an alias or a command of your own; %A2 the second word, %A2+ from the second on
+%|NAME|  a variable of the environment      %%  a percent sign
+With :~start,length behind it a part of that: %N:~0,3 the first three characters, %N:~-3 the last three, %N:~-0 the name without ending, %N:~-0,-9 the ending
+Small letters give the short names of DOS.
+These count for the whole line or from their place on: %Q without quotes, %X left and right in place of source and target (%x back), %Y an empty list when nothing is marked, %y no list then, %Z archive name as folder, %a lists from both panels
+A ? at the start of the parameters asks before the start.
+
+WHAT THE PROGRAM TAKES AT ITS START
+twin-panel folder1 folder2  left and right; also an archive, file, tab file, ftp://..., FTPOPEN:name, LOADLIST:file
+/L=... /R=...  the same for left, right      /S  for source and target instead of left and right      /P=L /P=R  active panel
+/P  show the folder above, the cursor on the folder      /A  do not open an archive, only put the cursor on it
+/T  in new tabs      /B  in tabs in the background
+/N  new program window      /O  hand over to the running program      /O0  only when it runs already
+/S=L file  only the viewer, /S=L:T3 with a kind of view      /S=C file1 file2  only the comparison
+/S=F  with the search, /S=F:Lname with a saved one      /S=S:name  with the synchronisation
+/I=file  other settings      /F=file  other FTP connections
+/M=0 /M=1 /M=2  light, like the system, dark      /D=5  only after five seconds
+Instead of / you can write --, for example --L=folder.

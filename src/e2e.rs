@@ -535,14 +535,20 @@ fn navigation() {
     r.key(Key::Escape, NONE);
     assert!(!r.popup());
     let was = r.dir(1);
+    let head = format!("[-{}-]", drive_name(&root));
+    let pick = |r: &mut Rig| {
+        // the drive's name and size stand behind its letter once they are known
+        let row = r.labels(Role::Button).into_iter().find(|l| l.starts_with(&head)).unwrap().to_string();
+        r.click(Role::Button, &row, 0);
+    };
     r.key(Key::F2, ALT);
-    r.click(Role::Button, &format!("[-{}-]", drive_name(&root)), 0);
+    pick(&mut r);
     if cfg!(windows) {
         assert_eq!(r.dir(1), was); // the folder last seen on that drive
     }
     r.set("operation.beim_laufwerkswechsel_immer", "1");
     r.key(Key::F2, ALT);
-    r.click(Role::Button, &format!("[-{}-]", drive_name(&root)), 0);
+    pick(&mut r);
     assert_eq!(r.dir(1), root);
 }
 
@@ -616,7 +622,7 @@ fn nothing_is_greyed_out() {
         dead.map(|(_, n)| words(n).to_string()).collect()
     };
     assert_eq!(off(&r), Vec::<String>::new()); // the button bar
-    let menus = ["Dateien", "Markieren", "Befehle", "Netz", "Ansicht", "Konfigurieren", "Starter", "Hilfe"];
+    let menus = ["Dateien", "Markieren", "Befehle", "Netz", "Ansicht", "Tabs", "Konfigurieren", "Starter", "Hilfe"];
     for title in menus {
         r.click(Role::MenuItem, title, 0);
         assert!(r.popup(), "{title}");
@@ -824,6 +830,7 @@ fn copy_move_rename_delete() {
     r.key(Key::F5, NONE);
     r.key(Key::Enter, NONE);
     r.click(Role::Button, "Alle", 0);
+    r.wait();
     assert!(r.calm());
     assert_eq!(r.read("b/one.txt"), "HELLO3");
 
@@ -2439,7 +2446,7 @@ fn folder_tabs() {
     assert_eq!(tabs(&r), (2, 0));
     r.key(Key::Tab, CTRL | SHIFT);
     assert_eq!(tabs(&r), (2, 1));
-    r.menu("Ansicht", "Neuer Ordner-Tab");
+    r.menu("Tabs", "Neuer Ordner-Tab");
     assert_eq!(tabs(&r), (3, 2));
     r.go(0, "two");
     assert_eq!(r.labels(Role::Tab), [home.as_str(), "one", "two"]);
@@ -2907,11 +2914,22 @@ fn settings_survive_a_restart() {
         ..Default::default()
     }];
     (r.app.panels[0].x.lock, r.app.panels[0].x.title) = (1, "Mine".into());
+    // the order, the cursor and the view of the other tab, and a window that fills the screen
+    (r.app.panels[0].sort, r.app.panels[0].x.more) = ((2, true), vec![(1, false)]);
+    std::fs::write(data.join("x/f.txt"), "1").unwrap();
+    r.app.reload();
+    r.app.panels[0].cursor = r.app.panels[0].entries.len() - 1;
+    let at = r.app.panels[0].cur().unwrap().name.clone();
+    (r.app.tabs[0][0].mode, r.app.tabs[0][0].sort, r.app.x.maxed) = (3, (3, true), true);
     r.app.save_conf();
     let conf = std::fs::read_to_string(cfg.join("twin-panel.conf")).unwrap();
     assert!(conf.lines().any(|l| l == format!("ftp={}", r.app.ftps[0].line())), "{conf}");
     assert!(conf.lines().any(|l| l.starts_with("ftp=Test\texample.org\t2121\tme\t1\t")), "{conf}");
     let again = App::new(None);
+    assert_eq!((again.panels[0].sort, &again.panels[0].x.more), ((2, true), &vec![(1, false)]));
+    assert_eq!((again.panels[0].cur().unwrap().name.as_str(), again.x.maxed), (at.as_str(), true));
+    assert!(at != "..");
+    assert_eq!((again.tabs[0][0].mode, again.tabs[0][0].sort), (3, (3, true)));
     assert_eq!((again.panels[0].mode, again.panels[1].mode, again.vertical), (1, 0, true));
     assert_eq!((again.tabs[0].len(), again.tab[0], again.tabs[1].len()), (2, 1, 0));
     assert_eq!((again.panels[0].x.lock, again.panels[0].x.title.as_str(), again.tabs[0][0].x.lock), (1, "Mine", 0));
@@ -3011,7 +3029,7 @@ fn named_commands_and_tab_locks() {
     // Ctrl+Tab as the settings want it: the list of tabs, or back to the tab before
     r.set("tabs.strg_tab_oeffnet", "1");
     r.key(Key::Tab, CTRL);
-    assert!(matches!(&r.app.dlg, Dlg::Choice { title, .. } if title == "Tabs"));
+    assert!(crate::form::state::<crate::lists::ListWin>(&mut r.app.dlg).is_some_and(|w| w.rows.len() == 3));
     r.key(Key::Escape, NONE);
     r.set("tabs.strg_tab_oeffnet", "0");
     r.set("tabs.strg_tab_zum", "1");
@@ -3372,17 +3390,15 @@ fn own_menu_keys_history_and_dragging() {
     r.go(0, "sub");
     r.go(0, "sub/deep");
     r.go(0, "to");
-    let options = |r: &Rig| match &r.app.dlg {
-        Dlg::Choice { options, .. } => {
-            options.iter().map(|o| o.rsplit(SEP).next().unwrap_or("").to_string()).collect::<Vec<_>>()
-        }
-        _ => panic!("no list to choose from"),
+    let options = |r: &mut Rig| {
+        let w = crate::form::state::<crate::lists::ListWin>(&mut r.app.dlg).expect("a list to choose from");
+        w.rows.iter().map(|o| o.rsplit(SEP).next().unwrap_or("").to_string()).collect::<Vec<_>>()
     };
     cmd(&mut r, "cm_DirectoryHistory");
-    assert_eq!(options(&r)[..2], ["to", "deep"]);
+    assert_eq!(options(&mut r)[..2], ["to", "deep"]);
     r.key(Key::Escape, NONE);
     cmd(&mut r, "cm_DirectoryHistoryNoThinning");
-    assert_eq!(options(&r)[..3], ["to", "deep", "sub"]);
+    assert_eq!(options(&mut r)[..3], ["to", "deep", "sub"]);
     r.key(Key::Escape, NONE);
     assert!(r.app.x.often.iter().any(|o| o.0 == r.p("sub/deep") && o.1 == 1));
 
@@ -3394,7 +3410,7 @@ fn own_menu_keys_history_and_dragging() {
     let right = r.find(Role::ListBox, "RECHTS", 0).unwrap().1.center();
     let from = name(&r, "a.txt");
     drag(&mut r, from, right);
-    assert!(matches!(r.app.x.drag, Some(wired::Drag::Files(0))));
+    assert!(matches!(r.app.x.drag, Some(dnd::Drag::Files { side: 0, .. })));
     release(&mut r, right);
     assert!(r.app.x.drag.is_none() && r.app.active == 0);
     assert!(crate::copydlg::copy_of(&r.app.dlg).is_some());
@@ -3421,7 +3437,7 @@ fn own_menu_keys_history_and_dragging() {
     let beside = |r: &Rig, n: &str| r.find(Role::ListBoxOption, n, 0).unwrap().1.right_center() - vec2(40.0, 0.0);
     let (from, to) = (beside(&r, "b.txt"), beside(&r, "c.txt"));
     drag(&mut r, from, to);
-    assert!(matches!(r.app.x.drag, Some(wired::Drag::Band(0, ..))));
+    assert!(matches!(r.app.x.drag, Some(dnd::Drag::Band(0, ..))));
     assert_eq!(r.marked(0), ["b.txt", "c.txt"]);
     release(&mut r, to);
     assert!(r.app.x.drag.is_none() && r.calm());
@@ -4196,7 +4212,7 @@ fn thumbnails_their_store_and_viewer_programs() {
 
     // the lines below the pictures: fields picked from the list, or by file type
     last(&mut r, Role::Button, "Angabe einfügen …");
-    assert!(matches!(&win(&r).front, Some(confx::Front::Pick { items, .. }) if items.len() == modes::FIELDS.len() + 2));
+    assert!(matches!(&win(&r).front, Some(confx::Front::Pick { items, .. }) if items.len() == modes::FIELDS.len() + 1));
     last(&mut r, Role::Button, "Bildgröße");
     assert!(win(&r).front.is_none());
     assert_eq!(win(&r).set.get("miniatur.felder"), "[Größe][Bildgröße]");
@@ -4337,8 +4353,8 @@ fn buttons_of_ones_own_and_bar_files() {
     r.on("a b.txt");
     let dir = r.p("in").display().to_string();
     assert_eq!(
-        r.app.fill("x %P %N %O.%E %M %S %% %Q %").unwrap(),
-        format!("x \"{dir}\" \"a b.txt\" \"a b\".\"txt\" \"\" \"a b.txt\" \"c.txt\" % %Q %")
+        r.app.fill("x %P %N %O.%E %M %S %% %K %").unwrap(),
+        format!("x \"{dir}\" \"a b.txt\" \"a b\".\"txt\" \"\" \"a b.txt\" \"c.txt\" % %K %")
     );
 
     // a name behind its folder is one path; a list file holds the marked names

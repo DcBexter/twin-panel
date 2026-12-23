@@ -274,6 +274,70 @@ pub fn shell_image(path: &Path, size: u32, kind: u32) -> Option<(u32, u32, Vec<u
         if hr < 0 || bmp == 0 {
             return None;
         }
+        bitmap_px(bmp)
+    }
+}
+
+/// Symbol `n` of a program or library, counted from 0; a negative number names the symbol by its own number.
+#[cfg(windows)]
+pub fn icon_at(path: &Path, n: i32, size: i32) -> Option<(u32, u32, Vec<u8>)> {
+    let name: [u16; 260] = {
+        let mut full = [0u16; 260];
+        let w = wide(path);
+        full.get_mut(..w.len())?.copy_from_slice(&w);
+        full
+    };
+    let (mut icon, mut id) = (0isize, 0u32);
+    // SAFETY: the name fills its 260 places and ends with 0; one symbol is asked for and destroyed again,
+    // both bitmaps of its description are ours to delete (bitmap_px deletes the colours)
+    unsafe {
+        if PrivateExtractIconsW(name.as_ptr(), n, size, size, &mut icon, &mut id, 1, 0) != 1 || icon == 0 {
+            return None;
+        }
+        let mut info: IconInfo = std::mem::zeroed();
+        let ok = GetIconInfo(icon, &mut info) != 0;
+        DestroyIcon(icon);
+        if !ok || info.color == 0 {
+            return None;
+        }
+        DeleteObject(info.mask);
+        bitmap_px(info.color)
+    }
+}
+
+/// ICONINFO
+#[cfg(windows)]
+#[repr(C)]
+struct IconInfo {
+    icon: i32,
+    x: u32,
+    y: u32,
+    mask: isize,
+    color: isize,
+}
+
+#[cfg(windows)]
+#[link(name = "user32")]
+extern "system" {
+    fn PrivateExtractIconsW(
+        file: *const u16,
+        n: i32,
+        cx: i32,
+        cy: i32,
+        icons: *mut isize,
+        ids: *mut u32,
+        count: u32,
+        flags: u32,
+    ) -> u32;
+    fn GetIconInfo(icon: isize, info: *mut IconInfo) -> i32;
+    fn DestroyIcon(icon: isize) -> i32;
+}
+
+/// The points of a bitmap as red-green-blue with the see-through part; the bitmap is deleted.
+#[cfg(windows)]
+unsafe fn bitmap_px(bmp: isize) -> Option<(u32, u32, Vec<u8>)> {
+    // SAFETY: the caller hands over a bitmap that is its own; the buffer holds w * h points of 4 bytes
+    unsafe {
         let mut b: Bmp = std::mem::zeroed();
         GetObjectW(bmp, std::mem::size_of::<Bmp>() as i32, &mut b);
         let (w, h) = (b.w.max(0) as u32, b.h.unsigned_abs());

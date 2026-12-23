@@ -599,7 +599,7 @@ impl App {
     }
 
     /// OK in the pack window: the packing runs it asks for. An error text keeps the window open.
-    fn pack_go(&mut self, d: &Draft) -> Result<(), String> {
+    pub fn pack_go(&mut self, d: &Draft) -> Result<(), String> {
         let de = self.de;
         let conf = self.pack_conf();
         let (pre, rest) = split_target(d.target.trim());
@@ -752,6 +752,7 @@ impl App {
         let (trash, seen) = (self.opts.trash, self.arc_seen(&req.arc));
         // a packer of the table leaves the files where they are, as the own way does
         let stay = own || matches!(req.kind, Kind::Row(_));
+        let t0 = std::time::Instant::now();
         self.spawn(title, move |stop, note| {
             let res = pack::pack(&req, &conf, stop, note).and_then(|()| {
                 if own {
@@ -766,6 +767,9 @@ impl App {
                 }
                 Ok(()) => {
                     app.reload();
+                    if app.x.packq.is_empty() {
+                        app.end_sound(3, false, t0.elapsed().as_secs_f32());
+                    }
                     app.pack_next();
                 }
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists && req.clash == Clash::Ask => {
@@ -781,6 +785,7 @@ impl App {
                     app.x.arc_gone = None;
                     app.reload();
                     if e.kind() != io::ErrorKind::Interrupted {
+                        app.end_sound(3, true, t0.elapsed().as_secs_f32());
                         app.error(pack_err(app.de, &req, &e));
                     }
                 }

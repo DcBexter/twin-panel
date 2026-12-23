@@ -16,8 +16,11 @@ mod conf_data;
 mod confx;
 mod copydlg;
 mod dialogs;
+mod dnd;
+mod drivelist;
 mod extra;
 mod favs;
+mod filter;
 mod find;
 mod form;
 mod fsops;
@@ -31,6 +34,8 @@ mod hash;
 mod icons;
 mod import;
 mod listing;
+mod lists;
+mod marks;
 mod mech;
 mod menus;
 mod modes;
@@ -40,12 +45,16 @@ mod ops;
 mod overask;
 mod pack;
 mod panes;
+mod params;
 mod picks;
+mod places;
 #[rustfmt::skip]
 mod picks_data;
 mod place;
 mod props;
 mod renamer;
+mod runas;
+mod startargs;
 mod syncdlg;
 mod sys;
 mod thumbs;
@@ -304,8 +313,16 @@ const MENUS: &[(&str, &str, &[Item])] = &[
             ("Vorschaubilder", "Thumbnails", "Strg+Umschalt+F1", Some(Cmd::Mode(3))),
             ("Schnellansicht", "Quick view", "Strg+Q", Some(Cmd::Quick)),
             ("Vertikale Anordnung", "Vertical arrangement", "", Some(Cmd::Vertical)),
-            ("Neuer Ordner-Tab", "New folder tab", "Strg+T", Some(Cmd::NewTab)),
+            ("Verzeichnisbaum daneben", "Tree beside the lists", "Strg+Umschalt+F8", Some(Cmd::X(cmds::X::Sep(3)))),
             SEP,
+            ("Eigene Spalten...", "Columns of your own...", "Umschalt+F1", Some(Cmd::X(cmds::X::View(0)))),
+            ("Ansichtsmodus...", "View mode...", "", Some(Cmd::X(cmds::X::VMode(100)))),
+            SEP,
+            ("Alle Dateien", "All files", "Strg+F10", Some(Cmd::X(cmds::X::Filter(0)))),
+            ("Nur Programme", "Only programs", "Strg+F11", Some(Cmd::X(cmds::X::Filter(1)))),
+            ("Eigener Filter...", "Filter of your own...", "Strg+F12", Some(Cmd::X(cmds::X::Filter(3)))),
+            ("Nur Markiertes", "Only what is marked", "", Some(Cmd::X(cmds::X::Filter(4)))),
+            ("Schnellfilter...", "Quick filter...", "Strg+S", Some(Cmd::X(cmds::X::Filter(5)))),
             ("Verstecktes zeigen", "Show what is hidden", "", Some(Cmd::Hidden)),
             SEP,
             ("Nach Namen", "By name", "Strg+F3", Some(Cmd::Sort(0))),
@@ -317,6 +334,30 @@ const MENUS: &[(&str, &str, &[Item])] = &[
             ("Absteigend sortiert", "Reversed order", "", Some(Cmd::Reverse)),
             SEP,
             ("Quelle neu einlesen", "Reread source", "Strg+R", Some(Cmd::Reread)),
+        ],
+    ),
+    (
+        "Tabs",
+        "Tabs",
+        &[
+            ("Neuer Ordner-Tab", "New folder tab", "Strg+T", Some(Cmd::NewTab)),
+            ("Tab umbenennen...", "Rename tab...", "", Some(Cmd::X(cmds::X::TabDo(6)))),
+            ("Tab sperren", "Lock tab", "", Some(Cmd::X(cmds::X::TabDo(7)))),
+            ("Liste aller Tabs...", "List of all tabs...", "Strg+Umschalt+A", Some(Cmd::X(cmds::X::TabList))),
+            SEP,
+            ("Tab schließen", "Close tab", "Strg+W", Some(Cmd::CloseTab)),
+            ("Alle anderen Tabs schließen", "Close all other tabs", "Strg+Umschalt+W", Some(Cmd::CloseTabs)),
+            ("Doppelte Tabs schließen", "Close duplicate tabs", "", Some(Cmd::X(cmds::X::TabDo(5)))),
+            SEP,
+            ("Tabs laden...", "Load tabs...", "", Some(Cmd::X(cmds::X::Text("OPENTABS")))),
+            ("Tabs anhängen...", "Append tabs...", "", Some(Cmd::X(cmds::X::Text("APPENDTABS")))),
+            ("Tabs speichern...", "Save tabs...", "", Some(Cmd::X(cmds::X::Text("SAVETABS")))),
+            (
+                "Tabs beider Seiten speichern...",
+                "Save tabs of both sides...",
+                "",
+                Some(Cmd::X(cmds::X::Text("SAVETABS2"))),
+            ),
         ],
     ),
     (
@@ -342,6 +383,7 @@ const MENUS: &[(&str, &str, &[Item])] = &[
         "Help",
         &[
             ("Tastatur", "Keyboard", "F1", Some(Cmd::Keys)),
+            ("Befehle und Platzhalter", "Commands and marks", "", Some(Cmd::X(cmds::X::HelpCmds))),
             SEP,
             ("Nach Updates suchen...", "Look for updates...", "", Some(Cmd::X(cmds::X::Update(0)))),
             ("Andere Version installieren...", "Install another version...", "", Some(Cmd::X(cmds::X::Update(1)))),
@@ -405,6 +447,8 @@ const FKEYS: &[(&str, &str, Cmd)] = &[
     ("Alt+F4 Exit", "Alt+F4 Exit", Cmd::Exit),
 ];
 
+const CMDS_DE: &str = include_str!("cmds_de.txt");
+const CMDS_EN: &str = include_str!("cmds_en.txt");
 const KEYS_DE: &str = include_str!("keys_de.txt");
 const KEYS_EN: &str = include_str!("keys_en.txt");
 
@@ -548,6 +592,9 @@ struct ListOpts {
     margin: usize,
     /// columns of the user's own, view modes and their rules
     views: modes::Views,
+    /// the saved searches, and the patterns of the colours by type: a filter, a colour or a rule can name a search
+    saved: Vec<(String, find::Query)>,
+    types: Vec<String>,
 }
 
 #[derive(Clone, Default)]
@@ -603,20 +650,36 @@ impl Panel {
             self.vol = fsops::vol_info(&self.dir);
             return Ok(());
         }
-        let mut v = self.read_source(hidden)?;
+        let mut v = match self.x.full.take().filter(|_| self.branch) {
+            Some(v) => v,
+            None => {
+                let v = self.read_source(hidden)?;
+                self.x.cut = self.branch && self.x.feed.is_empty() && v.len() >= fsops::BRANCH_FIRST;
+                v
+            }
+        };
         let plain = self.remote.is_none() && self.zip.is_none();
         let (list, dir) = (self.list.clone(), self.dir.clone());
         self.filter_visible(&mut v, &list, &dir, plain);
+        let local = plain.then_some(dir.as_path());
+        self.filter_special(&mut v, &list, local);
+        filter::tint(&mut v, &list, local);
         if plain && (list.short || list.low83) {
             Self::short_names(&mut v, &dir, &list);
         }
-        self.find = None;
+        // the quick filter goes on while its text is typed; it takes the rows anew
+        self.x.all = None;
+        if !self.x.live {
+            self.find = None;
+        }
         if !self.at_root() {
             v.push(Entry { name: "..".into(), is_dir: true, ..Default::default() });
         }
         let keep = focus.map(str::to_string).or_else(|| self.cur().map(|e| e.name.clone()));
         self.entries = v.into();
         self.x.times.clear();
+        self.x.dims.clear();
+        self.x.versions.clear();
         self.x.totals = None;
         self.notes = self.read_notes(plain);
         self.sort_keep(keep.as_deref());
@@ -631,7 +694,7 @@ impl Panel {
             (Some(_), _) => Ok(ftplink::entries(&self.listed)),
             (None, Some((z, pre))) => fsops::list_zip(z, pre),
             (None, None) if self.branch && !self.x.feed.is_empty() => Ok(fsops::list_paths(&self.dir, &self.x.feed)),
-            (None, None) if self.branch => fsops::list_branch(&self.dir, hidden),
+            (None, None) if self.branch => fsops::list_branch(&self.dir, hidden, fsops::BRANCH_FIRST, |_| true),
             (None, None) => fsops::list_dir(&self.dir, hidden),
         }
     }
@@ -936,6 +999,9 @@ struct App {
 }
 
 fn conf_path() -> Option<PathBuf> {
+    if let Some(p) = startargs::SETTINGS.get() {
+        return Some(p.clone());
+    }
     match std::env::var_os("APPDATA") {
         Some(a) => Some(PathBuf::from(a).join("twin-panel.conf")),
         None => {
@@ -1047,6 +1113,10 @@ impl App {
         for (k, v) in &more {
             app.conf_line(k, v);
         }
+        let servers = startargs::SERVERS.get().filter(|_| app.shot.is_none());
+        for l in servers.and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default().lines() {
+            app.ftps.extend(l.strip_prefix("ftp=").and_then(ftpdlg::Entry::parse));
+        }
         app.conf_done();
         app.start_state = ([0, 1].map(|i| app.panels[i].dir.clone()), [0, 1].map(|i| app.panels[i].mode));
         for p in &app.panels {
@@ -1100,6 +1170,9 @@ impl App {
                 self.kept_dir(1).display()
             ) + &self.conf_extra();
             std::fs::write(p, s)?;
+            if let Some(p) = startargs::SERVERS.get() {
+                std::fs::write(p, self.servers_text())?;
+            }
         } else {
             return Err(std::io::Error::other("No settings directory"));
         }
@@ -1165,6 +1238,12 @@ impl App {
         self.goto_hook(i, &dir);
         let hidden = self.hidden;
         let p = &mut self.panels[i];
+        p.x.live = false;
+        if p.zip != zip || p.remote != remote {
+            // into an archive and out of it: what was filtered in the folder stays there
+            p.x.quick.clear();
+            p.x.only = None;
+        }
         let old = (
             std::mem::replace(&mut p.dir, dir),
             std::mem::replace(&mut p.zip, zip),
@@ -1178,9 +1257,9 @@ impl App {
                 p.top = 0;
                 p.reveal();
                 let local = p.zip.is_none() && p.remote.is_none();
-                if local && p.hist.get(p.hist_pos) != Some(&p.dir) {
+                if let Some(spot) = p.spot().filter(|s| p.hist.get(p.hist_pos) != Some(s)) {
                     p.hist.truncate(p.hist_pos + 1);
-                    p.hist.push(p.dir.clone());
+                    p.hist.push(spot);
                     if p.hist.len() > self.opts.hist_max {
                         p.hist.remove(0);
                     }
@@ -1337,12 +1416,19 @@ impl App {
     }
 
     fn step(&mut self, d: isize, select: bool) {
-        if select {
+        // a long jump (page, Home, End) with Shift marks everything it passes; a step marks the cursor's row as before
+        let jump = d.abs() > 1;
+        if select && !jump {
             self.toggle(false);
         }
         let p = &mut self.panels[self.active];
         let last = p.entries.len().saturating_sub(1) as isize;
+        let from = p.cursor;
         p.cursor = (p.cursor as isize).saturating_add(d).clamp(0, last) as usize;
+        if select && jump {
+            self.mark_span(self.active, from, self.panels[self.active].cursor);
+        }
+        let p = &mut self.panels[self.active];
         p.reveal();
         let m = p.list.margin;
         if m > 0 && p.grid.2 <= 1 && 2 * m <= p.rows {
@@ -1351,6 +1437,14 @@ impl App {
             } else if d == 1 && p.cursor + m >= p.top + p.rows {
                 p.top = (p.cursor + m + 1 - p.rows).min(p.entries.len().saturating_sub(p.rows));
             }
+        }
+    }
+
+    /// Marks the rows from `a` to `b` (both included) in the active panel; the parent entry stays unmarked.
+    fn mark_span(&mut self, i: usize, a: usize, b: usize) {
+        let p = &mut self.panels[i];
+        for e in p.entries.iter_mut().take(a.max(b) + 1).skip(a.min(b)).filter(|e| e.name != "..") {
+            e.selected = true;
         }
     }
 
@@ -1364,7 +1458,7 @@ impl App {
         self.cmd_hist.truncate(mech::CMD_HISTORY);
         self.save_conf();
         let line = self.alias(&line).unwrap_or(line);
-        self.run_line(&line);
+        self.run_typed(&line);
     }
 
     fn clip_set(&mut self, ctx: &egui::Context, cut: bool) {
@@ -1434,11 +1528,14 @@ impl App {
             match e {
                 // Alt with a key arrives as text too on Windows; the key itself is handled below
                 egui::Event::Text(_) if ctx.input(|i| i.modifiers.alt && !i.modifiers.ctrl) => {}
-                // ponytail: + - * arrive as text, so they are redefined without Ctrl and Alt only, Shift not told apart
+                // without Ctrl and Alt these three arrive as text; a layout may need Shift for them, so a command
+                // for the key with Shift counts first, then the one without
                 egui::Event::Text(s)
                     if matches!(s.as_str(), "+" | "-" | "*")
                         && self.cmdline.is_empty()
-                        && self.own_key(Some(s.as_str()), Key::Plus, Default::default()) => {}
+                        && (ctx.input(|i| i.modifiers.shift)
+                            && self.own_key(Some(s.as_str()), Key::Plus, egui::Modifiers::SHIFT)
+                            || self.own_key(Some(s.as_str()), Key::Plus, Default::default())) => {}
                 egui::Event::Text(s) => self.text_key(ctx, &s),
                 egui::Event::Copy => self.clip_set(ctx, false),
                 egui::Event::Cut => self.clip_set(ctx, true),
@@ -1477,7 +1574,7 @@ impl App {
 
     fn key(&mut self, ctx: &egui::Context, key: Key, m: egui::Modifiers) {
         let c = m.ctrl || m.command;
-        if self.own_key(None, key, m) {
+        if (m.is_none() && self.comp_key(key)) || self.own_key(None, key, m) {
             return;
         }
         if self.find_key(key, m) || (!c && !m.alt && (self.sep_key(key) || self.tree_key(key))) {
@@ -1536,10 +1633,10 @@ impl App {
                 self.arc_enter();
                 None
             }
-            Key::PageUp => self.step_none(-page, false),
-            Key::PageDown => self.step_none(page, false),
-            Key::Home => self.step_none(isize::MIN / 2, false),
-            Key::End => self.step_none(isize::MAX / 2, false),
+            Key::PageUp => self.step_none(-page, m.shift),
+            Key::PageDown => self.step_none(page, m.shift),
+            Key::Home => self.step_none(isize::MIN / 2, m.shift),
+            Key::End => self.step_none(isize::MAX / 2, m.shift),
             _ => None,
         }
     }
@@ -1731,11 +1828,7 @@ impl App {
             // files and folders (MarkDirectories = 1), never the parent row; the settings can keep folders out of marking
             Cmd::SelAll | Cmd::UnselAll | Cmd::Invert => self.mark_all(a, c),
             Cmd::SelExt => self.select_ext(a),
-            Cmd::Sort(m) => {
-                let p = &mut self.panels[a];
-                p.sort = mech::next_sort(p.sort, m);
-                p.resort(None);
-            }
+            Cmd::Sort(m) => self.sort_by(a, m),
             Cmd::Reverse => {
                 let p = &mut self.panels[a];
                 p.sort.1 ^= true;
@@ -1800,8 +1893,9 @@ impl App {
             let previous = p.hist_pos;
             p.hist_pos = pos;
             let d = p.hist[pos].clone();
-            self.goto(a, d.clone(), None, None);
-            if self.panels[a].dir != d {
+            self.go_spot(a, &d);
+            // an archive may still be read, or ask for its password
+            if self.busy.is_none() && self.panels[a].spot() != Some(d) {
                 self.panels[a].hist_pos = previous;
             }
         }
@@ -1907,7 +2001,7 @@ impl App {
 
     fn select_group(&mut self, on: bool) {
         let pat = self.last_pat.clone();
-        self.tool(find::Group::new(on, pat));
+        self.tool(find::Group::new(Some(on), pat));
     }
 
     /// Marks or unmarks all rows of the panel; the parent row is never marked.
@@ -2016,11 +2110,16 @@ impl App {
 
     /// One more character for the quick search; one that leads to no name is not taken.
     fn find_add(&mut self, s: &str) {
-        let p = &self.panels[self.active];
+        let p = &mut self.panels[self.active];
         if p.tree.is_some() {
             return;
         }
+        p.x.live &= p.find.is_some();
         let typed = p.find.clone().unwrap_or_default() + s;
+        if p.x.live {
+            p.find = Some(typed.clone());
+            return self.quick_set(self.active, &typed);
+        }
         let from = p.cursor;
         if self.find_step(&typed, from, 1) {
             self.panels[self.active].find = Some(typed);
@@ -2045,7 +2144,17 @@ impl App {
             return false;
         };
         let (cur, len) = (self.panels[a].cursor, self.panels[a].entries.len().max(1));
+        let live = self.panels[a].x.live;
         match key {
+            // the quick filter: the keys that move the cursor work in the shorter list
+            Key::ArrowDown | Key::ArrowUp | Key::ArrowLeft | Key::ArrowRight if live => return false,
+            Key::PageDown | Key::PageUp | Key::Home | Key::End | Key::Insert if live => return false,
+            Key::Escape if live => self.quick_end(a),
+            Key::Backspace if live && !typed.is_empty() => {
+                typed.pop();
+                self.panels[a].find = Some(typed.clone());
+                self.quick_set(a, &typed);
+            }
             Key::Backspace => {
                 typed.pop();
                 self.panels[a].find = Some(typed).filter(|t| !t.is_empty());
@@ -2071,15 +2180,20 @@ impl App {
     /// Group select/unselect with a wildcard pattern, a regular expression ("<") or a saved search (">");
     /// files and folders, never the parent row.
     fn mark(&mut self, pat: &str, on: bool) {
+        self.mark_of(pat, on, if on { 0 } else { 3 });
+    }
+
+    /// Marks what fits; `what`: 0 files, folders as the settings say, 1 files, 2 folders, 3 both.
+    fn mark_of(&mut self, pat: &str, on: bool, what: u8) {
         let mut f = match find::Filter::new(&self.set, pat, self.de) {
             Ok(f) => f,
             Err(e) => return self.error(e),
         };
         let mut hit = false;
-        let dirs = !on || self.opts.num_dirs;
+        let dirs = self.opts.num_dirs;
         let p = &mut self.panels[self.active];
         let local = (p.zip.is_none() && p.remote.is_none()).then(|| p.dir.clone());
-        for e in p.entries.iter_mut().filter(|e| e.name != ".." && (dirs || !e.is_dir)) {
+        for e in p.entries.iter_mut().filter(|e| e.name != ".." && cmds::fits(what, e.is_dir, dirs)) {
             if f.ok(e, local.as_deref()) {
                 e.selected = on;
                 hit = true;
@@ -2127,7 +2241,7 @@ impl App {
                     self.start(Job::copy(title, items, false));
                 }
             }
-            Ask::Cd => self.goto(a, full(text), None, None),
+            Ask::Cd => self.open_place(a, text),
             other => self.input_more(other, text),
         }
     }
@@ -2214,7 +2328,6 @@ impl App {
             ask_hidden: o.ask_hidden,
             ask_nonempty: o.ask_nonempty,
             ask_errors: true,
-            zip_level: o.zip_level,
             keep_broken: self.set.on("zip.behalte_defekte_dateien"),
             precount: self.set.on("operation.vor_dem_kopieren"),
             rate: copydlg::rate(&self.set),
@@ -2308,9 +2421,10 @@ impl App {
             // a menu file of the user's own takes the place of the built-in menu
             if let Some(own) = self.x.own_menu.clone() {
                 let mut run = None;
-                self.x.menu = wired::menu_bar(ui, &own, &mut run);
+                let lists = [favs::menu(&self.starts, None), favs::menu(&self.hot, None)];
+                self.x.menu = wired::menu_bar(ui, &own, &lists, self.de, &mut run);
                 if let Some(line) = run {
-                    self.run_line(&line);
+                    self.menu_run(&line);
                 }
                 return;
             }
@@ -2346,7 +2460,7 @@ impl App {
         // the start menu lists the person's own entries first
         if items.iter().any(|it| it.3 == Some(Cmd::EditStart)) && !self.starts.is_empty() {
             let mut run = None;
-            wired::menu_rows(ui, &favs::menu(&self.starts, None), &mut run);
+            wired::menu_rows(ui, &favs::menu(&self.starts, None), &Default::default(), &mut run);
             self.todo.extend(run.and_then(|n| n.parse().ok()).map(Cmd::Start));
             ui.separator();
         }
@@ -2482,6 +2596,7 @@ impl App {
                 .id(cmd_id())
                 .frame(egui::Frame::NONE)
                 .margin(egui::Margin::ZERO)
+                .lock_focus(self.x.comp.shown) // Tab belongs to the list of names then
                 .desired_width(f32::INFINITY),
         );
         self.cmd_leave(ui, &te);
@@ -2494,6 +2609,17 @@ impl App {
 
     /// The command line's own keys: Ctrl+Y clears it, Ctrl+E takes the last command, Ctrl+T cuts the word on the right.
     fn cmd_line_keys(&mut self, ui: &egui::Ui) {
+        for k in [Key::ArrowDown, Key::ArrowUp, Key::Tab, Key::Enter] {
+            if ui.input(|i| i.modifiers.is_none() && i.key_pressed(k)) && self.comp_key(k) {
+                ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, k));
+                // typing goes on behind the name
+                if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), cmd_id()) {
+                    let end = egui::text::CCursor::new(self.cmdline.chars().count());
+                    state.cursor.set_char_range(Some(egui::text::CCursorRange::one(end)));
+                    state.store(ui.ctx(), cmd_id());
+                }
+            }
+        }
         let hit = |k| ui.input_mut(|i| (i.modifiers.ctrl || i.modifiers.command) && i.consume_key(i.modifiers, k));
         if hit(Key::Y) {
             self.cmdline.clear();
@@ -2607,8 +2733,13 @@ impl App {
         }
         let geo = list_geometry(r, bands.frame_top, &pass.o);
         more::list_font(true);
-        let (hit, name_rect) = self.list_body(ui, &pass, &geo, &mut todo);
+        let (mut hit, name_rect) = self.list_body(ui, &pass, &geo, &mut todo);
         more::list_font(false);
+        // Shift+click marks the rows from the cursor to the clicked row, and does nothing else
+        if let Some((row, mark, open)) = hit.as_mut().filter(|_| ui.input(|inp| inp.modifiers.shift)) {
+            self.mark_span(i, self.panels[i].cursor, *row);
+            (*mark, *open) = (false, false);
+        }
         self.x.rows[i] = (self.panels[i].top, views::rows_take());
         self.x.rects[i] = Some(if quick { geo.area } else { geo.list });
         let (right, right_down, at) =
@@ -2616,7 +2747,7 @@ impl App {
         let plain = idle && !quick && self.panels[i].tree.is_none();
         self.list_pick(&pass, hit, geo.list, plain, (right, at), &mut todo);
         self.list_hold(ui, &pass, plain, (right_down, at), &mut todo);
-        self.find_box(ui, &pass, geo.list);
+        self.find_box(ui, i, pass.active, geo.list, &mut todo);
         let renamed = self.rename_box(ui, &pass, name_rect);
         self.status_frame(ui, &pass, geo.list, bands.frame_top);
 
@@ -2655,6 +2786,12 @@ impl App {
         if enter {
             self.do_rename(&buf);
         }
+    }
+
+    /// The folder last seen on drive `d`, or its root when the settings say so.
+    fn drive_dir(&self, d: &Path) -> PathBuf {
+        let last = self.last_dir.get(&drive_name(d)).filter(|l| !self.opts.root_on_drive && l.is_dir());
+        last.map_or_else(|| d.to_path_buf(), Clone::clone)
     }
 
     /// The panel's folder as the drive it is on, or "ftp" for a server.
@@ -2770,12 +2907,7 @@ impl App {
     /// The drop-down list of the drive box: one entry per drive.
     fn drive_menu(&mut self, resp: &egui::Response, i: usize) {
         egui::Popup::menu(resp).id(egui::Id::unique(("drives", i))).show(|ui| {
-            for d in &self.drives {
-                if ui.button(format!("[-{}-]", drive_name(d))).clicked() {
-                    self.drive_to = Some((i, d.clone()));
-                    ui.close();
-                }
-            }
+            self.drive_rows(ui, i);
         });
     }
 
@@ -2825,6 +2957,7 @@ impl App {
             let (x, row, w) = strip.spots[k];
             let t = Rect::from_min_size(pos2(b.left() + x, b.top() + bands.tab_h * row as f32), vec2(w, bands.tab_h));
             let resp = ctl(ui, t, ("tab", i, k), Sense::click(), egui::Role::Tab, name);
+            dnd::zone(t, dnd::Zone::Tab(i, k));
             let (own, prio, pic) = strip.modes[k];
             p.rect(
                 t,
@@ -2876,11 +3009,14 @@ impl App {
         if !shown.ends_with(sep) {
             shown.push(sep);
         }
-        shown += "*.*";
+        shown += if pan.x.filter.is_empty() { "*.*" } else { &pan.x.filter };
         let crumbs_on = o.crumbs && pan.zip.is_none() && pan.remote.is_none();
         let inner = p.with_clip_rect(bar.shrink(1.0));
         text(&inner, bar.left() + 14.0, bar.center().y - 1.0, Align2::LEFT_CENTER, &shown, bar_ink);
         let resp = ctl(ui, bar, ("path", i), Sense::click(), egui::Role::Label, &shown);
+        if pan.zip.is_none() && pan.remote.is_none() {
+            dnd::path_zones(p, bar, &pan.dir);
+        }
         // breadcrumbs: the folder whose name the mouse is on gets a line and opens with a click
         let part = if crumbs_on { self.crumbs(ui, pass, bar, &inner, &resp) } else { None };
         if resp.clicked() {
@@ -2955,6 +3091,12 @@ impl App {
             let rows = wired::hist_rows(&pan.hist, pan.hist_pos, &self.x.often, &self.set, thin);
             if let Some(d) = wired::hist_menu(ui, &rows, &self.set, &mut self.x.hist_scroll) {
                 self.go = Some((i, d));
+            }
+            ui.separator();
+            if ui.button(tr(de, "Suchen und aufräumen...", "Search and tidy up...")).clicked() {
+                self.active = i;
+                todo.push(Cmd::X(cmds::X::Go(9)));
+                ui.close();
             }
         });
     }
@@ -3096,28 +3238,6 @@ impl App {
             self.x.menu_held = true;
             self.panels[i].cursor = row;
             todo.push(Cmd::X(cmds::X::Context(1)));
-        }
-    }
-
-    /// The quick search: what was typed so far, in a small box over the end of the list.
-    fn find_box(&self, ui: &mut egui::Ui, pass: &PanelPass, list: Rect) {
-        let (i, p, black, de) = (pass.i, &pass.p, pass.black, pass.de);
-        if let Some(f) = self.panels[i].find.as_ref().filter(|_| pass.active) {
-            let b = Rect::from_min_size(
-                pos2(list.left() + 1.0, list.bottom() - 21.0),
-                vec2(180.0f32.min(list.width() - 2.0), 20.0),
-            );
-            let label = format!("{} {f}", tr(de, "Suche:", "Search:"));
-            ctl(ui, b, ("find", i), Sense::hover(), egui::Role::Label, &label);
-            p.rect(b, 0.0, more::pal().paper, Stroke::new(1.0, more::pal().edge), StrokeKind::Inside);
-            text(
-                &p.with_clip_rect(b.shrink(2.0)),
-                b.left() + 4.0,
-                b.center().y - 1.0,
-                Align2::LEFT_CENTER,
-                &label,
-                black,
-            );
         }
     }
 
@@ -3560,6 +3680,12 @@ fn full_header(cx: &views::ListCx, pan: &Panel, head: Rect, g: &FullGeo, todo: &
     for col in cols {
         header_cell(cx, pan, head, col, todo);
     }
+    for (col, x) in [(1, g.ext_x), (3, g.date_x), (9, g.attr_x)] {
+        // the attributes stay at the right edge when the columns follow the window's width
+        if col != 9 || !cx.opts.m.stops_fit {
+            modes::edge((cx.ui, cx.i, cx.de), head, x, (col, more::TAB_UNIT), todo);
+        }
+    }
     p.hline(head.x_range(), head.bottom() - 0.5, Stroke::new(1.0, more::pal().edge));
 }
 
@@ -3579,14 +3705,10 @@ fn header_cell(cx: &views::ListCx, pan: &Panel, head: Rect, (mode, x0, x1, hd, h
     if opts.m.raised {
         more::raise(p, b);
     }
-    let mut tx = x0 + 2.0;
-    if sorted {
-        arrow(p, pos2(x0 + 5.5, head.top() + 9.0), pan.sort.1);
-        tx += 8.0;
-    }
+    let tx = x0 + 2.0 + modes::sort_mark(p, b.min, pan, mode);
     text(&p.with_clip_rect(b), tx, head.top() + 10.0, Align2::LEFT_CENTER, tr(cx.de, hd, he), more::pal().ink);
-    if resp.clicked() && mode != 9 {
-        todo.push(Cmd::Sort(mode));
+    if mode != 9 {
+        modes::sort_clicks(cx.ui, &resp, cx.de, mode, pan, todo);
     }
 }
 
@@ -3835,6 +3957,14 @@ fn arrow(p: &egui::Painter, c: Pos2, down: bool) {
 }
 
 impl eframe::App for App {
+    /// The folders, the order and the cursor as they are now; of several copies only the first one, so that a window
+    /// left open for long does not undo what was changed in another.
+    fn on_exit(&mut self) {
+        if self.x.first {
+            self.save_conf();
+        }
+    }
+
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         if self.shot.is_some() {
             // the window sits behind the others; keep drawing anyway
@@ -3860,7 +3990,7 @@ impl eframe::App for App {
         self.ftp_frame(&ctx);
         self.arc_frame(&ctx);
         self.layout(ui);
-        self.drag_frame(ui);
+        self.drag_frame(ui.ctx());
         self.ops_frame(ui.ctx());
         // the dialogs have a font and a size of their own
         more::style(&ctx, &self.opts.m, true);
@@ -3871,7 +4001,10 @@ impl eframe::App for App {
         self.view_wins(&ctx);
         more::style(&ctx, &self.opts.m, false);
         // a command may queue further ones
+        startargs::frame(self, &ctx);
+        self.x.mods = ctx.input(|i| i.modifiers);
         for _ in 0..8 {
+            self.chain_next(&ctx);
             for c in std::mem::take(&mut self.todo) {
                 self.run(c, &ctx);
             }
@@ -3880,16 +4013,16 @@ impl eframe::App for App {
         if self.quick == Some(self.active) {
             self.quick = None;
         }
+        self.drive_frame(&ctx);
         // a drive was chosen: the panel shows the folder it showed there last, or the root when the settings say so
         if let Some((i, d)) = self.drive_to.take() {
-            let last = self.last_dir.get(&drive_name(&d)).filter(|l| !self.opts.root_on_drive && l.is_dir());
-            self.go = Some((i, last.cloned().unwrap_or(d)));
+            self.go = Some((i, self.drive_dir(&d)));
         }
         if let Some(i) = self.pop_drives.take() {
             egui::Popup::open_id(&ctx, egui::Id::unique(("drives", i)));
         }
         if let Some((i, dir)) = self.go.take() {
-            self.goto(i, dir, None, None);
+            self.go_spot(i, &dir);
         }
         // only the command line may hold the keyboard while the panels are in front (Tab switches panels)
         // or the line that is typed into in the quick view
@@ -3943,6 +4076,15 @@ fn main() -> eframe::Result {
         .and_then(|i| args.get(i + 1))
         .map(PathBuf::from)
         .filter(|d| d.is_dir());
+    let cwd = std::env::current_dir().unwrap_or_default();
+    let start = startargs::parse(&args, &cwd);
+    if let Some(p) = start.settings.clone() {
+        let _ = startargs::SETTINGS.set(p);
+    }
+    if let Some(p) = start.servers.clone() {
+        let _ = startargs::SERVERS.set(p);
+    }
+    std::thread::sleep(Duration::from_secs(start.wait));
     let shot = args.iter().position(|a| a == "--screenshot").and_then(|i| args.get(i + 1)).map(PathBuf::from);
     // for pictures of the settings window: opens it on this page
     let page = args.iter().position(|a| a == "--settings").and_then(|i| args.get(i + 1)).cloned();
@@ -3954,26 +4096,20 @@ fn main() -> eframe::Result {
     // "save position": the window comes back where and as big as it was
     let conf = conf_path().filter(|_| shot.is_none()).and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
     // only one copy at a time, when the settings say so: the running one comes to the front
-    let lock = shot.is_none().then(wire::only_copy);
+    let lock = (shot.is_none() && !start.new_copy && start.alone.is_none()).then(wire::only_copy);
+    let first = matches!(lock, Some(Ok(_)));
     let updated = args.iter().any(|a| a == update::FLAG);
     if matches!(lock, Some(Err(true)))
         && !updated
         && search.is_none()
-        && conf.lines().any(|l| l == "set.operation.nur_1_kopie=1")
+        && (start.old_copy.is_some() || conf.lines().any(|l| l == "set.operation.nur_1_kopie=1"))
     {
+        startargs::send(&args, &cwd);
         wire::show_other();
         return Ok(());
     }
-    if updated {
-        // the version before is still closing: this one takes the lock once that is gone
-        std::thread::spawn(|| {
-            for _ in 0..60 {
-                match wire::only_copy() {
-                    Ok(lock) => return std::mem::forget(lock),
-                    Err(_) => std::thread::sleep(Duration::from_millis(500)),
-                }
-            }
-        });
+    if start.old_copy == Some(false) && first {
+        return Ok(()); // "only a copy that runs already", and there is none
     }
     viewport = saved_position(viewport, &conf);
     let mut options = eframe::NativeOptions::default();
@@ -3989,6 +4125,11 @@ fn main() -> eframe::Result {
             setup(&cc.egui_ctx);
             let mut app = App::new(shot);
             apply_args(&mut app, &args, page, search);
+            startargs::apply(&mut app, &start);
+            app.x.first = first || updated;
+            if app.x.first {
+                startargs::listen(cc.egui_ctx.clone(), first);
+            }
             Ok(Box::new(app))
         }),
     );
@@ -3999,6 +4140,7 @@ fn main() -> eframe::Result {
 
 /// The window comes back at the size and place it had when the settings were saved (a place is not known everywhere).
 fn saved_position(viewport: egui::ViewportBuilder, conf: &str) -> egui::ViewportBuilder {
+    let viewport = viewport.with_maximized(conf.lines().any(|l| l == "maxed=1"));
     let Some([x, y, w, h]) = conf.lines().find_map(|l| extra::parse_pos(l.strip_prefix("pos=")?)) else {
         return viewport;
     };
@@ -4071,6 +4213,8 @@ mod e2e_archive;
 mod e2e_dateien;
 #[cfg(test)]
 mod e2e_ftp;
+#[cfg(test)]
+mod e2e_panels;
 #[cfg(test)]
 mod e2e_tools;
 #[cfg(test)]

@@ -189,8 +189,9 @@ impl App {
     /// `gap` is the room between the panels. Returns where the strip of buttons starts.
     pub fn panes(&mut self, ui: &mut egui::Ui, area: Rect, gap: f32) -> f32 {
         let (sep, f, de) = (self.sep(), self.split(), self.de);
-        // ponytail: the trees take a fixed share of the width; a line to drag when someone needs another
-        let tw = if sep == 0 { 0.0 } else { (area.width() * 0.16).clamp(100.0, 240.0).floor() };
+        let own = self.set.free("treewidth").parse::<f32>().ok().filter(|w| w.is_finite());
+        let usual = (area.width() * 0.16).clamp(100.0, 240.0);
+        let tw = if sep == 0 { 0.0 } else { own.unwrap_or(usual).clamp(60.0, (area.width() * 0.4).max(60.0)).floor() };
         let lay = self.pane_layout(area, gap, sep, f, tw);
         for (i, rect) in [lay.first, lay.second].into_iter().enumerate() {
             if rect.width() >= MIN_PANEL && rect.height() >= MIN_PANEL {
@@ -202,6 +203,7 @@ impl App {
         }
         let idle = self.idle(ui.ctx());
         self.trees_draw(ui, lay.trees, idle);
+        self.tree_edges(ui, lay.trees, idle);
         self.split_line(ui, lay.line, (lay.from, lay.to), idle, de);
         lay.strip
     }
@@ -232,6 +234,28 @@ impl App {
             self.save_conf();
         }
         self.split_menu(&resp);
+    }
+
+    /// The right edge of a tree, which the mouse can move; a double click gives the usual width back.
+    fn tree_edges(&mut self, ui: &egui::Ui, trees: [Option<Rect>; 2], idle: bool) {
+        for (k, t) in trees.into_iter().enumerate().filter_map(|(k, t)| Some((k, t?))) {
+            let b = Rect::from_min_max(pos2(t.right() - 3.0, t.top()), pos2(t.right() + 2.0, t.bottom()));
+            let sense = if idle { Sense::click_and_drag() } else { Sense::hover() };
+            let label = tr(self.de, "Breite des Baums", "Width of the tree");
+            let resp = ctl(ui, b, ("treewidth", k), sense, egui::Role::Splitter, label);
+            if idle && (resp.hovered() || resp.dragged()) {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+            }
+            if let Some(at) = resp.interact_pointer_pos().filter(|_| resp.dragged()) {
+                self.set.set_free("treewidth", &(at.x - t.left()).max(60.0).floor().to_string());
+            }
+            if resp.double_clicked() {
+                self.set.set_free("treewidth", "");
+            }
+            if resp.drag_stopped() || resp.double_clicked() {
+                self.save_conf();
+            }
+        }
     }
 
     /// The right-click menu of the line: the shares to pick from.
