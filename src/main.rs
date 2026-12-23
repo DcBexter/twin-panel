@@ -4274,6 +4274,9 @@ fn main() -> eframe::Result {
     if start.old_copy == Some(false) && first {
         return Ok(()); // "only a copy that runs already", and there is none
     }
+    if shot.is_none() {
+        renamer::adopt_old_undo();
+    }
     viewport = saved_position(viewport, &conf);
     let mut options = eframe::NativeOptions::default();
     if let Some(path) = &shot {
@@ -4311,7 +4314,7 @@ fn saved_position(viewport: egui::ViewportBuilder, conf: &str) -> egui::Viewport
     let Some([x, y, w, h]) = conf.lines().find_map(|l| extra::parse_pos(l.strip_prefix("pos=")?)) else {
         return viewport;
     };
-    // the screen it was on can be gone: checked in the first frame, when the scale of the screen is known
+    // the screen it was on can be gone: `place_window` looks in the first frame, when the scale is known
     let viewport = viewport.with_inner_size([w, h]);
     if x.is_finite() && y.is_finite() {
         viewport.with_position([x, y])

@@ -79,6 +79,8 @@ pub struct Src<'a> {
     /// position in the list (the counter counts from here) and how many files the list has
     pub index: usize,
     pub total: usize,
+    /// milliseconds of `mtime` where they are known; None = the file is asked when a mask wants them
+    pub ms: Option<u32>,
     /// the text of the clipboard for [X]; empty when there is none
     pub clip: &'a str,
 }
@@ -251,6 +253,14 @@ fn clean(text: &str) -> String {
     text.chars().map(|c| if bad.contains(c) || c.is_control() { '_' } else { c }).collect()
 }
 
+/// The text of the clipboard as a part of a name, on every system without what Windows forbids in one:
+/// each run of line breaks and each other bad character becomes `_`. More than a name can hold is cut.
+fn clip_text(text: &str) -> String {
+    let lines: Vec<&str> = text.split(['\r', '\n']).filter(|l| !l.is_empty()).collect();
+    let bad = |c: char| c.is_control() || "/\\:*?\"<>|".contains(c);
+    lines.join("_").chars().take(300).map(|c| if bad(c) { '_' } else { c }).collect()
+}
+
 /// `[=intern.<Property>]`: the value of a property of the file (the names of `props::PROPS`, English or German).
 fn property(spec: &str, src: &Src) -> Option<String> {
     let (who, name) = spec.split_once('.')?;
@@ -319,13 +329,22 @@ fn later(at: i64, n: i64, unit: &str) -> Option<i64> {
     Some(to?.timestamp())
 }
 
-/// `[T1]` the time stamp of the file, `[T2]` now, `[T4]` when a photo was taken; `[T1+90m]` is moved.
-/// Outer None = no such placeholder, inner None = the file has no such time.
-fn source(t: &str, src: &Src) -> Option<Option<i64>> {
+/// `[T1]` the time stamp of the file, `[T2]` and `[T3]` now, `[T4]` when a photo was taken; `[T1+90m]` is
+/// moved. Outer None = no such placeholder, inner None = the file has no such time. With the time come its
+/// milliseconds; None = the file is asked for them.
+fn source(t: &str, src: &Src) -> Option<(Option<i64>, Option<u32>)> {
     let (which, shift) = t.split_at(t.find(['+', '-']).unwrap_or(t.len()));
+    let mut ms = Some(0);
     let at = match which {
-        "T1" => Some(src.mtime),
-        "T2" => Some(chrono::Local::now().timestamp()),
+        "T1" => {
+            ms = src.ms;
+            Some(src.mtime)
+        }
+        "T2" | "T3" => {
+            let now = chrono::Local::now();
+            ms = Some(now.timestamp_subsec_millis());
+            Some(now.timestamp())
+        }
         "T4" => {
             // the list is worked out again with every letter typed: the files are read once
             thread_local! {
@@ -337,21 +356,24 @@ fn source(t: &str, src: &Src) -> Option<Option<i64>> {
         _ => return None,
     };
     if shift.is_empty() {
-        return Some(at);
+        return Some((at, ms));
     }
     let unit = &shift[shift.char_indices().last()?.0..];
     if !["s", "m", "h", "D", "M", "Y"].contains(&unit) {
         return None;
     }
     let n = shift[..shift.len() - unit.len()].parse().ok()?;
-    Some(at.and_then(|at| later(at, n, unit)))
+    Some((at.and_then(|at| later(at, n, unit)), ms))
 }
+
+/// The code of the milliseconds, always three digits.
+const MILLIS: &str = "%3f";
 
 /// The time stamp in `fmt` (chrono's strftime codes); None when the format is invalid.
 /// An unreadable time stamp gives an empty text.
-fn date_text(mtime: i64, fmt: &str) -> Option<String> {
+fn date_text(time: i64, ms: u32, fmt: &str) -> Option<String> {
     let mut s = String::new();
-    if let Some(d) = chrono::Local.timestamp_opt(mtime, 0).single() {
+    if let Some(d) = chrono::Local.timestamp_opt(time, ms * 1_000_000).single() {
         write!(s, "{}", d.format(fmt)).ok()?;
     }
     Some(s)
@@ -367,7 +389,7 @@ fn env_vars(text: &str) -> std::borrow::Cow<'_, str> {
 }
 
 /// The date and time letters of the masks with their strftime codes.
-const TIMES: [(char, &str); 10] = [
+const TIMES: [(char, &str); 11] = [
     ('Y', "%Y"),
     ('y', "%y"),
     ('M', "%m"),
@@ -377,6 +399,7 @@ const TIMES: [(char, &str); 10] = [
     ('i', "%P"),
     ('m', "%M"),
     ('s', "%S"),
+    ('v', MILLIS),
     // a space between two of them, as in [YMD hms]
     (' ', " "),
 ];
@@ -387,45 +410,53 @@ struct Fill<'a> {
     rule: &'a Rule,
     base: &'a str,
     ext: &'a str,
-    /// the time the date placeholders write
+    /// the time the date placeholders write, and its milliseconds (None = the file is asked)
     time: i64,
+    ms: Option<u32>,
     /// a time was asked for that the file does not have: it keeps its name
     missing: bool,
 }
 
 impl Fill<'_> {
+    /// The time of the moment in `fmt`; only a format with milliseconds may ask the file for them.
+    fn date(&self, fmt: &str) -> Option<String> {
+        let ms = if fmt.contains(MILLIS) { self.ms.unwrap_or_else(|| millis(self.src)) } else { 0 };
+        date_text(self.time, ms, fmt)
+    }
+
     /// What a placeholder `[t]` gives (without the brackets); None = not a placeholder.
     fn token(&mut self, t: &str) -> Option<String> {
         match t {
-            "d" => return date_text(self.time, "%d.%m.%Y"),
-            "t" => return date_text(self.time, "%H.%M.%S"),
+            "d" => return self.date("%d.%m.%Y"),
+            "t" => return self.date("%H.%M.%S"),
+            // "a" or "p" of am and pm
+            "i1" => return self.date("%P").map(|s| s.chars().take(1).collect()),
             "S" => return Some(self.src.size.to_string()),
-            "c" => return Some(self.src.total.to_string()),
+            "c" | "c1" => return Some(self.src.total.to_string()),
             "c2" => return Some(count_text(self.src.total as u64, self.rule.digits)),
             "c3" => return Some(Counter::of(self.rule).text(self.src.total.saturating_sub(1), self.src.total)),
-            "v" => return Some(format!("{:03}", millis(self.src))),
-            // the first line of the clipboard; without text [X] keeps the name, [X+] gives nothing
-            "X" if self.src.clip.is_empty() => {
-                self.missing = true;
-                return Some(String::new());
+            // without text on the clipboard [X] keeps the name, [X+] gives nothing
+            "X" | "X+" => {
+                let text = clip_text(self.src.clip);
+                self.missing |= t == "X" && text.is_empty();
+                return Some(text);
             }
-            "X" | "X+" => return Some(clean(self.src.clip.lines().next().unwrap_or(""))),
             "I" => return Some(String::new()),
             _ => {}
         }
         // [T:fmt] is any strftime text, e.g. [T:%Y%m%d_%H%M]; an invalid format stays as typed
         if let Some(f) = t.strip_prefix("T:") {
-            return date_text(self.time, f);
+            return self.date(f);
         }
-        if let Some(at) = source(t, self.src) {
+        if let Some((at, ms)) = source(t, self.src) {
             self.missing |= at.is_none();
-            self.time = at.unwrap_or(self.time);
+            (self.time, self.ms) = (at.unwrap_or(self.time), ms);
             return Some(String::new());
         }
         let codes: Option<Vec<&str>> =
             t.chars().map(|c| TIMES.iter().find(|x| x.0 == c && !t.starts_with(' ')).map(|x| x.1)).collect();
         if let Some(codes) = codes.filter(|c| !c.is_empty()) {
-            return date_text(self.time, &codes.join("-").replace("- -", "_"));
+            return self.date(&codes.join("-").replace("- -", "_"));
         }
         self.name_part(t)
     }
@@ -611,16 +642,22 @@ fn case(s: &str, mode: usize) -> String {
     }
 }
 
-/// The new name of one file: masks, then search and replace, then the case entry.
+/// The new name of one file; it keeps its name when it lacks what the masks ask for.
 pub fn new_name(rule: &Rule, src: &Src) -> String {
+    made_name(rule, src).unwrap_or_else(|| src.name.into())
+}
+
+/// The name the masks make: masks, then search and replace, then the case entry. None = the file lacks what
+/// they ask for (no photo for [T4], no text on the clipboard for [X]).
+pub fn made_name(rule: &Rule, src: &Src) -> Option<String> {
     // [I]: the name of a folder has no extension
     let whole = src.is_dir && rule.name.contains("[I]");
     let (base, ext) = if whole { (src.name, "") } else { split_ext(src.name) };
-    let mut fill = Fill { src, rule, base, ext, time: src.mtime, missing: false };
+    let mut fill = Fill { src, rule, base, ext, time: src.mtime, ms: src.ms, missing: false };
     let nm = fill.expand(&rule.name);
     let ex = fill.expand(&rule.ext);
     if fill.missing {
-        return src.name.into();
+        return None;
     }
     // with [E] the search sees "name.ext" as one text, so a term may span the dot
     let s = if rule.in_ext {
@@ -633,7 +670,7 @@ pub fn new_name(rule: &Rule, src: &Src) -> String {
             format!("{n}.{ex}")
         }
     };
-    case(&s, rule.case)
+    Some(case(&s, rule.case))
 }
 
 /// Why the search cannot run (the regular expression does not compile), in words.
@@ -828,10 +865,8 @@ pub fn plan(items: &[Item], rule: &Rule, manual: Option<&[String]>, clip: &str, 
             }
             None => {
                 let (size, is_dir, total) = (it.size, it.is_dir, items.len());
-                new_name(
-                    rule,
-                    &Src { dir: &it.dir, name: &it.name, mtime: it.mtime, size, is_dir, index: i, total, clip },
-                )
+                let (dir, name, mtime) = (it.dir.as_path(), it.name.as_str(), it.mtime);
+                new_name(rule, &Src { dir, name, mtime, ms: None, size, is_dir, index: i, total, clip })
             }
         })
         .collect();
@@ -1143,44 +1178,58 @@ fn undo_parse(text: &str) -> Option<Vec<Vec<Undo>>> {
 /// (`dir`) or from memory when there is none.
 fn runs(dir: Option<&Path>) -> Vec<Vec<Undo>> {
     match dir {
-        Some(d) => read_undo(d).and_then(|t| undo_parse(&t)).unwrap_or_default(),
+        Some(d) => fs::read_to_string(d.join(UNDO_FILE)).ok().and_then(|t| undo_parse(&t)).unwrap_or_default(),
         None => LAST.with_borrow(Clone::clone),
     }
 }
 
-/// The text of the undo file, or of the old one when only that exists and it is ours (its first line is the head).
-fn read_undo(d: &Path) -> Option<String> {
-    fs::read_to_string(d.join(UNDO_FILE)).ok().or_else(|| {
-        let old = fs::read_to_string(d.join(OLD_UNDO_FILE)).ok()?;
-        (old.lines().next() == Some(UNDO_HEAD)).then_some(old)
-    })
+/// The undo file of versions up to 0.3.0 becomes part of the new one and goes. The name is one another program
+/// could use too, so only a file that is ours from its first line to its last is touched, and it stays when
+/// the new one cannot be written.
+fn adopt(dir: &Path) {
+    let old = dir.join(OLD_UNDO_FILE);
+    let ours = |t: &String| t.lines().next() == Some(UNDO_HEAD);
+    let Some(mut all) = fs::read_to_string(&old).ok().filter(ours).and_then(|t| undo_parse(&t)) else {
+        return;
+    };
+    // both are there when an older version was in use for a while: the runs of the later file are the later ones
+    let at = |p: &Path| fs::metadata(p).and_then(|m| m.modified()).ok();
+    let mut new = runs(Some(dir));
+    if at(&old) > at(&dir.join(UNDO_FILE)) {
+        std::mem::swap(&mut all, &mut new);
+    }
+    all.extend(new);
+    if write_runs(dir, &mut all) {
+        let _ = fs::remove_file(old);
+    }
 }
 
-/// Removes the old undo file once the new one is written, if it is still ours.
-fn drop_old_undo(d: &Path) {
-    let ours = fs::read_to_string(d.join(OLD_UNDO_FILE)).is_ok_and(|t| t.lines().next() == Some(UNDO_HEAD));
-    if ours {
-        let _ = fs::remove_file(d.join(OLD_UNDO_FILE));
+/// At the start of the program: the undo file of older versions moves to its new name.
+pub fn adopt_old_undo() {
+    if let Some(dir) = super::conf_path().as_deref().and_then(Path::parent) {
+        adopt(dir);
     }
+}
+
+/// Writes the last runs of `list` into the undo file, in one step.
+fn write_runs(dir: &Path, list: &mut Vec<Vec<Undo>>) -> bool {
+    list.drain(..list.len().saturating_sub(RUNS));
+    undo_text(list).is_some_and(|t| {
+        let tmp = dir.join(format!("{UNDO_FILE}.tmp"));
+        fs::write(&tmp, t).and_then(|()| fs::rename(&tmp, dir.join(UNDO_FILE))).is_ok()
+    })
 }
 
 /// Keeps `list` as the runs that can be taken back. The file is replaced in one step; when it
 /// cannot be written it is removed, so an older run is never taken back by mistake.
 fn keep_runs(dir: Option<&Path>, mut list: Vec<Vec<Undo>>) {
-    list.drain(..list.len().saturating_sub(RUNS));
     let Some(d) = dir else {
+        list.drain(..list.len().saturating_sub(RUNS));
         LAST.set(list);
         return;
     };
-    let path = d.join(UNDO_FILE);
-    let written = undo_text(&list).is_some_and(|t| {
-        let tmp = d.join(format!("{UNDO_FILE}.tmp"));
-        fs::write(&tmp, t).and_then(|()| fs::rename(&tmp, &path)).is_ok()
-    });
-    if written {
-        drop_old_undo(d);
-    } else {
-        let _ = fs::remove_file(&path);
+    if !write_runs(d, &mut list) {
+        let _ = fs::remove_file(d.join(UNDO_FILE));
     }
 }
 
@@ -1226,7 +1275,7 @@ const CASES_EN: [&str; 6] = [
 ];
 const DIGITS: [&str; 12] = ["auto", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "a"];
 /// The placeholders of the menu "more": text, what it gives in German and English.
-const MORE: [(&str, &str, &str); 20] = [
+const MORE: [(&str, &str, &str); 24] = [
     ("[A]", "Name mit Erweiterung", "Name with extension"),
     ("[N-3-]", "die letzten 3 Zeichen", "the last 3 characters"),
     ("[N2--2]", "ohne das erste und letzte Zeichen", "without the first and last character"),
@@ -1234,6 +1283,10 @@ const MORE: [(&str, &str, &str); 20] = [
     ("[C:0]", "Zähler, Stellen automatisch", "Counter, digits as needed"),
     ("[Ca]", "Zähler mit Buchstaben", "Counter with letters"),
     ("[c]", "Anzahl der Dateien", "Number of files"),
+    ("[c2]", "Anzahl der Dateien, Stellen wie der Zähler", "Number of files, digits as the counter"),
+    ("[c3]", "letzter Wert des Zählers", "Last value of the counter"),
+    ("[v]", "Millisekunden", "Milliseconds"),
+    ("[X]", "Text der Zwischenablage", "Text of the clipboard"),
     ("[S]", "Größe in Bytes", "Size in bytes"),
     ("[P]", "Name des Ordners", "Name of the folder"),
     ("[G]", "Name des Ordners darüber", "Name of the folder above it"),
@@ -1284,6 +1337,8 @@ pub struct Renamer {
     ids: [egui::Id; 2],
     /// the new names for the rule, items and language they were worked out for
     cache: Option<RowCache>,
+    /// the masks when the clipboard was read last, and its text
+    clip: (String, String),
     /// new names typed or loaded as a list, one per file in list order (None = the masks decide)
     manual: Option<Vec<String>>,
     /// the window for the list: its text and the file name it was loaded from
@@ -1344,6 +1399,7 @@ impl Renamer {
             save: None,
             ids: [egui::Id::NULL; 2],
             cache: None,
+            clip: Default::default(),
             manual: None,
             list_win: None,
             list_file: None,
@@ -1360,9 +1416,12 @@ impl Renamer {
         let fresh = matches!(&self.cache, Some((r, i, m, l, _))
             if *r == self.rule && *i == self.items && *m == self.manual && *l == de);
         if !fresh {
-            // the clipboard is read when the masks change, not for every frame
-            let clip = super::clip::text().unwrap_or_default();
-            let rows = Rc::new(plan(&self.items, &self.rule, self.manual.as_deref(), &clip, de));
+            // the clipboard is read when the masks change, so the names stay what the list shows
+            let masks = format!("{}\n{}", self.rule.name, self.rule.ext);
+            if self.clip.0 != masks {
+                self.clip = (masks, super::clip::text_for(&[&self.rule.name, &self.rule.ext]));
+            }
+            let rows = Rc::new(plan(&self.items, &self.rule, self.manual.as_deref(), &self.clip.1, de));
             self.cache = Some((self.rule.clone(), self.items.clone(), self.manual.clone(), de, rows));
         }
         self.cache.as_ref().map_or_else(|| Rc::new(Vec::new()), |c| Rc::clone(&c.4))
@@ -2194,7 +2253,7 @@ mod tests {
     }
 
     fn src<'a>(dir: &'a Path, name: &'a str, index: usize) -> Src<'a> {
-        Src { dir, name, mtime: stamp(), size: 5, is_dir: false, index, total: 12, clip: "" }
+        Src { dir, name, mtime: stamp(), ms: None, size: 5, is_dir: false, index, total: 12, clip: "" }
     }
 
     fn mask(name: &str, ext: &str) -> Rule {
@@ -2208,12 +2267,32 @@ mod tests {
         assert_eq!(ren(&Rule { digits: 3, ..mask("[c2]", "[E]") }, "a.txt"), "012.txt");
         assert_eq!(ren(&Rule { digits: 4, ..mask("[c3]", "[E]") }, "a.txt"), "0012.txt");
         assert_eq!(ren(&mask("[c3]", "[E]"), "a.txt"), "12.txt");
+        assert_eq!(ren(&Rule { start: 10, step: 5, ..mask("[c1]-[c3]", "[E]") }, "a.txt"), "12-65.txt");
         let with = |clip: &str| new_name(&mask("[X]", "[E]"), &Src { clip, ..src(Path::new(""), "a.txt", 0) });
-        assert_eq!(with("ab?c\nrest"), "ab_c.txt", "bad characters and the second line go");
+        assert_eq!(with("ab?c\\[N]\r\nrest\r\n"), "ab_c_[N]_rest.txt", "bad characters go, brackets are text");
         assert_eq!(with(""), "a.txt", "no text on the clipboard: the name stays");
+        assert_eq!(with("\r\n"), "a.txt");
         let plus = new_name(&mask("x[X+]", "[E]"), &Src { clip: "", ..src(Path::new(""), "a.txt", 0) });
         assert_eq!(plus, "x.txt", "[X+] gives nothing without text");
         assert_eq!(ren(&mask("[v]", "[E]"), "gone-file.txt"), "000.txt", "no file: no milliseconds");
+        // the milliseconds belong to the time that is written: the file's, or another one from its switch on
+        let d = std::env::temp_dir().join(format!("twin-renamer-millis-{}", std::process::id()));
+        fs::create_dir_all(&d).unwrap();
+        let f = fs::File::create(d.join("a.txt")).unwrap();
+        f.set_modified(UNIX_EPOCH + std::time::Duration::from_millis(stamp() as u64 * 1000 + 789)).unwrap();
+        let of = |m: &str| new_name(&mask(m, ""), &src(&d, "a.txt", 0));
+        assert_eq!(of("[v]"), "789");
+        assert!(of("[hms].[v]").ends_with(".789") && of("[sv]").ends_with("-789"));
+        assert_eq!(new_name(&mask("[v]", ""), &Src { ms: Some(7), ..src(&d, "a.txt", 0) }), "007");
+        let now: Vec<String> = (0..3)
+            .map(|_| {
+                std::thread::sleep(std::time::Duration::from_millis(3));
+                of("[T2][v]")
+            })
+            .collect();
+        assert!(now[0] != now[1] || now[1] != now[2], "[T2]: the milliseconds of now, not of the file: {now:?}");
+        assert_eq!(of("[T2][T1][v]"), "789");
+        let _ = fs::remove_dir_all(&d);
     }
 
     #[test]
@@ -2505,14 +2584,33 @@ mod tests {
         let d = std::env::temp_dir().join(format!("twin-renamer-old-undo-{}", std::process::id()));
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(&d).unwrap();
-        let run = vec![undo_record(&[(d.join("a.txt"), d.join("b.txt"))])];
-        fs::write(d.join(OLD_UNDO_FILE), undo_text(&run).unwrap()).unwrap();
-        assert_eq!(runs(Some(&d)), run, "the old file is read");
-        keep_runs(Some(&d), run.clone());
-        assert!(d.join(UNDO_FILE).exists() && !d.join(OLD_UNDO_FILE).exists(), "moved to the new name");
-        fs::write(d.join(OLD_UNDO_FILE), "someone else's notes\n").unwrap();
-        keep_runs(Some(&d), run.clone());
-        assert!(d.join(OLD_UNDO_FILE).exists(), "a file without our head stays");
+        let (old, new) = (d.join(OLD_UNDO_FILE), d.join(UNDO_FILE));
+        let run = |n: &str| undo_record(&[(d.join(n), d.join("b.txt"))]);
+        let text = undo_text(&[run("a.txt")]).unwrap();
+        adopt(&d);
+        assert!(!new.exists(), "nothing there, nothing made");
+        // files of others with that name stay as they are: no head, a head further down, a line that is not ours
+        for foreign in ["someone else's notes\n", "", &format!("notes\n{text}"), &format!("{text}my own line\n")] {
+            fs::write(&old, foreign).unwrap();
+            adopt(&d);
+            keep_runs(Some(&d), vec![run("x.txt")]);
+            assert_eq!(fs::read_to_string(&old).unwrap(), foreign);
+            fs::remove_file(&new).unwrap();
+        }
+        fs::write(&old, &text).unwrap();
+        // the new one cannot be written: the old one stays
+        fs::create_dir_all(new.join("in the way")).unwrap();
+        adopt(&d);
+        assert_eq!(fs::read_to_string(&old).unwrap(), text);
+        fs::remove_dir_all(&new).unwrap();
+        adopt(&d);
+        assert!(!old.exists() && runs(Some(&d)) == [run("a.txt")], "moved to the new name");
+        // an older version was used in between: its runs are the later ones
+        fs::write(&old, undo_text(&[run("later.txt")]).unwrap()).unwrap();
+        let soon = std::time::SystemTime::now() + std::time::Duration::from_secs(5);
+        fs::File::options().write(true).open(&old).unwrap().set_modified(soon).unwrap();
+        adopt(&d);
+        assert_eq!(runs(Some(&d)), [run("a.txt"), run("later.txt")]);
         let _ = fs::remove_dir_all(&d);
     }
 

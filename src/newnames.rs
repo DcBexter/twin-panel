@@ -1,6 +1,6 @@
 //! Names for new folders and files with placeholders: a text that starts with "<" is a mask like the ones of the
 //! multi-rename window, "<5-10>test[C]" stands for several names at once.
-use super::renamer::{new_name, Rule, Src};
+use super::renamer::{made_name, Rule, Src};
 use super::{egui, tr, wire, Path};
 use regex::{Captures, Regex};
 use std::sync::LazyLock;
@@ -19,7 +19,8 @@ pub struct From<'a> {
     /// the name under the cursor and its time
     pub name: &'a str,
     pub mtime: i64,
-    pub now: i64,
+    /// the time now and its milliseconds
+    pub now: (i64, u32),
     /// the text of the clipboard for [X]
     pub clip: &'a str,
 }
@@ -47,11 +48,12 @@ impl<'a> Mask<'a> {
         self.range.map_or(1, |r| r.1)
     }
 
-    /// The name number `i`. A text without "<" in front is the name itself.
-    pub fn name(&self, i: usize, from: &From) -> String {
+    /// The name number `i`; None = what a placeholder asks for is not there. A text without "<" in front is
+    /// the name itself.
+    pub fn name(&self, i: usize, from: &From) -> Option<String> {
         // of a range the closing ">" is still there, else it is the "<" that says "mask"
         let Some(mask) = self.mask.strip_prefix(if self.range.is_some() { '>' } else { '<' }) else {
-            return self.mask.to_string();
+            return Some(self.mask.to_string());
         };
         let mask = COUNTER.replace_all(mask, |c: &Captures| self.counter(c, i));
         // what a variable holds is no mask
@@ -64,14 +66,15 @@ impl<'a> Mask<'a> {
             }
         }
         // ponytail: [T1] counts for the whole text, not only from its place on
-        let mtime = if all.contains("[T1]") { from.mtime } else { from.now };
+        let (mtime, ms) = if all.contains("[T1]") { (from.mtime, None) } else { (from.now.0, Some(from.now.1)) };
         let rule = Rule { name: all.replace("[T1]", ""), ext: String::new(), ..Rule::default() };
-        new_name(
+        made_name(
             &rule,
             &Src {
                 dir: from.dir,
                 name: from.name,
                 mtime,
+                ms,
                 size: 0,
                 is_dir: true,
                 index: i,
@@ -99,13 +102,13 @@ impl<'a> Mask<'a> {
         format!("{}[C{start}{}{digits}]{}", text(1), text(3), text(5))
     }
 
-    /// All names. A counter without a range takes the first number that is free.
+    /// All names, or none when one cannot be made. A counter without a range takes the first number that is free.
     pub fn all(&self, from: &From, taken: &dyn Fn(&str) -> bool) -> Vec<String> {
         if self.range.is_none() && self.mask.starts_with('<') && COUNTER.is_match(self.mask) {
-            let free = (0..MOST).map(|i| self.name(i, from)).find(|n| !taken(n));
+            let free = (0..MOST).map_while(|i| self.name(i, from)).find(|n| !taken(n));
             return free.into_iter().collect();
         }
-        (0..self.len()).map(|i| self.name(i, from)).collect()
+        (0..self.len()).map(|i| self.name(i, from)).collect::<Option<_>>().unwrap_or_default()
     }
 }
 
@@ -125,6 +128,7 @@ pub fn menu(ui: &mut egui::Ui, de: bool, text: &mut String) {
             ("[C]", "nächste freie Nummer", "Next free number"),
             ("[\" (\"C\")\"]", "Nummer in Klammern, die erste ohne", "Number in brackets, the first without"),
             ("[%USERNAME%]", "Umgebungsvariable", "Environment variable"),
+            ("[X]", "Text der Zwischenablage", "Text of the clipboard"),
         ] {
             if ui.button(format!("{token}   {}", tr(de, what_de, what_en))).clicked() {
                 if !text.starts_with('<') {
@@ -151,7 +155,8 @@ mod tests {
 
     fn go(text: &str, taken: &[&str]) -> Vec<String> {
         // 0 and one day later, both in the middle of the day whatever the time zone
-        let from = From { dir: Path::new("x/here"), name: "old.txt", mtime: 43_200, now: 43_200 + 86_400, clip: "" };
+        let now = (43_200 + 86_400, 42);
+        let from = From { dir: Path::new("x/here"), name: "old.txt", mtime: 43_200, now, clip: "a|b" };
         Mask::new(text).map(|m| m.all(&from, &|n| taken.contains(&n))).unwrap_or_default()
     }
 
@@ -166,6 +171,9 @@ mod tests {
         assert_eq!(go("<t[\"_\"C]", &["t"]), ["t_2"]);
         assert_eq!(go("<[Y]-[M]-[D] [N] [P]", &[]), ["1970-01-02 old here"]);
         assert_eq!(go("<[T1][D]", &[]), ["01"]);
+        assert_eq!(go("<[X] [v]", &[]), ["a_b 042"]);
+        // what a placeholder asks for is not there: no name, least of all the one under the cursor
+        assert!(go("<x[T4][D]", &[]).is_empty() && go("<1-3>x[T4][C]", &[]).is_empty());
         assert_eq!(go("<[%NO_SUCH_NAME_HERE%]", &[]), ["%NO_SUCH_NAME_HERE%"]);
         assert!(go("<9-3>t[C]", &[]).is_empty() && go("<1-999999999>t[C]", &[]).is_empty());
     }

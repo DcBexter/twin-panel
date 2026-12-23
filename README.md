@@ -39,7 +39,7 @@ Kopieren, vergleichen, synchronisieren, packen, umbenennen und FTP, alles auch �
   |---|---|---|
   | Einstellungen, zuletzt besuchte Ordner, eingegebene Befehle, FTP-Server mit Benutzernamen | `%APPDATA%\twin-panel.conf` | `~/.config/twin-panel.conf` |
   | Passwörter für FTP und Netzwerk, nur auf Wunsch und verschlüsselt | in derselben Datei | im Schlüsselbund des Systems, mit Hauptpasswort in derselben Datei |
-  | Liste zum Rückgängigmachen von „Mehrere umbenennen“ | `%APPDATA%\renames-undo.txt` | `~/.config/renames-undo.txt` |
+  | Liste zum Rückgängigmachen von „Mehrere umbenennen“ | `%APPDATA%\twin-panel_umbenennen.txt` | `~/.config/twin-panel_umbenennen.txt` |
   | Oft besuchte Ordner | `%LOCALAPPDATA%\TwinPanel\twin-panel.often` | `~/.local/share/twin-panel/twin-panel.often` |
   | Vorschaubilder und die Pfade der Dateien dazu | `%LOCALAPPDATA%\TwinPanel` | `~/.cache/TwinPanel` |
   | Kopien von Dateien, die man direkt aus Archiven oder von FTP-Servern öffnet | `%TEMP%` | `/tmp` |

@@ -93,14 +93,22 @@ pub fn read() -> Option<Files> {
     got.filter(|f| !f.paths.is_empty())
 }
 
-/// The text on the clipboard, for the [X] placeholder of new names. Nothing is read in tests.
-pub fn text() -> Option<String> {
-    #[cfg(not(test))]
-    {
-        real::text()
+/// The text on the clipboard when one of the masks asks for it with [X] or [X+], else empty: another program
+/// may have to be waited for.
+pub fn text_for(masks: &[&str]) -> String {
+    if !masks.iter().any(|m| m.contains("[X]") || m.contains("[X+]")) {
+        return String::new();
     }
+    // the tests have the paths of their own files there, as the systems do
     #[cfg(test)]
-    None
+    let got = FAKE.with(|c| {
+        let c = c.borrow();
+        let paths = c.as_ref()?.paths.iter().map(|p| p.display().to_string());
+        Some(paths.collect::<Vec<_>>().join("\r\n"))
+    });
+    #[cfg(not(test))]
+    let got = real::text();
+    got.unwrap_or_default()
 }
 
 /// Files that were cut and moved are gone from where the clipboard says.
@@ -113,7 +121,7 @@ fn clear() {
 
 #[cfg(all(target_os = "macos", not(test)))]
 mod real {
-    // ponytail: the paths travel as text on macOS; files need the pasteboard of the system
+    // ponytail: the paths travel as text on macOS; files and the text of [X] need the pasteboard of the system
     pub fn write(_: &super::Files) -> bool {
         false
     }

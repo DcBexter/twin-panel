@@ -175,7 +175,7 @@ pub fn parse_pos(v: &str) -> Option<[f32; 4]> {
     if !(640.0..=20000.0).contains(&w) || !(360.0..=20000.0).contains(&h) {
         return None;
     }
-    // ponytail: a place saved on a screen that is gone stays off-screen; check against the screens if that bites
+    // whether a screen is there is asked where a window opens, see `sys::on_screen`
     if !(x.abs() <= 100000.0 && y.abs() <= 100000.0) {
         (x, y) = (f32::NAN, f32::NAN);
     }
@@ -1319,6 +1319,30 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A window restored to a place without a screen moves to the middle, once; one on a screen stays.
+    #[test]
+    fn window_of_a_missing_screen_comes_back() {
+        let moves = |x: f32| {
+            let mut app = App::new(Some(std::env::temp_dir().join("unused.png")));
+            let ctx = egui::Context::default();
+            let mut input = egui::RawInput::default();
+            let me = input.viewports.entry(egui::ViewportId::ROOT).or_default();
+            me.outer_rect = Some(egui::Rect::from_min_size(pos2(x, 10.0), egui::vec2(800.0, 600.0)));
+            me.monitor_size = Some(egui::vec2(1920.0, 1080.0));
+            let mut sent = 0;
+            for _ in 0..2 {
+                let mut out = ctx.run_ui(input.clone(), |ui| app.place_window(ui.ctx()));
+                out.textures_delta.clear();
+                let all = &out.viewport_output[&egui::ViewportId::ROOT].commands;
+                sent += all.iter().filter(|c| matches!(c, egui::ViewportCommand::OuterPosition(_))).count();
+            }
+            sent
+        };
+        assert_eq!(moves(10.0), 0);
+        // elsewhere the system itself places windows
+        assert_eq!(moves(-90000.0), usize::from(cfg!(windows)));
+    }
 
     #[test]
     fn saved_window_positions() {
