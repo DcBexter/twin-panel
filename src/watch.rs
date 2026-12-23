@@ -19,6 +19,9 @@ pub struct Watch {
     seen: [Option<Seen>; 2],
     rx: Option<mpsc::Receiver<Scan>>,
     next: Option<Instant>,
+    notes: notify::Notes,
+    /// a change was reported since the last scan started
+    dirty: bool,
 }
 
 impl Watch {
@@ -26,6 +29,166 @@ impl Watch {
     #[cfg(test)]
     pub fn ready(&self, deep: bool) -> bool {
         self.seen.iter().all(|s| s.as_ref().is_some_and(|s| s.1 == deep))
+    }
+
+    /// A side is settled when nothing is shown there, or its folder is reported by the system and its picture is current.
+    fn settled(&self, i: usize, dir: Option<&PathBuf>, cover: bool, deep: bool) -> bool {
+        match (dir, &self.seen[i]) {
+            (None, seen) => seen.is_none(),
+            (Some(d), Some(s)) => cover && s.0 == *d && s.1 == deep,
+            (Some(_), None) => false,
+        }
+    }
+}
+
+/// Linux: inotify reports changes in the watched folders, so they are read again only then. Network and
+/// virtual file systems, and every error, keep to the timer. ponytail: no names are read from the events;
+/// one change reads both sides again
+#[cfg(all(unix, not(target_os = "macos")))]
+mod notify {
+    use std::ffi::CString;
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use std::os::unix::ffi::OsStrExt;
+    use std::path::{Path, PathBuf};
+
+    /// Magic numbers of file systems whose changes made elsewhere do not reach inotify: NFS, SMB, CIFS, FUSE, 9p.
+    const NOT_LOCAL: [i64; 6] = [0x6969, 0x517B, 0xFE53_4D42, 0xFF53_4D42, 0x6573_5546, 0x0102_1997];
+    const EVENTS: u32 = libc::IN_CREATE
+        | libc::IN_DELETE
+        | libc::IN_MODIFY
+        | libc::IN_ATTRIB
+        | libc::IN_CLOSE_WRITE
+        | libc::IN_MOVED_FROM
+        | libc::IN_MOVED_TO
+        | libc::IN_DELETE_SELF
+        | libc::IN_MOVE_SELF;
+
+    #[derive(Default)]
+    pub struct Notes {
+        fd: Option<OwnedFd>,
+        watched: Vec<(PathBuf, i32)>,
+    }
+
+    fn not_local(dir: &Path) -> bool {
+        let Ok(c) = CString::new(dir.as_os_str().as_bytes()) else { return true };
+        // SAFETY: all zeros is a valid value of this plain struct, and the call fills it in
+        let mut st: libc::statfs = unsafe { std::mem::zeroed() };
+        // SAFETY: the path is a valid C string and `st` is a valid buffer for the call
+        if unsafe { libc::statfs(c.as_ptr(), &mut st) } != 0 {
+            return true;
+        }
+        NOT_LOCAL.contains(&st.f_type)
+    }
+
+    impl Notes {
+        fn raw(&self) -> Option<i32> {
+            self.fd.as_ref().map(AsRawFd::as_raw_fd)
+        }
+
+        fn init(&mut self) -> Option<i32> {
+            if self.fd.is_none() {
+                // SAFETY: a plain system call without pointers; a new descriptor is owned from here on
+                let fd = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
+                if fd < 0 {
+                    return None;
+                }
+                // SAFETY: `fd` was just returned by the system and is open
+                self.fd = Some(unsafe { OwnedFd::from_raw_fd(fd) });
+            }
+            self.raw()
+        }
+
+        fn add(&mut self, dir: &Path) -> Option<i32> {
+            let fd = self.init()?;
+            let c = CString::new(dir.as_os_str().as_bytes()).ok()?;
+            // SAFETY: the path is a valid C string for the duration of the call
+            let wd = unsafe { libc::inotify_add_watch(fd, c.as_ptr(), EVENTS) };
+            if wd < 0 {
+                return None;
+            }
+            self.watched.push((dir.to_path_buf(), wd));
+            Some(wd)
+        }
+
+        /// Watches the folders shown (None: not shown) and says, per side, whether the system reports its changes.
+        pub fn sync(&mut self, dirs: [Option<&Path>; 2]) -> [bool; 2] {
+            let want = dirs.map(|d| d.filter(|p| !not_local(p)));
+            let shown = |p: &Path| want.contains(&Some(p));
+            let (keep, gone): (Vec<_>, Vec<_>) =
+                std::mem::take(&mut self.watched).into_iter().partition(|(p, _)| shown(p));
+            self.watched = keep;
+            if let Some(fd) = self.raw() {
+                for (_, wd) in gone {
+                    // SAFETY: the descriptor and the watch number belong to this struct
+                    unsafe { libc::inotify_rm_watch(fd, wd) };
+                }
+            }
+            let mut cover = [false; 2];
+            for (i, d) in want.iter().enumerate() {
+                let Some(d) = d else { continue };
+                let known = self.watched.iter().find(|(p, _)| p == d).map(|w| w.1);
+                cover[i] = known.or_else(|| self.add(d)).is_some();
+            }
+            cover
+        }
+
+        /// Whether anything happened in a watched folder since the last call.
+        pub fn drain(&mut self) -> bool {
+            let Some(fd) = self.raw() else { return false };
+            let mut buf = [0u8; 4096];
+            let mut any = false;
+            loop {
+                // SAFETY: the buffer is valid for its whole length; the descriptor is not blocking
+                let n = unsafe { libc::read(fd, buf.as_mut_ptr().cast(), buf.len()) };
+                if n <= 0 {
+                    return any;
+                }
+                any = true;
+            }
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::Notes;
+
+        #[test]
+        fn a_change_in_a_shown_folder_is_reported_and_quiet_otherwise() {
+            let dir = tempfile::tempdir().unwrap();
+            let mut n = Notes::default();
+            assert_eq!(n.sync([Some(dir.path()), None]), [true, false]);
+            assert!(!n.drain());
+            std::fs::write(dir.path().join("a.txt"), "a").unwrap();
+            std::fs::write(dir.path().join("b.txt"), "b").unwrap();
+            assert!(n.drain());
+            assert!(!n.drain());
+            // the same folder on both sides is watched once and drops out when no longer shown
+            assert_eq!(n.sync([Some(dir.path()), Some(dir.path())]), [true, true]);
+            assert_eq!(n.sync([None, None]), [false, false]);
+            // removing a watch queues one ignored notice, which is not a change
+            n.drain();
+            std::fs::write(dir.path().join("c.txt"), "c").unwrap();
+            assert!(!n.drain());
+        }
+    }
+}
+
+/// Other systems: no change reports yet, every folder is looked at on the timer.
+#[cfg(not(all(unix, not(target_os = "macos"))))]
+mod notify {
+    use std::path::Path;
+
+    #[derive(Default)]
+    pub struct Notes;
+
+    impl Notes {
+        pub fn sync(&mut self, _dirs: [Option<&Path>; 2]) -> [bool; 2] {
+            [false; 2]
+        }
+
+        pub fn drain(&mut self) -> bool {
+            false
+        }
     }
 }
 
@@ -138,9 +301,24 @@ impl App {
             Some(Err(mpsc::TryRecvError::Disconnected)) => self.x.watch.rx = None,
             _ => {}
         }
+        let dirs = self.watched();
+        let cover = self.x.watch.notes.sync(dirs.each_ref().map(Option::as_deref));
+        self.x.watch.dirty |= self.x.watch.notes.drain();
+        let deep = self.set.on("refresh.auch_bei_aenderungen");
+        let settled = (0..2).all(|i| self.x.watch.settled(i, dirs[i].as_ref(), cover[i], deep));
         if self.x.watch.rx.is_none() && self.x.watch.next.is_none_or(|t| Instant::now() >= t) {
-            self.start_scan();
+            if settled && !self.x.watch.dirty {
+                self.x.watch.next = Some(Instant::now() + POLL);
+            } else {
+                self.start_scan(dirs, deep);
+            }
         }
+    }
+
+    /// The folders that are watched: local, and not named as left alone.
+    fn watched(&self) -> [Option<PathBuf>; 2] {
+        let skip = self.set.get("refresh.nicht_auto");
+        [0, 1].map(|i| Some(&self.panels[i]).filter(|p| local(p) && !listed(skip, &p.dir)).map(|p| p.dir.clone()))
     }
 
     /// The panels that are watched and local are read again when the window comes to the front.
@@ -170,10 +348,8 @@ impl App {
     }
 
     /// Starts a scan of the watched folders in a thread of its own, and sets the next time to look.
-    fn start_scan(&mut self) {
-        let (deep, skip) = (self.set.on("refresh.auch_bei_aenderungen"), self.set.get("refresh.nicht_auto"));
-        let dirs =
-            [0, 1].map(|i| Some(&self.panels[i]).filter(|p| local(p) && !listed(skip, &p.dir)).map(|p| p.dir.clone()));
+    fn start_scan(&mut self, dirs: [Option<PathBuf>; 2], deep: bool) {
+        self.x.watch.dirty = false;
         // a side that is not watched has no picture
         for (seen, _) in self.x.watch.seen.iter_mut().zip(&dirs).filter(|(_, d)| d.is_none()) {
             *seen = None;
