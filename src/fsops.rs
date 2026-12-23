@@ -419,15 +419,7 @@ pub fn drives() -> Vec<PathBuf> {
 
 #[cfg(all(unix, not(target_os = "macos")))]
 pub fn drives() -> Vec<PathBuf> {
-    let mut v = vec![PathBuf::from("/")];
-    v.extend(home());
-    // the real mounts: removable sticks, discs, network and gvfs shares; a bind-mounted file is no drive
-    for d in crate::lnx::mounts().into_iter().map(|m| m.dir).filter(|d| d.is_dir()) {
-        if !v.contains(&d) {
-            v.push(d);
-        }
-    }
-    v
+    crate::disks::drives()
 }
 
 #[cfg(target_os = "macos")]
@@ -469,7 +461,7 @@ fn label(p: &Path) -> String {
 
 #[cfg(all(unix, not(target_os = "macos")))]
 fn label(p: &Path) -> String {
-    crate::lnx::volume_label(p)
+    crate::disks::volume_label(p)
 }
 
 #[cfg(target_os = "macos")]
@@ -483,35 +475,24 @@ pub fn vol_info(p: &Path) -> (String, u64, u64) {
 }
 
 /// F4: the text editor; `editor` names another program than the system's.
+#[cfg(all(unix, not(target_os = "macos")))]
 pub fn edit(path: &Path, editor: &str) -> io::Result<()> {
-    editor_command(path, editor).spawn().map(|_| ())
+    crate::apps::edit(path, editor)
 }
 
-pub(crate) fn editor_command(path: &Path, editor: &str) -> Command {
-    if !editor.trim().is_empty() {
-        let mut c = Command::new(editor.trim());
-        c.arg(path);
-        return c;
-    }
-    #[cfg(all(unix, not(target_os = "macos")))]
-    {
-        // the default program for text, not for the file's own type (an HTML file would open the browser)
-        if let Some(c) = crate::lnx::text_editor(path) {
-            return c;
-        }
-    }
-    #[cfg(windows)]
-    let mut c = Command::new("notepad.exe");
-    #[cfg(target_os = "macos")]
-    let mut c = {
+/// F4: the text editor; `editor` names another program than the system's.
+#[cfg(any(windows, target_os = "macos"))]
+pub fn edit(path: &Path, editor: &str) -> io::Result<()> {
+    let mut c = if !editor.trim().is_empty() {
+        Command::new(editor.trim())
+    } else if cfg!(windows) {
+        Command::new("notepad.exe")
+    } else {
         let mut c = Command::new("open");
         c.arg("-t");
         c
     };
-    #[cfg(all(unix, not(target_os = "macos")))]
-    let mut c = Command::new("xdg-open");
-    c.arg(path);
-    c
+    c.arg(path).spawn().map(|_| ())
 }
 
 /// Runs a command line in `dir`.
@@ -524,13 +505,16 @@ pub fn run_cmd(dir: &Path, line: &str) -> io::Result<()> {
         c.raw_arg(format!("/C start \"\" {line}")).creation_flags(0x0800_0000);
         c
     };
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
     let mut c = {
         // ponytail: no terminal window; console programs run unseen
         let mut c = Command::new("sh");
         c.arg("-c").arg(line);
         c
     };
+    #[cfg(all(unix, not(target_os = "macos")))]
+    return crate::lnx::run_line(dir, line);
+    #[cfg(any(windows, target_os = "macos"))]
     c.current_dir(dir).spawn().map(|_| ())
 }
 
@@ -691,7 +675,9 @@ pub fn set_label(p: &Path, name: &str) -> io::Result<()> {
         }
         Ok(())
     }
-    #[cfg(not(windows))]
+    #[cfg(all(unix, not(target_os = "macos")))]
+    return crate::disks::set_label(p, name);
+    #[cfg(target_os = "macos")]
     {
         let _ = (p, name);
         Err(io::ErrorKind::Unsupported.into())
@@ -714,6 +700,7 @@ pub fn print(path: &Path) -> io::Result<()> {
 }
 
 /// "Open with": the system's window for choosing the program of a file type (Windows only).
+#[cfg(any(windows, target_os = "macos"))]
 pub fn associate(path: &Path) -> io::Result<()> {
     #[cfg(windows)]
     return Command::new("rundll32.exe").arg("shell32.dll,OpenAs_RunDLL").arg(path).spawn().map(|_| ());

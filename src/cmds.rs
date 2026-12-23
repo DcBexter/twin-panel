@@ -213,6 +213,7 @@ pub type FtpEdit = (PathBuf, String, String, Option<(std::time::SystemTime, u64)
 /// What the program remembers for these commands.
 #[derive(Default)]
 pub struct AppX {
+    pub clip: crate::clip::State,
     pub update: crate::update::State,
     /// transfers from and to a server that run beside the window's work
     pub ftp_bg: Vec<Busy>,
@@ -1683,7 +1684,11 @@ impl App {
             X::CurSel(k) => self.cur_sel(a, k),
             X::Clip(0) => self.clip_set(ctx, true),
             X::Clip(1) => self.clip_set(ctx, false),
-            X::Clip(_) => ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste),
+            X::Clip(_) => {
+                if !self.paste_files() {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste)
+                }
+            }
             X::Names(path, details, header) => ctx.copy_text(self.rows_text(path, details, header)),
             X::PathClip(k) => self.path_clip(ctx, &h, k),
             X::SelFromClip => {

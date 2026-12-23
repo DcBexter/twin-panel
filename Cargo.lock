@@ -3957,6 +3957,7 @@ dependencies = [
  "flate2",
  "fs4",
  "image",
+ "libc",
  "md-5",
  "open",
  "rcgen",
@@ -3973,6 +3974,8 @@ dependencies = [
  "ureq",
  "webpki-roots",
  "winit",
+ "wl-clipboard-rs",
+ "x11rb",
  "zeroize",
  "zip",
 ]

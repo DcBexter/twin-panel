@@ -207,6 +207,9 @@ pub struct LabelWin {
 pub fn open_label(app: &mut App) {
     let a = app.active;
     let dir = app.panels[a].dir.clone();
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let root = crate::disks::root_of(&dir).display().to_string();
+    #[cfg(any(windows, target_os = "macos"))]
     let root = dir.ancestors().last().unwrap_or(&dir).display().to_string();
     let text = app.panels[a].vol.0.clone();
     app.tool(LabelWin { text, fresh: true, dir, root });
@@ -235,6 +238,17 @@ impl form::Tool for LabelWin {
         if !ok {
             return true;
         }
+        // the system may ask for a password first
+        #[cfg(all(unix, not(target_os = "macos")))]
+        {
+            let (dir, name) = (self.dir.clone(), self.text.trim().to_string());
+            app.spawn(&title, move |_, _| match fsops::set_label(&dir, &name) {
+                Ok(()) => crate::Out::Msg(String::new(), String::new(), true),
+                Err(e) => crate::Out::Err(e.to_string()),
+            });
+            false
+        }
+        #[cfg(any(windows, target_os = "macos"))]
         match fsops::set_label(&self.dir, &self.text) {
             Ok(()) => {
                 app.reload_keep();

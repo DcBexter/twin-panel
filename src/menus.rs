@@ -47,6 +47,10 @@ impl App {
         if k > 0 && local && self.system_menu(&paths) {
             return;
         }
+        #[cfg(all(unix, not(target_os = "macos")))]
+        if k < 2 && local {
+            return crate::apps::context(self, paths);
+        }
         if k < 2 {
             self.choose_cmd(tr(de, "Datei", "File"), cmds::CONTEXT);
         }

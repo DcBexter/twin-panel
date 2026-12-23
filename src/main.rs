@@ -1,9 +1,12 @@
 #![windows_subsystem = "windows"]
 //! Twin Panel: a two-panel file manager. Window, keys, menus and dialogs live here.
+#[cfg(all(unix, not(target_os = "macos")))]
+mod apps;
 mod arch;
 mod assoc;
 mod attrdlg;
 mod bars;
+mod clip;
 mod cmds;
 mod cmpdlg;
 mod codec;
@@ -13,6 +16,8 @@ mod conf_data;
 mod confx;
 mod copydlg;
 mod dialogs;
+#[cfg(all(unix, not(target_os = "macos")))]
+mod disks;
 mod extra;
 mod favs;
 mod find;
@@ -746,6 +751,8 @@ fn drive_caption(path: &str) -> String {
         return "~".into();
     }
     let leaf = Path::new(path).file_name().unwrap_or_default().to_string_lossy();
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let leaf = disks::share_label(Path::new(path)).map_or(leaf, Into::into);
     if leaf.chars().count() > 10 {
         format!("{}…", leaf.chars().take(9).collect::<String>())
     } else {
@@ -1199,18 +1206,29 @@ impl App {
                 if assoc::open_internal(self, &dir, &e.name) {
                     return;
                 }
-                // Linux: a program starts itself (scripts and console programs in a terminal), never through xdg-open
                 #[cfg(all(unix, not(target_os = "macos")))]
-                if sys::is_program(&dir.join(&e.name)) {
-                    if let Err(err) = lnx::run_program(&dir, &dir.join(&e.name)) {
-                        self.error(err);
-                    }
-                    return;
-                }
+                return self.start_file(&dir, &dir.join(&e.name));
+                #[cfg(any(windows, target_os = "macos"))]
                 if let Err(err) = open::that_detached(dir.join(&e.name)) {
                     self.error(err);
                 }
             }
+        }
+    }
+
+    /// Linux: a program runs itself (scripts and console programs in a terminal), the desktop entry of a program starts
+    /// it, every other file opens in the program of its type.
+    #[cfg(all(unix, not(target_os = "macos")))]
+    fn start_file(&mut self, dir: &Path, path: &Path) {
+        let done = if lnx::runnable(path) {
+            lnx::run_program(dir, path)
+        } else if let Some(p) = apps::launcher(path, self.de) {
+            p.open(&[], &fsops::home().unwrap_or_default())
+        } else {
+            return apps::enter(self, path);
+        };
+        if let Err(e) = done {
+            self.error(e);
         }
     }
 
@@ -1255,6 +1273,10 @@ impl App {
         let on = |k: &str| viewer::val(&self.set, k) == "1";
         let other = viewer::val(&self.set, "view.ext");
         let own = if p.remote.is_none() { thumbs::viewer_line(&self.set, &names[at], &path) } else { None };
+        #[cfg(all(unix, not(target_os = "macos")))]
+        if own.is_none() && p.zip.is_none() && on("view.media") && viewer::MEDIA.contains(&ext.as_str()) {
+            return apps::open(self, vec![path]);
+        }
         // a program listed for the file type goes first; films and sounds go to the system's program,
         // pictures the viewer cannot read to the program named for them
         let handed = match &p.zip {
@@ -1351,8 +1373,11 @@ impl App {
         }
         let paths: Vec<PathBuf> = p.targets().iter().map(|n| p.dir.join(n)).collect();
         if !paths.is_empty() {
-            ctx.copy_text(Self::clip_paths(&paths));
-            self.clip = Some((paths, cut));
+            let files = clip::Files { paths, cut };
+            if !clip::write(&files) {
+                ctx.copy_text(Self::clip_paths(&files.paths));
+            }
+            self.clip = Some((files.paths, cut));
         }
     }
 
@@ -1411,7 +1436,7 @@ impl App {
                 egui::Event::Copy => self.clip_set(ctx, false),
                 egui::Event::Cut => self.clip_set(ctx, true),
                 egui::Event::Paste(s) => {
-                    if !self.paste_text(&s) {
+                    if !self.paste_text(&s) && !self.paste_files() {
                         self.paste(&s);
                     }
                 }
@@ -1778,6 +1803,9 @@ impl App {
     fn view_ext(&mut self, a: usize, dir: &Path) {
         let cur = self.panels[a].cur().filter(|e| !e.is_dir).map(|e| dir.join(&e.name));
         match cur {
+            // the program of the file's type stands in for a viewer nobody set
+            #[cfg(all(unix, not(target_os = "macos")))]
+            Some(p) if self.opts.viewer.is_empty() && self.panels[a].zip.is_none() && apps::view(self, &p) => {}
             // no external viewer, or nothing on disk to hand it: the internal one shows the file
             _ if self.opts.viewer.is_empty() || self.panels[a].zip.is_some() => self.view(true),
             Some(p) => {
@@ -1943,7 +1971,7 @@ impl App {
     fn desktop(&mut self, a: usize) {
         if let Some(h) = fsops::home() {
             #[cfg(all(unix, not(target_os = "macos")))]
-            let desk = lnx::desktop_dir().unwrap_or_else(|| h.join("Desktop"));
+            let desk = lnx::user_dir("DESKTOP").unwrap_or_else(|| h.join("Desktop"));
             #[cfg(not(all(unix, not(target_os = "macos"))))]
             let desk = h.join("Desktop");
             self.goto(a, desk, None, None);
@@ -2702,7 +2730,11 @@ impl App {
     fn drive_menu(&mut self, resp: &egui::Response, i: usize) {
         egui::Popup::menu(resp).id(egui::Id::unique(("drives", i))).show(|ui| {
             for d in &self.drives {
-                if ui.button(format!("[-{}-]", drive_name(d))).clicked() {
+                #[cfg(all(unix, not(target_os = "macos")))]
+                let note = disks::note(d);
+                #[cfg(any(windows, target_os = "macos"))]
+                let note = "";
+                if ui.button(format!("[-{}-]{note}", drive_name(d))).clicked() {
                     self.drive_to = Some((i, d.clone()));
                     ui.close();
                 }
@@ -2712,29 +2744,35 @@ impl App {
         });
     }
 
-    /// Linux: unmounted partitions to mount, and the eject of the panel's removable drive.
+    /// Linux: below the drives those that are not mounted, and the way out for the ones that can be taken away.
     #[cfg(all(unix, not(target_os = "macos")))]
     fn mount_items(&mut self, ui: &mut egui::Ui, i: usize) {
         let de = self.de;
-        let cur = self.panels[i].dir.clone();
-        if (sys::removable(&cur) || sys::optical(&cur)) && ui.button(tr(de, "[-Auswerfen-]", "[-Eject-]")).clicked() {
-            let home = fsops::home().unwrap_or_else(|| PathBuf::from("/"));
-            match lnx::unmount(&cur, true) {
-                Ok(()) => self.go = Some((i, home)),
-                Err(e) => self.error(e),
+        let mut picked = false;
+        ui.separator();
+        for b in disks::unmounted() {
+            let name = if b.label.is_empty() { &b.dev } else { &b.label };
+            let size = mech::size_text(b.size, self.opts.size_fmt, &self.opts.fmt);
+            let verb = tr(de, "Einbinden", "Mount");
+            if ui.button(format!("{verb}: {name}  {size}")).on_hover_text(&b.dev).clicked() {
+                self.disk_mount(i, b);
+                picked = true;
             }
+        }
+        for d in self.drives.clone().into_iter().filter(|d| App::disk_can_go(d)) {
+            let name = drive_caption(&d.display().to_string());
+            let eject = sys::removable(&d) || sys::optical(&d);
+            let verb = if eject { tr(de, "Auswerfen", "Eject") } else { tr(de, "Trennen", "Disconnect") };
+            if ui.button(format!("{verb}: {name}")).on_hover_text(d.display().to_string()).clicked() {
+                self.disk_unmount(&d, eject);
+                picked = true;
+            }
+        }
+        if picked {
             ui.close();
         }
-        for b in unmounted_cached(ui.ctx()) {
-            let name = if b.label.is_empty() { b.dev.clone() } else { format!("{} ({})", b.label, b.dev) };
-            if ui.button(format!("[+{name}]")).clicked() {
-                match lnx::mount_block(&b.dev) {
-                    Ok(dir) => self.go = Some((i, dir)),
-                    Err(e) => self.error(e),
-                }
-                ui.close();
-            }
-        }
+        // the list is looked up in a thread: what it found shows up while the menu is open
+        ui.ctx().request_repaint_after(Duration::from_secs(1));
     }
 
     /// Screen readers get the drives as the box's options; no size, so the mouse never hits them.
@@ -4096,6 +4134,7 @@ impl eframe::App for App {
         let had = !matches!(self.dlg, Dlg::None);
         self.look(&ctx);
         self.screenshot(&ctx);
+        self.clip_frame(&ctx);
         self.keys(&ctx);
         self.work(&ctx);
         self.watch_frame(&ctx, ctx.input(|i| i.focused));
@@ -4139,21 +4178,6 @@ impl eframe::App for App {
             }
         }
     }
-}
-
-/// The unmounted partitions for the drive menu. The menu is drawn on every mouse move, so lsblk runs at most every 3 seconds.
-#[cfg(all(unix, not(target_os = "macos")))]
-fn unmounted_cached(ctx: &egui::Context) -> Vec<lnx::Block> {
-    let id = egui::Id::unique("unmounted_blocks");
-    ctx.data_mut(|d| {
-        let old = Instant::now() - Duration::from_secs(60);
-        let (at, list) = d.get_temp_mut_or_insert_with(id, || (old, Vec::<lnx::Block>::new()));
-        if at.elapsed() > Duration::from_secs(3) {
-            *at = Instant::now();
-            *list = lnx::unmounted();
-        }
-        list.clone()
-    })
 }
 
 fn setup(ctx: &egui::Context) {
@@ -4310,54 +4334,39 @@ fn apply_args(app: &mut App, args: &[String], page: Option<String>, search: Opti
         let a = app.active;
         app.goto(a, d, None, None);
         app.todo.push(Cmd::Search);
-    } else if let Some(d) = plain_path(args) {
-        // a folder or file given as a plain argument (file manager default): its folder opens in the active panel
-        let a = app.active;
-        app.goto(a, d, None, None);
+    } else {
+        // what a file manager or the desktop hands over
+        app.open_args(&plain_paths(args));
     }
 }
 
-/// Undoes the %XX escapes of a file URI; an escape that is not hex stays as it is.
-fn percent_decode(s: &str) -> String {
-    let b = s.as_bytes();
-    let mut out = Vec::with_capacity(b.len());
-    let mut i = 0;
-    while i < b.len() {
-        let hex =
-            b.get(i + 1..i + 3).and_then(|h| std::str::from_utf8(h).ok()).and_then(|h| u8::from_str_radix(h, 16).ok());
-        match (b[i], hex) {
-            (b'%', Some(v)) => {
-                out.push(v);
-                i += 3;
-            }
-            _ => {
-                out.push(b[i]);
-                i += 1;
-            }
-        }
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
-
-/// The folder a plain command line argument names (a file gives its folder); options and their values are skipped.
-fn plain_path(args: &[String]) -> Option<PathBuf> {
+/// The files and folders among the arguments, as paths or file:// addresses; options and their values are skipped.
+fn plain_paths(args: &[String]) -> Vec<PathBuf> {
     const WITH_VALUE: [&str; 5] = ["--search", "--screenshot", "--settings", "--set", "--run"];
-    args.iter().enumerate().skip(1).find_map(|(i, a)| {
-        if a.starts_with('-') || WITH_VALUE.contains(&args[i - 1].as_str()) {
-            return None;
+    let plain = args.iter().enumerate().skip(1);
+    let plain = plain.filter(|(i, a)| !a.starts_with('-') && !WITH_VALUE.contains(&args[i - 1].as_str()));
+    let path = |a: &String| std::path::absolute(clip::from_uri(a).unwrap_or_else(|| a.into())).ok();
+    plain.filter_map(|(_, a)| path(a)).filter(|p| p.exists()).collect()
+}
+
+impl App {
+    /// Shows a folder, or the folder of a file with the cursor on it.
+    fn reveal(&mut self, side: usize, path: &Path) {
+        if path.is_dir() {
+            return self.goto(side, path.to_path_buf(), None, None);
         }
-        // desktop launchers pass %U as file:// URIs, with the path percent-encoded
-        let p = match a.strip_prefix("file://") {
-            Some(uri) => PathBuf::from(percent_decode(uri)),
-            None => PathBuf::from(a),
-        };
-        let p = p.canonicalize().ok()?;
-        if p.is_dir() {
-            Some(p)
-        } else {
-            p.parent().map(Path::to_path_buf)
+        if let (Some(dir), Some(name)) = (path.parent(), path.file_name()) {
+            self.goto(side, dir.to_path_buf(), None, Some(&name.to_string_lossy()));
         }
-    })
+    }
+
+    /// Arguments of the start: the first goes to the active panel, a second to the other one.
+    fn open_args(&mut self, paths: &[PathBuf]) {
+        let a = self.active;
+        for (side, p) in [a, 1 - a].into_iter().zip(paths) {
+            self.reveal(side, p);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -4365,20 +4374,28 @@ mod path_arg_tests {
     use super::*;
 
     #[test]
-    fn plain_argument_names_a_folder_and_skips_option_values() {
-        assert_eq!(percent_decode("a%20b%C3%A4%zz"), "a b\u{e4}%zz");
-        let dir = std::env::temp_dir();
-        let want = dir.canonicalize().unwrap();
-        let arg = |a: &[&str]| plain_path(&a.iter().map(|s| s.to_string()).collect::<Vec<_>>());
-        assert_eq!(arg(&["twin-panel", "--set", dir.to_str().unwrap()]), None);
-        assert_eq!(arg(&["twin-panel", dir.to_str().unwrap()]), Some(want.clone()));
-        let uri = format!("file://{}", dir.to_str().unwrap().replace(' ', "%20"));
-        assert_eq!(arg(&["twin-panel", &uri]), Some(want));
+    fn arguments_name_folders_and_files() {
+        let t = tempfile::tempdir().unwrap();
+        let f = t.path().join("a b.txt");
+        std::fs::write(&f, "x").unwrap();
+        let (dir, file) = (t.path().to_str().unwrap(), f.to_str().unwrap());
+        let arg = |a: &[&str]| plain_paths(&a.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        assert!(arg(&["twin-panel", "--set", dir, "-x"]).is_empty());
+        assert_eq!(arg(&["twin-panel", dir, "/no/such/thing", file]), [t.path(), &f]);
+        let uri = format!("file:///{}", file.trim_start_matches('/').replace('\\', "/").replace(' ', "%20"));
+        assert_eq!(arg(&["twin-panel", &uri]), std::slice::from_ref(&f));
+        let mut app = App::new(Some(t.path().join("unused.png")));
+        app.active = 0;
+        app.open_args(&arg(&["twin-panel", file, dir]));
+        assert_eq!(app.panels[0].cur().map(|e| e.name.as_str()), Some("a b.txt"));
+        assert_eq!(app.panels[1].dir, t.path());
     }
 }
 
 #[cfg(test)]
 mod e2e;
+#[cfg(all(test, unix, not(target_os = "macos")))]
+mod e2e_linux;
 
 #[cfg(test)]
 mod tests {
