@@ -113,11 +113,7 @@ pub fn more(s: &conf::Settings) -> More {
         menu_3d: s.on("symbole.zeige_3d_rahmen"),
         menu_marks: s.on("symbole.zeige_markierte_menuepunkte"),
         icon_lib: s.free("icons.lib").to_string(),
-        types: if s.on("farben.nach_typ") {
-            s.recs("types").iter().filter_map(|r| Some((r.first()?.clone(), conf::parse_color(r.get(1)?)?))).collect()
-        } else {
-            vec![]
-        },
+        types: type_colors(s),
         stops: ["format.tab_erw", "format.tab_groesse", "format.tab_datum", "format.tab_attr", "format.tab_kommentar"]
             .map(|k| s.num(k, 0, 5000) as f32),
         stops_fit: s.on("format.tabs_an_fensterbreite"),
@@ -666,12 +662,22 @@ pub fn raise(p: &egui::Painter, r: Rect) {
     p.vline(r.right() - 0.5, r.y_range(), dark);
 }
 
+/// The file types with a colour of their own: wildcards, "<" and a regular expression, or ">" and a saved search.
+pub fn type_colors(s: &conf::Settings) -> Vec<(String, Color32)> {
+    if !s.on("farben.nach_typ") {
+        return vec![];
+    }
+    s.recs("types").iter().filter_map(|r| Some((r.first()?.clone(), conf::parse_color(r.get(1)?)?))).collect()
+}
+
 /// Background and text colour of a row: the colour of its file type wins over the plain text colour.
 pub fn row_colors(o: &Opts, n: usize, e: &Entry, bar: bool) -> (Color32, Color32) {
     let (fill, color) = conf::row_colors(&o.look, n, e.selected, bar);
-    let own =
-        (!e.selected && !bar && e.name != "..").then(|| o.m.types.iter().find(|t| mech::wild(&t.0, &e.name))).flatten();
-    (fill, own.map_or(color, |t| t.1))
+    let fits = |(n, t): &(usize, &(String, Color32))| {
+        e.tint == Some(*n) || !super::find::special(&t.0) && mech::wild(&t.0, &e.name)
+    };
+    let own = (!e.selected && !bar && e.name != "..").then(|| o.m.types.iter().enumerate().find(fits)).flatten();
+    (fill, own.map_or(color, |t| t.1 .1))
 }
 
 /// The columns of the full list between `left` and `right`.
@@ -969,7 +975,7 @@ impl conf::Win {
             }
             "farben.nach_typ_definieren" => {
                 let heads = [
-                    (tr(de, "Dateitypen (z. B. *.txt *.md)", "File types (e.g. *.txt *.md)"), 0),
+                    (tr(de, "Dateitypen: *.txt *.md oder >Suche", "File types: *.txt *.md or >search"), 0),
                     (tr(de, "Farbe", "Colour"), 1),
                 ];
                 self.table("types", tr(de, "Farben nach Dateityp", "Colours by file type"), &heads);

@@ -527,3 +527,69 @@ fn lists_can_be_searched_and_tidied() {
     r.key(Key::Enter, NONE);
     assert_eq!((r.app.cmdline.as_str(), r.app.cmd_hist.len()), ("old", 2));
 }
+
+#[test]
+fn the_quick_filter_works_while_typing() {
+    let files = [("apple.txt", "1"), ("pear.txt", "1"), ("pineapple.png", "1"), ("sub/apple.x", "1"), ("z.zip/", "")];
+    let mut r = Rig::plain("panel-quick", &files);
+    r.on("pear.txt");
+    r.key(Key::S, CTRL);
+    r.text("app");
+    assert_eq!(r.names(0), ["..", "sub", "z.zip", "apple.txt", "pineapple.png"]);
+    assert_eq!(r.app.panels[0].cursor, 1, "the cursor's file is gone");
+    // the cursor moves in the short list, marks stay when the list grows again
+    r.on("apple.txt");
+    r.key(Key::Insert, NONE);
+    r.key(Key::ArrowUp, NONE);
+    r.text("*.p");
+    assert_eq!(r.names(0), ["..", "sub", "z.zip", "pineapple.png"]);
+    r.app.reload_keep(); // as the watcher does
+    r.settle();
+    r.key(Key::Backspace, NONE);
+    r.key(Key::Backspace, NONE);
+    assert_eq!((r.names(0).len(), r.app.panels[0].find.as_deref()), (5, Some("app*")));
+    // a click elsewhere ends the typing, not the filter; the box takes it up again, the cross ends it
+    r.app.panels[0].find = None;
+    r.settle();
+    r.click(Role::Button, "Filter: app*", 0);
+    assert_eq!(r.app.panels[0].find.as_deref(), Some("app*"));
+    r.click(Role::Button, "Filter aus", 0);
+    assert_eq!((r.names(0).len(), r.app.panels[0].find.as_deref()), (6, None));
+    r.key(Key::S, CTRL);
+    r.text("pear");
+    assert_eq!(r.names(0).len(), 4);
+    r.key(Key::Escape, NONE);
+    assert_eq!((r.names(0).len(), r.calm()), (6, true));
+    // the quick search knows the wildcards too
+    r.set("schnellsuche.schnelle_suche_im", "2");
+    r.on("..");
+    r.text("p*.png");
+    assert_eq!(r.cur(0), "pineapple.png");
+}
+
+#[test]
+fn saved_searches_filter_and_colour() {
+    let mut r = Rig::plain("panel-saved", &[("big.txt", "123456789"), ("small.txt", "1"), ("sub/", "")]);
+    let big = crate::find::Query { size_on: true, size_op: 1, size: 5, size_unit: 0, ..Default::default() };
+    let text = crate::find::Query { text_on: true, text: "1".into(), ..Default::default() };
+    r.app.set.set_recs("searches", &[big.rec("Big"), text.rec("Text")]);
+    r.app.set.set_recs("types", &[vec![">Big".into(), "#ff0000".into()]]);
+    r.set("farben.nach_typ", "1");
+    let red = |r: &Rig, n: &str| {
+        let e = r.app.panels[0].entries.iter().find(|e| e.name == n).unwrap();
+        more::row_colors(&r.app.opts, 0, e, false).1 == egui::Color32::RED
+    };
+    assert!(red(&r, "big.txt") && !red(&r, "small.txt") && !red(&r, "sub"));
+    // the window for the filter offers the saved searches
+    r.key(Key::F12, CTRL);
+    r.click(Role::Button, "Big", 0);
+    r.click(Role::Button, "   OK   ", 0);
+    assert_eq!((r.names(0), r.app.panels[0].x.filter.as_str()), (vec!["..", "sub", "big.txt"], ">Big"));
+    r.app.filter_set(0, "<^sm.*t$");
+    assert_eq!(r.names(0), ["..", "sub", "small.txt"]);
+    r.app.filter_set(0, ">Text");
+    assert_eq!(r.said().0, "Filter");
+    r.key(Key::Escape, NONE);
+    r.key(Key::F10, CTRL);
+    assert_eq!(r.names(0).len(), 4);
+}

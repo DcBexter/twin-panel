@@ -16,6 +16,7 @@ mod dialogs;
 mod dnd;
 mod extra;
 mod favs;
+mod filter;
 mod find;
 mod form;
 mod fsops;
@@ -563,6 +564,9 @@ struct ListOpts {
     margin: usize,
     /// columns of the user's own, view modes and their rules
     views: modes::Views,
+    /// the saved searches, and the patterns of the colours by type: a filter, a colour or a rule can name a search
+    saved: Vec<(String, find::Query)>,
+    types: Vec<String>,
 }
 
 #[derive(Clone, Default)]
@@ -625,10 +629,17 @@ impl Panel {
         let plain = self.remote.is_none() && self.zip.is_none();
         let (list, dir) = (self.list.clone(), self.dir.clone());
         self.filter_visible(&mut v, &list, &dir, plain);
+        let local = plain.then_some(dir.as_path());
+        self.filter_special(&mut v, &list, local);
+        filter::tint(&mut v, &list, local);
         if plain && (list.short || list.low83) {
             Self::short_names(&mut v, &dir, &list);
         }
-        self.find = None;
+        // the quick filter goes on while its text is typed; it takes the rows anew
+        self.x.all = None;
+        if !self.x.live {
+            self.find = None;
+        }
         if !self.at_root() {
             v.push(Entry { name: "..".into(), is_dir: true, ..Default::default() });
         }
@@ -1193,6 +1204,12 @@ impl App {
         self.goto_hook(i, &dir);
         let hidden = self.hidden;
         let p = &mut self.panels[i];
+        p.x.live = false;
+        if p.zip != zip || p.remote != remote {
+            // into an archive and out of it: what was filtered in the folder stays there
+            p.x.quick.clear();
+            p.x.only = None;
+        }
         let old = (
             std::mem::replace(&mut p.dir, dir),
             std::mem::replace(&mut p.zip, zip),
@@ -1925,7 +1942,7 @@ impl App {
 
     fn select_group(&mut self, on: bool) {
         let pat = self.last_pat.clone();
-        self.tool(find::Group::new(on, pat));
+        self.tool(find::Group::new(Some(on), pat));
     }
 
     /// Marks or unmarks all rows of the panel; the parent row is never marked.
@@ -2026,11 +2043,16 @@ impl App {
 
     /// One more character for the quick search; one that leads to no name is not taken.
     fn find_add(&mut self, s: &str) {
-        let p = &self.panels[self.active];
+        let p = &mut self.panels[self.active];
         if p.tree.is_some() {
             return;
         }
+        p.x.live &= p.find.is_some();
         let typed = p.find.clone().unwrap_or_default() + s;
+        if p.x.live {
+            p.find = Some(typed.clone());
+            return self.quick_set(self.active, &typed);
+        }
         let from = p.cursor;
         if self.find_step(&typed, from, 1) {
             self.panels[self.active].find = Some(typed);
@@ -2055,7 +2077,17 @@ impl App {
             return false;
         };
         let (cur, len) = (self.panels[a].cursor, self.panels[a].entries.len().max(1));
+        let live = self.panels[a].x.live;
         match key {
+            // the quick filter: the keys that move the cursor work in the shorter list
+            Key::ArrowDown | Key::ArrowUp | Key::ArrowLeft | Key::ArrowRight if live => return false,
+            Key::PageDown | Key::PageUp | Key::Home | Key::End | Key::Insert if live => return false,
+            Key::Escape if live => self.quick_end(a),
+            Key::Backspace if live && !typed.is_empty() => {
+                typed.pop();
+                self.panels[a].find = Some(typed.clone());
+                self.quick_set(a, &typed);
+            }
             Key::Backspace => {
                 typed.pop();
                 self.panels[a].find = Some(typed).filter(|t| !t.is_empty());
@@ -2637,7 +2669,7 @@ impl App {
         let plain = idle && !quick && self.panels[i].tree.is_none();
         self.list_pick(&pass, hit, geo.list, plain, (right, at), &mut todo);
         self.list_hold(ui, &pass, plain, (right_down, at), &mut todo);
-        self.find_box(ui, &pass, geo.list);
+        self.find_box(ui, i, pass.active, geo.list, &mut todo);
         let renamed = self.rename_box(ui, &pass, name_rect);
         self.status_frame(ui, &pass, geo.list, bands.frame_top);
 
@@ -2896,7 +2928,7 @@ impl App {
         if !shown.ends_with(sep) {
             shown.push(sep);
         }
-        shown += "*.*";
+        shown += if pan.x.filter.is_empty() { "*.*" } else { &pan.x.filter };
         let crumbs_on = o.crumbs && pan.zip.is_none() && pan.remote.is_none();
         let inner = p.with_clip_rect(bar.shrink(1.0));
         text(&inner, bar.left() + 14.0, bar.center().y - 1.0, Align2::LEFT_CENTER, &shown, bar_ink);
@@ -3125,28 +3157,6 @@ impl App {
             self.x.menu_held = true;
             self.panels[i].cursor = row;
             todo.push(Cmd::X(cmds::X::Context(1)));
-        }
-    }
-
-    /// The quick search: what was typed so far, in a small box over the end of the list.
-    fn find_box(&self, ui: &mut egui::Ui, pass: &PanelPass, list: Rect) {
-        let (i, p, black, de) = (pass.i, &pass.p, pass.black, pass.de);
-        if let Some(f) = self.panels[i].find.as_ref().filter(|_| pass.active) {
-            let b = Rect::from_min_size(
-                pos2(list.left() + 1.0, list.bottom() - 21.0),
-                vec2(180.0f32.min(list.width() - 2.0), 20.0),
-            );
-            let label = format!("{} {f}", tr(de, "Suche:", "Search:"));
-            ctl(ui, b, ("find", i), Sense::hover(), egui::Role::Label, &label);
-            p.rect(b, 0.0, more::pal().paper, Stroke::new(1.0, more::pal().edge), StrokeKind::Inside);
-            text(
-                &p.with_clip_rect(b.shrink(2.0)),
-                b.left() + 4.0,
-                b.center().y - 1.0,
-                Align2::LEFT_CENTER,
-                &label,
-                black,
-            );
         }
     }
 

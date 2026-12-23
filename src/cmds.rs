@@ -144,8 +144,6 @@ pub enum Q {
     Mark(bool, u8),
     ToFile(bool, bool, u8),
     MkDirOther,
-    /// own filter, or the quick filter
-    Filter(bool),
     TabName,
     /// the parameters of a button that asks for them
     BarPar,
@@ -165,6 +163,9 @@ pub struct PanelX {
     pub execs: bool,
     /// quick filter: only names containing this
     pub quick: String,
+    /// what is typed goes to the quick filter; and every row of the folder while it is on
+    pub live: bool,
+    pub all: Option<Vec<Entry>>,
     /// only these names (show only the marked files)
     pub only: Option<HashSet<String>>,
     /// branch view of these files and folders only
@@ -204,7 +205,7 @@ impl PanelX {
     pub fn visibility<'a>(&'a self, dir: &'a Path, branch: bool) -> impl Fn(&Entry) -> bool + 'a {
         let here = self.at == dir;
         let restrict_branch = branch && here && !self.branch_of.is_empty();
-        let quick = if here { self.quick.to_lowercase() } else { String::new() };
+        let quick = if here { self.quick.clone() } else { String::new() };
         move |e| {
             if restrict_branch && !self.in_branch(&e.name) {
                 return false;
@@ -224,9 +225,9 @@ impl PanelX {
 
     /// Whether a file passes the pattern, the programs-only switch and the quick filter.
     fn file_fits(&self, dir: &Path, name: &str, quick: &str) -> bool {
-        (self.filter.is_empty() || mech::wild(&self.filter, name))
+        (self.filter.is_empty() || find::special(&self.filter) || mech::wild(&self.filter, name))
             && (!self.execs || sys::is_program(&dir.join(name)))
-            && (quick.is_empty() || name.to_lowercase().contains(quick))
+            && (quick.is_empty() || mech::quick_match(name, quick, false, false))
     }
 }
 
@@ -1866,7 +1867,6 @@ impl App {
                     Err(e) => self.error(e),
                 }
             }
-            Q::Filter(quick) => self.filter_input(a, &dir, quick, text),
             Q::TabName => {
                 self.panels[a].x.title = text.chars().take(100).collect();
                 self.save_conf();
@@ -1895,20 +1895,27 @@ impl App {
     }
 
     /// The filter typed for the panel `a`: the quick filter, or the file pattern.
-    fn filter_input(&mut self, a: usize, dir: &Path, quick: bool, text: &str) {
-        let p = &mut self.panels[a];
-        if quick {
-            p.x.quick = text.to_string();
-            p.x.at = dir.to_path_buf();
-            self.x.last_quick = text.to_string();
-        } else {
-            p.x.filter = if text == "*.*" || text == "*" { String::new() } else { text.to_string() };
-            p.x.execs = false;
-            if !p.x.filter.is_empty() {
-                self.x.last_filter = text.to_string();
+    /// Side `a` lists only the files that fit: wildcards, a regular expression or a saved search.
+    pub fn filter_set(&mut self, a: usize, pat: &str) {
+        match find::Filter::new(&self.set, pat, self.de) {
+            Err(e) => return self.error(e),
+            Ok(f) if f.reads_files() => {
+                let text = tr(
+                    self.de,
+                    "Eine Suche nach Text in Dateien ist als Filter zu langsam. Bitte über die Dateisuche ausführen.",
+                    "A search for text in files is too slow for a filter. Please run it in the search window.",
+                );
+                return self.info(tr(self.de, "Filter", "Filter"), text);
             }
+            Ok(_) => {}
         }
-        self.panels[a].top = 0;
+        let p = &mut self.panels[a];
+        p.x.filter = if pat == "*.*" || pat == "*" { String::new() } else { pat.to_string() };
+        p.x.execs = false;
+        p.top = 0;
+        if !p.x.filter.is_empty() {
+            self.x.last_filter = pat.to_string();
+        }
         self.reload();
     }
 
@@ -2061,7 +2068,7 @@ impl App {
     fn mark_ext(&mut self, a: usize, on: bool) {
         let ext = self.panels[a].cur().map(|e| mech::split_name(leaf(&e.name)).1.to_string()).unwrap_or_default();
         let ext = ext.trim_start_matches('.');
-        self.tool(find::Group::new(on, format!("*.{}", if ext.is_empty() { "*" } else { ext })));
+        self.tool(find::Group::new(Some(on), format!("*.{}", if ext.is_empty() { "*" } else { ext })));
     }
 
     fn mark_like(&mut self, a: usize, kind: u8, on: bool) {
@@ -2261,6 +2268,7 @@ impl App {
                 p.x.filter.clear();
                 p.x.execs = false;
                 p.x.quick.clear();
+                p.x.live = false;
                 p.x.only = None;
             }
             1 => {
@@ -2272,9 +2280,8 @@ impl App {
                 p.x.execs = false;
             }
             2 | 3 => {
-                let title = tr(h.de, "Nur diese Dateien anzeigen", "Show only these files");
                 let pat = if last.0.is_empty() { "*.*".to_string() } else { last.0 };
-                return self.input(Ask::X(Q::Filter(false)), title, h.ask_pat.into(), pat);
+                return self.tool(find::Group::new(None, pat));
             }
             4 => {
                 let names: HashSet<String> = p.entries.iter().filter(|e| e.selected).map(|e| e.name.clone()).collect();
@@ -2284,15 +2291,8 @@ impl App {
                 p.x.only = Some(names);
                 p.x.at = h.dir.clone();
             }
-            5 => {
-                let title = tr(h.de, "Schnellfilter", "Quick filter");
-                let label = tr(
-                    h.de,
-                    "Nur Namen anzeigen, die das enthalten (leer = alle):",
-                    "Show only names containing this (empty = all):",
-                );
-                return self.input(Ask::X(Q::Filter(true)), title, label.into(), String::new());
-            }
+            5 => return self.quick_start(h.a),
+            7 => return self.quick_end(h.a),
             _ => {
                 p.x.quick = last.1;
                 p.x.at = h.dir.clone();
@@ -2374,6 +2374,7 @@ impl App {
             self.reload();
         }
         self.panels[h.a].find = Some(String::new());
+        self.panels[h.a].x.live = false;
     }
 
     fn copy_same(&mut self, h: &Here) {

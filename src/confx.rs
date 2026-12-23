@@ -219,7 +219,7 @@ impl Win {
         rule.resize(2 + 2 * subs, String::new());
         let hints = [
             tr(de, "Ordner, etwa *Fotos*", "Folder, such as *photos*"),
-            tr(de, "Dateien, etwa *.jpg", "Files, such as *.jpg"),
+            tr(de, "Dateien, etwa *.jpg oder >Suche", "Files, such as *.jpg or >search"),
         ];
         let w = (r.width() - 40.0) / 2.0;
         let mut changed = false;

@@ -26,6 +26,8 @@ pub struct Entry {
     pub sys: bool,
     /// what the list shows when that is not the name (8.3 forms); empty = the name itself
     pub short: String,
+    /// which of the colours by type a saved search gives it
+    pub tint: Option<usize>,
 }
 
 impl Entry {

@@ -178,9 +178,6 @@ pub const PAGES: &[Page] = &[
         push("spalten.bearbeiten", "Bearbeiten", "Edit").next(),
         push("spalten.kopieren", "Duplizieren", "Duplicate").next(),
         push("spalten.loeschen", "Löschen", "Delete").next(),
-        head("Geltungsbereich", "Scope"),
-        label("", "Für Dateien aus:", "For files from:"),
-        drop("spalten.dateisystem", "<alle>", "<all>").next(),
     ] },
     Page { id: "modus", section: ("", ""), de: "Ansichten", en: "Views", ctls: &[
         head("Gespeicherte Ansichten", "Saved views"),
@@ -1004,7 +1001,6 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     ("schrift.dialogboxen_automatisch_an", "1"),
     ("schrift.dpi", "96"),
     ("schrift.punkte_pro_zoll", "0"),
-    ("spalten.dateisystem", "0"),
     ("spalten.liste", ""),
     ("sprache.liste", "1"),
     ("sprache.menuedatei", ""),

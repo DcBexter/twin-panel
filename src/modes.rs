@@ -744,10 +744,11 @@ impl App {
         if !lo.views.auto || p.zip.is_some() || p.remote.is_some() {
             return;
         }
-        let fits = |(dir, types): &(String, String)| {
-            dir_fits(dir, &p.dir)
-                && (types.is_empty() || p.entries.iter().any(|e| !e.is_dir && mech::wild(types, &e.name)))
+        let any = |types: &str| {
+            let f = super::find::Filter::with(&lo.saved, types, false).ok().filter(|f| !f.reads_files());
+            f.is_some_and(|mut f| p.entries.iter().any(|e| !e.is_dir && f.ok(e, Some(&p.dir))))
         };
+        let fits = |(dir, types): &(String, String)| dir_fits(dir, &p.dir) && (types.is_empty() || any(types));
         // estimated: of several sub-rules one that fits is enough
         let hit = lo.views.rules.iter().find(|r| r.subs.iter().any(fits)).map(|r| r.mode);
         if let Some(n) = hit.filter(|n| *n != p.x.vmode) {
