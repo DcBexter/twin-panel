@@ -6,7 +6,7 @@ use crate::fsops::ZipOpt;
 use std::cell::{Cell, RefCell};
 use std::io;
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 /// A file of an archive that a program outside has open: its copy, where it came from, the copy's state
 /// when it was last looked at, and when it was last the same as in the archive.
@@ -298,7 +298,7 @@ impl App {
         if EDITS.with_borrow(Vec::is_empty) {
             return;
         }
-        ctx.request_repaint_after(watch::POLL.min(Duration::from_millis(200)));
+        ctx.request_repaint_after(watch::POLL);
         let now = Instant::now();
         if !matches!(self.dlg, Dlg::None) || self.busy.is_some() || self.job.is_some() {
             return;
