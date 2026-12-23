@@ -42,6 +42,8 @@ mod picks;
 mod picks_data;
 mod props;
 mod renamer;
+#[cfg(all(unix, not(target_os = "macos")))]
+mod rights;
 mod syncdlg;
 mod sys;
 mod thumbs;
@@ -259,6 +261,7 @@ const MENUS: &[(&str, &str, &[Item])] = &[
             SEP,
             ("Zweigansicht (mit Unterverzeichnissen)", "Branch view (with subdirs)", "Strg+B", Some(Cmd::Branch)),
             ("Öffne Desktop-Verzeichnis", "Open Desktop folder", "", Some(Cmd::Desktop)),
+            ("Papierkorb öffnen...", "Open the trash...", "", Some(Cmd::X(cmds::X::Place(4)))),
             ("Hintergrund-Transfermanager...", "Background transfer manager...", "", Some(Cmd::Transfers)),
             SEP,
             ("Fenster tauschen", "Exchange panels", "Strg+U", Some(Cmd::Swap)),
@@ -271,6 +274,7 @@ const MENUS: &[(&str, &str, &[Item])] = &[
         &[
             ("Netzlaufwerke verbinden...", "Map network drive...", "", Some(Cmd::NetMap)),
             ("Netzlaufwerke trennen...", "Disconnect network drive...", "", Some(Cmd::NetUnmap)),
+            ("Netzwerk durchsuchen...", "Browse the network...", "", Some(Cmd::X(cmds::X::Place(2)))),
             ("Freigeben als...", "Share as...", "", Some(Cmd::Share)),
             ("Freigabe beenden...", "Stop sharing...", "", Some(Cmd::Unshare)),
             SEP,
@@ -830,9 +834,6 @@ enum Dlg {
         text: String,
         yes: Option<OnYes>,
     },
-    /// the trash of the freedesktop spec (Linux)
-    #[cfg(all(unix, not(target_os = "macos")))]
-    Trash(Box<trashwin::Win>),
     /// one button per option
     Choice {
         title: String,
@@ -3267,8 +3268,6 @@ impl App {
                 keep = self.input_window(ctx, *ask, (title.as_str(), label.as_str()), text, fresh, enter);
             }
             Dlg::Info { title, text } => keep = self.info_window(ctx, title, text, enter),
-            #[cfg(all(unix, not(target_os = "macos")))]
-            Dlg::Trash(w) => keep = w.show(ctx, self.de),
             Dlg::View(v) => keep &= self.viewer_ui(ctx, v),
             Dlg::Tool(t) => {
                 keep = t.show(self, ctx, enter);
@@ -3617,14 +3616,16 @@ fn full_row(cx: &views::ListCx, pan: &Panel, g: &FullGeo, n: usize, e: &Entry, y
 /// on its own (with the settings) or right after the name.
 fn row_name(g: &FullGeo, opts: &Opts, e: &Entry, size_edge: f32) -> (String, Rect) {
     let bottom = g.list.bottom();
+    // a link says where it leads
+    let to = |name: String| if e.link.is_empty() { name } else { format!("{name}  → {}", e.link) };
     if e.is_dir {
         // DirBrackets = 1; a folder name may use the extension column too
-        (views::dir_label(e.shown(), opts), Rect::from_min_max(g.name_clip.min, pos2(g.size_x - 2.0, bottom)))
+        (to(views::dir_label(e.shown(), opts)), Rect::from_min_max(g.name_clip.min, pos2(g.size_x - 2.0, bottom)))
     } else if opts.ext_tab {
-        (mech::split_name(e.shown()).0.to_string(), g.name_clip)
+        (to(mech::split_name(e.shown()).0.to_string()), g.name_clip)
     } else {
         // the extension follows the name directly
-        (e.shown().to_string(), Rect::from_min_max(g.name_clip.min, pos2(size_edge, bottom)))
+        (to(e.shown().to_string()), Rect::from_min_max(g.name_clip.min, pos2(size_edge, bottom)))
     }
 }
 

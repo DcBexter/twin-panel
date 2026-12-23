@@ -141,3 +141,47 @@ fn viewer_and_editor_come_from_the_desktop() {
     r.key(Key::Enter, NONE);
     assert_eq!(started()[0].last(), Some(&r.p("run.sh").display().to_string()));
 }
+
+#[test]
+fn rights_show_in_the_list_and_change_below_folders() {
+    use std::os::unix::fs::{symlink, PermissionsExt};
+    let mut r = Rig::new("rights", &[("d/sub/a.txt", "x"), ("d/b.txt", "x"), ("away.txt", "x")]);
+    let mode = |r: &Rig, n: &str| std::fs::metadata(r.p(n)).unwrap().permissions().mode() & 0o7777;
+    for (n, m) in [("d/sub", 0o755), ("d/sub/a.txt", 0o644), ("d/b.txt", 0o600), ("away.txt", 0o600), ("d", 0o755)] {
+        std::fs::set_permissions(r.p(n), std::fs::Permissions::from_mode(m)).unwrap();
+    }
+    // a link below the folder leads out of it
+    symlink(r.p("away.txt"), r.p("d/link")).unwrap();
+    r.app.reload();
+    let attr = |r: &Rig, n: &str| r.app.panels[0].entries.iter().find(|e| e.name == n).unwrap().attr.clone();
+    assert_eq!((attr(&r, "d").as_str(), attr(&r, "away.txt").as_str()), ("rwxr-xr-x", "rw-------"));
+    r.on("d");
+    r.menu("Dateien", "Dateiattribute ändern...");
+    r.click(Role::CheckBox, "Unterordner einschließen", 0);
+    // the group may write and run: two clicks on grey boxes; "run" is for folders only
+    r.click(Role::CheckBox, "schreiben", 1);
+    r.click(Role::CheckBox, "ausführen", 1);
+    r.click(Role::CheckBox, "„ausführen“ nur bei Ordnern setzen", 0);
+    r.click(Role::Button, "OK", 0);
+    r.wait();
+    assert!(r.calm());
+    assert_eq!([mode(&r, "d"), mode(&r, "d/sub")], [0o775, 0o775]);
+    assert_eq!([mode(&r, "d/sub/a.txt"), mode(&r, "d/b.txt"), mode(&r, "away.txt")], [0o664, 0o620, 0o600]);
+    // the list says so, and where a link leads
+    r.go(0, "d");
+    assert_eq!(attr(&r, "b.txt"), "rw--w----");
+    // taking everything away works from the inside out
+    r.go(0, "");
+    r.on("d");
+    r.menu("Dateien", "Dateiattribute ändern...");
+    r.click(Role::CheckBox, "Unterordner einschließen", 0);
+    for _ in 0..2 {
+        r.click(Role::CheckBox, "lesen", 0);
+        r.click(Role::CheckBox, "ausführen", 0);
+    }
+    r.click(Role::Button, "OK", 0);
+    r.wait();
+    assert_eq!([mode(&r, "d"), mode(&r, "d/sub/a.txt")], [0o275, 0o264]);
+    std::fs::set_permissions(r.p("d"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::set_permissions(r.p("d/sub"), std::fs::Permissions::from_mode(0o755)).unwrap();
+}

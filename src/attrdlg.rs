@@ -1,4 +1,6 @@
 //! The windows around single files: attributes, comment, new folder, new file, split, combine, encode, decode, checksums.
+#[cfg(all(unix, not(target_os = "macos")))]
+use super::rights;
 use super::{codec, egui, extra, form, fsops, mech, preselect, props, sys, tools, tr, App, Dlg, Out, Path, PathBuf};
 use std::{fs, io};
 
@@ -1098,11 +1100,15 @@ pub struct Row {
 
 /// The settings sets are kept under this name: one record per set, the name first.
 const SETS: &str = "attrsets";
+/// The rights and the owner stand in a set like one of its rows, under this name.
+#[cfg(all(unix, not(target_os = "macos")))]
+const RIGHTS: &str = "rights";
 /// Items of the F2 combo: 0 its caption, 1 saves the window's settings, 2 deletes a saved one, 3 and up load them.
 const SAVE_ITEM: usize = 1;
 const DEL_ITEM: usize = 2;
 
 /// The flags in the order of the window, with their index in the array r, a, h, s of get_attrs.
+#[cfg(any(windows, target_os = "macos"))]
 const FLAGS: [(usize, &str, &str); 4] = [
     (1, "a  Archiv-Bit", "a  Archive bit"),
     (0, "r  schreibgeschützt", "r  read-only"),
@@ -1125,6 +1131,8 @@ pub struct AttrWin {
     pick: usize,
     /// the name of a settings set while it is typed
     naming: Option<String>,
+    #[cfg(all(unix, not(target_os = "macos")))]
+    rights: rights::Fields,
 }
 
 /// The buttons of the window that do something at once.
@@ -1152,6 +1160,8 @@ pub fn open_attr(app: &mut App, paths: Vec<PathBuf>, arg: &str) {
         rows: Vec::new(),
         pick: 0,
         naming: None,
+        #[cfg(all(unix, not(target_os = "macos")))]
+        rights: Default::default(),
     };
     if w.params(app, arg) {
         w.run(app);
@@ -1215,6 +1225,8 @@ impl AttrWin {
             r.push(props::PROPS[row.prop].en.to_string());
             r.push(row.value.clone());
         }
+        #[cfg(all(unix, not(target_os = "macos")))]
+        r.extend([RIGHTS.to_string(), self.rights.encode()]);
         r
     }
 
@@ -1233,6 +1245,10 @@ impl AttrWin {
         self.date = at(4);
         self.time = at(5);
         self.plug = at(6) == "1";
+        #[cfg(all(unix, not(target_os = "macos")))]
+        if let Some(i) = r.iter().skip(7).step_by(2).position(|k| k == RIGHTS) {
+            self.rights.decode(&at(8 + 2 * i));
+        }
         self.rows = r
             .iter()
             .skip(7)
@@ -1284,6 +1300,8 @@ impl AttrWin {
     }
 
     fn from(&mut self, p: &Path) {
+        #[cfg(all(unix, not(target_os = "macos")))]
+        self.rights.from(p);
         self.flags = fsops::get_attrs(p).map(Some);
         if let Some((d, t)) = stamp_of(p) {
             self.date = d;
@@ -1311,7 +1329,15 @@ impl AttrWin {
         } else {
             None
         };
-        let all = self.all_targets();
+        #[cfg(all(unix, not(target_os = "macos")))]
+        let rights = match self.rights.change() {
+            Ok(r) => r,
+            Err(e) => {
+                app.error(e);
+                return true;
+            }
+        };
+        let (paths, sub) = (self.paths.clone(), self.sub);
         let flags = self.flags;
         let rows: Vec<(usize, String)> =
             if self.plug { self.rows.iter().map(|r| (r.prop, r.value.clone())).collect() } else { Vec::new() };
@@ -1319,27 +1345,41 @@ impl AttrWin {
         let conf = tools::note_conf();
         app.spawn(title, move |stop, note| {
             tools::note_conf_set(conf);
+            let all = all_targets(&paths, sub);
             let errs = write_attrs(&all, when, flags, &rows, stop, note);
+            #[cfg(all(unix, not(target_os = "macos")))]
+            let errs = [errs, write_rights(&all, rights, stop)].concat();
             Out::Msg(title.into(), summarize_errors(errs), true)
         });
         false
     }
+}
 
-    /// The paths to change: the chosen ones, and with the subfolder check box also what lies below the folders.
-    fn all_targets(&self) -> Vec<PathBuf> {
-        let mut all = Vec::new();
-        for p in &self.paths {
-            all.push(p.clone());
-            if self.sub && p.is_dir() {
-                fsops::walk(p, &mut |q, _| {
-                    if q != p.as_path() {
-                        all.push(q.to_path_buf());
-                    }
-                });
-            }
+/// The paths to change: the chosen ones, and with the subfolder check box also what lies below the folders. A link
+/// below them is left out: a change would hit its target, which may lie anywhere.
+fn all_targets(paths: &[PathBuf], sub: bool) -> Vec<PathBuf> {
+    let mut all = Vec::new();
+    for p in paths {
+        all.push(p.clone());
+        if sub && p.is_dir() {
+            fsops::walk(p, &mut |q, _| {
+                if q != p.as_path() && !q.is_symlink() {
+                    all.push(q.to_path_buf());
+                }
+            });
         }
-        all
     }
+    all
+}
+
+/// Changes the rights and the owner. What lies in a folder goes before it: the folder may be closed afterwards.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn write_rights(all: &[PathBuf], c: rights::Change, stop: &tools::Stop) -> Vec<String> {
+    if c.is_none() {
+        return vec![];
+    }
+    let go = all.iter().rev().take_while(|_| !stop.load(std::sync::atomic::Ordering::Relaxed));
+    go.filter_map(|p| c.apply(p).err().map(|e| format!("{}: {e}", p.display()))).collect()
 }
 
 /// Sets the time, the flags and the plugin values of each file in turn. Returns the errors.
@@ -1482,9 +1522,12 @@ impl AttrWin {
     /// The attribute check boxes: set, unchanged or cleared.
     fn flags_group(&mut self, ui: &mut egui::Ui, de: bool) {
         ui.group(|ui| {
-            ui.strong(tr(de, "Attribute ändern", "Change attributes"));
-            ui.label(tr(de, "(grau=unverändert Haken=setzen)", "(grey=unchanged tick=set)"));
-            // outside Windows only read-only exists
+            ui.weak(tr(de, "grau = unverändert, Haken = setzen", "grey = unchanged, tick = set"));
+            // the rights say it all
+            #[cfg(all(unix, not(target_os = "macos")))]
+            self.rights.ui(ui, de, self.sub);
+            // macOS shows read-only alone
+            #[cfg(any(windows, target_os = "macos"))]
             for (i, de_label, en_label) in FLAGS.iter().filter(|f| cfg!(windows) || f.0 == 0) {
                 form::tri(ui, &mut self.flags[*i], tr(de, de_label, en_label));
             }
@@ -2057,6 +2100,8 @@ mod attr_tests {
             rows: Vec::new(),
             pick: 0,
             naming: None,
+            #[cfg(all(unix, not(target_os = "macos")))]
+            rights: Default::default(),
         }
     }
 

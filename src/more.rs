@@ -686,6 +686,9 @@ pub struct Stops {
     pub attr: f32,
 }
 
+/// The room for the attributes at the right edge: four letters, or the nine of the rights outside Windows.
+const ATTR_W: f32 = if cfg!(windows) { 37.0 } else { 58.0 };
+
 pub fn stops(o: &Opts, left: f32, right: f32) -> Stops {
     let [ext, size, date, attr, _] = o.m.stops;
     let u = |n: f32| (n * TAB_UNIT).round();
@@ -693,7 +696,7 @@ pub fn stops(o: &Opts, left: f32, right: f32) -> Stops {
     let extra = mech::date_extra(&o.fmt) as f32 * 6.0;
     let (ext_x, size_end, date_x, attr_x) = if o.m.stops_fit {
         // the attributes keep their place at the right edge; the others keep their distances
-        let attr_x = right - 37.0;
+        let attr_x = right - ATTR_W;
         let date_x = attr_x - u(attr - date) - extra;
         (date_x - u(date - ext), date_x - u(date - size) - 0.5, date_x, attr_x)
     } else {
@@ -1074,8 +1077,11 @@ mod tests {
         let o = Opts::default();
         assert_eq!((o.m.row, o.m.icon, o.m.name_dx, o.m.scale), (ROW, 16.0, 20.0, 1.0));
         let s = stops(&o, 0.0, 500.0);
-        let date = 500.0 - 126.0 - mech::date_extra(&o.fmt) as f32 * 6.0;
-        assert_eq!((s.attr, s.date, s.size, s.ext, s.size_end), (463.0, date, date - 54.0, date - 92.0, date - 5.5));
+        let date = 500.0 - ATTR_W - 89.0 - mech::date_extra(&o.fmt) as f32 * 6.0;
+        assert_eq!(
+            (s.attr, s.date, s.size, s.ext, s.size_end),
+            (500.0 - ATTR_W, date, date - 54.0, date - 92.0, date - 5.5)
+        );
     }
 
     #[test]

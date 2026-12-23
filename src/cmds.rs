@@ -172,7 +172,7 @@ pub struct PanelX {
     /// the set of columns shown while the list style is 4
     pub cols: usize,
     /// created and last access per name, read when a column asks for them
-    pub times: HashMap<String, [i64; 2]>,
+    pub times: HashMap<String, [i64; 4]>,
     /// bytes, files and folders the status line still shows after the list changed by itself
     pub totals: Option<(u64, u64, u64)>,
 }
@@ -1989,11 +1989,7 @@ impl App {
         // Linux: the trash is a window of its own (restore and empty need the trash spec's files)
         #[cfg(all(unix, not(target_os = "macos")))]
         if k == 4 {
-            match trashwin::Win::open() {
-                Ok(w) => self.dlg = Dlg::Trash(Box::new(w)),
-                Err(e) => self.error(e),
-            }
-            return;
+            return trashwin::open(self);
         }
         match sys::place(k) {
             Ok(Some(d)) => self.goto(h.a, d, None, None),

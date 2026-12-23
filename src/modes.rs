@@ -27,7 +27,17 @@ pub const FIELDS: &[(&str, &str)] = &[
     ("Voller Pfad", "Full path"),
     ("Länge des Namens", "Length of the name"),
     ("Länge des Pfads", "Length of the path"),
+    ("Ziel des Links", "Target of the link"),
+    #[cfg(all(unix, not(target_os = "macos")))]
+    ("Besitzer", "Owner"),
+    #[cfg(all(unix, not(target_os = "macos")))]
+    ("Gruppe", "Group"),
 ];
+
+/// The fields that ask the file system once more: created, last access, owner, group.
+fn asks(f: u8) -> bool {
+    matches!(f, 9 | 10 | 17 | 18)
+}
 
 /// The further orders a view mode can name, as written in its field: a minus in front turns one round.
 pub const ORDERS: [&str; 4] = ["name", "ext", "size", "date"];
@@ -166,18 +176,38 @@ pub fn load_times(pan: &mut Panel, all: bool) {
     let range = if all { 0..len } else { pan.top.min(len)..(pan.top + pan.rows + 1).min(len) };
     for e in &pan.entries[range] {
         if !pan.x.times.contains_key(&e.name) {
-            let t =
-                std::fs::metadata(pan.dir.join(&e.name)).map_or([0, 0], |m| [stamp(m.created()), stamp(m.accessed())]);
+            let t = details(&pan.dir.join(&e.name));
             pan.x.times.insert(e.name.clone(), t);
         }
     }
 }
 
-type Times = HashMap<String, [i64; 2]>;
+type Times = HashMap<String, [i64; 4]>;
+
+/// What `asks` is about, for one file.
+fn details(path: &Path) -> [i64; 4] {
+    let Ok(m) = std::fs::metadata(path) else { return [0; 4] };
+    #[cfg(unix)]
+    let (uid, gid) = (std::os::unix::fs::MetadataExt::uid(&m), std::os::unix::fs::MetadataExt::gid(&m));
+    #[cfg(not(unix))]
+    let (uid, gid) = (0, 0);
+    [stamp(m.created()), stamp(m.accessed()), uid.into(), gid.into()]
+}
 
 fn local(t: i64) -> Option<chrono::DateTime<chrono::Local>> {
     use chrono::TimeZone;
     chrono::Local.timestamp_opt(t, 0).single()
+}
+
+/// The owner (17) or the group (18) of a file.
+fn owner(times: &Times, e: &Entry, f: u8) -> String {
+    #[cfg(all(unix, not(target_os = "macos")))]
+    return times.get(&e.name).map_or(String::new(), |t| super::rights::name_of(f == 18, t[f as usize - 15] as u32));
+    #[cfg(any(windows, target_os = "macos"))]
+    {
+        let _ = (times, e, f);
+        String::new()
+    }
 }
 
 /// What column field `f` shows for a row.
@@ -212,6 +242,8 @@ pub fn field_text(e: &Entry, f: u8, dir: &Path, notes: &HashMap<String, String>,
         12 => stem.into(),
         13 => path(),
         14 => e.name.chars().count().to_string(),
+        16 => e.link.clone(),
+        17 | 18 => owner(times, e, f),
         _ => path().chars().count().to_string(),
     }
 }
@@ -232,6 +264,8 @@ fn field_cmp(a: &Entry, b: &Entry, f: u8, notes: &HashMap<String, String>, times
         3 => mech::ci(note(a), note(b), method),
         9 | 10 => time(a).cmp(&time(b)),
         11 => mech::ci(ae, be, method),
+        16 => a.link.cmp(&b.link),
+        17 | 18 => owner(times, a, f).cmp(&owner(times, b, f)),
         14 | 15 => a.name.chars().count().cmp(&b.name.chars().count()),
         _ => mech::ci(an, bn, method),
     }
@@ -252,7 +286,7 @@ pub fn sort(pan: &mut Panel) {
     let base = if m >= 10 { 0 } else { m };
     let none = vec![];
     let more = lo.views.modes.get(pan.x.vmode).map_or(&none, |v| &v.more);
-    if matches!(field, Some(9 | 10)) {
+    if field.is_some_and(asks) {
         load_times(pan, true);
     }
     let (notes, times) = (&pan.notes, &pan.x.times);
@@ -406,7 +440,7 @@ pub fn cols_list(
     pan.top = pan.top.min(len.saturating_sub(rows));
     let cr = list.right() - if len > rows { 17.0 } else { 0.0 };
     let (xs, name_end) = cols_geometry(cols, list.left(), cr);
-    if cols.iter().any(|c| matches!(c.field, 9 | 10)) {
+    if cols.iter().any(|c| asks(c.field)) {
         load_times(pan, false);
     }
     let name_x = list.left() + opts.m.name_dx;
@@ -639,8 +673,7 @@ impl App {
             load_times(p, true);
         } else if p.remote.is_none() && p.zip.is_none() {
             for e in p.entries.iter().filter(|e| e.selected) {
-                let t = std::fs::metadata(p.dir.join(&e.name))
-                    .map_or([0, 0], |m| [stamp(m.created()), stamp(m.accessed())]);
+                let t = details(&p.dir.join(&e.name));
                 p.x.times.insert(e.name.clone(), t);
             }
         }

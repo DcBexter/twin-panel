@@ -69,7 +69,21 @@ fn attrs(_name: &str, md: &fs::Metadata) -> (bool, bool, String) {
 
 #[cfg(not(windows))]
 fn attrs(name: &str, md: &fs::Metadata) -> (bool, bool, String) {
-    (name.starts_with('.'), false, if md.permissions().readonly() { "r---" } else { "----" }.into())
+    use std::os::unix::fs::PermissionsExt;
+    (name.starts_with('.'), false, mode_text(md.permissions().mode()))
+}
+
+/// Rights the way `ls` writes them: "rwxr-xr-x", with s and t for the special ones.
+#[cfg(not(windows))]
+pub fn mode_text(mode: u32) -> String {
+    let mut s: Vec<char> =
+        (0..9).map(|i| if mode >> (8 - i) & 1 == 1 { ['r', 'w', 'x'][i as usize % 3] } else { '-' }).collect();
+    for (bit, at, c) in [(0o4000, 2, 's'), (0o2000, 5, 's'), (0o1000, 8, 't')] {
+        if mode & bit != 0 {
+            s[at] = if s[at] == 'x' { c } else { c.to_ascii_uppercase() };
+        }
+    }
+    s.into_iter().collect()
 }
 
 pub fn list_dir(dir: &Path, show_hidden: bool) -> io::Result<Vec<Entry>> {
@@ -77,7 +91,7 @@ pub fn list_dir(dir: &Path, show_hidden: bool) -> io::Result<Vec<Entry>> {
     for de in fs::read_dir(dir)?.flatten() {
         let name = de.file_name().to_string_lossy().into_owned();
         let Ok(mut md) = de.metadata() else { continue };
-        let (hidden, sys, attr) = attrs(&name, &md);
+        let (hidden, sys, mut attr) = attrs(&name, &md);
         if hidden && !show_hidden {
             continue;
         }
@@ -89,6 +103,10 @@ pub fn list_dir(dir: &Path, show_hidden: bool) -> io::Result<Vec<Entry>> {
         if !link.is_empty() {
             if let Ok(m) = fs::metadata(de.path()) {
                 md = m;
+                if cfg!(not(windows)) {
+                    // a link itself allows everything, which says nothing
+                    attr = attrs(&name, &md).2;
+                }
             }
         }
         let (mtime, date) = md.modified().map(stamp).unwrap_or_default();
@@ -604,7 +622,14 @@ pub fn test_zip(zip: &Path, stop: &AtomicBool) -> io::Result<(usize, Vec<String>
     Ok((n, bad))
 }
 
+/// The attributes of a file as flags (r, a, h, s); outside Windows only the first exists.
+#[cfg(not(windows))]
+pub fn get_attrs(path: &Path) -> [bool; 4] {
+    [fs::symlink_metadata(path).is_ok_and(|md| md.permissions().readonly()), false, false, false]
+}
+
 /// The four attribute letters of a file as flags (r, a, h, s).
+#[cfg(windows)]
 pub fn get_attrs(path: &Path) -> [bool; 4] {
     let attr = fs::symlink_metadata(path)
         .map(|md| attrs(&path.file_name().unwrap_or_default().to_string_lossy(), &md).2)
