@@ -1121,7 +1121,8 @@ impl App {
         let root = if cfg!(windows) {
             PathBuf::from(format!("{}\\", std::env::var("SystemDrive").unwrap_or("C:".into())))
         } else {
-            PathBuf::from("/")
+            // a first start shows the person's own files, not those of the system
+            fsops::home().filter(|h| !rig && h.is_dir()).unwrap_or_else(|| "/".into())
         };
         let (mut de, mut hidden, mut dirs) = (true, false, [root.clone(), root]);
         let mut more: Vec<(String, String)> = Vec::new();
