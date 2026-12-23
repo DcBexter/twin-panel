@@ -25,6 +25,7 @@ mod ftpx;
 mod hash;
 mod icons;
 mod listing;
+mod lists;
 mod marks;
 mod mech;
 mod menus;
@@ -2977,6 +2978,12 @@ impl App {
             let rows = wired::hist_rows(&pan.hist, pan.hist_pos, &self.x.often, &self.set, thin);
             if let Some(d) = wired::hist_menu(ui, &rows, &self.set, &mut self.x.hist_scroll) {
                 self.go = Some((i, d));
+            }
+            ui.separator();
+            if ui.button(tr(de, "Suchen und aufräumen...", "Search and tidy up...")).clicked() {
+                self.active = i;
+                todo.push(Cmd::X(cmds::X::Go(9)));
+                ui.close();
             }
         });
     }

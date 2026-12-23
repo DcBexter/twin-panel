@@ -2991,7 +2991,7 @@ fn named_commands_and_tab_locks() {
     // Ctrl+Tab as the settings want it: the list of tabs, or back to the tab before
     r.set("tabs.strg_tab_oeffnet", "1");
     r.key(Key::Tab, CTRL);
-    assert!(matches!(&r.app.dlg, Dlg::Choice { title, .. } if title == "Tabs"));
+    assert!(crate::form::state::<crate::lists::ListWin>(&mut r.app.dlg).is_some_and(|w| w.rows.len() == 3));
     r.key(Key::Escape, NONE);
     r.set("tabs.strg_tab_oeffnet", "0");
     r.set("tabs.strg_tab_zum", "1");
@@ -3352,17 +3352,15 @@ fn own_menu_keys_history_and_dragging() {
     r.go(0, "sub");
     r.go(0, "sub/deep");
     r.go(0, "to");
-    let options = |r: &Rig| match &r.app.dlg {
-        Dlg::Choice { options, .. } => {
-            options.iter().map(|o| o.rsplit(SEP).next().unwrap_or("").to_string()).collect::<Vec<_>>()
-        }
-        _ => panic!("no list to choose from"),
+    let options = |r: &mut Rig| {
+        let w = crate::form::state::<crate::lists::ListWin>(&mut r.app.dlg).expect("a list to choose from");
+        w.rows.iter().map(|o| o.rsplit(SEP).next().unwrap_or("").to_string()).collect::<Vec<_>>()
     };
     cmd(&mut r, "cm_DirectoryHistory");
-    assert_eq!(options(&r)[..2], ["to", "deep"]);
+    assert_eq!(options(&mut r)[..2], ["to", "deep"]);
     r.key(Key::Escape, NONE);
     cmd(&mut r, "cm_DirectoryHistoryNoThinning");
-    assert_eq!(options(&r)[..3], ["to", "deep", "sub"]);
+    assert_eq!(options(&mut r)[..3], ["to", "deep", "sub"]);
     r.key(Key::Escape, NONE);
     assert!(r.app.x.often.iter().any(|o| o.0 == r.p("sub/deep") && o.1 == 1));
 

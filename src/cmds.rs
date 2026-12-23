@@ -2012,7 +2012,7 @@ impl App {
             X::Widen(side, col, by) => self.widen(side as usize, col, by),
             X::TabDo(k) => self.tab_do(k),
             X::TabN(n) => self.tab_activate(a, n),
-            X::TabList => self.tab_list(&h),
+            X::TabList => self.list_tabs(h.a),
         }
     }
 
@@ -2164,13 +2164,8 @@ impl App {
     fn go_history(&mut self, h: &Here, k: u8) {
         let a = h.a;
         // the whole history, or thinned out as the settings ask
-        let p = &self.panels[a];
         let thin = k == 9 && self.set.on("verlauf.verzeichnisverlauf_ausduenne");
-        let rows = wired::hist_rows(&p.hist, p.hist_pos, &self.x.often, &self.set, thin).rows;
-        let options = rows.iter().map(|r| r.0.clone()).collect();
-        self.choose(tr(h.de, "Besuchte Verzeichnisse", "Visited folders"), options, move |app, n| {
-            app.goto(a, rows[n].1.clone(), None, None)
-        });
+        self.list_folders(a, thin);
     }
 
     fn go_tree(&mut self, h: &Here, k: u8) {
@@ -2324,12 +2319,7 @@ impl App {
                 let name = self.cursor_name(h.a);
                 self.cmdline += &(quoted(here + &name) + " ");
             }
-            _ => {
-                let hist = self.cmd_hist.clone();
-                self.choose(tr(h.de, "Befehlszeilen", "Command lines"), hist.clone(), move |app, n| {
-                    app.cmdline = hist[n].clone()
-                });
-            }
+            _ => self.list_lines(),
         }
     }
 
@@ -2587,17 +2577,6 @@ impl App {
         if k < self.tabs[a].len() && k != self.tab[a] {
             self.tab_switch(a, k);
         }
-    }
-
-    fn tab_list(&mut self, h: &Here) {
-        let a = h.a;
-        let n = self.tabs[a].len().max(1);
-        let options = (0..n).map(|k| self.tab_name(a, k)).collect();
-        self.choose(tr(h.de, "Tabs", "Tabs"), options, move |app, k| {
-            if k < app.tabs[a].len() && k != app.tab[a] {
-                app.tab_switch(a, k);
-            }
-        });
     }
 
     /// The panel of tab `k` on side `i`.

@@ -492,3 +492,38 @@ fn a_big_branch_shows_its_first_files_and_then_all() {
     assert_eq!((r.names(0).len(), r.cur(0), r.marked(0)), (6, "4.txt", vec!["4.txt"]));
     assert!(r.calm());
 }
+
+#[test]
+fn lists_can_be_searched_and_tidied() {
+    let mut r = Rig::plain("panel-lists", &[("one/", ""), ("two/", ""), ("three/", "")]);
+    for d in ["one", "two", "three", ""] {
+        r.go(0, d);
+    }
+    let rows = |r: &mut Rig| crate::form::state::<lists::ListWin>(&mut r.app.dlg).map(|w| w.rows.len());
+    // a folder goes off the list for good, another opens in a new tab
+    r.app.run_typed("cm_DirectoryHistoryNoThinning");
+    r.settle();
+    let n = rows(&mut r).unwrap();
+    r.key(Key::ArrowDown, NONE);
+    r.key(Key::Delete, NONE);
+    assert!(rows(&mut r).unwrap() < n && !r.app.panels[0].hist.contains(&r.p("three")));
+    assert_eq!(r.app.panels[0].hist[r.app.panels[0].hist_pos], r.app.panels[0].dir);
+    r.text("wo lists");
+    r.key(Key::Enter, CTRL);
+    assert!(r.calm());
+    assert_eq!((r.app.tabs[0].len(), r.dir(0)), (2, r.p("two")));
+    // the tabs: one is closed, the other shown
+    r.app.run_typed("cm_SrcTabsList");
+    r.settle();
+    r.click(Role::Button, "Tab schließen", 0);
+    assert_eq!((r.app.tabs[0].len(), rows(&mut r)), (0, Some(1)));
+    r.key(Key::Enter, NONE);
+    // command lines
+    r.app.cmd_hist = vec!["new".into(), "middle".into(), "old".into()];
+    r.app.run_typed("cm_ShowCmdLineHistory");
+    r.settle();
+    r.click(Role::Button, "Entfernen", 0);
+    r.key(Key::ArrowDown, NONE);
+    r.key(Key::Enter, NONE);
+    assert_eq!((r.app.cmdline.as_str(), r.app.cmd_hist.len()), ("old", 2));
+}
