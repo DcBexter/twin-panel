@@ -154,6 +154,7 @@ pub fn zname<R: Read>(f: &zip::read::ZipFile<'_, R>, cp: Option<u32>) -> Option<
         Some(cp) if !f.name_raw().is_ascii() => Some(
             crate::sys::decode(cp, f.name_raw()).unwrap_or_else(|| String::from_utf8_lossy(f.name_raw()).into_owned()),
         ),
+        _ if std::str::from_utf8(f.name_raw()).is_err() => Some(crate::tools::dos_guess(f.name_raw())),
         _ => f.name().ok().map(|n| n.into_owned()),
     }
 }
@@ -248,13 +249,10 @@ pub fn zip_newest(zip: &Path) -> Option<SystemTime> {
     (0..ar.len()).filter_map(|i| ar.by_index_raw(i).ok()?.last_modified().and_then(zip_time)).max()
 }
 
-/// The letters beyond ASCII that the DOS code page of Western Europe (850) spells.
+/// Whether a name can be written with the letters of the DOS code page of Western Europe alone.
 // ponytail: one fixed page; asking the system for its own page would suit other regions better
-const DOS: &str = "ÇüéâäàåçêëèïîìÄÅÉæÆôöòûùÿÖÜø£Ø×ƒáíóúñÑªº¿®¬½¼¡«»ÁÂÀ©¢¥ãÃ¤ðÐÊËÈıÍÎÏ¦ÌÓßÔÒõÕµþÞÚÛÙýÝ¯´±¾¶§÷¸°¨·¹³²";
-
-/// Whether a name can be written with the DOS letters alone.
 pub fn dos_name(name: &str) -> bool {
-    name.chars().all(|c| c.is_ascii() || DOS.contains(c))
+    name.chars().all(|c| c.is_ascii() || crate::tools::DOS_850.contains(c))
 }
 
 /// The name an entry's header gets, and whether the real name goes into an extra field beside it (see `ZipOpt::names`).
@@ -263,7 +261,10 @@ fn zip_name(name: &str, mode: u8) -> (String, bool) {
     match mode {
         1 if !dos_name(name) => (plain(), true),
         2 if !name.is_ascii() => (plain(), true),
-        3 => (name.chars().map(|c| if c.is_ascii() || DOS.contains(c) { c } else { '?' }).collect(), false),
+        3 => (
+            name.chars().map(|c| if c.is_ascii() || crate::tools::DOS_850.contains(c) { c } else { '?' }).collect(),
+            false,
+        ),
         _ => (name.to_string(), false),
     }
 }
@@ -788,7 +789,7 @@ pub fn test_zip(zip: &Path, stop: &AtomicBool) -> io::Result<(usize, Vec<String>
             Ok(f) if f.is_dir() => {}
             Ok(mut f) => {
                 n += 1;
-                let name = f.name().map(|s| s.to_string()).unwrap_or_default();
+                let name = zname(&f, zip_cp(zip)).unwrap_or_default();
                 let got = io::copy(&mut crate::pack::Halt(&mut f, stop), &mut io::sink());
                 if let Err(e) = crate::pack::or_stopped(stop, got) {
                     bad.push(format!("{name}: {e}"));

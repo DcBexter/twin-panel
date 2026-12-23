@@ -543,6 +543,28 @@ pub fn note_conf_set(c: NoteConf) {
 const ANSI_80: &str = "€\u{81}‚ƒ„…†‡ˆ‰Š‹Œ\u{8d}Ž\u{8f}\u{90}‘’“”•–—˜™š›œ\u{9d}žŸ";
 const DOS_80: &str = "ÇüéâäàåçêëèïîìÄÅÉæÆôöòûùÿÖÜ¢£¥₧ƒáíóúñÑªº¿⌐¬½¼¡«»░▒▓│┤╡╢╖╕╣║╗╝╜╛┐└┴┬├─┼╞╟╚╔╩╦╠═╬╧╨╤╥╙╘╒╓╫╪┘┌█▄▌▐▀αßΓπΣσµτΦΘΩδ∞φε∩≡±≥≤⌠⌡÷≈°∙·√ⁿ²■\u{a0}";
 
+/// The same bytes in the DOS code page of Western Europe (850): more letters, fewer lines.
+pub const DOS_850: &str = "ÇüéâäàåçêëèïîìÄÅÉæÆôöòûùÿÖÜø£Ø×ƒáíóúñÑªº¿®¬½¼¡«»░▒▓│┤ÁÂÀ©╣║╗╝¢¥┐└┴┬├─┼ãÃ╚╔╩╦╠═╬¤ðÐÊËÈıÍÎÏ┘┌█▄¦Ì▀ÓßÔÒõÕµþÞÚÛÙýÝ¯´\u{ad}±‗¾¶§÷¸°¨·¹³²■\u{a0}";
+
+/// Bytes in the DOS code page 437 or 850 as text.
+pub fn dos_dec(b: &[u8], cp: u32) -> String {
+    let up: Vec<char> = if cp == 850 { DOS_850.chars().collect() } else { upper_half(true) };
+    b.iter().map(|&c| if c < 0x80 { c as char } else { up[c as usize - 0x80] }).collect()
+}
+
+/// A file name of DOS times in the page it was most likely written with: 437 is the rule, but a byte that is
+/// a Latin letter only in 850 gives that one away; in 437 it would be a line, a sign or a Greek letter.
+// ponytail: other regions' pages (852, 866 ...) are chosen by hand in the window
+pub fn dos_guess(b: &[u8]) -> String {
+    let latin = |c: char| c.is_alphabetic() && c < '\u{250}';
+    let (a, w) = (dos_dec(b, 437), dos_dec(b, 850));
+    if a.chars().zip(w.chars()).any(|(a, w)| latin(w) && !latin(a)) {
+        w
+    } else {
+        a
+    }
+}
+
 fn upper_half(dos: bool) -> Vec<char> {
     if dos {
         DOS_80.chars().collect()
@@ -1369,7 +1391,7 @@ mod note_tests {
         let d = std::env::temp_dir().join(format!("tp-notes-{}", std::process::id()));
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(&d).unwrap();
-        assert_eq!(DOS_80.chars().count(), 128);
+        assert_eq!((DOS_80.chars().count(), DOS_850.chars().count()), (128, 128));
         assert_eq!(plain_enc("äß€", false), Some(vec![0xE4, 0xDF, 0x80]));
         assert_eq!(plain_enc("äß", true), Some(vec![0x84, 0xE1]));
         assert_eq!(plain_enc("€", true), None);

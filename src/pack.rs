@@ -316,12 +316,21 @@ fn le32(b: &[u8]) -> u32 {
     u32::from_le_bytes([b[0], b[1], b[2], b[3]])
 }
 
-/// A name out of an archive.
+/// The bytes before the first zero.
+fn to_zero(b: &[u8]) -> &[u8] {
+    &b[..b.iter().position(|c| *c == 0).unwrap_or(b.len())]
+}
+
+/// A name out of a TAR file: UTF-8, or the Latin-1 of old Unix systems.
 pub fn text(b: &[u8]) -> String {
-    let b = &b[..b.iter().position(|c| *c == 0).unwrap_or(b.len())];
-    // Names that are not UTF-8 come from DOS times: the code page 437 of the old archivers. 850 is not read yet
-    // ponytail: only 437 (tools.rs DOS_80); a 850 table and a setting for it would come next
-    String::from_utf8(b.to_vec()).unwrap_or_else(|_| crate::tools::plain_dec(b, true))
+    let b = to_zero(b);
+    String::from_utf8(b.to_vec()).unwrap_or_else(|_| b.iter().map(|c| *c as char).collect())
+}
+
+/// A name out of an archive of DOS times (ZIP, ARJ, LZH): UTF-8, or one of the DOS code pages.
+fn dos_text(b: &[u8]) -> String {
+    let b = to_zero(b);
+    String::from_utf8(b.to_vec()).unwrap_or_else(|_| crate::tools::dos_guess(b))
 }
 
 /// Seconds since 1970 as the local time a ZIP file keeps.
@@ -1089,7 +1098,7 @@ fn lzh_read(r: &mut dyn Read, out: &mut Out) -> io::Result<()> {
             2 => lzh_level2(r, &b, &mut name, &mut dir)?,
             _ => return Err(cannot("LZH: unknown kind of header")),
         };
-        let full = format!("{}{}", text(&dir), text(&name));
+        let full = format!("{}{}", dos_text(&dir), dos_text(&name));
         let data = read_n(r, csize)?;
         if &b[2..7] == b"-lhd-" {
             out.dir(&full, time, 0o755)?;
@@ -1219,7 +1228,7 @@ fn arj_entry(r: &mut dyn Read, out: &mut Out, known: bool, head: &[u8]) -> io::R
     let (flags, method, kind) = (head[4], head[5], head[6]);
     let time = zip::DateTime::try_from_msdos(le16(&head[10..]), le16(&head[8..])).ok();
     let (csize, osize, crc) = (le32(&head[12..]) as u64, le32(&head[16..]) as u64, le32(&head[20..]));
-    let name = text(head.get(head[0] as usize..).ok_or_else(|| bad("ARJ"))?);
+    let name = dos_text(head.get(head[0] as usize..).ok_or_else(|| bad("ARJ"))?);
     let data = read_n(r, csize)?;
     if flags & 1 != 0 {
         return Err(if known { cannot("ARJ: scrambled with a password") } else { need_pass() });
@@ -1281,7 +1290,7 @@ fn salvage(arc: &Path, out: &mut Out, keep: bool) -> io::Result<()> {
 
 /// The name of an entry and the extra field behind it, which is read past; `None` when the data ends there.
 fn salvage_name(r: &mut BufReader<fs::File>, h: &[u8; 30]) -> Option<String> {
-    let name = read_n(r, le16(&h[26..]) as u64).map(|n| text(&n)).ok()?;
+    let name = read_n(r, le16(&h[26..]) as u64).map(|n| dos_text(&n)).ok()?;
     read_n(r, le16(&h[28..]) as u64).ok()?;
     Some(name)
 }
@@ -2190,9 +2199,37 @@ mod tests {
     }
 
     #[test]
-    fn old_names_that_are_not_utf8_read_as_dos_437() {
-        assert_eq!(text(b"a\x80\xe1.txt\0junk"), "aÇß.txt");
-        assert_eq!(text("Übung".as_bytes()), "Übung");
+    fn old_names_that_are_not_utf8() {
+        // both DOS pages spell these; the next only 850 as letters, the last only 437
+        assert_eq!(dos_text(b"\x9abung a\x80\xe1.txt\0junk"), "Übung aÇß.txt");
+        assert_eq!(dos_text(b"\xb5gua \x9b \xe0 \xe1"), "Água ø Ó ß");
+        assert_eq!(dos_text(b"\x9b5 \x9e.txt"), "ø5 ×.txt");
+        assert_eq!(dos_text(b"\xf4 \x84"), "⌠ ä");
+        assert_eq!((dos_text("Übung".as_bytes()), text("Übung".as_bytes())), ("Übung".into(), "Übung".into()));
+        // a TAR file comes from Unix
+        assert_eq!(text(b"\xdcbung\0"), "Übung");
+        // the same names out of a ZIP file, read by the ways the lists, the viewer and unpacking use
+        let d = scratch("dosname");
+        let mut w = zip::ZipWriter::new(io::Cursor::new(Vec::new()));
+        w.start_file("AAbung.txt", SimpleFileOptions::default()).unwrap();
+        w.write_all(b"x").unwrap();
+        w.start_file("BBgua.txt", SimpleFileOptions::default()).unwrap();
+        let mut raw = w.finish().unwrap().into_inner();
+        for (from, to) in [(b"AA", b"\x9a\x9a"), (b"BB", b"\xb5\xb5")] {
+            for i in 0..raw.len() - 1 {
+                if raw[i..i + 2] == from[..] {
+                    raw[i..i + 2].copy_from_slice(to);
+                }
+            }
+        }
+        fs::write(d.join("old.zip"), raw).unwrap();
+        let mut names = crate::fsops::zip_names(&d.join("old.zip")).unwrap();
+        names.sort();
+        assert_eq!(names, [("ÁÁgua.txt".to_string(), false), ("ÜÜbung.txt".to_string(), false)]);
+        // the page chosen in the window is read without help of the system
+        assert_eq!(crate::tools::dos_dec(b"\xb5\x9b", 437), "╡¢");
+        assert_eq!(crate::tools::dos_dec(b"\xb5\x9b", 850), "Áø");
+        done(&d);
     }
 
     #[test]

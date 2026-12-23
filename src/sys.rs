@@ -743,6 +743,7 @@ pub fn decode(cp: u32, b: &[u8]) -> Option<String> {
         let name = match cp {
             0 | 1 => return None,
             2 => "MACINTOSH".to_string(),
+            437 | 850 => return Some(crate::tools::dos_dec(b, cp)),
             20866 => "KOI8-R".to_string(),
             n => format!("CP{n}"),
         };
