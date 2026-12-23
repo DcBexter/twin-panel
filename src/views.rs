@@ -133,7 +133,13 @@ pub fn row_icon(p: &egui::Painter, b: Rect, e: &Entry, opts: &Opts, back: Color3
     if !opts.icons {
         return;
     }
-    icon_at(p, b, more::row_pic(e, &opts.m, place), b.width() / 16.0);
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let themed = !more::has_lib() && super::theme::draw(p, b, e, &opts.m, place);
+    #[cfg(any(windows, target_os = "macos"))]
+    let themed = false;
+    if !themed {
+        icon_at(p, b, more::row_pic(e, &opts.m, place), b.width() / 16.0);
+    }
     more::overlay(p, b, e, &opts.m);
     if (e.hidden || e.sys) && e.name != ".." {
         if opts.dim_hidden {

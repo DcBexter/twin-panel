@@ -393,13 +393,18 @@ pub fn system(path: &Path, size: u32) -> Option<DynamicImage> {
             .map(|k| cache.join("thumbnails").join(k).join(&name))
             .find(|p| age(p).is_some_and(|t| Some(t) >= age(path)));
         // no other program has looked at the file yet: the desktop's own maker for its type does it
-        pic.and_then(|p| image::open(p).ok()).or_else(|| {
-            let mut words = crate::apps::Env::system().thumbnailer(&crate::apps::mime_of(path))?;
-            words.iter_mut().filter(|w| *w == "%u").for_each(|w| w.clone_from(&uri));
-            let prog = words.remove(0);
-            by_words(&prog, words, ["%o", "%s", "%i"], path, size)
-        })
+        pic.and_then(|p| image::open(p).ok())
+            .or_else(|| by_maker(&crate::apps::Env::system(), &crate::apps::mime_of(path), path, size))
     }
+}
+
+/// A small picture by the desktop's own maker for the type.
+#[cfg(all(unix, not(target_os = "macos")))]
+pub fn by_maker(env: &crate::apps::Env, mime: &str, path: &Path, size: u32) -> Option<DynamicImage> {
+    let mut words = env.thumbnailer(mime)?;
+    words.iter_mut().filter(|w| *w == "%u").for_each(|w| *w = crate::clip::uri(path));
+    let prog = words.remove(0);
+    by_words(&prog, words, ["%o", "%s", "%i"], path, size)
 }
 
 fn head_text(path: &Path) -> Option<String> {

@@ -65,6 +65,8 @@ pub enum X {
     /// trees beside the panels, see `App::sep_cmd`
     Sep(u8),
     WatchOff,
+    /// reads the panels and the pictures of the files again
+    Icons,
     /// see `App::ftp_cmd`
     FtpDo(u8),
     /// the search box of the list; true = the quick filter goes first
@@ -537,7 +539,7 @@ const BASE: &[(&str, u8, Cmd, u8)] = &[
     ("cm_MatchSrc", 0, Cmd::Match, J),
     ("cm_ReloadSelThumbs", 0, C(X::Thumbs), J),
     ("cm_ReloadBarIcons", 0, Cmd::Reread, J),
-    ("cm_ReloadFileIcons", 0, Cmd::Reread, J),
+    ("cm_ReloadFileIcons", 0, C(X::Icons), J),
     // parallel port
     ("cm_DirectCableConnect", 0, C(X::Note(1)), N),
     ("cm_NTinstallDriver", 0, C(X::Note(1)), N),
@@ -2110,6 +2112,11 @@ impl App {
             }
             X::Sep(k) => self.sep_cmd(k),
             X::FtpDo(k) => self.ftp_cmd(k),
+            X::Icons => {
+                #[cfg(all(unix, not(target_os = "macos")))]
+                crate::theme::forget();
+                self.todo.push(Cmd::Reread);
+            }
             X::WatchOff => self.x.watch_off = !self.x.watch_off,
             X::Find(clear) => self.find_cmd(&h, clear),
             X::CopySame => self.copy_same(&h),

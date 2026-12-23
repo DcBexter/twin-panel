@@ -73,6 +73,7 @@ mod runas;
 mod startargs;
 mod syncdlg;
 mod sys;
+mod theme;
 mod thumbs;
 mod tools;
 #[cfg(all(unix, not(target_os = "macos")))]

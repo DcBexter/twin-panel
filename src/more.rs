@@ -503,6 +503,12 @@ pub fn tree_all() -> bool {
     TREE_ALL.get()
 }
 
+/// The user has a picture library: it goes before the pictures of the desktop.
+#[cfg(all(unix, not(target_os = "macos")))]
+pub fn has_lib() -> bool {
+    LIB.with_borrow(Option::is_some)
+}
+
 /// Draws icon `ic` from the user's picture library; false = it has none for this number.
 pub fn lib_icon(p: &egui::Painter, r: Rect, ic: u8) -> bool {
     LIB.with_borrow(|l| match l {

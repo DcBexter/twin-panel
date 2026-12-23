@@ -30,8 +30,8 @@ pub struct Program {
 /// The folders all this is read from; the user's own come first.
 #[derive(Clone)]
 pub struct Env {
-    config: Vec<PathBuf>,
-    data: Vec<PathBuf>,
+    pub config: Vec<PathBuf>,
+    pub data: Vec<PathBuf>,
 }
 
 /// The paths of a variable such as XDG_DATA_DIRS, or the usual ones.
@@ -135,14 +135,23 @@ impl Env {
         })
     }
 
-    /// The texts of all mimeapps.list files, the strongest first.
-    fn lists(&self) -> Vec<String> {
+    /// What the desktop calls itself, in small letters, the most exact name first.
+    pub fn desktops(&self) -> Vec<String> {
         #[cfg(test)]
         let desks = DESKTOP.with(|d| d.borrow().clone());
         #[cfg(not(test))]
         let desks = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
-        let desks = desks.to_lowercase();
-        let own = desks.split(':').filter(|d| !d.is_empty() && !d.contains('/')).map(|d| format!("{d}-mimeapps.list"));
+        desks.to_lowercase().split(':').filter(|d| !d.is_empty() && !d.contains('/')).map(str::to_string).collect()
+    }
+
+    /// The type a name tells, if it tells one.
+    pub fn mime_of_name(&self, name: &str) -> Option<String> {
+        by_name(&self.db().globs, name).map(str::to_string)
+    }
+
+    /// The texts of all mimeapps.list files, the strongest first.
+    fn lists(&self) -> Vec<String> {
+        let own = self.desktops().into_iter().map(|d| format!("{d}-mimeapps.list"));
         let names: Vec<String> = own.chain(["mimeapps.list".to_string()]).collect();
         let dirs = self.config.iter().cloned().chain(self.data.iter().map(|d| d.join("applications")));
         let files = dirs.flat_map(|d| names.iter().map(move |n| d.join(n)).collect::<Vec<_>>());
@@ -150,7 +159,7 @@ impl Env {
     }
 
     /// The type itself, then the more general ones it belongs to.
-    fn family(&self, mime: &str) -> Vec<String> {
+    pub fn family(&self, mime: &str) -> Vec<String> {
         let db = self.db();
         let mut out = vec![mime.to_string()];
         let mut at = 0;
