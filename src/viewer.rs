@@ -9,6 +9,15 @@ use std::time::{Duration, Instant};
 
 mod find;
 mod pic;
+mod scan;
+mod store;
+
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{mpsc, Arc};
+use store::Store;
+
+/// The bytes read for one step of a whole-file search.
+const SCAN_WINDOW: usize = 1 << 20;
 
 /// What is shown: a file on disk, a file inside a ZIP archive (archive, name inside), or bytes from
 /// elsewhere (title, bytes, whether more would have followed).
@@ -210,7 +219,10 @@ pub struct Viewer {
     pub title: String,
     list: Vec<Src>,
     at: usize,
-    bytes: Vec<u8>,
+    /// the bytes of the file: in memory up to the limit, else read where they are needed
+    bytes: Store,
+    /// the search of the whole file that runs in the background
+    scan: Option<Scan>,
     /// the file is longer than what was read
     cut: bool,
     /// 1 text, 2 binary, 3 hex, 4 picture, 5 HTML as text, 6 UTF-16, 7 UTF-8
@@ -276,6 +288,22 @@ pub struct Viewer {
     pub conf: Option<Draft>,
     fresh: bool,
     fetch: Option<std::process::Child>,
+}
+
+/// A search of a whole file, running in a thread: its answer comes over `rx` as the byte range of the hit.
+struct Scan {
+    rx: mpsc::Receiver<Option<(u64, u64)>>,
+    cancel: Arc<AtomicBool>,
+    /// the offset the search has read to
+    done: Arc<AtomicU64>,
+    len: u64,
+    texty: bool,
+}
+
+impl Drop for Viewer {
+    fn drop(&mut self) {
+        self.scan_stop();
+    }
 }
 
 fn file_name(p: &Path) -> String {
@@ -668,7 +696,8 @@ pub fn plain_lines(s: &conf::Settings, name: &str, b: Vec<u8>, cut: bool) -> Vec
 
 impl Viewer {
     pub fn open(s: &conf::Settings, list: Vec<Src>, at: usize) -> io::Result<Viewer> {
-        let mut v = Viewer { list, at, zoom: 100, fresh: true, ..Default::default() };
+        let mut v = Viewer::default();
+        (v.list, v.at, v.zoom, v.fresh) = (list, at, 100, true);
         v.adopt(s);
         v.load()?;
         Ok(v)
@@ -699,22 +728,30 @@ impl Viewer {
         let Some(src) = self.list.get(self.at) else {
             return Err(io::Error::other("nothing to show"));
         };
-        let (title, mut b, cut) = match src {
-            Src::File(p) => (file_name(p), fsops::read_head(p, None, VIEW_MAX + 1)?, false),
-            Src::Zip(z, n) => (
-                n.rsplit('/').next().unwrap_or(n).to_string(),
-                fsops::read_head(z, Some(n.as_str()), VIEW_MAX + 1)?,
-                false,
-            ),
-            Src::Mem(t, b, cut) => (t.clone(), b.clone(), *cut),
+        // a file on disk is read where it is needed; an archive entry or the caller's bytes are held
+        let (title, store, cut) = match src {
+            Src::File(p) => (file_name(p), Store::disk(p)?, false),
+            Src::Zip(z, n) => {
+                let mut b = fsops::read_head(z, Some(n.as_str()), VIEW_MAX + 1)?;
+                let cut = b.len() as u64 > VIEW_MAX;
+                b.truncate(VIEW_MAX as usize);
+                (n.rsplit('/').next().unwrap_or(n).to_string(), Store::Mem(b), cut)
+            }
+            Src::Mem(t, b, cut) => {
+                let mut b = b.clone();
+                let c = *cut || b.len() as u64 > VIEW_MAX;
+                b.truncate(VIEW_MAX as usize);
+                (t.clone(), Store::Mem(b), c)
+            }
         };
-        self.cut = cut || b.len() as u64 > VIEW_MAX;
-        b.truncate(VIEW_MAX as usize);
-        (self.title, self.bytes) = (title, b);
+        self.scan_stop();
+        self.cut = cut || store.len() > VIEW_MAX;
+        self.bytes = store;
         self.font = match self.c.font {
-            3 => dosish(&self.bytes) as u8,
+            3 => dosish(&self.bytes.get(0, 8000)) as u8,
             f => f,
         };
+        self.title = title;
         self.cp = None;
         (self.turn, self.flip) = (0, false);
         let m = self.auto(self.c.pics);
@@ -727,7 +764,8 @@ impl Viewer {
 
     /// The view a file opens in.
     fn auto(&self, pics: bool) -> u8 {
-        let b = self.bytes.as_slice();
+        let head = self.bytes.get(0, 8000);
+        let b = head.as_slice();
         let ext = ext_of(&self.title);
         let by_type = self
             .c
@@ -774,7 +812,9 @@ impl Viewer {
 
     /// Shows the bytes in view `m`. False = they cannot be shown that way.
     pub fn set_mode(&mut self, m: u8) -> bool {
-        let b = self.bytes.as_slice();
+        // the text and the pictures need the bytes in memory; the binary and hex views read what they show
+        let raw = if matches!(m, 2 | 3) { vec![] } else { self.bytes.get(0, VIEW_MAX as usize) };
+        let b = raw.as_slice();
         let (mut text, mut links) = (String::new(), vec![]);
         match m {
             1 => {
@@ -827,32 +867,62 @@ impl Viewer {
     }
 
     fn build(&mut self, cols: usize) {
-        let len = self.bytes.len();
-        let chunks =
-            |w: usize| -> Vec<(usize, usize)> { (0..len).step_by(w.max(1)).map(|s| (s, (s + w).min(len))).collect() };
         self.rows = match self.mode {
-            2 => chunks(self.width[1]),
-            3 => chunks(16),
-            4 => vec![],
+            // the binary and hex rows are counted from the width, not listed: a big file has millions
+            2..=4 => vec![],
             _ => text_rows(&self.text, cols),
         };
         self.cols = cols;
+    }
+
+    /// The width of a row of the binary and hex views.
+    fn chunk(&self) -> Option<usize> {
+        match self.mode {
+            2 => Some(self.width[1]),
+            3 => Some(16),
+            _ => None,
+        }
+    }
+
+    /// The number of rows shown.
+    fn nrows(&self) -> usize {
+        match self.chunk() {
+            Some(w) => self.len().div_ceil(w),
+            None => self.rows.len(),
+        }
+    }
+
+    /// The bytes or text range of row `i`.
+    fn span(&self, i: usize) -> (usize, usize) {
+        match self.chunk() {
+            Some(w) => {
+                let len = self.len();
+                ((i * w).min(len), ((i + 1) * w).min(len))
+            }
+            None => self.rows[i],
+        }
+    }
+
+    /// The "[...]" row shows where the text ends with the limit, not for a file read in blocks.
+    fn shows_cut(&self) -> bool {
+        self.cut && (self.texty() || !self.bytes.is_disk())
     }
 
     fn len(&self) -> usize {
         if self.texty() {
             self.text.len()
         } else {
-            self.bytes.len()
+            self.bytes.len() as usize
         }
     }
 
     pub fn row_text(&self, i: usize) -> String {
-        let (s, e) = self.rows[i];
+        let (s, e) = self.span(i);
         match self.mode {
-            2 => self.bytes[s..e].iter().map(|b| self.chars[*b as usize]).collect(),
+            2 => self.bytes.get(s as u64, e - s).iter().map(|b| self.chars[*b as usize]).collect(),
             3 => {
-                let b = &self.bytes[s..e];
+                let b = self.bytes.get(s as u64, e - s);
+                let b = b.as_slice();
                 let hex: String =
                     b.iter().enumerate().map(|(n, x)| format!("{x:02X}{}", if n == 7 { '|' } else { ' ' })).collect();
                 let text: String = b.iter().map(|b| self.chars[*b as usize]).collect();
@@ -864,7 +934,7 @@ impl Viewer {
 
     /// All rows as text; a last "[...]" says that the file goes on.
     pub fn lines(&self) -> Vec<String> {
-        (0..self.rows.len()).map(|i| self.row_text(i)).chain(self.cut.then(|| "[...]".to_string())).collect()
+        (0..self.nrows()).map(|i| self.row_text(i)).chain(self.shows_cut().then(|| "[...]".to_string())).collect()
     }
 
     #[cfg(test)]
@@ -873,12 +943,15 @@ impl Viewer {
     }
 
     fn row_at(&self, off: usize) -> usize {
-        self.rows.partition_point(|r| r.0 <= off).saturating_sub(1)
+        match self.chunk() {
+            Some(w) => (off / w).min(self.nrows().saturating_sub(1)),
+            None => self.rows.partition_point(|r| r.0 <= off).saturating_sub(1),
+        }
     }
 
     /// The column of row `row` where the place `off` is drawn (in the hex view: in its text).
     fn col_of(&self, row: usize, off: usize) -> usize {
-        let (s, e) = self.rows[row];
+        let (s, e) = self.span(row);
         let off = off.clamp(s, e);
         match self.mode {
             2 => off - s,
@@ -889,7 +962,7 @@ impl Viewer {
 
     /// The place drawn at column `col` of row `row`.
     fn off_of(&self, row: usize, col: usize) -> usize {
-        let (s, e) = self.rows[row];
+        let (s, e) = self.span(row);
         match self.mode {
             2 => (s + col).min(e),
             3 => (s + if col >= HEX_TEXT { col - HEX_TEXT } else { col.saturating_sub(10) / 3 }).min(e),
@@ -909,7 +982,7 @@ impl Viewer {
     /// The marked columns of a row.
     fn marks(&self, row: usize) -> Vec<(usize, usize)> {
         let (a, b) = (self.sel.0.min(self.sel.1), self.sel.0.max(self.sel.1));
-        let (s, e) = self.rows[row];
+        let (s, e) = self.span(row);
         let (x, y) = (a.max(s), b.min(e));
         if x >= y {
             return vec![];
@@ -929,7 +1002,10 @@ impl Viewer {
             return String::new();
         }
         // ponytail: in the text views the hex digits are those of the text as UTF-8; the hex view gives the file's own bytes
-        let bytes = if self.texty() { &self.text.as_bytes()[a..b] } else { &self.bytes[a..b] };
+        // ponytail: a copy of a whole big file is cut at the limit
+        let b = b.min(a + VIEW_MAX as usize);
+        let owned = if self.texty() { vec![] } else { self.bytes.get(a as u64, b - a) };
+        let bytes: &[u8] = if self.texty() { &self.text.as_bytes()[a..b] } else { &owned };
         match (hex, self.texty()) {
             (true, _) => bytes.iter().map(|x| format!("{x:02X}")).collect::<Vec<_>>().join(" "),
             (false, true) => self.text[a..b].to_string(),
@@ -939,10 +1015,10 @@ impl Viewer {
 
     /// The first address in what is marked, in the row of the marking's end, or behind a link.
     fn url_here(&self) -> Option<String> {
-        if !self.texty() || self.rows.is_empty() {
+        if !self.texty() || self.nrows() == 0 {
             return None;
         }
-        let (s, e) = self.rows[self.row_at(self.sel.1)];
+        let (s, e) = self.span(self.row_at(self.sel.1));
         let link = || self.links.iter().find(|u| SCHEMES.iter().any(|s| u.starts_with(s))).cloned();
         urls(&self.selected(false))
             .into_iter()
@@ -964,6 +1040,9 @@ impl Viewer {
     pub fn search(&mut self, back: bool, de: bool) {
         let f = self.find.clone();
         let texty = self.texty();
+        if self.bytes.is_disk() && self.bytes.len() > VIEW_MAX {
+            return self.scan_start(&f, back, de);
+        }
         if f.regex && texty && !f.hex {
             return self.search_re(&f, back, de);
         }
@@ -981,6 +1060,91 @@ impl Viewer {
                 self.note.clear();
             }
             None => self.note = format!("{} {}", tr(de, "Nicht gefunden:", "Not found:"), f.text),
+        }
+    }
+
+    /// Starts the search of the whole file in a thread; `scan_poll` shows the hit when it is found.
+    // ponytail: in the text view of a big file the marked places are taken as offsets in the file
+    fn scan_start(&mut self, f: &Find, back: bool, de: bool) {
+        self.scan_stop();
+        let texty = self.texty();
+        let raw = f.hex && !texty;
+        let m = if f.regex && texty {
+            let pat = if f.words { format!(r"\b(?:{})\b", f.text) } else { f.text.clone() };
+            match regex::bytes::RegexBuilder::new(&pat).case_insensitive(!f.case).build() {
+                Ok(re) => scan::Matcher::Re(re),
+                Err(e) => {
+                    self.note = format!("{} {e}", tr(de, "Ungültiger Ausdruck:", "Invalid expression:"));
+                    return;
+                }
+            }
+        } else {
+            let needle =
+                if texty { f.text.as_bytes().to_vec() } else { self.needle(f, raw, texty, de).unwrap_or_default() };
+            if needle.is_empty() {
+                return;
+            }
+            scan::Matcher::Bytes { needle, words: f.words, fold: !f.case && !raw }
+        };
+        let (a, b) = (self.sel.0.min(self.sel.1), self.sel.0.max(self.sel.1));
+        let len = self.bytes.len();
+        let at = match (back, a == b) {
+            (false, false) => b as u64,
+            (false, true) => a as u64,
+            (true, _) if a == b && a == 0 => len,
+            (true, _) => a as u64,
+        };
+        let Some(path) = self.bytes.path().map(Path::to_path_buf) else {
+            return;
+        };
+        let (tx, rx) = mpsc::channel();
+        let (cancel, done) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicU64::new(at)));
+        let (c, d) = (cancel.clone(), done.clone());
+        std::thread::spawn(move || {
+            let hit = scan::find(&path, &m, back, at, SCAN_WINDOW, &c, &d).ok().flatten();
+            // a search that was stopped sends nothing that is shown
+            let _ = tx.send(hit);
+        });
+        self.scan = Some(Scan { rx, cancel, done, len, texty });
+        self.note = tr(de, "Suche läuft ... Esc bricht ab.", "Searching ... Esc stops.").into();
+    }
+
+    /// Shows the answer of the search of the whole file once it is in, or how far it has got.
+    fn scan_poll(&mut self, de: bool) {
+        let Some(s) = &self.scan else {
+            return;
+        };
+        let (got, texty) = (s.rx.try_recv(), s.texty);
+        let (done, len) = (s.done.load(Ordering::Relaxed), s.len.max(1));
+        match got {
+            Ok(hit) => {
+                self.scan = None;
+                match hit {
+                    Some((p, e)) => {
+                        // a hit in a text view is shown in the hex view, which reads the file where it is
+                        if texty {
+                            self.set_mode(3);
+                        }
+                        (self.sel, self.show) = ((p as usize, e as usize), Some(p as usize));
+                        self.note.clear();
+                    }
+                    None => self.note = format!("{} {}", tr(de, "Nicht gefunden:", "Not found:"), self.find.text),
+                }
+            }
+            Err(mpsc::TryRecvError::Empty) => {
+                self.note = format!("{} {} %", tr(de, "Suche:", "Search:"), done * 100 / len);
+            }
+            Err(mpsc::TryRecvError::Disconnected) => {
+                self.scan = None;
+                self.note = tr(de, "Die Suche ist abgebrochen.", "The search stopped.").into();
+            }
+        }
+    }
+
+    /// Stops the search of the whole file that runs, if one does.
+    fn scan_stop(&mut self) {
+        if let Some(s) = self.scan.take() {
+            s.cancel.store(true, Ordering::Relaxed);
         }
     }
 
@@ -1060,8 +1224,8 @@ impl Viewer {
                 let all = self.text.chars().all(same);
                 Cow::Owned(if all { self.text.to_lowercase() } else { self.text.to_ascii_lowercase() }.into_bytes())
             }
-            (false, true) => Cow::Borrowed(&self.bytes[..]),
-            (false, false) => Cow::Owned(self.bytes.to_ascii_lowercase()),
+            (false, true) => Cow::Owned(self.bytes.get(0, usize::MAX)),
+            (false, false) => Cow::Owned(self.bytes.get(0, usize::MAX).to_ascii_lowercase()),
         }
     }
 
@@ -1216,7 +1380,7 @@ impl Viewer {
     fn move_key(&mut self, key: Key, shift: bool) {
         let (h, page) = (self.row_h.max(1.0), self.page);
         if self.caret
-            && !self.rows.is_empty()
+            && self.nrows() > 0
             && matches!(key, Key::ArrowLeft | Key::ArrowRight | Key::ArrowUp | Key::ArrowDown | Key::Home | Key::End)
         {
             self.move_caret(key, shift, h, page);
@@ -1229,7 +1393,7 @@ impl Viewer {
             Key::PageUp => y - page + h,
             Key::PageDown | Key::Space => y + page - h,
             Key::Home => 0.0,
-            Key::End => self.rows.len() as f32 * h,
+            Key::End => self.nrows() as f32 * h,
             _ => return,
         };
         self.goto = Some(to.max(0.0));
@@ -1255,9 +1419,9 @@ impl Viewer {
             Key::ArrowLeft => step(false),
             Key::ArrowRight => step(true),
             Key::ArrowUp => self.off_of(row.saturating_sub(1), col),
-            Key::ArrowDown => self.off_of((row + 1).min(self.rows.len() - 1), col),
-            Key::Home => self.rows[row].0,
-            _ => self.rows[row].1,
+            Key::ArrowDown => self.off_of((row + 1).min(self.nrows().saturating_sub(1)), col),
+            Key::Home => self.span(row).0,
+            _ => self.span(row).1,
         };
         self.sel = (if shift { self.sel.0 } else { new }, new);
         let y = self.row_at(new) as f32 * h;
@@ -1397,7 +1561,8 @@ impl Viewer {
         let want = self.want(((ui.available_width() - 24.0) / ch.x).floor().max(10.0) as usize);
         if want != self.cols {
             // the row at the top stays the row at the top
-            let first = self.rows.get((self.off.y / ch.y) as usize).map(|r| r.0);
+            let row = (self.off.y / ch.y) as usize;
+            let first = (row < self.nrows()).then(|| self.span(row).0);
             self.build(want);
             self.goto = self.goto.or(first.map(|o| self.row_at(o) as f32 * ch.y));
         }
@@ -1411,10 +1576,11 @@ impl Viewer {
         };
         let area = egui::ScrollArea::both().max_height(max_h).auto_shrink(false).scroll_source(source);
         let area = self.scroll_to(ui, ch, area);
-        let n = self.rows.len();
+        let n = self.nrows();
         let caret = (self.caret && n > 0).then(|| self.row_at(self.sel.1));
-        let out = area
-            .show_rows(ui, ch.y, n + self.cut as usize, |ui, range| self.draw_rows(ui, range, &font, ink, hot, caret));
+        let out = area.show_rows(ui, ch.y, n + self.shows_cut() as usize, |ui, range| {
+            self.draw_rows(ui, range, &font, ink, hot, caret)
+        });
         let (first_pos, rect) = (out.inner, out.inner_rect);
         (self.off, self.page, self.row_h) = (out.state.clamped_offset(), rect.height(), ch.y);
         self.drag_select(ui, rect, first_pos, ch.y, &font, ink);
@@ -1422,7 +1588,7 @@ impl Viewer {
 
     /// The scroll position the view takes: the place of a search hit or the one asked for, else the one it has.
     fn scroll_to(&mut self, ui: &egui::Ui, ch: egui::Vec2, mut area: egui::ScrollArea) -> egui::ScrollArea {
-        if let Some(p) = self.show.take().filter(|_| !self.rows.is_empty()) {
+        if let Some(p) = self.show.take().filter(|_| self.nrows() > 0) {
             let row = self.row_at(p);
             self.goto = Some(row.saturating_sub(self.top) as f32 * ch.y);
             let x = self.col_of(row, p) as f32 * ch.x;
@@ -1447,7 +1613,7 @@ impl Viewer {
         hot: (Color32, Color32),
         caret: Option<usize>,
     ) -> (egui::Pos2, usize) {
-        let n = self.rows.len();
+        let n = self.nrows();
         let top = ui.cursor().min;
         for i in range.clone() {
             let (text, marks) = if i < n { (self.row_text(i), self.marks(i)) } else { ("[...]".to_string(), vec![]) };
@@ -1476,7 +1642,7 @@ impl Viewer {
         font: &FontId,
         ink: Color32,
     ) {
-        let n = self.rows.len();
+        let n = self.nrows();
         let (pos, pressed, down, shift) = ui.input(|i| {
             (i.pointer.interact_pos(), i.pointer.primary_pressed(), i.pointer.primary_down(), i.modifiers.shift)
         });
@@ -1845,6 +2011,12 @@ impl App {
             return true;
         }
         fetch_done(v, de);
+        // the file may have grown or shrunk since it was read; a search of it runs on
+        v.bytes.refresh();
+        v.scan_poll(de);
+        if v.scan.is_some() {
+            ctx.request_repaint_after(Duration::from_millis(100));
+        }
         let mut acts = vec![];
         v.keys(ctx, &mut acts);
         let r = egui::Modal::new(egui::Id::unique("view")).show(ctx, |ui| {
@@ -1854,7 +2026,7 @@ impl App {
             // the viewer's colours of the settings: text, background, marked text and its background
             more::tinted(ui, [1, 2, 3, 4].map(more::other), |ui| v.body(ui, size.y * 0.75));
             ui.horizontal(|ui| {
-                let rows = v.rows.len().max(1) as f32;
+                let rows = v.nrows().max(1) as f32;
                 let pct = if v.mode == 4 {
                     100.0
                 } else {
@@ -1866,8 +2038,13 @@ impl App {
         });
         let mut keep = true;
         if r.should_close() {
-            // Esc first closes the line that is typed into
-            keep = v.prompt.take().is_some();
+            // Esc first stops a search of the whole file, then closes the line that is typed into
+            if v.scan.is_some() {
+                v.scan_stop();
+                v.note = tr(de, "Suche abgebrochen.", "Search stopped.").into();
+            } else {
+                keep = v.prompt.take().is_some();
+            }
         }
         for a in acts {
             keep &= self.viewer_act(ctx, v, a);
@@ -2113,6 +2290,35 @@ mod tests {
             urls("see https://a.test/x) and ftp://b.test or http://c"),
             ["https://a.test/x", "ftp://b.test", "http://c"]
         );
+    }
+
+    #[test]
+    fn big_file_pages_and_searches_in_background() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("big.bin");
+        let n = VIEW_MAX as usize + 40;
+        let mut data = vec![b'.'; n];
+        data[VIEW_MAX as usize + 20..VIEW_MAX as usize + 26].copy_from_slice(b"NEEDLE");
+        std::fs::write(&p, &data).unwrap();
+        let s = conf::Settings::default();
+        let mut v = Viewer::open(&s, vec![Src::File(p)], 0).unwrap();
+        // the text holds the first part only; the hex view reads the rest where it is shown
+        assert!(v.cut);
+        v.set_mode(3);
+        assert_eq!(v.nrows(), n.div_ceil(16));
+        assert!(v.row_text(v.nrows() - 1).starts_with(&format!("{:08X}:", n / 16 * 16)));
+        // the search runs in a thread; the hit comes in the hex view, marked
+        v.find = Find { text: "NEEDLE".into(), ..Default::default() };
+        v.search(false, true);
+        for _ in 0..1000 {
+            v.scan_poll(true);
+            if v.scan.is_none() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(v.scan.is_none());
+        assert_eq!((v.mode, v.sel), (3, (VIEW_MAX as usize + 20, VIEW_MAX as usize + 26)));
     }
 
     #[test]
