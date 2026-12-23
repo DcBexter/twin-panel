@@ -70,6 +70,7 @@ mod renamer;
 #[cfg(all(unix, not(target_os = "macos")))]
 mod rights;
 mod runas;
+mod sound;
 mod startargs;
 mod syncdlg;
 mod sys;

@@ -1,7 +1,7 @@
 //! File properties by name: what the search rules, the attributes window and the rename tool read
 //! (and, for some, set). They are built in and
 //! their source is called "intern".
-use super::{mech, sys, tools, tr, HashMap, Path, PathBuf};
+use super::{mech, sound, sys, tools, tr, HashMap, Path, PathBuf};
 use chrono::{Datelike, Timelike};
 use std::time::SystemTime;
 use std::{fs, io};
@@ -82,6 +82,7 @@ pub const PROPS: &[Prop] = &[
     p("Genre", "Genre", Text),
     p("Besitzer", "Owner", Text),
     p("Gruppe", "Group", Text),
+    p("Dauer", "Duration", Time),
 ];
 
 /// A property that files on this system never have.
@@ -279,6 +280,11 @@ pub fn get(i: usize, path: &Path, md: &fs::Metadata, cx: &mut Cx) -> Val {
         "Host url" => text(zone(path, "HostUrl")),
         "Referrer url" => text(zone(path, "ReferrerUrl")),
         "Tag present" => flag(tag(path, md).is_some()),
+        "Duration" => {
+            let secs = if md.is_dir() { None } else { sound::read(path).and_then(|s| s.secs) };
+            let clock = |s: u64| format!("{:02}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60);
+            secs.map_or_else(Val::default, |s| Val { text: clock(s), num: s as i64 })
+        }
         en => {
             let k = ["Title", "Artist", "Album", "Release year", "Description", "Track number", "Genre"]
                 .iter()
@@ -330,13 +336,15 @@ fn zone(path: &Path, key: &str) -> String {
 /// The first megabyte of a tag at the start of a file is read at most.
 const TAG_MAX: u64 = 1 << 20;
 
-/// Title, artist, album, year, description, track, genre of a sound file with an ID3 tag
-/// (version 2 at the start of the file, else version 1 in its last 128 bytes).
-// ponytail: MP3 tags only; other sound formats (FLAC, OGG, M4A) need a reader each
-pub fn tag(path: &Path, md: &fs::Metadata) -> Option<[String; 7]> {
+/// Title, artist, album, year, description, track, genre of a sound file: of an MP3 by its ID3 tag
+/// (version 2 at the start of the file, else version 1 in its last 128 bytes), else see `sound`.
+fn tag(path: &Path, md: &fs::Metadata) -> Option<sound::Tag> {
     use io::Read;
-    if md.is_dir() || !path.extension().is_some_and(|e| e.eq_ignore_ascii_case("mp3")) {
+    if md.is_dir() {
         return None;
+    }
+    if !path.extension().is_some_and(|e| e.eq_ignore_ascii_case("mp3")) {
+        return sound::read(path).map(|s| s.tag).filter(|t| t.iter().any(|s| !s.is_empty()));
     }
     let mut f = fs::File::open(path).ok()?;
     let mut head = [0u8; 10];
@@ -637,6 +645,11 @@ mod tests {
         fs::write(&m, t).unwrap();
         let got = tag(&m, &fs::metadata(&m).unwrap()).unwrap();
         assert_eq!((got[0].as_str(), got[1].as_str()), ("Song", "X"));
+        // ten seconds of sound: 384 frames of 417 bytes
+        fs::write(&m, [&[0xFF, 0xFB, 0x90, 0][..], &[0; 413]].concat().repeat(384)).unwrap();
+        let (md, i) = (fs::metadata(&m).unwrap(), find("Duration").unwrap());
+        assert_eq!(get(i, &m, &md, &mut cx), Val { text: "00:00:10".into(), num: 10 });
+        assert!(Rule::new(i, 2, "0:00:09").ok(&m, &md, &mut cx) && !Rule::new(i, 2, "0:01").ok(&m, &md, &mut cx));
         let _ = fs::remove_dir_all(&dir);
     }
 
