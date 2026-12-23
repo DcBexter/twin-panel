@@ -434,7 +434,7 @@ fn navigation() {
     assert_eq!(r.names(0), ["..", "sub", "a.txt", "b.txt"]);
 
     assert!(r.calm());
-    assert!(r.sees(Role::Button, "Registrier-Info"));
+    assert!(r.sees(Role::Button, "Programm-Information"));
 
     r.key(Key::ArrowDown, NONE);
     r.key(Key::Enter, NONE);
@@ -614,9 +614,7 @@ fn toolbar_presets_and_information_never_block_startup() {
         assert!(r.calm());
     }
     r.click(Role::Button, "Programm-Information", 0);
-    assert_eq!(r.said().0, "Twin Panel");
-    r.click(Role::Button, "Registrier-Info", 0);
-    assert!(r.said().1.contains("keine Registrierung"));
+    r.click(Role::Button, "Schließen", 0);
     assert_eq!(r.app.panels[0].cursor, 1);
     assert!(r.calm());
 }
@@ -1407,7 +1405,7 @@ fn windows_tools_and_language() {
     assert_eq!(r.info().0, "Tastatur");
     r.key(Key::Enter, NONE);
     r.menu("Hilfe", "Über Twin Panel...");
-    assert!(r.info().1.contains("keine Einschränkungen"));
+    assert!(r.sees(Role::Button, "Andere Version …"));
     r.key(Key::Enter, NONE);
     assert!(r.calm());
 

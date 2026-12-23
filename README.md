@@ -1,6 +1,6 @@
 <h1><img src="packaging/icon.png" alt="" width="44" align="top"> Twin Panel</h1>
 
-[![Version](https://img.shields.io/github/v/release/DcBexter/twin-panel?include_prereleases&label=Version)](../../releases)
+[![Version](https://img.shields.io/github/v/release/DcBexter/twin-panel?label=Version)](../../releases/latest)
 [![Build](https://img.shields.io/github/actions/workflow/status/DcBexter/twin-panel/ci.yml?branch=main&label=Build)](../../actions/workflows/ci.yml)
 [![Downloads](https://img.shields.io/github/downloads/DcBexter/twin-panel/total?label=Downloads)](../../releases)
 [![Ko-fi](https://img.shields.io/badge/Ko--fi-unterst%C3%BCtzen-FF5E5B?logo=kofi&logoColor=white)](https://ko-fi.com/DcBexter)
@@ -11,11 +11,10 @@ Kopieren, vergleichen, packen, umbenennen und FTP, alles auch über die Tastatur
 
 ## Herunterladen
 
-Alle Dateien liegen unter [Releases](../../releases).
-
-- **Windows 10/11:** `…-Windows-x64-Setup.exe` starten. Warnt Windows vorher: „Weitere Informationen“ → „Trotzdem ausführen“.
-- **Ubuntu ab 24.04, Debian ab 13:** `…-Linux-amd64.deb` herunterladen und mit `sudo apt install ./Twin-Panel-*.deb` installieren.
-- **Anderes Linux:** `…-Linux-x86_64.tar.gz` entpacken und `bin/twin-panel` starten. Für 7z-Archive wird zusätzlich `bsdtar` gebraucht.
+- **Windows 10/11:** [Twin-Panel-Setup.exe](../../releases/latest/download/Twin-Panel-Setup.exe) herunterladen und starten. Danach liegt das Programm auf dem Desktop und im Startmenü. Warnt Windows vorher: „Weitere Informationen“ → „Trotzdem ausführen“.
+- **Windows ohne Installation:** [Twin-Panel.exe](../../releases/latest/download/Twin-Panel.exe) herunterladen und starten.
+- **Ubuntu ab 24.04, Debian ab 13:** [Twin-Panel-Linux-amd64.deb](../../releases/latest/download/Twin-Panel-Linux-amd64.deb) herunterladen und mit `sudo apt install ./Twin-Panel-Linux-amd64.deb` installieren.
+- **Anderes Linux:** [Twin-Panel-Linux-x86_64.tar.gz](../../releases/latest/download/Twin-Panel-Linux-x86_64.tar.gz) entpacken und `bin/twin-panel` starten. Für 7z-Archive wird zusätzlich `bsdtar` gebraucht.
 
 ## So geht’s
 
@@ -33,9 +32,10 @@ Alle Dateien liegen unter [Releases](../../releases).
 ## Gut zu wissen
 
 - **FTP:** Für eine verschlüsselte Verbindung **FTPS (TLS)** wählen, normales FTP überträgt das Passwort offen. Ein vergessenes Hauptpasswort lässt sich nicht wiederherstellen.
-- **Datenschutz:** Das Programm sendet keine Daten und sucht nicht nach Updates. Ins Netz geht es nur für FTP-Verbindungen.
+- **Updates:** Gibt es eine neue Version, erscheint oben rechts ein blauer Knopf. Macht sie Probleme, führt **Hilfe → Andere Version installieren** zu jeder früheren zurück.
+- **Datenschutz:** Ins Internet geht das Programm nur für FTP-Verbindungen und um bei GitHub nach Updates zu suchen. Das lässt sich unter **Hilfe → Über Twin Panel** abschalten.
 - **Entfernen:** in Windows unter **Einstellungen → Apps**, in Ubuntu und Debian mit `sudo apt remove twin-panel`. Die eigenen Einstellungen bleiben erhalten.
 
 ---
 
-[MIT-Lizenz](LICENSE) · [Fehler melden](../../issues) · [Sicherheitslücke melden](SECURITY.md) · [Mitentwickeln](CONTRIBUTING.md)
+[MIT-Lizenz](LICENSE) · [Lizenzen der Bibliotheken](../../releases/latest/download/LIZENZEN.txt) · [Fehler melden](../../issues) · [Sicherheitslücke melden](SECURITY.md) · [Mitentwickeln](CONTRIBUTING.md)

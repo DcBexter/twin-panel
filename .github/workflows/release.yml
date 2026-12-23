@@ -63,14 +63,19 @@ jobs:
         run: |
           & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DVersion=$env:VERSION" packaging\windows.iss
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          # ohne Installation zu starten, und das, was die Update-Funktion lädt
+          Copy-Item target\release\twin-panel.exe dist\Twin-Panel.exe
       - name: Installieren, starten, entfernen (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         timeout-minutes: 5
         run: |
-          $setup = Start-Process "dist\Twin-Panel-$env:VERSION-Windows-x64-Setup.exe" '/VERYSILENT /SUPPRESSMSGBOXES /CURRENTUSER' -Wait -PassThru
+          $setup = Start-Process 'dist\Twin-Panel-Setup.exe' '/VERYSILENT /SUPPRESSMSGBOXES /CURRENTUSER' -Wait -PassThru
           if ($setup.ExitCode) { throw "Setup: $($setup.ExitCode)" }
           $dir = "$env:LOCALAPPDATA\Programs\Twin Panel"
+          foreach ($place in 'Desktop', 'Programs') {
+            if (!(Test-Path (Join-Path ([Environment]::GetFolderPath($place)) 'Twin Panel.lnk'))) { throw "Verknüpfung fehlt: $place" }
+          }
           # ohne --screenshot: der Runner zeichnet dafür zu wenige Bilder in 40 s
           $app = Start-Process "$dir\Twin Panel.exe" -PassThru
           $null = $app.Handle # sonst bleibt ExitCode leer
@@ -90,7 +95,9 @@ jobs:
 
       - name: Pakete bauen (Linux)
         if: runner.os == 'Linux'
-        run: sh packaging/linux.sh "$VERSION"
+        run: |
+          sh packaging/linux.sh "$VERSION"
+          cp target/LIZENZEN.txt dist/
       - name: Installieren, starten, entfernen (Linux)
         if: runner.os == 'Linux'
         timeout-minutes: 5
@@ -126,12 +133,12 @@ jobs:
           pattern: paket-*
           path: dist
           merge-multiple: true
-      - name: Release veröffentlichen (0.x als Vorabversion)
+      # Die Dateinamen bleiben von Version zu Version gleich: README und Update-Funktion verweisen darauf.
+      - name: Release veröffentlichen
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
           cd dist
           sha256sum * > SHA256SUMS.txt
-          case "$GITHUB_REF_NAME" in v0.*|*-*) pre=--prerelease ;; *) pre= ;; esac
-          gh release create "$GITHUB_REF_NAME" * --verify-tag --generate-notes $pre
+          gh release create "$GITHUB_REF_NAME" * --verify-tag --title "Twin Panel $GITHUB_REF_NAME" --generate-notes

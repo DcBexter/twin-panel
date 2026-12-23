@@ -1,22 +1,21 @@
 """Schreibt die Lizenztexte aller Bibliotheken und Schriften, die im Programm stecken.
-Aufruf: python tools/lizenzen.py <Ziel>, dazu müssen die Quellen geladen sein (cargo build)."""
+Gilt für Windows und Linux zusammen. Aufruf: python tools/lizenzen.py <Ziel>"""
 import json, pathlib, subprocess, sys
 
-host = next(l.split()[1] for l in subprocess.check_output(["rustc", "-vV"], text=True).splitlines() if l.startswith("host:"))
-meta = json.loads(subprocess.check_output(
-    ["cargo", "metadata", "--format-version=1", "--locked", "--filter-platform", host], encoding="utf-8"))
-crates = {p["id"]: p for p in meta["packages"]}
-nodes = {n["id"]: n for n in meta["resolve"]["nodes"]}
-
-# nur was ins Programm gelangt: keine Bibliotheken, die bloß beim Bauen oder Testen gebraucht werden
-root, seen = meta["resolve"]["root"], set()
-todo = [root]
-while todo:
-    i = todo.pop()
-    if i not in seen:
-        seen.add(i)
-        todo += [d["pkg"] for d in nodes[i]["deps"] if any(k["kind"] is None for k in d["dep_kinds"])]
-seen.remove(root)
+crates, seen = {}, set()
+for system in ("x86_64-pc-windows-msvc", "x86_64-unknown-linux-gnu"):
+    meta = json.loads(subprocess.check_output(
+        ["cargo", "metadata", "--format-version=1", "--locked", "--filter-platform", system], encoding="utf-8"))
+    crates |= {p["id"]: p for p in meta["packages"]}
+    nodes = {n["id"]: n for n in meta["resolve"]["nodes"]}
+    # nur was ins Programm gelangt: keine Bibliotheken, die bloß beim Bauen oder Testen gebraucht werden
+    root, todo, found = meta["resolve"]["root"], [meta["resolve"]["root"]], set()
+    while todo:
+        i = todo.pop()
+        if i not in found:
+            found.add(i)
+            todo += [d["pkg"] for d in nodes[i]["deps"] if any(k["kind"] is None for k in d["dep_kinds"])]
+    seen |= found - {root}
 
 texts, bare = {}, []
 for p in sorted((crates[i] for i in seen), key=lambda p: (p["name"], p["version"])):

@@ -106,6 +106,8 @@ pub enum X {
     Version,
     /// run the command line in a window that stays open
     Keep,
+    /// 0 look for an update, 1 all versions, 2 the web page that says what is new
+    Update(u8),
     /// says why something does not apply here; see `note_text`
     Note(u8),
     /// 0 new in background, 1 new opposite, 2 new opposite in background, 3 move left, 4 move right,
@@ -207,6 +209,7 @@ pub type FtpEdit = (PathBuf, String, String, Option<(std::time::SystemTime, u64)
 /// What the program remembers for these commands.
 #[derive(Default)]
 pub struct AppX {
+    pub update: crate::update::State,
     /// transfers from and to a server that run beside the window's work
     pub ftp_bg: Vec<Busy>,
     /// Independent checksum workers keep their result until no dialog is active.
@@ -572,8 +575,9 @@ const BASE: &[(&str, u8, Cmd, u8)] = &[
     ("cm_HelpIndex", 0, C(X::Help), J),
     ("cm_Keyboard", 0, Cmd::Keys, J),
     ("cm_Register", 0, C(X::Note(2)), N),
-    ("cm_VisitHomepage", 0, C(X::Note(3)), N),
-    ("cm_CheckForUpdates", 0, C(X::Note(3)), N),
+    ("cm_VisitHomepage", 0, C(X::Update(2)), J),
+    ("cm_CheckForUpdates", 0, C(X::Update(0)), J),
+    ("cm_OtherVersion", 0, C(X::Update(1)), J),
     ("cm_About", 0, Cmd::About, J),
     // window
     ("cm_Exit", 0, Cmd::Exit, J),
@@ -893,6 +897,7 @@ pub fn remote_ok(c: Cmd) -> bool {
             | X::SaveAll
             | X::Dark(_)
             | X::Note(_)
+            | X::Update(_)
             | X::TabN(_)
             | X::TabList
     )
@@ -965,11 +970,6 @@ fn note_text(kind: u8, de: bool) -> &'static str {
             "There is no link over a parallel cable here.",
         ),
         2 => tr(de, "Dieses Programm braucht keine Registrierung.", "This program needs no registration."),
-        3 => tr(
-            de,
-            "Dieses Programm hat keine Internetseite und sucht nicht nach Aktualisierungen.",
-            "This program has no web site and does not look for updates.",
-        ),
         4 => tr(
             de,
             "Diese Umschaltung hat auf diesem System keine Wirkung.",
@@ -1732,6 +1732,7 @@ impl App {
             X::Version => self.version_cmd(),
             X::Keep => self.exec_keep(),
             X::Bar2 => self.bar_edit(1),
+            X::Update(k) => self.update_cmd(k),
             X::Note(k) => self.info(tr(de, "Hinweis", "Note"), note_text(k, de)),
             X::View(_) | X::VMode(_) | X::SortCol(_) | X::Fields(_) => self.view_cmd(x),
             X::TabDo(k) => self.tab_do(k),

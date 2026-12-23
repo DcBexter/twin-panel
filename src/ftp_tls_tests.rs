@@ -50,7 +50,9 @@ fn ftps_verifies_certificate_and_encrypts_login_download_and_upload() {
     let mut roots = RootCertStore::empty();
     roots.add(cert.cert.der().clone()).unwrap();
     let server_config = Arc::new(
-        ServerConfig::builder()
+        ServerConfig::builder_with_provider(transport::crypto())
+            .with_safe_default_protocol_versions()
+            .unwrap()
             .with_no_client_auth()
             .with_single_cert(
                 vec![cert.cert.der().clone()],

@@ -491,29 +491,27 @@ impl App {
             ("2", Cmd::X(cmds::X::Split(50))),
             ("3", Cmd::X(cmds::X::Split(70))),
             (tr(self.de, "Programm-Information", "Program information"), Cmd::About),
-            (tr(self.de, "Registrier-Info", "Registration info"), Cmd::X(cmds::X::Note(2))),
         ];
         let height = (lk.size + 2.0).min(28.0);
-        let wide = space >= 197.0;
+        let wide = space >= 169.0;
         let pitch = if wide { 41.0 } else { 24.0 };
-        let start = right - 64.0 - pitch * 3.0;
+        let start = right - 36.0 - pitch * 3.0;
         let first = if start >= used + 5.0 {
             0
-        } else if space >= 66.0 {
+        } else if space >= 38.0 {
             3
         } else {
             return;
         };
         for (i, (name, cmd)) in buttons.into_iter().enumerate().skip(first) {
-            let (left, width) =
-                if i < 3 { (start + pitch * i as f32, pitch) } else { (right - (5 - i) as f32 * 28.0, 28.0) };
+            let (left, width) = if i < 3 { (start + pitch * i as f32, pitch) } else { (right - 28.0, 28.0) };
             let r = Rect::from_min_size(pos2(left, y - height / 2.0), vec2(width - 1.0, height));
             let resp = ctl(ui, r, ("panel_shortcut", i), Sense::click(), egui::Role::Button, name);
             let s = Shortcut { r, name, wide };
             if let Cmd::X(cmds::X::Split(share)) = cmd {
                 self.split_shortcut(ui, lk, &resp, &s, share);
             } else {
-                self.plain_shortcut(ui, lk, &resp, &s, i == 3, pos2(left, y));
+                self.info_shortcut(ui, lk, &resp, &s, pos2(left, y));
             }
             if resp.clicked() {
                 self.todo.push(cmd);
@@ -551,25 +549,14 @@ impl App {
         }
     }
 
-    /// A shortcut to the divider menu's other entries: the program information, or the registration note.
-    /// `info` = the information's own icon; `anchor` = where its divider line starts.
-    fn plain_shortcut(&self, ui: &egui::Ui, lk: &Look, resp: &egui::Response, s: &Shortcut, info: bool, anchor: Pos2) {
+    /// The program information; `anchor` = where its divider line starts.
+    fn info_shortcut(&self, ui: &egui::Ui, lk: &Look, resp: &egui::Response, s: &Shortcut, anchor: Pos2) {
         let p = ui.painter();
         let center = s.r.center().round();
         frame(p, s.r, lk, false, resp.hovered());
-        if info {
-            p.vline(anchor.x - 4.5, (anchor.y - 10.0)..=(anchor.y + 10.0), Stroke::new(1.0, more::pal().edge));
-            p.circle_filled(center, 7.5, rgb(44, 108, 183));
-            p.text(center - vec2(0.0, 0.5), Align2::CENTER_CENTER, "i", FontId::proportional(14.0), Color32::WHITE);
-        } else {
-            let gold = Stroke::new(2.0, rgb(193, 139, 34));
-            p.circle_stroke(center + vec2(3.0, -3.0), 3.5, gold);
-            p.line_segment([center, center + vec2(-7.0, 7.0)], gold);
-            for d in [4.0, 6.0] {
-                let at = center + vec2(-d, d);
-                p.line_segment([at, at + vec2(2.0, 2.0)], gold);
-            }
-        }
+        p.vline(anchor.x - 4.5, (anchor.y - 10.0)..=(anchor.y + 10.0), Stroke::new(1.0, more::pal().edge));
+        p.circle_filled(center, 7.5, rgb(44, 108, 183));
+        p.text(center - vec2(0.0, 0.5), Align2::CENTER_CENTER, "i", FontId::proportional(14.0), Color32::WHITE);
         if self.opts.tips {
             more::hint(resp.clone(), s.name);
         }

@@ -1,0 +1,738 @@
+//! Updates from the GitHub releases: look for one, check it, swap the program file and start the new one. Any older
+//! version is put back the same way. The window about the program is here too.
+use super::{egui, form, tr, vec2, App, Cmd, Color32, Out};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use std::io::{self, Read};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::{atomic::Ordering, mpsc, Mutex};
+use std::time::Duration;
+
+/// `https://github.com/<owner>/<repo>`
+const REPO: &str = env!("CARGO_PKG_REPOSITORY");
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// The program looks by itself every six hours at most.
+const PAUSE: i64 = 6 * 60 * 60;
+/// Given to the new version, which starts while the old one still runs.
+pub const FLAG: &str = "--updated";
+/// Where the .deb package puts the program.
+const PACKAGED: &str = "/usr/bin/twin-panel";
+const BLUE: Color32 = Color32::from_rgb(0, 103, 192);
+
+// The settings, kept beside those of the settings window: "1" = do not look at start, the time of the
+// last look (Unix seconds) and the newer version it found.
+const OFF: &str = "update.aus";
+const LAST: &str = "update.zuletzt";
+const FOUND: &str = "update.neu";
+
+/// A version that can be installed on this system.
+#[derive(Clone, Debug, PartialEq)]
+struct Release {
+    version: String,
+    date: String,
+    url: String,
+    /// "sha256:…", which GitHub works out when a file is uploaded
+    digest: String,
+    size: u64,
+}
+
+/// The state kept while the program runs.
+#[derive(Default)]
+pub struct State {
+    begun: bool,
+    rx: Option<mpsc::Receiver<Result<Option<String>, String>>>,
+}
+
+/// What a download shows and what ends it.
+struct Watch<'a> {
+    stop: &'a super::tools::Stop,
+    note: &'a Mutex<String>,
+}
+
+fn file_name(packaged: bool) -> &'static str {
+    match () {
+        () if cfg!(windows) => "Twin-Panel.exe",
+        () if packaged => "Twin-Panel-Linux-amd64.deb",
+        () => "Twin-Panel-Linux-x86_64.tar.gz",
+    }
+}
+
+fn packaged(exe: &Path) -> bool {
+    cfg!(target_os = "linux") && exe == Path::new(PACKAGED)
+}
+
+fn due(last: i64, now: i64) -> bool {
+    // a last look in the future means the clock was wrong once
+    !(0..PAUSE).contains(&(now - last))
+}
+
+fn newer(version: &str, than: &str) -> bool {
+    let parts = |v: &str| -> Option<Vec<u32>> {
+        let t: Vec<u32> = v.trim_start_matches('v').split('.').map(|t| t.parse().ok()).collect::<Option<_>>()?;
+        (t.len() == 3).then_some(t)
+    };
+    matches!((parts(version), parts(than)), (Some(a), Some(b)) if a > b)
+}
+
+/// The version a release stands for, with the file `name` of it; None when it has no such file.
+fn release(v: &Value, name: &str) -> Option<Release> {
+    let text = |v: &Value, k: &str| v[k].as_str().unwrap_or_default().to_string();
+    let file = v["assets"].as_array()?.iter().find(|a| a["name"] == name)?;
+    let date = chrono::DateTime::parse_from_rfc3339(v["published_at"].as_str().unwrap_or_default());
+    Some(Release {
+        version: v["tag_name"].as_str()?.trim_start_matches('v').to_string(),
+        date: date.map(|d| d.format("%d.%m.%Y").to_string()).unwrap_or_default(),
+        url: text(file, "browser_download_url"),
+        digest: text(file, "digest"),
+        size: file["size"].as_u64().unwrap_or(0),
+    })
+}
+
+fn get(de: bool, url: &str, minutes: u64, size: u64, watch: Option<&Watch>) -> Result<Vec<u8>, String> {
+    use ureq::tls::{RootCerts, TlsConfig};
+    // the system's certificates, or it fails behind virus scanners that read HTTPS
+    let tls = TlsConfig::builder()
+        .root_certs(RootCerts::PlatformVerifier)
+        .unversioned_rustls_crypto_provider(crate::ftp::crypto())
+        .build();
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .https_only(true)
+        .timeout_global(Some(Duration::from_secs(minutes * 60)))
+        .user_agent(concat!("TwinPanel/", env!("CARGO_PKG_VERSION")))
+        .tls_config(tls)
+        .build()
+        .into();
+    let mut answer = agent.get(url).call().map_err(|e| match e {
+        ureq::Error::StatusCode(404) => {
+            tr(de, "Es ist noch keine Version veröffentlicht.", "No version has been published yet.").to_string()
+        }
+        ureq::Error::StatusCode(403 | 429) => tr(
+            de,
+            "GitHub nimmt gerade keine Anfragen an. Bitte später noch einmal versuchen.",
+            "GitHub takes no requests at the moment. Please try again later.",
+        )
+        .into(),
+        e => {
+            let text = tr(
+                de,
+                "Keine Verbindung zu GitHub. Ist der Computer mit dem Internet verbunden?",
+                "No connection to GitHub. Is the computer connected to the internet?",
+            );
+            format!("{text} ({e})")
+        }
+    })?;
+    let cut = |e: io::Error| format!("{} {e}", tr(de, "Der Download wurde unterbrochen:", "The download broke off:"));
+    let mut body = answer.body_mut().with_config().limit(200 << 20).reader();
+    let (mut data, mut part) = (Vec::new(), vec![0; 1 << 16]);
+    loop {
+        let n = body.read(&mut part).map_err(cut)?;
+        if n == 0 {
+            return Ok(data);
+        }
+        data.extend_from_slice(&part[..n]);
+        let Some(w) = watch else { continue };
+        if w.stop.load(Ordering::Relaxed) {
+            return Err(tr(de, "Abgebrochen. Es wurde nichts verändert.", "Cancelled. Nothing was changed.").into());
+        }
+        if let Ok(mut note) = w.note.lock() {
+            let mb = |b: u64| format!("{:.1}", b as f64 / 1048576.0).replace('.', tr(de, ",", "."));
+            *note = format!("{} / {} MB", mb(data.len() as u64), mb(size));
+        }
+    }
+}
+
+fn github(de: bool, what: &str) -> Result<Value, String> {
+    let url = format!("{}/{what}", REPO.replace("https://github.com/", "https://api.github.com/repos/"));
+    serde_json::from_slice(&get(de, &url, 1, 0, None)?)
+        .map_err(|e| format!("{} {e}", tr(de, "Unerwartete Antwort von GitHub:", "Unexpected answer from GitHub:")))
+}
+
+/// The newer version, when there is one.
+fn look(de: bool) -> Result<Option<String>, String> {
+    let v = github(de, "releases/latest")?;
+    let version = v["tag_name"].as_str().unwrap_or_default().trim_start_matches('v').to_string();
+    Ok(newer(&version, VERSION).then_some(version))
+}
+
+/// All versions for this system, the newest first.
+fn versions(de: bool) -> Result<Vec<Release>, String> {
+    let name = file_name(std::env::current_exe().is_ok_and(|e| packaged(&e)));
+    let all = github(de, "releases?per_page=100")?;
+    Ok(all.as_array().into_iter().flatten().filter_map(|v| release(v, name)).collect())
+}
+
+fn with_ending(p: &Path, ending: &str) -> PathBuf {
+    let mut n = p.as_os_str().to_owned();
+    n.push(ending);
+    n.into()
+}
+
+fn sum_ok(data: &[u8], digest: &str) -> bool {
+    let is: String = Sha256::digest(data).iter().map(|b| format!("{b:02x}")).collect();
+    digest.strip_prefix("sha256:").is_some_and(|want| want.eq_ignore_ascii_case(&is))
+}
+
+/// Loads the version, checks it and puts it in the place of this program. Returns the file to start.
+fn install(de: bool, version: &str, watch: &Watch) -> Result<PathBuf, String> {
+    // asked before the swap: Linux names a replaced program "… (deleted)"
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let packaged = packaged(&exe);
+    let r = release(&github(de, &format!("releases/tags/v{version}"))?, file_name(packaged)).ok_or_else(|| {
+        let text = tr(de, "enthält keine Datei für dieses System.", "has no file for this system.");
+        format!("Version {version} {text}")
+    })?;
+    let data = get(de, &r.url, 15, r.size, Some(watch))?;
+    if !sum_ok(&data, &r.digest) {
+        let text = "Die geladene Datei ist beschädigt. Es wurde nichts verändert.";
+        return Err(tr(de, text, "The file loaded is damaged. Nothing was changed.").into());
+    }
+    if let Ok(mut note) = watch.note.lock() {
+        *note = tr(de, "Das Programm startet gleich neu.", "The program starts again in a moment.").into();
+    }
+    let done = if packaged { install_package(&data) } else { replace(&exe, &data) };
+    done.map_err(|e| {
+        let text = tr(de, "Das Programm lässt sich nicht austauschen:", "The program cannot be replaced:");
+        format!("{text} {e}\n{}", exe.display())
+    })?;
+    Ok(exe)
+}
+
+/// The .deb package belongs to the system: its package manager installs it once the person gave the password.
+fn install_package(data: &[u8]) -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let deb = dir.path().join("twin-panel.deb");
+    std::fs::write(&deb, data)?;
+    let out = Command::new("pkexec").args(["apt-get", "install", "-y", "--allow-downgrades"]).arg(&deb).output()?;
+    if out.status.success() {
+        return Ok(());
+    }
+    let text = String::from_utf8_lossy(&out.stderr);
+    Err(io::Error::other(text.trim().lines().last().unwrap_or("pkexec").to_string()))
+}
+
+fn replace(exe: &Path, data: &[u8]) -> io::Result<()> {
+    let (new, old) = (with_ending(exe, ".neu"), with_ending(exe, ".alt"));
+    let done = unpack(&new, data).and_then(|()| {
+        // the same rights as before; on Linux running it is one of them
+        #[cfg(unix)]
+        std::fs::set_permissions(&new, std::fs::metadata(exe)?.permissions())?;
+        // Windows lets a running file be renamed, but not overwritten
+        let _ = std::fs::remove_file(&old);
+        std::fs::rename(exe, &old)?;
+        std::fs::rename(&new, exe).inspect_err(|_| _ = std::fs::rename(&old, exe))
+    });
+    done.inspect_err(|_| _ = std::fs::remove_file(&new))
+}
+
+#[cfg(windows)]
+fn unpack(to: &Path, data: &[u8]) -> io::Result<()> {
+    if !data.starts_with(b"MZ") {
+        return Err(io::Error::other("not a Windows program"));
+    }
+    std::fs::write(to, data)
+}
+
+#[cfg(unix)]
+fn unpack(to: &Path, data: &[u8]) -> io::Result<()> {
+    let archive = with_ending(to, ".tar.gz");
+    std::fs::write(&archive, data)?;
+    let out = Command::new("tar").arg("-xzOf").arg(&archive).arg("bin/twin-panel").output();
+    let _ = std::fs::remove_file(&archive);
+    let out = out?;
+    if !out.status.success() || !out.stdout.starts_with(b"\x7fELF") {
+        return Err(io::Error::other("no program in the archive"));
+    }
+    std::fs::write(to, out.stdout)
+}
+
+/// Starts the new version. Virus scanners often hold a fresh file for some seconds. If it does not start at all,
+/// the one before comes back, or there would be no program left.
+fn start(de: bool, exe: &Path) -> Result<(), String> {
+    start_with(exe, 15, Duration::from_secs(1)).map_err(|e| match put_back(exe) {
+        Ok(()) => format!("{} ({e})", tr(de, "Die bisherige Version bleibt installiert.", "The version before stays.")),
+        Err(b) => {
+            let text = tr(de, "Bitte das Programm neu herunterladen.", "Please download the program again.");
+            format!("{text} ({e}; {b})")
+        }
+    })
+}
+
+fn put_back(exe: &Path) -> io::Result<()> {
+    let old = with_ending(exe, ".alt");
+    // without the file before nothing is deleted; the scanner may have taken the new one away already
+    std::fs::metadata(&old)?;
+    let _ = std::fs::remove_file(exe);
+    std::fs::rename(old, exe)
+}
+
+fn start_with(exe: &Path, tries: u32, pause: Duration) -> Result<(), String> {
+    let mut last = String::new();
+    for _ in 0..tries {
+        match Command::new(exe).arg(FLAG).spawn() {
+            Ok(mut child) => {
+                // if it ends at once, the old window stays open
+                std::thread::sleep(pause * 3);
+                return match child.try_wait() {
+                    Ok(Some(end)) if !end.success() => Err(end.to_string()),
+                    _ => Ok(()),
+                };
+            }
+            Err(e) => last = e.to_string(),
+        }
+        std::thread::sleep(pause);
+    }
+    Err(last)
+}
+
+/// Removes the program file before; right after the new start it can still be held for a moment.
+fn clean_up() {
+    let Ok(old) = std::env::current_exe().map(|e| with_ending(&e, ".alt")) else { return };
+    if old.exists() {
+        std::thread::spawn(move || {
+            for _ in 0..20 {
+                if std::fs::remove_file(&old).is_ok() {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(500));
+            }
+        });
+    }
+}
+
+impl App {
+    /// The newer version found last, for the button in the menu bar.
+    pub fn update_found(&self) -> Option<&str> {
+        Some(self.set.free(FOUND)).filter(|v| newer(v, VERSION))
+    }
+
+    /// Looks for an update once after the start, unseen, and takes in what it found.
+    pub fn update_frame(&mut self, ctx: &egui::Context) {
+        if self.shot.is_some() {
+            return;
+        }
+        let now = chrono::Utc::now().timestamp();
+        if !std::mem::replace(&mut self.x.update.begun, true) {
+            clean_up();
+            if self.set.free(OFF) != "1" && due(self.set.free(LAST).parse().unwrap_or(0), now) {
+                let ((tx, rx), de, ctx) = (mpsc::channel(), self.de, ctx.clone());
+                self.x.update.rx = Some(rx);
+                std::thread::spawn(move || {
+                    let _ = tx.send(look(de));
+                    ctx.request_repaint();
+                });
+            }
+        }
+        // without the internet the start must not begin with an error
+        if let Some(found) = self.x.update.rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            self.x.update.rx = None;
+            if let Ok(v) = found {
+                self.update_note(v);
+            }
+        }
+    }
+
+    fn update_note(&mut self, found: Option<String>) {
+        self.set.set_free(LAST, &chrono::Utc::now().timestamp().to_string());
+        self.set.set_free(FOUND, found.as_deref().unwrap_or_default());
+        self.save_conf();
+    }
+
+    /// 0 looks for an update, 1 offers all versions, 2 shows on the web what is new.
+    pub fn update_cmd(&mut self, what: u8) {
+        let de = self.de;
+        match what {
+            0 => self.spawn(tr(de, "Suche nach Updates", "Looking for updates"), move |_, _| match look(de) {
+                Ok(v) => Out::Then(Box::new(move |app| app.update_answer(v))),
+                Err(e) => Out::Msg("Update".into(), e, false),
+            }),
+            1 => self.spawn(tr(de, "Versionen laden", "Loading the versions"), move |_, _| match versions(de) {
+                Ok(v) => Out::Then(Box::new(move |app| app.tool(Versions(v)))),
+                Err(e) => Out::Msg("Update".into(), e, false),
+            }),
+            _ => self.web(&format!("{REPO}/releases")),
+        }
+    }
+
+    fn update_answer(&mut self, found: Option<String>) {
+        self.update_note(found.clone());
+        match found {
+            Some(v) => self.tool(Fresh(v)),
+            None => {
+                let text = tr(self.de, "ist die neueste.", "is the newest one.");
+                self.info(tr(self.de, "Alles aktuell", "Up to date"), format!("Version {VERSION} {text}"));
+            }
+        }
+    }
+
+    pub fn update_open(&mut self) {
+        if let Some(v) = self.update_found().map(str::to_string) {
+            self.tool(Fresh(v));
+        }
+    }
+
+    fn update_install(&mut self, version: String) {
+        let de = self.de;
+        if self.job.is_some() || !self.bg.is_empty() || !self.x.checks_bg.is_empty() || !self.x.ftp_bg.is_empty() {
+            let text = "Im Hintergrund wird noch gearbeitet. Bitte danach noch einmal versuchen.";
+            return self
+                .info("Update", tr(de, text, "Work is still going on in the background. Please try again after it."));
+        }
+        let title = format!("{} {version}", tr(de, "Installiere Version", "Installing version"));
+        self.spawn(&title, move |stop, note| match install(de, &version, &Watch { stop, note }) {
+            Ok(exe) => Out::Then(Box::new(move |app| app.update_start(exe))),
+            Err(e) => Out::Msg(tr(de, "Nicht installiert", "Not installed").into(), e, false),
+        });
+    }
+
+    fn update_start(&mut self, exe: PathBuf) {
+        let de = self.de;
+        // saved before the start, so that the new version reads the latest state
+        self.save_conf();
+        self.spawn(tr(de, "Das Programm startet neu", "The program starts again"), move |_, _| match start(de, &exe) {
+            Ok(()) => Out::Then(Box::new(|app| app.todo.push(Cmd::Exit))),
+            Err(e) => Out::Msg(tr(de, "Nicht gestartet", "Not started").into(), e, false),
+        });
+    }
+
+    fn web(&mut self, url: &str) {
+        if self.shot.is_none() {
+            if let Err(e) = open::that_detached(url) {
+                self.error(e);
+            }
+        }
+    }
+}
+
+fn heading(text: &str) -> egui::RichText {
+    egui::RichText::new(text).size(20.0).strong()
+}
+
+/// The button Enter presses.
+fn main_button(ui: &mut egui::Ui, text: &str) -> bool {
+    let text = egui::RichText::new(text).color(Color32::WHITE);
+    ui.add(egui::Button::new(text).fill(BLUE).min_size(vec2(110.0, 26.0))).clicked()
+}
+
+fn button(ui: &mut egui::Ui, text: &str) -> bool {
+    ui.add(egui::Button::new(text).min_size(vec2(90.0, 26.0))).clicked()
+}
+
+fn window(ctx: &egui::Context, width: f32, add: impl FnOnce(&mut egui::Ui)) -> bool {
+    let frame = egui::Frame::popup(&ctx.global_style()).inner_margin(20.0);
+    let r = egui::Modal::new(egui::Id::unique("update")).frame(frame).show(ctx, |ui| {
+        ui.set_width(width);
+        ui.spacing_mut().item_spacing.y = 6.0;
+        add(ui);
+    });
+    !r.should_close()
+}
+
+/// A newer version is there.
+struct Fresh(String);
+
+impl form::Tool for Fresh {
+    fn show(&mut self, app: &mut App, ctx: &egui::Context, enter: bool) -> bool {
+        let (de, mut go, mut later, mut news) = (app.de, enter, false, false);
+        let open = window(ctx, 420.0, |ui| {
+            ui.label(heading(&format!("Version {} {}", self.0, tr(de, "ist da", "is here"))));
+            let text = tr(
+                de,
+                "Das Programm lädt die neue Version und startet dann von selbst neu. Alle Einstellungen bleiben erhalten.",
+                "The program loads the new version and then starts again by itself. All settings are kept.",
+            );
+            ui.label(format!("{} {VERSION}. {text}", tr(de, "Installiert ist Version", "Installed is version")));
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                go |= main_button(ui, tr(de, "Jetzt installieren", "Install now"));
+                later = button(ui, tr(de, "Später", "Later"));
+                news = button(ui, tr(de, "Was ist neu?", "What is new?"));
+            });
+        });
+        if news {
+            app.update_cmd(2);
+        }
+        if go && open {
+            app.update_install(self.0.clone());
+        }
+        open && !go && !later
+    }
+}
+
+/// All versions, to go back to an older one.
+struct Versions(Vec<Release>);
+
+impl form::Tool for Versions {
+    fn show(&mut self, app: &mut App, ctx: &egui::Context, enter: bool) -> bool {
+        let (de, mut close, mut pick) = (app.de, enter, None);
+        let open = window(ctx, 420.0, |ui| {
+            ui.label(heading(tr(de, "Andere Version installieren", "Install another version")));
+            ui.label(tr(
+                de,
+                "Macht eine neue Version Probleme, lässt sich hier eine frühere installieren. Alle Einstellungen bleiben erhalten.",
+                "If a new version causes trouble, an earlier one can be installed here. All settings are kept.",
+            ));
+            ui.add_space(6.0);
+            egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+                egui::Grid::new("versions").num_columns(3).striped(true).spacing([32.0, 8.0]).show(ui, |ui| {
+                    for r in &self.0 {
+                        ui.strong(&r.version);
+                        ui.label(&r.date);
+                        if r.version == VERSION {
+                            ui.label(tr(de, "ist installiert", "is installed"));
+                        } else if button(ui, tr(de, "Installieren", "Install")) {
+                            pick = Some(r.version.clone());
+                        }
+                        ui.end_row();
+                    }
+                });
+            });
+            ui.add_space(10.0);
+            ui.horizontal(|ui| close |= main_button(ui, tr(de, "Abbrechen", "Cancel")));
+        });
+        let picked = pick.is_some();
+        if let Some(v) = pick {
+            app.update_install(v);
+        }
+        open && !close && !picked
+    }
+}
+
+/// The window about the program.
+#[derive(Default)]
+pub struct About(Option<egui::TextureHandle>);
+
+impl About {
+    fn icon(&mut self, ctx: &egui::Context) -> egui::TextureId {
+        let load = || {
+            let png = image::load_from_memory(include_bytes!("../packaging/icon.png")).unwrap_or_default().to_rgba8();
+            let size = [png.width() as usize, png.height() as usize];
+            ctx.load_texture("about", egui::ColorImage::from_rgba_unmultiplied(size, &png), Default::default())
+        };
+        self.0.get_or_insert_with(load).id()
+    }
+}
+
+impl form::Tool for About {
+    fn show(&mut self, app: &mut App, ctx: &egui::Context, enter: bool) -> bool {
+        let (de, icon) = (app.de, self.icon(ctx));
+        let (mut close, mut run, mut link) = (enter, None, None);
+        let mut looks = app.set.free(OFF) != "1";
+        let open = window(ctx, 460.0, |ui| {
+            ui.horizontal(|ui| {
+                ui.image((icon, vec2(64.0, 64.0)));
+                ui.add_space(6.0);
+                ui.vertical(|ui| {
+                    ui.add_space(8.0);
+                    ui.label(heading("Twin Panel").size(25.0));
+                    ui.label(format!("Version {VERSION}"));
+                });
+            });
+            ui.add_space(6.0);
+            let text = "Dateimanager mit zwei Fenstern für Windows und Linux.";
+            ui.label(tr(de, text, "File manager with two panels for Windows and Linux."));
+            ui.add_space(4.0);
+            egui::Grid::new("about").num_columns(2).spacing([20.0, 6.0]).show(ui, |ui| {
+                for (what, text, url) in [
+                    (tr(de, "Entwickelt von", "Made by"), "DcBexter", "https://github.com/DcBexter".to_string()),
+                    (tr(de, "Quelltext", "Source code"), REPO, REPO.to_string()),
+                    (
+                        tr(de, "Fehler melden", "Report a bug"),
+                        tr(de, "Auf GitHub", "On GitHub"),
+                        format!("{REPO}/issues"),
+                    ),
+                    (
+                        tr(de, "Bibliotheken", "Libraries"),
+                        tr(de, "Lizenztexte herunterladen", "Download the licence texts"),
+                        format!("{REPO}/releases/download/v{VERSION}/LIZENZEN.txt"),
+                    ),
+                ] {
+                    ui.label(what);
+                    if ui.link(text).clicked() {
+                        link = Some(url);
+                    }
+                    ui.end_row();
+                }
+                ui.label(tr(de, "Lizenz", "Licence"));
+                ui.label("MIT, Open Source");
+                ui.end_row();
+            });
+            ui.add_space(4.0);
+            ui.label(tr(
+                de,
+                "Jeder darf das Programm kostenlos benutzen, verändern und weitergeben. Es gibt keine Gewähr.",
+                "Everyone may use, change and pass on the program free of charge. There is no warranty.",
+            ));
+            ui.collapsing(tr(de, "Lizenztext anzeigen", "Show the licence text"), |ui| {
+                egui::ScrollArea::vertical().max_height(180.0).show(ui, |ui| ui.label(include_str!("../LICENSE")));
+            });
+            let text = "Beim Start nach Updates suchen (höchstens alle 6 Stunden)";
+            ui.checkbox(&mut looks, tr(de, text, "Look for updates at start (every 6 hours at most)"));
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                close |= main_button(ui, tr(de, "Schließen", "Close"));
+                if button(ui, tr(de, "Nach Updates suchen", "Look for updates")) {
+                    run = Some(0);
+                }
+                if button(ui, tr(de, "Andere Version …", "Another version …")) {
+                    run = Some(1);
+                }
+            });
+        });
+        if looks != (app.set.free(OFF) != "1") {
+            app.set.set_free(OFF, if looks { "" } else { "1" });
+            app.save_conf();
+        }
+        if let Some(url) = link {
+            app.web(&url);
+        }
+        if let Some(n) = run {
+            app.update_cmd(n);
+        }
+        open && !close && run.is_none()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::e2e::{Rig, NONE};
+    use crate::{Dlg, Key};
+    use egui::accesskit::Role;
+
+    fn temp(name: &str) -> PathBuf {
+        std::env::temp_dir().join(format!("twin-panel-{name}-{}", std::process::id()))
+    }
+
+    #[test]
+    fn versions_and_pause() {
+        assert!(newer("v1.10.0", "1.9.9") && newer("2.0.0", "1.9.9"));
+        for old in ["v1.0.0", "1.0.1", "v1.0", "abc", "", "v2.0.0-beta.1"] {
+            assert!(!newer(old, "1.0.1"), "{old}");
+        }
+        assert!(due(0, 1_800_000_000) && !due(1000, 1000 + PAUSE - 1) && due(1000, 1000 + PAUSE) && due(2000, 1000));
+    }
+
+    #[test]
+    fn a_release_needs_the_file_for_this_system() {
+        let v = serde_json::json!({ "tag_name": "v0.3.0", "published_at": "2027-01-02T10:00:00Z", "assets": [
+            { "name": "Twin-Panel.exe", "browser_download_url": "https://x/y", "digest": "sha256:ab", "size": 5 },
+        ] });
+        let r = release(&v, "Twin-Panel.exe").unwrap();
+        assert_eq!((r.version.as_str(), r.date.as_str(), r.size), ("0.3.0", "02.01.2027", 5));
+        assert_eq!(release(&v, "Twin-Panel-Linux-amd64.deb"), None);
+        assert_eq!(release(&serde_json::json!({ "message": "Not Found" }), "Twin-Panel.exe"), None);
+    }
+
+    #[test]
+    fn only_with_the_right_sum() {
+        let want = "sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        assert!(sum_ok(b"abc", want));
+        assert!(!sum_ok(b"abd", want) && !sum_ok(b"abc", "") && !sum_ok(b"abc", "sha256:"));
+    }
+
+    #[test]
+    fn a_failure_leaves_the_program_alone() {
+        let exe = temp("update");
+        std::fs::write(&exe, "old").unwrap();
+        assert!(replace(&exe, b"<html>").is_err());
+        assert_eq!(std::fs::read(&exe).unwrap(), b"old");
+        assert!(!with_ending(&exe, ".neu").exists());
+        std::fs::remove_file(&exe).unwrap();
+    }
+
+    #[test]
+    fn a_failed_start_is_told() {
+        assert!(start_with(Path::new("no-such-twin-panel"), 2, Duration::ZERO).is_err());
+        // starts, but ends at once with an error
+        let bad = if cfg!(windows) { "where.exe" } else { "false" };
+        assert!(start_with(Path::new(bad), 1, Duration::from_millis(300)).is_err());
+    }
+
+    #[test]
+    fn the_version_before_comes_back() {
+        let exe = temp("back");
+        std::fs::write(&exe, "new").unwrap();
+        assert!(put_back(&exe).is_err() && exe.exists());
+        for new_there in [true, false] {
+            std::fs::write(with_ending(&exe, ".alt"), "old").unwrap();
+            if !new_there {
+                std::fs::remove_file(&exe).unwrap();
+            }
+            put_back(&exe).unwrap();
+            assert_eq!(std::fs::read(&exe).unwrap(), b"old");
+        }
+        std::fs::remove_file(&exe).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn swapping_keeps_the_old_file() {
+        let exe = temp("swap");
+        std::fs::write(&exe, "old").unwrap();
+        replace(&exe, b"MZ new").unwrap();
+        assert_eq!(std::fs::read(&exe).unwrap(), b"MZ new");
+        put_back(&exe).unwrap();
+        assert_eq!(std::fs::read(&exe).unwrap(), b"old");
+        std::fs::remove_file(&exe).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn swapping_keeps_the_rights() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = temp("swap");
+        std::fs::create_dir_all(dir.join("bin")).unwrap();
+        let exe = dir.join("bin/twin-panel");
+        std::fs::write(&exe, b"\x7fELF new").unwrap();
+        let archive = Command::new("tar").arg("-czC").arg(&dir).arg("bin").output().unwrap().stdout;
+        std::fs::write(&exe, "old").unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o700)).unwrap();
+        replace(&exe, &archive).unwrap();
+        assert_eq!(std::fs::read(&exe).unwrap(), b"\x7fELF new");
+        assert_eq!(std::fs::metadata(&exe).unwrap().permissions().mode() & 0o777, 0o700);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn windows_of_the_update() {
+        let mut r = Rig::new("updates", &[]);
+        assert!(r.app.update_found().is_none());
+        r.app.update_answer(None);
+        r.settle();
+        assert!(r.said().1.contains(VERSION));
+        assert!(r.calm());
+
+        // the found version stays in the menu bar until it is installed
+        r.app.update_answer(Some("99.0.0".into()));
+        r.settle();
+        r.click(Role::Button, "Später", 0);
+        assert!(r.calm());
+        r.click(Role::Button, "Update 99.0.0", 0);
+        assert!(r.sees(Role::Button, "Jetzt installieren"));
+        r.key(Key::Escape, NONE);
+        assert!(r.calm());
+
+        let old = |v: &str| Release {
+            version: v.into(),
+            date: "01.01.2027".into(),
+            url: String::new(),
+            digest: String::new(),
+            size: 0,
+        };
+        r.app.tool(Versions(vec![old(VERSION), old("0.0.1")]));
+        r.settle();
+        // the one that runs offers no button
+        assert_eq!(r.all(Role::Button, "Installieren").len(), 1);
+        r.click(Role::Button, "Abbrechen", 0);
+        assert!(r.calm());
+
+        r.menu("Hilfe", "Über Twin Panel...");
+        assert!(matches!(r.app.dlg, Dlg::Tool(_)));
+        assert!(r.sees(Role::Label, &format!("Version {VERSION}")));
+        r.click(Role::CheckBox, "Beim Start nach Updates suchen (höchstens alle 6 Stunden)", 0);
+        assert_eq!(r.app.set.free(OFF), "1");
+        r.click(Role::Button, "Schließen", 0);
+        assert!(r.calm());
+    }
+}

@@ -3,6 +3,14 @@ use std::io::{self, Read, Write};
 use std::net::TcpStream;
 use std::sync::Arc;
 
+/// The one crypto library for FTPS and updates. Named wherever TLS starts: with two in the program rustls would stop it.
+// ponytail: ring lacks the post-quantum key exchange, which is all the deprecation says; aws-lc-rs has it, but
+// brings a C build along. Switch once ring is dropped from rustls.
+#[allow(deprecated)]
+pub fn crypto() -> Arc<rustls::crypto::CryptoProvider> {
+    Arc::new(rustls::crypto::ring::default_provider())
+}
+
 /// One verified server identity and session cache for control and data connections.
 pub(super) struct Security {
     name: ServerName<'static>,
@@ -15,7 +23,11 @@ impl Security {
     }
 
     pub(super) fn with_roots(host: &str, roots: RootCertStore) -> io::Result<Self> {
-        let config = ClientConfig::builder().with_root_certificates(roots).with_no_client_auth();
+        let config = ClientConfig::builder_with_provider(crypto())
+            .with_safe_default_protocol_versions()
+            .map_err(io::Error::other)?
+            .with_root_certificates(roots)
+            .with_no_client_auth();
         let name = ServerName::try_from(host.to_owned()).map_err(io::Error::other)?;
         Ok(Self { name, config: Arc::new(config) })
     }

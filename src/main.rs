@@ -38,6 +38,7 @@ mod syncdlg;
 mod sys;
 mod thumbs;
 mod tools;
+mod update;
 mod viewer;
 mod views;
 mod watch;
@@ -310,6 +311,10 @@ const MENUS: &[(&str, &str, &[Item])] = &[
         "Help",
         &[
             ("Tastatur", "Keyboard", "F1", Some(Cmd::Keys)),
+            SEP,
+            ("Nach Updates suchen...", "Look for updates...", "", Some(Cmd::X(cmds::X::Update(0)))),
+            ("Andere Version installieren...", "Install another version...", "", Some(Cmd::X(cmds::X::Update(1)))),
+            ("Was ist neu?", "What is new?", "", Some(Cmd::X(cmds::X::Update(2)))),
             SEP,
             ("Über Twin Panel...", "About Twin Panel...", "", Some(Cmd::About)),
         ],
@@ -1693,9 +1698,9 @@ impl App {
                 self.save_conf();
             }
             Cmd::CopyNames => ctx.copy_text(names.join("\n")),
-            Cmd::CopyPaths => ctx.copy_text(
-                names.iter().map(|n| dir.join(n).display().to_string()).collect::<Vec<_>>().join("\n"),
-            ),
+            Cmd::CopyPaths => {
+                ctx.copy_text(names.iter().map(|n| dir.join(n).display().to_string()).collect::<Vec<_>>().join("\n"))
+            }
             Cmd::CalcSpace => self.calc_space(&names, &dir),
             Cmd::NewFile => self.new_file(),
             Cmd::Rename => self.rename_one(&names),
@@ -1709,14 +1714,7 @@ impl App {
                 dir.display().to_string(),
             ),
             Cmd::Exit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
-            Cmd::About => self.info(
-                "Twin Panel",
-                tr(
-                    de,
-                    "Twin Panel 0.1\nZwei-Fenster-Dateimanager.\nKeine Registrierung, keine Erinnerungsfenster, keine Einschränkungen.",
-                    "Twin Panel 0.1\nTwo-panel file manager.\nNo registration, no reminder windows, no restrictions.",
-                ),
-            ),
+            Cmd::About => self.tool(update::About::default()),
             Cmd::Keys => self.info(tr(de, "Tastatur", "Keyboard"), tr(de, KEYS_DE, KEYS_EN)),
             Cmd::Lang => {
                 self.de ^= true;
@@ -2235,6 +2233,7 @@ impl App {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let resp = ui.menu_button(title, |ui| self.menu_items(ui, items)).response;
                         as_item(ui, resp);
+                        self.update_button(ui);
                     });
                 } else {
                     let resp = ui.menu_button(title, |ui| self.menu_items(ui, items)).response;
@@ -2245,6 +2244,15 @@ impl App {
                 }
             }
         });
+    }
+
+    /// A newer version was found: a button beside the help menu offers it.
+    fn update_button(&mut self, ui: &mut egui::Ui) {
+        let Some(v) = self.update_found() else { return };
+        let text = egui::RichText::new(format!("Update {v}")).color(Color32::WHITE);
+        if ui.add(egui::Button::new(text).fill(Color32::from_rgb(0, 103, 192))).clicked() {
+            self.update_open();
+        }
     }
 
     fn menu_items(&mut self, ui: &mut egui::Ui, items: &[Item]) {
@@ -4039,6 +4047,7 @@ impl eframe::App for App {
         self.keys(&ctx);
         self.work(&ctx);
         self.watch_frame(&ctx, ctx.input(|i| i.focused));
+        self.update_frame(&ctx);
         self.ftp_frame(&ctx);
         self.ftp_keep(&ctx);
         self.layout(ui);
@@ -4138,9 +4147,25 @@ fn main() -> eframe::Result {
     let conf = conf_path().filter(|_| shot.is_none()).and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
     // only one copy at a time, when the settings say so: the running one comes to the front
     let lock = shot.is_none().then(wire::only_copy);
-    if matches!(lock, Some(Err(true))) && search.is_none() && conf.lines().any(|l| l == "set.operation.nur_1_kopie=1") {
+    let updated = args.iter().any(|a| a == update::FLAG);
+    if matches!(lock, Some(Err(true)))
+        && !updated
+        && search.is_none()
+        && conf.lines().any(|l| l == "set.operation.nur_1_kopie=1")
+    {
         wire::show_other();
         return Ok(());
+    }
+    if updated {
+        // the version before is still closing: this one takes the lock once that is gone
+        std::thread::spawn(|| {
+            for _ in 0..60 {
+                match wire::only_copy() {
+                    Ok(lock) => return std::mem::forget(lock),
+                    Err(_) => std::thread::sleep(Duration::from_millis(500)),
+                }
+            }
+        });
     }
     viewport = saved_position(viewport, &conf);
     let mut options = eframe::NativeOptions::default();
@@ -4358,7 +4383,7 @@ mod tests {
         assert!(app.panels.iter().any(|p| p.dir == drive));
 
         let tree = run(&mut app, vec![]);
-        for label in ["1", "2", "3", "Programm-Information", "Registrier-Info"] {
+        for label in ["1", "2", "3", "Programm-Information"] {
             assert!(tree.nodes.iter().any(|(_, n)| n.role() == egui::Role::Button && n.label() == Some(label)));
         }
         assert!(matches!(app.dlg, Dlg::None));

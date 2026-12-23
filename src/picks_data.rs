@@ -270,8 +270,11 @@ pub const GROUPS: &[(&str, &str, &[Row])] = &[
     ]),
     ("Hilfe", "Help", &[
         ("cm_About", "Info über das Programm", "about the program"),
+        ("cm_CheckForUpdates", "Nach Updates suchen", "look for updates"),
         ("cm_HelpIndex", "Hilfe", "help"),
         ("cm_Keyboard", "Tastenübersicht", "keyboard overview"),
+        ("cm_OtherVersion", "Andere Version installieren", "install another version"),
+        ("cm_VisitHomepage", "Was ist neu? (Internet)", "what is new? (web)"),
     ]),
     ("Konfiguration", "Configuration", &[
         ("cm_7ZipPackerConfig", "Einstellungen: 7-Zip-Packer", "settings: 7-Zip packer"),

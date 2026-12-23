@@ -2,6 +2,7 @@
 //! transfers that are taken up again when the data stops.
 #[path = "ftp_transport.rs"]
 mod transport;
+pub use transport::crypto;
 use transport::{Channel, Security};
 
 use crate::sys;

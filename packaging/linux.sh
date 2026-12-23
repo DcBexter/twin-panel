@@ -15,7 +15,7 @@ install -Dm644 packaging/twin-panel.desktop "$root/usr/share/applications/twin-p
 install -Dm644 LICENSE "$root/usr/share/doc/twin-panel/copyright"
 install -Dm644 target/LIZENZEN.txt "$root/usr/share/doc/twin-panel/LIZENZEN.txt"
 mkdir -p dist
-tar -C "$root/usr" --owner=0 --group=0 -czf "dist/Twin-Panel-$version-Linux-x86_64.tar.gz" bin share
+tar -C "$root/usr" --owner=0 --group=0 -czf "dist/Twin-Panel-Linux-x86_64.tar.gz" bin share
 
 # Fenster- und Grafikbibliotheken lädt das Programm erst beim Start, ldd zeigt sie nicht.
 mkdir "$root/DEBIAN"
@@ -31,4 +31,4 @@ Depends: libc6 (>= 2.39), libgcc-s1, libwayland-client0, libwayland-cursor0, lib
 Recommends: libarchive-tools, mesa-vulkan-drivers, xdg-utils
 Description: Two-panel file manager
 CONTROL
-dpkg-deb --root-owner-group --build "$root" "dist/Twin-Panel-$version-Linux-amd64.deb"
+dpkg-deb --root-owner-group --build "$root" "dist/Twin-Panel-Linux-amd64.deb"
