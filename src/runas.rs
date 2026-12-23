@@ -271,6 +271,8 @@ pub mod linux {
                 let c = x11rb::connect(None).unwrap().0;
                 c.list_hosts().unwrap().reply().unwrap().hosts.into_iter().map(|h| h.address).collect::<Vec<_>>()
             };
+            // the server forgets everything when its last program leaves; a desktop always has one
+            let _stay = x11rb::connect(None).unwrap();
             let out = let_in("daemon").unwrap();
             assert!(hosts().contains(&b"localuser\0daemon".to_vec()));
             // he is in already: nobody takes that back but the one who gave it
