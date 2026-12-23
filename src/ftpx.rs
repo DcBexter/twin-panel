@@ -1,6 +1,6 @@
 //! FTP commands beyond connecting and copying: hidden files, the transfer mode, stopping,
 //! taking a download up again, and the list of downloads for later.
-use super::{extra, ftp, tools, tr, App, Out, Path, PathBuf};
+use super::{extra, ftp, tools, tr, App, Ask, Out, Path, PathBuf};
 use extra::{download, rjoin, say, Guard};
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::Mutex;
@@ -25,8 +25,99 @@ impl App {
             2 => self.ftp_resume(),
             3 => self.ftp_transfer_mode(),
             4 => self.ftp_add_to_list(),
-            _ => self.ftp_show_list(),
+            5 => self.ftp_show_list(),
+            6 => self.ftp_chmod_ask(),
+            _ => self.ftp_raw_ask(),
         }
+    }
+
+    /// The rights of the marked server files, asked for in octal with the current ones shown.
+    fn ftp_chmod_ask(&mut self) {
+        let de = self.de;
+        let a = self.active;
+        let Some((_, path)) = self.panels[a].remote.clone() else {
+            let text = tr(
+                de,
+                "Bitte zuerst im Fenster des Servers Dateien markieren.",
+                "Please mark files in the server's panel first.",
+            );
+            return self.info("FTP", text);
+        };
+        let names: Vec<String> = self.panels[a].targets().into_iter().filter(|n| n != "..").collect();
+        let Some(first) = names.first().cloned() else { return };
+        let Some(conn) = self.ftp.as_mut() else {
+            return self.info("FTP", tr(de, "Keine Verbindung.", "Not connected."));
+        };
+        let listed = conn.list(&path);
+        let mode = match listed {
+            Ok(items) => items.iter().find(|i| i.name == first).and_then(|i| i.mode),
+            Err(e) => return self.error(e),
+        };
+        let mode = mode.unwrap_or(0o644);
+        let what = match names.len() {
+            1 => format!("{first}: {}", rights_text(mode)),
+            n => format!("{n} {}: {}", tr(de, "Einträge", "entries"), rights_text(mode)),
+        };
+        let label = format!("{what}\n{}", tr(de, "Neue Rechte, oktal (z.B. 644):", "New rights, octal (e.g. 644):"));
+        let title = tr(de, "Rechte ändern", "Change rights");
+        self.input(Ask::FtpChmod, title, label, format!("{mode:o}"));
+    }
+
+    /// SITE CHMOD for the names the panel had marked when the question was asked.
+    pub(crate) fn ftp_chmod(&mut self, a: usize, text: &str, de: bool) {
+        let Some((_, path)) = self.panels[a].remote.clone() else { return };
+        let mode = u32::from_str_radix(text.trim(), 8).ok().filter(|m| *m <= 0o7777);
+        let Some(mode) = mode else {
+            let text =
+                tr(de, "Bitte die Rechte oktal eingeben, z.B. 644.", "Please type the rights in octal, e.g. 644.");
+            return self.error(text);
+        };
+        let names: Vec<String> = self.panels[a].targets().into_iter().filter(|n| n != "..").collect();
+        self.ftp_transfer(tr(de, "Rechte ändern", "Change rights"), move |c, stop, note| {
+            for n in &names {
+                if stop.load(Relaxed) {
+                    break;
+                }
+                let full = rjoin(&path, n);
+                say(note, &full);
+                c.chmod(&full, mode)?;
+            }
+            Ok(())
+        });
+    }
+
+    /// The raw command window: one line to the server, its reply shown.
+    fn ftp_raw_ask(&mut self) {
+        let de = self.de;
+        if self.ftp.is_none() {
+            return self.info("FTP", tr(de, "Keine Verbindung.", "Not connected."));
+        }
+        let title = tr(de, "Befehl an den Server", "Command to the server");
+        let label = tr(de, "Befehl, z.B. SITE HELP oder NOOP:", "Command, e.g. SITE HELP or NOOP:");
+        self.input(Ask::FtpRaw, title, label.into(), String::new());
+    }
+
+    pub(crate) fn ftp_raw(&mut self, text: &str, de: bool) {
+        let line = text.trim().to_string();
+        if line.is_empty() {
+            return;
+        }
+        let Some(mut conn) = self.ftp.take() else {
+            return self.info("FTP", tr(de, "Keine Verbindung.", "Not connected."));
+        };
+        let title = tr(de, "Befehl an den Server", "Command to the server");
+        self.spawn(title, move |_stop, _note| {
+            let reply = conn.raw(&line);
+            // a refused command keeps the connection; a broken one is dropped
+            let alive = reply.is_ok() || conn.pwd().is_ok();
+            Out::Then(Box::new(move |app: &mut App| {
+                app.ftp = alive.then_some(conn);
+                match reply {
+                    Ok(t) => app.info(title, if t.is_empty() { "OK".to_string() } else { t }),
+                    Err(e) => app.error(e),
+                }
+            }))
+        });
     }
 
     fn ftp_toggle_hidden(&mut self) {
@@ -215,6 +306,11 @@ impl App {
             }))
         });
     }
+}
+
+/// The rights as the nine letters of a Unix listing, e.g. 0o644 -> "rw-r--r--".
+fn rights_text(mode: u32) -> String {
+    (0..9).map(|i| if mode & (1 << (8 - i)) != 0 { ['r', 'w', 'x'][i % 3] } else { '-' }).collect()
 }
 
 /// The download list as one line per entry: server and path there, then the target here.

@@ -767,6 +767,8 @@ enum Ask {
     /// network drive: connect (true) or disconnect, where the system has no window of its own
     Net(bool),
     FtpMkDir,
+    FtpChmod,
+    FtpRaw,
     X(cmds::Q),
 }
 

@@ -60,12 +60,41 @@ pub struct Conf {
     pub cache: bool,
     /// the firewall server the connection goes through (the control and the passive data connections)
     pub proxy: Option<Proxy>,
+    /// minutes the server's MLSD times are ahead of UTC, for servers that do not send UTC (0 = they do)
+    pub time_shift: i64,
 }
 
-/// A firewall server: HTTP CONNECT, or SOCKS5 (with a login when `user` is set).
+/// The kinds of firewall server. The record in the settings says "http", "socks" (SOCKS5) or "socks4".
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ProxyKind {
+    #[default]
+    Http,
+    Socks4,
+    Socks5,
+}
+
+impl ProxyKind {
+    pub fn from_record(s: &str) -> ProxyKind {
+        match s {
+            "socks" => ProxyKind::Socks5,
+            "socks4" => ProxyKind::Socks4,
+            _ => ProxyKind::Http,
+        }
+    }
+
+    pub fn record(self) -> &'static str {
+        match self {
+            ProxyKind::Http => "http",
+            ProxyKind::Socks4 => "socks4",
+            ProxyKind::Socks5 => "socks",
+        }
+    }
+}
+
+/// A firewall server: HTTP CONNECT, SOCKS4a or SOCKS5 (with a login when `user` is set).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Proxy {
-    pub socks: bool,
+    pub kind: ProxyKind,
     pub host: String,
     pub port: u16,
     pub user: String,
@@ -92,6 +121,7 @@ impl Default for Conf {
             mlsd: None,
             cache: false,
             proxy: None,
+            time_shift: 0,
         }
     }
 }
@@ -105,6 +135,10 @@ pub struct Item {
     pub mtime: i64,
     /// "dd.mm.yyyy hh:mm" (00:00 when the listing gives only a year), "" when unknown
     pub date: String,
+    /// the rights as an octal mode (0o644), when the listing gives them
+    pub mode: Option<u32>,
+    /// a symbolic link: its target as the listing names it ("" when it names none)
+    pub link: Option<String>,
 }
 
 pub struct Ftp {
@@ -701,6 +735,12 @@ impl Ftp {
     /// The listing of `dir` from the server: MLSD where the settings and the server allow it, else LIST.
     fn fetch(&mut self, dir: &str) -> io::Result<Vec<Item>> {
         self.cwd(dir)?;
+        let mut items = self.fetch_listing()?;
+        self.resolve_links(dir, &mut items)?;
+        Ok(items)
+    }
+
+    fn fetch_listing(&mut self) -> io::Result<Vec<Item>> {
         if self.conf.mlsd != Some(false) && !self.no_mlsd {
             match self.listing("MLSD") {
                 // a server without MLSD answers with a 5xx line: the automatic choice falls back to LIST, and keeps to it
@@ -711,6 +751,19 @@ impl Ftp {
             }
         }
         self.listing(if self.conf.hidden { "LIST -a" } else { "LIST" })
+    }
+
+    /// A link is a folder when the server takes a CWD to its target. Only the links cost a command.
+    fn resolve_links(&mut self, dir: &str, items: &mut [Item]) -> io::Result<()> {
+        if !items.iter().any(|i| i.link.is_some()) {
+            return Ok(());
+        }
+        for i in items.iter_mut() {
+            let Some(t) = i.link.as_deref().filter(|t| !t.is_empty()) else { continue };
+            let path = if t.starts_with('/') { t.to_string() } else { format!("{}/{t}", dir.trim_end_matches('/')) };
+            i.is_dir = self.cwd(&path).is_ok();
+        }
+        self.cwd(dir)
     }
 
     /// One listing command over a data connection, read in the names' code page.
@@ -727,8 +780,9 @@ impl Ftp {
         expect(fin?, 2)?;
         let (y, m) = today();
         let text = names_text(self.cp, &buf);
+        let shift = self.conf.time_shift;
         let items = match cmd {
-            "MLSD" => text.lines().filter_map(parse_mlsd).collect::<Vec<_>>(),
+            "MLSD" => text.lines().filter_map(|l| parse_mlsd(l, shift)).collect::<Vec<_>>(),
             _ => text.lines().filter_map(|l| parse_line(l, y, m)).collect(),
         };
         Ok(items.into_iter().filter(|i| i.name != "." && i.name != "..").collect())
@@ -867,6 +921,24 @@ impl Ftp {
         self.ok(&format!("RNTO {to}"), 2).map(|_| ())
     }
 
+    /// SITE CHMOD: the rights as an octal mode, e.g. 0o644.
+    pub fn chmod(&mut self, path: &str, mode: u32) -> io::Result<()> {
+        self.cache.clear();
+        self.ok(&format!("SITE CHMOD {mode:o} {path}"), 2).map(|_| ())
+    }
+
+    /// Any command line for the raw command window; the reply's last line comes back. Commands that
+    /// need a data connection are refused: nothing would read or write it.
+    pub fn raw(&mut self, line: &str) -> io::Result<String> {
+        const DATA: [&str; 9] = ["PORT", "PASV", "EPSV", "LIST", "NLST", "MLSD", "RETR", "STOR", "APPE"];
+        let verb = line.split_whitespace().next().unwrap_or("").to_ascii_uppercase();
+        if DATA.contains(&verb.as_str()) || verb == "STOU" {
+            return Err(invalid("this command needs a data connection; use the list or transfer commands"));
+        }
+        self.cache.clear();
+        self.cmd(line).map(|(_, text)| text)
+    }
+
     /// Forgets the listings kept (the person asked for a reread).
     pub fn forget(&mut self) {
         self.cache.clear();
@@ -927,6 +999,7 @@ fn item(name: &str, is_dir: bool, size: u64, (y, mo, d, h, mi): (i64, i64, i64, 
         size,
         mtime: crate::fsops::local_stamp(y, mo, d, h, mi, 0),
         date: format!("{d:02}.{mo:02}.{y:04} {h:02}:{mi:02}"),
+        ..Default::default()
     })
 }
 
@@ -964,8 +1037,24 @@ fn parse_unix(line: &str, year: i32, month: u32) -> Option<Item> {
         None => (tm.parse().ok()?, mo, day, 0, 0),
     };
     let name = t[i + 2].1.trim_start();
-    let name = if kind == 'l' { name.split(" -> ").next().unwrap_or(name) } else { name };
-    item(name, kind == 'd', t[i - 1].0.parse().unwrap_or(0), ts)
+    let (name, link) = match name.split_once(" -> ") {
+        Some((n, target)) if kind == 'l' => (n, Some(target.to_string())),
+        _ if kind == 'l' => (name, Some(String::new())),
+        _ => (name, None),
+    };
+    let mut it = item(name, kind == 'd', t[i - 1].0.parse().unwrap_or(0), ts)?;
+    it.mode = rwx_mode(&perm[1..]);
+    it.link = link;
+    Some(it)
+}
+
+/// The rights of a Unix listing ("rwxr-xr-x") as an octal mode. s and t count as execute, S and T do not.
+fn rwx_mode(s: &str) -> Option<u32> {
+    let b = s.as_bytes();
+    if b.len() != 9 {
+        return None;
+    }
+    Some((0..9).fold(0, |m, i| if matches!(b[i], b'-' | b'S' | b'T') { m } else { m | 1 << (8 - i) }))
 }
 
 /// `01-12-20  02:33PM       <DIR>          name` / `01-12-2020  02:33PM  12345 file.txt`
@@ -995,31 +1084,56 @@ pub fn parse_line(line: &str, year: i32, month: u32) -> Option<Item> {
     }
 }
 
-/// One line of an MLSD listing: "fact=value;fact=value; name" (RFC 3659). Only files and folders count.
-pub fn parse_mlsd(line: &str) -> Option<Item> {
+/// One line of an MLSD listing: "fact=value;fact=value; name" (RFC 3659). Folders, files and symbolic links count.
+/// The modify times are UTC unless the server is `shift` minutes ahead of it. Shown in this computer's zone.
+pub fn parse_mlsd(line: &str, shift: i64) -> Option<Item> {
     let (facts, name) = line.trim_end_matches(['\r', '\n']).split_once(' ')?;
-    let (mut kind, mut size, mut modify) = ("file", 0u64, "");
+    let (mut kind, mut size, mut modify, mut mode) = ("file", 0u64, "", None);
     for f in facts.split(';') {
         match f.split_once('=') {
             Some((k, v)) if k.eq_ignore_ascii_case("type") => kind = v,
             Some((k, v)) if k.eq_ignore_ascii_case("size") => size = v.parse().unwrap_or(0),
             Some((k, v)) if k.eq_ignore_ascii_case("modify") => modify = v,
+            Some((k, v)) if k.eq_ignore_ascii_case("unix.mode") => mode = u32::from_str_radix(v, 8).ok(),
             _ => {}
         }
     }
-    let is_dir = match kind.to_ascii_lowercase().as_str() {
-        "dir" => true,
-        "file" => false,
-        // "cdir" and "pdir" are the folder itself and its parent; links and devices are left out
+    let lower = kind.to_ascii_lowercase();
+    const SLINK: &str = "os.unix=slink:";
+    let (is_dir, link) = match lower.as_str() {
+        "dir" => (true, None),
+        "file" => (false, None),
+        // "cdir" and "pdir" are the folder itself and its parent; devices are left out
+        _ if lower.starts_with(SLINK) => (false, Some(kind[SLINK.len()..].to_string())),
         _ => return None,
     };
+    if name.is_empty() {
+        return None;
+    }
     // YYYYMMDDhhmmss, maybe with fractions of a second
     let t = |a: usize, b: usize| modify.get(a..b).and_then(|x| x.parse::<i64>().ok());
-    let when = match (t(0, 4), t(4, 6), t(6, 8), t(8, 10), t(10, 12)) {
-        (Some(y), Some(mo), Some(d), Some(h), Some(mi)) => (y, mo, d, h, mi),
-        _ => (1970, 1, 1, 0, 0),
+    let when = match (t(0, 4), t(4, 6), t(6, 8), t(8, 10), t(10, 12), t(12, 14)) {
+        (Some(y), Some(mo), Some(d), Some(h), Some(mi), Some(s)) => (y, mo, d, h, mi, s),
+        _ => (1970, 1, 1, 0, 0, 0),
     };
-    item(name, is_dir, size, when)
+    let mut it = at(name, is_dir, size, utc_secs(when)? - shift * 60);
+    it.mode = mode;
+    it.link = link;
+    Some(it)
+}
+
+/// The Unix seconds of a UTC date and time; None when there is no such moment.
+fn utc_secs((y, mo, d, h, mi, s): (i64, i64, i64, i64, i64, i64)) -> Option<i64> {
+    let date = chrono::NaiveDate::from_ymd_opt(y as i32, mo as u32, d as u32)?;
+    Some(date.and_hms_opt(h as u32, mi as u32, s as u32)?.and_utc().timestamp())
+}
+
+/// An entry with its Unix time; the date text is in this computer's zone.
+fn at(name: &str, is_dir: bool, size: u64, secs: i64) -> Item {
+    let date = chrono::DateTime::from_timestamp(secs, 0)
+        .map(|t| t.with_timezone(&chrono::Local).format("%d.%m.%Y %H:%M").to_string())
+        .unwrap_or_default();
+    Item { name: name.to_string(), is_dir, size, mtime: secs, date, ..Default::default() }
 }
 
 /// The names of a listing in the code page `cp` (65001 = UTF-8); a code page the system cannot read falls back to UTF-8.
@@ -1062,10 +1176,11 @@ fn dial(conf: &Conf, host: &str, port: u16) -> io::Result<(TcpStream, IpAddr)> {
     let mut s = s.ok_or(last)?;
     s.set_read_timeout(Some(CONNECT_TIMEOUT))?;
     s.set_write_timeout(Some(CONNECT_TIMEOUT))?;
-    if p.socks {
-        socks5(&mut s, p, &ip.to_string(), port)?;
-    } else {
-        http_connect(&mut s, p, &ip.to_string(), port)?;
+    match p.kind {
+        ProxyKind::Http => http_connect(&mut s, p, &ip.to_string(), port)?,
+        ProxyKind::Socks5 => socks5(&mut s, p, &ip.to_string(), port)?,
+        // SOCKS4a gives the name to the firewall server, which looks it up itself
+        ProxyKind::Socks4 => socks4(&mut s, p, host, port)?,
     }
     Ok((s, ip))
 }
@@ -1150,6 +1265,28 @@ fn socks5(s: &mut TcpStream, p: &Proxy, host: &str, port: u16) -> io::Result<()>
     };
     let mut rest = vec![0u8; len + 2];
     s.read_exact(&mut rest)
+}
+
+/// SOCKS4a (the host name goes to the firewall server): no password, only the user id.
+fn socks4(s: &mut TcpStream, p: &Proxy, host: &str, port: u16) -> io::Result<()> {
+    let refused = |what: &str| io::Error::other(format!("SOCKS4: {what}"));
+    if host.len() > 255 || host.contains('\0') || p.user.contains('\0') {
+        return Err(refused("the name or the user id is not allowed"));
+    }
+    let mut req = vec![4, 1];
+    req.extend_from_slice(&port.to_be_bytes());
+    req.extend_from_slice(&[0, 0, 0, 1]); // 0.0.0.1 marks the SOCKS4a form with a name
+    req.extend_from_slice(p.user.as_bytes());
+    req.push(0);
+    req.extend_from_slice(host.as_bytes());
+    req.push(0);
+    s.write_all(&req)?;
+    let mut r = [0u8; 8];
+    s.read_exact(&mut r)?;
+    match r[1] {
+        90 => Ok(()),
+        code => Err(refused(&format!("the server refused the connection (code {code})"))),
+    }
 }
 
 /// Standard base64 with padding (the Basic login of an HTTP firewall server).
@@ -1325,6 +1462,13 @@ impl FakeSession {
             "DELE" => self.dele(p),
             "RNFR" => self.rename_from(p),
             "RNTO" => self.rename_to(p),
+            // SITE CHMOD 644 /path: the path must exist
+            "SITE" => match arg.split_once(' ').and_then(|(_, rest)| rest.split_once(' ')) {
+                Some((_, path)) if self.fs.lock().unwrap().contains_key(&fake_path(&self.cwd, path)) => {
+                    "200 chmod ok".into()
+                }
+                _ => "550 no such file".into(),
+            },
             _ => "502 not implemented".into(),
         })
     }
@@ -1534,6 +1678,10 @@ pub fn fake_server(files: &[(&str, &[u8])]) -> (u16, FakeFs) {
 #[cfg(test)]
 #[path = "ftp_tls_tests.rs"]
 mod tls_tests;
+
+#[cfg(test)]
+#[path = "ftp_proxy_tests.rs"]
+mod proxy_tests;
 
 #[cfg(test)]
 mod tests {

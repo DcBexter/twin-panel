@@ -3963,6 +3963,7 @@ dependencies = [
  "regex",
  "ring",
  "rustls",
+ "rustls-native-certs",
  "same-file",
  "serde_json",
  "sha1",

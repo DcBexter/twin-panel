@@ -1470,6 +1470,8 @@ impl App {
             Ask::SelFromFile => self.selection_file_read(a, &dir, text, de),
             Ask::Net(connect) => self.net_address(connect, text, de),
             Ask::FtpMkDir => self.ftp_mkdir(a, text, de),
+            Ask::FtpChmod => self.ftp_chmod(a, text, de),
+            Ask::FtpRaw => self.ftp_raw(text, de),
             other => self.input_cmds(other, text),
         }
     }

@@ -19,7 +19,12 @@ pub(super) struct Security {
 
 impl Security {
     pub(super) fn new(host: &str) -> io::Result<Self> {
-        Self::with_roots(host, RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned()))
+        let mut roots = RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+        // the system's store too: companies add their own roots there. Unreadable entries are skipped.
+        for cert in rustls_native_certs::load_native_certs().certs {
+            let _ = roots.add(cert);
+        }
+        Self::with_roots(host, roots)
     }
 
     pub(super) fn with_roots(host: &str, roots: RootCertStore) -> io::Result<Self> {

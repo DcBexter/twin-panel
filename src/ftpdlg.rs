@@ -70,6 +70,8 @@ pub struct Entry {
     /// MLSD: None = as the server takes it, Some(true) = always, Some(false) = never
     pub mlsd: Option<bool>,
     pub cache: bool,
+    /// minutes the server's MLSD times are ahead of UTC (0 = the server sends UTC)
+    pub time_shift: i64,
     /// the firewall server by its name; "" = none
     pub proxy: String,
     /// the folder the connection sits in; "" = the top level
@@ -112,6 +114,7 @@ impl Entry {
             proxy: g(17).into(),
             folder: g(18).into(),
             dir: g(19) == "1",
+            time_shift: g(20).parse::<i64>().unwrap_or(0).clamp(-840, 840),
         })
     }
 
@@ -143,6 +146,7 @@ impl Entry {
             self.proxy.clone(),
             self.folder.clone(),
             b(self.dir),
+            if self.time_shift == 0 { String::new() } else { self.time_shift.to_string() },
         ];
         f.iter().map(|s| esc(s)).collect::<Vec<_>>().join("\t")
     }
@@ -344,7 +348,13 @@ fn firewall(set: &conf::Settings, name: &str) -> Result<Option<ftp::Proxy>, Stri
         .ok()
         .filter(|p| *p > 0)
         .ok_or_else(|| format!("Firewall-Server {name}: der Port ist keine Zahl"))?;
-    Ok(Some(ftp::Proxy { socks: f(1) == "socks", host: f(2), port, user: f(4), pass: open_secret(&f(5))? }))
+    Ok(Some(ftp::Proxy {
+        kind: ftp::ProxyKind::from_record(&f(1)),
+        host: f(2),
+        port,
+        user: f(4),
+        pass: open_secret(&f(5))?,
+    }))
 }
 
 /// What this program cannot do for a connection, said before anything is started; None = it can.
@@ -414,7 +424,7 @@ fn start_in(c: &mut ftp::Ftp, cd: Option<&str>, de: bool) -> (String, Option<Str
 #[derive(Default, Clone)]
 struct FirewallForm {
     name: String,
-    socks: bool,
+    kind: ftp::ProxyKind,
     server: String,
     user: String,
     pass: String,
@@ -429,7 +439,7 @@ impl FirewallForm {
         let f = |i: usize| r.get(i).cloned().unwrap_or_default();
         FirewallForm {
             name: f(0),
-            socks: f(1) == "socks",
+            kind: ftp::ProxyKind::from_record(&f(1)),
             server: format!("{}:{}", f(2), f(3)),
             user: f(4),
             pass: open_secret(&f(5)).unwrap_or_default(),
@@ -1424,6 +1434,14 @@ impl Details {
         );
         ui.checkbox(&mut self.e.cache, tr(de, "Besuchte Ordner zwischenspeichern", "Keep visited folders in a cache"));
         ui.horizontal(|ui| {
+            label(ui, tr(de, "Zeitversatz der Zeiten:", "Time offset of the times:"));
+            ui.add(egui::DragValue::new(&mut self.e.time_shift).range(-840..=840).suffix(" min")).on_hover_text(tr(
+                de,
+                "Nur wenn der Server Ortszeit statt UTC meldet: die Minuten dazu, die er vorgeht.",
+                "Only if the server sends local time instead of UTC: the minutes it is ahead.",
+            ));
+        });
+        ui.horizontal(|ui| {
             label(ui, tr(de, "Client-Zertifikat:", "Client certificate:"));
             // Mutual TLS with a client certificate is not available.
             ui.add_enabled_ui(false, |ui| {
@@ -1472,7 +1490,7 @@ impl form::Tool for Details {
     }
 }
 
-/// A firewall server: its type (HTTP CONNECT or SOCKS5), the server, a login. Its password is kept sealed.
+/// A firewall server: its type (HTTP CONNECT, SOCKS5 or SOCKS4a), the server, a login. Its password is kept sealed.
 pub struct Firewall {
     old: Option<String>,
     e: FirewallForm,
@@ -1484,7 +1502,8 @@ impl form::Tool for Firewall {
         let de = app.de;
         let mut ok = enter;
         let mut cancel = false;
-        let kinds = [tr(de, "HTTP (CONNECT)", "HTTP (CONNECT)"), "SOCKS5"];
+        let kinds = [tr(de, "HTTP (CONNECT)", "HTTP (CONNECT)"), "SOCKS5", "SOCKS4a"];
+        let order = [ftp::ProxyKind::Http, ftp::ProxyKind::Socks5, ftp::ProxyKind::Socks4];
         let closed = form::window(ctx, "ftpfirewall", tr(de, "Firewall-Server", "Firewall server"), 380.0, |ui| {
             let label = |ui: &mut egui::Ui, text: &str| {
                 ui.add_sized([110.0, 20.0], egui::Label::new(text));
@@ -1495,9 +1514,9 @@ impl form::Tool for Firewall {
             });
             ui.horizontal(|ui| {
                 label(ui, tr(de, "Typ:", "Type:"));
-                let mut kind = usize::from(self.e.socks);
+                let mut kind = order.iter().position(|k| *k == self.e.kind).unwrap_or(0);
                 if form::combo(ui, "ftp_fw_kind", &mut kind, &kinds, 250.0) {
-                    self.e.socks = kind == 1;
+                    self.e.kind = order[kind];
                 }
             });
             ui.horizontal(|ui| {
@@ -1542,7 +1561,7 @@ impl Firewall {
         let de = app.de;
         let name = self.e.name.trim().replace(['\t', '\n', '\r'], " ");
         let (host, port) = match split_host_port(&self.e.server) {
-            Some((h, 0)) => (h, if self.e.socks { 1080 } else { 3128 }),
+            Some((h, 0)) => (h, if self.e.kind == ftp::ProxyKind::Http { 3128 } else { 1080 }),
             Some(hp) => hp,
             None => {
                 return Err(tr(
@@ -1575,7 +1594,7 @@ impl Firewall {
         })?;
         let row = vec![
             name.clone(),
-            if self.e.socks { "socks" } else { "http" }.to_string(),
+            self.e.kind.record().to_string(),
             host,
             port.to_string(),
             self.e.user.trim().to_string(),
@@ -1754,6 +1773,7 @@ impl App {
         conf.keep = e.keep.then(|| (KEEP_CMDS[e.keep_cmd.min(KEEP_CMDS.len() - 1)].to_string(), e.keep_secs));
         conf.codepage = codepage_of(e);
         conf.mlsd = e.mlsd;
+        conf.time_shift = e.time_shift;
         conf.cache = e.cache;
         conf.proxy = proxy;
         let cd = Some(e.remote.trim().to_string()).filter(|r| !r.is_empty());
@@ -2077,7 +2097,8 @@ mod tests {
             &[vec!["fw".into(), "socks".into(), "proxy.example".into(), "1080".into(), "".into(), "".into()]],
         );
         let fw = firewall(&set, "fw").unwrap().unwrap();
-        assert_eq!((fw.socks, fw.host.as_str(), fw.port), (true, "proxy.example", 1080));
+        assert_eq!((fw.kind, fw.host.as_str(), fw.port), (ftp::ProxyKind::Socks5, "proxy.example", 1080));
+        assert_eq!(ftp::ProxyKind::from_record("socks4"), ftp::ProxyKind::Socks4);
         assert!(firewall(&set, "missing").is_err());
         assert!(firewall(&set, "").unwrap().is_none());
         assert_eq!(firewall_names(&set), vec!["fw".to_string()]);

@@ -537,6 +537,8 @@ const BASE: &[(&str, u8, Cmd, u8)] = &[
     ("cm_FtpSelectTransferMode", 0, C(X::FtpDo(3)), J),
     ("cm_FtpAddToList", 0, C(X::FtpDo(4)), J),
     ("cm_FtpDownloadList", 0, C(X::FtpDo(5)), J),
+    ("cm_FtpChmod", 0, C(X::FtpDo(6)), J),
+    ("cm_FtpRawCommand", 0, C(X::FtpDo(7)), J),
     // navigation
     ("cm_GoToPreviousDir", 0, Cmd::Back, J),
     ("cm_GoToNextDir", 0, Cmd::Forward, J),
