@@ -1,5 +1,6 @@
 //! Windows to choose from or to read: the command chooser ("Befehl wählen"), the folder tree
 //! ("Verzeichnisbaum"), the system information and the version information of a program file.
+use super::more;
 use super::{
     drive_index, egui, form, fsops, mech, ops, sys, tr, vec2, views, App, Arc, Duration, Key, Mutex, Path, PathBuf,
     Sense, Tree, ROW,
@@ -91,8 +92,8 @@ impl form::Tool for CmdPick {
                 ui.add(egui::TextEdit::singleline(&mut filter).desired_width(300.0));
             });
             ui.horizontal(|ui| {
-                ok |= ui.button("OK").clicked();
-                cancel = ui.button(tr(de, "Abbrechen", "Cancel")).clicked();
+                ok |= more::push(ui, "OK");
+                cancel = more::push(ui, tr(de, "Abbrechen", "Cancel"));
             });
         });
         self.cat = cat;
@@ -253,7 +254,7 @@ impl TreeWin {
             ui.label(format!("{} {n}", tr(de, "Verzeichnisse gelesen:", "Folders read:")));
             ui.horizontal(|ui| {
                 toggle = ui.button(if paused { tr(de, "Weiter", "Resume") } else { "Pause" }).clicked();
-                abort = ui.button(tr(de, "Abbrechen", "Cancel")).clicked();
+                abort = more::push(ui, tr(de, "Abbrechen", "Cancel"));
             });
         });
         ctx.request_repaint_after(Duration::from_millis(100));
@@ -336,8 +337,8 @@ impl form::Tool for TreeWin {
             }
             quick_row(ui, de, &mut quick, &mut rescan);
             ui.horizontal(|ui| {
-                ok |= ui.button("OK").clicked();
-                cancel = ui.button(tr(de, "Abbrechen", "Cancel")).clicked();
+                ok |= more::push(ui, "OK");
+                cancel = more::push(ui, tr(de, "Abbrechen", "Cancel"));
                 print = ui.button(tr(de, "Drucken...", "Print...")).clicked();
             });
         });
@@ -657,7 +658,7 @@ impl form::Tool for SysWin {
                     });
                 });
             }
-            close = ui.button("OK").clicked();
+            close = more::push(ui, "OK");
         });
         !(closed || close)
     }
@@ -936,7 +937,7 @@ impl form::Tool for VersionWin {
                 _ => open_props = other_tab(ui, de),
             }
             ui.separator();
-            ok = ui.button("OK").clicked();
+            ok = more::push(ui, "OK");
         });
         self.readonly = ro;
         self.hidden = hid;

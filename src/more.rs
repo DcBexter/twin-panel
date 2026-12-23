@@ -214,21 +214,79 @@ pub fn set_fonts(ctx: &egui::Context, m: Option<&More>) {
 pub fn style(ctx: &egui::Context, m: &More, on: bool) {
     let (fam, size) =
         if on { (family(2), 12.0 * m.scale) } else { (family(1), m.fonts[1].as_ref().map_or(12.0, |f| px(f.2))) };
+    let k = size / 12.0;
     ctx.all_styles_mut(|s| {
         for (ts, font) in s.text_styles.iter_mut() {
             if !matches!(ts, egui::TextStyle::Heading | egui::TextStyle::Monospace) {
                 *font = FontId::new(size, fam.clone());
             }
         }
-        s.spacing.interact_size.y = (size * 17.0 / 12.0).round();
+        // the main window is dense like the lists in it; the dialogs leave room around what is clicked
+        let sp = &mut s.spacing;
+        (sp.interact_size.y, sp.button_padding, sp.item_spacing) = if on {
+            ((22.0 * k).round(), vec2(10.0 * k, 3.0 * k), vec2(8.0 * k, 4.0 * k))
+        } else {
+            ((17.0 * k).round(), vec2(6.0, 1.0), vec2(8.0, 3.0))
+        };
+        widgets(&mut s.visuals, on);
     });
 }
 
-impl More {
-    /// The dialogs look different from the main window.
-    pub fn styled(&self) -> bool {
-        self.scale != 1.0 || self.fonts[1].is_some() || self.fonts[2].is_some()
+/// Buttons, fields and lists of the dialogs: white with a thin edge, blue under the mouse. The main window has flat ones.
+fn widgets(v: &mut egui::Visuals, on: bool) {
+    let std = if v.dark_mode { egui::Visuals::dark() } else { egui::Visuals::light() };
+    let ink = v.widgets.inactive.fg_stroke;
+    (v.widgets.inactive, v.widgets.hovered) = (std.widgets.inactive, std.widgets.hovered);
+    (v.widgets.active, v.widgets.open) = (std.widgets.active, std.widgets.open);
+    (v.widgets.inactive.fg_stroke, v.text_edit_bg_color) = (ink, std.text_edit_bg_color);
+    if on {
+        framed(v);
     }
+}
+
+/// The look of `widgets` for one style.
+pub fn framed(v: &mut egui::Visuals) {
+    let looks = if v.dark_mode {
+        [
+            (rgb(56, 56, 56), rgb(96, 96, 96)),
+            (rgb(66, 76, 88), rgb(80, 150, 215)),
+            (rgb(48, 84, 120), rgb(110, 175, 235)),
+        ]
+    } else {
+        v.text_edit_bg_color = Some(Color32::WHITE);
+        [
+            (rgb(253, 253, 253), rgb(200, 200, 200)),
+            (rgb(224, 238, 249), rgb(0, 120, 212)),
+            (rgb(204, 228, 247), rgb(0, 84, 153)),
+        ]
+    };
+    let w = &mut v.widgets;
+    let states = [(&mut w.inactive, looks[0]), (&mut w.hovered, looks[1]), (&mut w.active, looks[2])];
+    for (s, (fill, edge)) in states.into_iter().chain([(&mut w.open, (looks[0].0, looks[1].1))]) {
+        (s.weak_bg_fill, s.bg_fill, s.bg_stroke) = (fill, fill, Stroke::new(1.0, edge));
+        (s.corner_radius, s.expansion) = (3.0.into(), 0.0);
+    }
+}
+
+/// The frame every dialog is shown in: room at the edges and the panels behind it only a little darker.
+pub fn modal(ctx: &egui::Context, id: &str) -> egui::Modal {
+    let frame = egui::Frame::popup(&ctx.global_style()).inner_margin(12.0).corner_radius(8.0).fill(pal().chrome);
+    egui::Modal::new(egui::Id::unique(id)).frame(frame).backdrop_color(Color32::from_black_alpha(40))
+}
+
+/// A button that ends a dialog or starts its work: all of them are equally big. True = clicked.
+pub fn push(ui: &mut egui::Ui, text: &str) -> bool {
+    push_if(ui, true, text)
+}
+
+pub fn push_if(ui: &mut egui::Ui, on: bool, text: &str) -> bool {
+    let size = vec2(8.8 * ui.spacing().button_padding.x, 0.0);
+    let mut b = egui::Button::new(text).min_size(size);
+    if on && text == "OK" {
+        b = b.stroke(Stroke::new(1.0, rgb(0, 120, 212)));
+    }
+    // the row keeps the text in the middle, also below other things
+    ui.horizontal(|ui| ui.add_enabled(on, b).clicked()).inner
 }
 
 thread_local! {
@@ -728,9 +786,9 @@ pub fn font_ui(
     });
     let mut out = (false, false, false);
     ui.horizontal(|ui| {
-        out.0 = ui.button("   OK   ").clicked();
+        out.0 = push(ui, "OK");
         out.1 = ui.button(tr(de, "Standardschrift", "Standard font")).clicked();
-        out.2 = ui.button(tr(de, "Abbrechen", "Cancel")).clicked();
+        out.2 = push(ui, tr(de, "Abbrechen", "Cancel"));
     });
     out
 }
@@ -805,8 +863,8 @@ pub fn table_ui(
             let fresh = |h: &(String, u8)| ["", "#0000ff", "0"][h.1.min(2) as usize].to_string();
             rows.push(heads.iter().map(fresh).collect());
         }
-        out.0 = ui.button("   OK   ").clicked();
-        out.1 = ui.button(tr(de, "Abbrechen", "Cancel")).clicked();
+        out.0 = push(ui, "OK");
+        out.1 = push(ui, tr(de, "Abbrechen", "Cancel"));
     });
     out
 }
