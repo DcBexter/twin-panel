@@ -20,6 +20,8 @@ pub struct From<'a> {
     pub name: &'a str,
     pub mtime: i64,
     pub now: i64,
+    /// the text of the clipboard for [X]
+    pub clip: &'a str,
 }
 
 /// The text typed for new names, taken apart; None = it cannot be read, or stands for too many names.
@@ -66,7 +68,16 @@ impl<'a> Mask<'a> {
         let rule = Rule { name: all.replace("[T1]", ""), ext: String::new(), ..Rule::default() };
         new_name(
             &rule,
-            &Src { dir: from.dir, name: from.name, mtime, size: 0, is_dir: true, index: i, total: self.len() },
+            &Src {
+                dir: from.dir,
+                name: from.name,
+                mtime,
+                size: 0,
+                is_dir: true,
+                index: i,
+                total: self.len(),
+                clip: from.clip,
+            },
         )
     }
 
@@ -140,7 +151,7 @@ mod tests {
 
     fn go(text: &str, taken: &[&str]) -> Vec<String> {
         // 0 and one day later, both in the middle of the day whatever the time zone
-        let from = From { dir: Path::new("x/here"), name: "old.txt", mtime: 43_200, now: 43_200 + 86_400 };
+        let from = From { dir: Path::new("x/here"), name: "old.txt", mtime: 43_200, now: 43_200 + 86_400, clip: "" };
         Mask::new(text).map(|m| m.all(&from, &|n| taken.contains(&n))).unwrap_or_default()
     }
 

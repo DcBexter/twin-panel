@@ -79,6 +79,8 @@ pub struct Src<'a> {
     /// position in the list (the counter counts from here) and how many files the list has
     pub index: usize,
     pub total: usize,
+    /// the text of the clipboard for [X]; empty when there is none
+    pub clip: &'a str,
 }
 
 /// Split at the last dot; a leading dot does not count.
@@ -226,6 +228,21 @@ impl Counter {
         }
         s.into_iter().collect()
     }
+}
+
+/// A count with the digits the counter field asks for; 0 digits = as many as the number has.
+fn count_text(n: u64, digits: u8) -> String {
+    let width = if digits == 0 { n.to_string().len() } else { digits.into() };
+    format!("{n:0width$}")
+}
+
+/// The milliseconds of the file's time stamp; the listing keeps seconds only, so the file is asked. 0 when it is gone.
+fn millis(src: &Src) -> u32 {
+    fs::metadata(src.dir.join(src.name))
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map_or(0, |d| d.subsec_millis())
 }
 
 /// `text` as a part of a name: what would lead into another folder or cannot be in a name becomes `_`.
@@ -384,6 +401,15 @@ impl Fill<'_> {
             "t" => return date_text(self.time, "%H.%M.%S"),
             "S" => return Some(self.src.size.to_string()),
             "c" => return Some(self.src.total.to_string()),
+            "c2" => return Some(count_text(self.src.total as u64, self.rule.digits)),
+            "c3" => return Some(Counter::of(self.rule).text(self.src.total.saturating_sub(1), self.src.total)),
+            "v" => return Some(format!("{:03}", millis(self.src))),
+            // the first line of the clipboard; without text [X] keeps the name, [X+] gives nothing
+            "X" if self.src.clip.is_empty() => {
+                self.missing = true;
+                return Some(String::new());
+            }
+            "X" | "X+" => return Some(clean(self.src.clip.lines().next().unwrap_or(""))),
             "I" => return Some(String::new()),
             _ => {}
         }
@@ -787,7 +813,7 @@ fn clash(
 /// The new names of the list with their clashes: two files with one name, a name that is taken
 /// by a file outside the list, an invalid name, a file whose folder is renamed in the same run.
 /// `manual` replaces the masks: line i is the new name of file i, an empty line keeps the name.
-pub fn plan(items: &[Item], rule: &Rule, manual: Option<&[String]>, de: bool) -> Vec<Row> {
+pub fn plan(items: &[Item], rule: &Rule, manual: Option<&[String]>, clip: &str, de: bool) -> Vec<Row> {
     let mut news: Vec<String> = items
         .iter()
         .enumerate()
@@ -802,7 +828,10 @@ pub fn plan(items: &[Item], rule: &Rule, manual: Option<&[String]>, de: bool) ->
             }
             None => {
                 let (size, is_dir, total) = (it.size, it.is_dir, items.len());
-                new_name(rule, &Src { dir: &it.dir, name: &it.name, mtime: it.mtime, size, is_dir, index: i, total })
+                new_name(
+                    rule,
+                    &Src { dir: &it.dir, name: &it.name, mtime: it.mtime, size, is_dir, index: i, total, clip },
+                )
             }
         })
         .collect();
@@ -1042,7 +1071,9 @@ struct Undo {
 }
 
 const ANY: u64 = u64::MAX;
-const UNDO_FILE: &str = "renames-undo.txt";
+const UNDO_FILE: &str = "twin-panel_umbenennen.txt";
+/// The undo file of earlier versions, which sat loose in the settings folder: taken over once, then removed.
+const OLD_UNDO_FILE: &str = "renames-undo.txt";
 /// The line every run in the undo file starts with.
 const UNDO_HEAD: &str = "twin-panel-undo 1";
 /// how many runs can be taken back
@@ -1112,8 +1143,24 @@ fn undo_parse(text: &str) -> Option<Vec<Vec<Undo>>> {
 /// (`dir`) or from memory when there is none.
 fn runs(dir: Option<&Path>) -> Vec<Vec<Undo>> {
     match dir {
-        Some(d) => fs::read_to_string(d.join(UNDO_FILE)).ok().and_then(|t| undo_parse(&t)).unwrap_or_default(),
+        Some(d) => read_undo(d).and_then(|t| undo_parse(&t)).unwrap_or_default(),
         None => LAST.with_borrow(Clone::clone),
+    }
+}
+
+/// The text of the undo file, or of the old one when only that exists and it is ours (its first line is the head).
+fn read_undo(d: &Path) -> Option<String> {
+    fs::read_to_string(d.join(UNDO_FILE)).ok().or_else(|| {
+        let old = fs::read_to_string(d.join(OLD_UNDO_FILE)).ok()?;
+        (old.lines().next() == Some(UNDO_HEAD)).then_some(old)
+    })
+}
+
+/// Removes the old undo file once the new one is written, if it is still ours.
+fn drop_old_undo(d: &Path) {
+    let ours = fs::read_to_string(d.join(OLD_UNDO_FILE)).is_ok_and(|t| t.lines().next() == Some(UNDO_HEAD));
+    if ours {
+        let _ = fs::remove_file(d.join(OLD_UNDO_FILE));
     }
 }
 
@@ -1130,7 +1177,9 @@ fn keep_runs(dir: Option<&Path>, mut list: Vec<Vec<Undo>>) {
         let tmp = d.join(format!("{UNDO_FILE}.tmp"));
         fs::write(&tmp, t).and_then(|()| fs::rename(&tmp, &path)).is_ok()
     });
-    if !written {
+    if written {
+        drop_old_undo(d);
+    } else {
         let _ = fs::remove_file(&path);
     }
 }
@@ -1311,7 +1360,9 @@ impl Renamer {
         let fresh = matches!(&self.cache, Some((r, i, m, l, _))
             if *r == self.rule && *i == self.items && *m == self.manual && *l == de);
         if !fresh {
-            let rows = Rc::new(plan(&self.items, &self.rule, self.manual.as_deref(), de));
+            // the clipboard is read when the masks change, not for every frame
+            let clip = super::clip::text().unwrap_or_default();
+            let rows = Rc::new(plan(&self.items, &self.rule, self.manual.as_deref(), &clip, de));
             self.cache = Some((self.rule.clone(), self.items.clone(), self.manual.clone(), de, rows));
         }
         self.cache.as_ref().map_or_else(|| Rc::new(Vec::new()), |c| Rc::clone(&c.4))
@@ -2143,11 +2194,26 @@ mod tests {
     }
 
     fn src<'a>(dir: &'a Path, name: &'a str, index: usize) -> Src<'a> {
-        Src { dir, name, mtime: stamp(), size: 5, is_dir: false, index, total: 12 }
+        Src { dir, name, mtime: stamp(), size: 5, is_dir: false, index, total: 12, clip: "" }
     }
 
     fn mask(name: &str, ext: &str) -> Rule {
         Rule { name: name.into(), ext: ext.into(), ..Rule::default() }
+    }
+
+    #[test]
+    fn counts_clipboard_and_milliseconds() {
+        // 12 files, counter from 1: the last value is 12; [c2] with 3 digits
+        assert_eq!(ren(&mask("[c2]", "[E]"), "a.txt"), "12.txt");
+        assert_eq!(ren(&Rule { digits: 3, ..mask("[c2]", "[E]") }, "a.txt"), "012.txt");
+        assert_eq!(ren(&Rule { digits: 4, ..mask("[c3]", "[E]") }, "a.txt"), "0012.txt");
+        assert_eq!(ren(&mask("[c3]", "[E]"), "a.txt"), "12.txt");
+        let with = |clip: &str| new_name(&mask("[X]", "[E]"), &Src { clip, ..src(Path::new(""), "a.txt", 0) });
+        assert_eq!(with("ab?c\nrest"), "ab_c.txt", "bad characters and the second line go");
+        assert_eq!(with(""), "a.txt", "no text on the clipboard: the name stays");
+        let plus = new_name(&mask("x[X+]", "[E]"), &Src { clip: "", ..src(Path::new(""), "a.txt", 0) });
+        assert_eq!(plus, "x.txt", "[X+] gives nothing without text");
+        assert_eq!(ren(&mask("[v]", "[E]"), "gone-file.txt"), "000.txt", "no file: no milliseconds");
     }
 
     #[test]
@@ -2167,7 +2233,7 @@ mod tests {
 
     #[test]
     fn unknown_brackets_stay_and_literal_brackets_work() {
-        assert_eq!(ren(&mask("[X][N][", "[E]"), "ab.txt"), "[X]ab[.txt");
+        assert_eq!(ren(&mask("[Q][N][", "[E]"), "ab.txt"), "[Q]ab[.txt");
         assert_eq!(ren(&mask("[[][N][]]", "[E]"), "ab.txt"), "[ab].txt");
         assert_eq!(ren(&mask("[N-5x]", "[E]"), "ab.txt"), "[N-5x].txt");
         assert_eq!(ren(&Rule::default(), ".gitignore"), ".gitignore");
@@ -2369,17 +2435,17 @@ mod tests {
         let b = base.to_str().unwrap().to_string();
         let list = vec![it(&b, "a.txt", 0), it(&b, "b.txt", 1), it(&b, "c.txt", 2)];
         let numbered = Rule { name: "x".into(), number_dupes: true, ..Rule::default() };
-        let names: Vec<String> = plan(&list, &numbered, None, true).into_iter().map(|r| r.new).collect();
+        let names: Vec<String> = plan(&list, &numbered, None, "", true).into_iter().map(|r| r.new).collect();
         assert_eq!(names, ["x.txt", "x-2.txt", "x-3.txt"]);
         // a name a file outside the list already has is skipped
         fs::create_dir_all(&base).unwrap();
         fs::write(base.join("x-2.txt"), "t").unwrap();
-        let names: Vec<String> = plan(&list[..2], &numbered, None, true).into_iter().map(|r| r.new).collect();
+        let names: Vec<String> = plan(&list[..2], &numbered, None, "", true).into_iter().map(|r| r.new).collect();
         assert_eq!(names, ["x.txt", "x-3.txt"]);
         let _ = fs::remove_dir_all(&base);
         // a list gives the names in its order; an empty line keeps the name
         let lines = vec!["one.txt".to_string(), String::new(), " three.txt ".to_string()];
-        let rows = plan(&list, &Rule::default(), Some(&lines), true);
+        let rows = plan(&list, &Rule::default(), Some(&lines), "", true);
         assert_eq!(rows.iter().map(|r| r.new.as_str()).collect::<Vec<_>>(), ["one.txt", "b.txt", "three.txt"]);
     }
 
@@ -2434,6 +2500,22 @@ mod tests {
         let _ = fs::remove_dir_all(&d);
     }
 
+    #[test]
+    fn old_undo_file_is_taken_over_only_when_ours() {
+        let d = std::env::temp_dir().join(format!("twin-renamer-old-undo-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        let run = vec![undo_record(&[(d.join("a.txt"), d.join("b.txt"))])];
+        fs::write(d.join(OLD_UNDO_FILE), undo_text(&run).unwrap()).unwrap();
+        assert_eq!(runs(Some(&d)), run, "the old file is read");
+        keep_runs(Some(&d), run.clone());
+        assert!(d.join(UNDO_FILE).exists() && !d.join(OLD_UNDO_FILE).exists(), "moved to the new name");
+        fs::write(d.join(OLD_UNDO_FILE), "someone else's notes\n").unwrap();
+        keep_runs(Some(&d), run.clone());
+        assert!(d.join(OLD_UNDO_FILE).exists(), "a file without our head stays");
+        let _ = fs::remove_dir_all(&d);
+    }
+
     fn it(dir: &str, name: &str, ord: usize) -> Item {
         Item { dir: PathBuf::from(dir), name: name.into(), is_dir: false, size: 1, mtime: stamp(), ord }
     }
@@ -2449,37 +2531,37 @@ mod tests {
         let list = vec![it(&b, "a.txt", 0), it(&b, "b.txt", 1)];
         // a swap of two names is no clash: each name leaves in the same run
         let swap = vec![it(&b, "b.txt", 0), it(&b, "a.txt", 1)];
-        let p = plan(&swap, &rule("[N]"), None, true);
+        let p = plan(&swap, &rule("[N]"), None, "", true);
         assert!(p.iter().all(|r| r.bad.is_none()), "{p:?}");
         // two files, one name
-        let p = plan(&list, &rule("z"), None, true);
+        let p = plan(&list, &rule("z"), None, "", true);
         assert!(p.iter().all(|r| r.bad == Some("doppelt")), "{p:?}");
         // a name taken by a file outside the list
-        let p = plan(&list[..1], &rule("taken"), None, true);
+        let p = plan(&list[..1], &rule("taken"), None, "", true);
         assert_eq!(p[0].bad, Some("Name schon vergeben"));
         // a case-only change of a file is no clash
-        let p = plan(&[it(&b, "taken.txt", 0)], &rule("TAKEN"), None, true);
+        let p = plan(&[it(&b, "taken.txt", 0)], &rule("TAKEN"), None, "", true);
         assert!(p[0].bad.is_none());
         // the same name in another folder is fine
         let sub = base.join("sub").to_str().unwrap().to_string();
         let other = vec![it(&b, "a.txt", 0), it(&sub, "b.txt", 1)];
-        let p = plan(&other, &rule("same"), None, true);
+        let p = plan(&other, &rule("same"), None, "", true);
         assert!(p.iter().all(|r| r.bad.is_none()), "{p:?}");
         // invalid names
-        let p = plan(&list, &rule("x//y"), None, true);
+        let p = plan(&list, &rule("x//y"), None, "", true);
         assert!(p.iter().all(|r| r.bad == Some("ungültiger Name")));
-        let p = plan(&list[..1], &rule("a.txt/x"), None, true);
+        let p = plan(&list[..1], &rule("a.txt/x"), None, "", true);
         assert_eq!(p[0].bad, Some("läge in sich selbst"));
         // a folder renamed together with a file inside it
         let mut tree = vec![it(&b, "sub", 0), it(&sub, "in.txt", 1)];
         tree[0].is_dir = true;
-        let p = plan(&tree, &rule("[N]2"), None, true);
+        let p = plan(&tree, &rule("[N]2"), None, "", true);
         assert_eq!(p[1].bad, Some("Ordner wird auch umbenannt"));
         // two levels down: the renamed folder is an ancestor of the file's folder
         let deep = base.join("sub").join("deep").to_str().unwrap().to_string();
         let mut tree = vec![it(&b, "sub", 0), it(&deep, "d.txt", 1)];
         tree[0].is_dir = true;
-        let p = plan(&tree, &rule("[N]2"), None, true);
+        let p = plan(&tree, &rule("[N]2"), None, "", true);
         assert_eq!(p[1].bad, Some("Ordner wird auch umbenannt"), "{p:?}");
         let _ = fs::remove_dir_all(&base);
     }

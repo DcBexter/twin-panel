@@ -70,6 +70,7 @@ fn new_names(app: &App, text: &str) -> Option<Vec<String>> {
         name: cur.map_or("", |e| e.name.as_str()),
         mtime: cur.map_or(0, |e| e.mtime),
         now: chrono::Local::now().timestamp(),
+        clip: &super::clip::text().unwrap_or_default(),
     };
     let taken = |n: &str| p.dir.join(n).symlink_metadata().is_ok();
     let all = newnames::Mask::new(text.trim())?.all(&from, &taken);

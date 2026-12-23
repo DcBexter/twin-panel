@@ -93,6 +93,16 @@ pub fn read() -> Option<Files> {
     got.filter(|f| !f.paths.is_empty())
 }
 
+/// The text on the clipboard, for the [X] placeholder of new names. Nothing is read in tests.
+pub fn text() -> Option<String> {
+    #[cfg(not(test))]
+    {
+        real::text()
+    }
+    #[cfg(test)]
+    None
+}
+
 /// Files that were cut and moved are gone from where the clipboard says.
 fn clear() {
     #[cfg(test)]
@@ -111,6 +121,9 @@ mod real {
         None
     }
     pub fn clear() {}
+    pub fn text() -> Option<String> {
+        None
+    }
 }
 
 #[cfg(all(windows, not(test)))]
@@ -246,6 +259,27 @@ mod real {
             unsafe { EmptyClipboard() };
         }
     }
+
+    /// The text of the clipboard, up to its end mark.
+    pub fn text() -> Option<String> {
+        let _open = Open::new()?;
+        // SAFETY: the clipboard is open; the text is read up to its zero unit and the lock is given back
+        unsafe {
+            let mem = GetClipboardData(CF_UNICODETEXT);
+            if mem.is_null() {
+                return None;
+            }
+            let at = GlobalLock(mem).cast::<u16>();
+            if at.is_null() {
+                return None;
+            }
+            let units = std::slice::from_raw_parts(at, GlobalSize(mem) / 2);
+            let end = units.iter().position(|&u| u == 0).unwrap_or(units.len());
+            let text = String::from_utf16_lossy(&units[..end]);
+            GlobalUnlock(mem);
+            Some(text)
+        }
+    }
 }
 
 /// Wayland compositors that let programs manage the clipboard, and X11 for all others: a desktop without that
@@ -331,6 +365,13 @@ pub mod real {
         if !(on_wayland() && copy::clear(copy::ClipboardType::Regular, copy::Seat::All).is_ok()) {
             let _ = x11::own(Vec::new());
         }
+    }
+
+    /// The text of the clipboard: over Wayland when the compositor lets programs look, else over X11.
+    pub fn text() -> Option<String> {
+        let wayland = if on_wayland() { wl_get(TEXT[0]).ok().flatten() } else { None };
+        let raw = wayland.or_else(|| x11::Asker::new().ok()?.get(TEXT[2]));
+        raw.map(|b| String::from_utf8_lossy(&b).into_owned()).filter(|t| !t.is_empty())
     }
 
     /// The clipboard in one form; Err = this compositor shows it to nobody.
