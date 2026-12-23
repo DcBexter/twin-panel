@@ -191,6 +191,37 @@ pub fn open_file(app: &mut App) {
     app.tool(FileWin { text, fresh: true, pick: form::Pick::default(), seen: Default::default() });
 }
 
+impl FileWin {
+    /// Makes the files typed that are not there yet, one of them also opens in the editor; true = the window stays.
+    fn create(&self, app: &mut App) -> bool {
+        let de = app.de;
+        let a = app.active;
+        let Some(names) = new_names(app, &self.text) else {
+            app.error(tr(de, "Ungültiger Name", "Invalid name"));
+            return true;
+        };
+        let dir = app.panels[a].dir.clone();
+        let make = |n: &String| {
+            let p = dir.join(n); // an absolute path replaces the folder
+            let new = || fs::OpenOptions::new().write(true).create_new(true).open(&p).map(|_| ());
+            if p.exists() {
+                return Ok(());
+            }
+            new()
+        };
+        let made: std::io::Result<()> = names.iter().try_for_each(make);
+        app.reload();
+        app.panels[a].resort(names.last().map(String::as_str));
+        // several new files are only made: that many editors are no help
+        let edit = |_| if let [one] = &names[..] { fsops::edit(&dir.join(one), &app.opts.editor) } else { Ok(()) };
+        if let Err(e) = made.and_then(edit) {
+            app.error(e);
+            return true;
+        }
+        false
+    }
+}
+
 impl form::Tool for FileWin {
     fn show(&mut self, app: &mut App, ctx: &egui::Context, enter: bool) -> bool {
         let de = app.de;
@@ -238,30 +269,7 @@ impl form::Tool for FileWin {
         if !ok || self.text.trim().is_empty() {
             return true;
         }
-        let a = app.active;
-        let Some(names) = new_names(app, &self.text) else {
-            app.error(tr(de, "Ungültiger Name", "Invalid name"));
-            return true;
-        };
-        let dir = app.panels[a].dir.clone();
-        let make = |n: &String| {
-            let p = dir.join(n); // an absolute path replaces the folder
-            let new = || fs::OpenOptions::new().write(true).create_new(true).open(&p).map(|_| ());
-            if p.exists() {
-                return Ok(());
-            }
-            new()
-        };
-        let made: std::io::Result<()> = names.iter().try_for_each(make);
-        app.reload();
-        app.panels[a].resort(names.last().map(String::as_str));
-        // several new files are only made: that many editors are no help
-        let edit = |_| if let [one] = &names[..] { fsops::edit(&dir.join(one), &app.opts.editor) } else { Ok(()) };
-        if let Err(e) = made.and_then(edit) {
-            app.error(e);
-            return true;
-        }
-        false
+        self.create(app)
     }
 }
 
