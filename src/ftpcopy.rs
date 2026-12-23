@@ -931,3 +931,25 @@ fn question_ui(ctx: &egui::Context, de: bool, q: &mut Question, fmt: &mech::Fmt)
     }
     answer
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_speed_limit_holds_and_a_stop_ends_the_copy() {
+        let rate = Arc::new(AtomicU32::new(100));
+        let kit = Kit { de: false, asks: Asks::default(), rate: rate.clone(), rule: None, only: String::new() };
+        let (stop, note) = (tools::Stop::default(), Mutex::new(String::new()));
+        let mut flow = kit.flow(&stop, &note);
+        flow.begin(30 * 1024);
+        let bytes = vec![7u8; 30 * 1024];
+        let t = Instant::now();
+        assert_eq!(io::copy(&mut flow.meter(&bytes[..], "x"), &mut io::sink()).unwrap(), 30 * 1024);
+        assert!(t.elapsed() >= Duration::from_millis(290), "{:?}", t.elapsed());
+        assert_eq!(flow.done.get(), 30 * 1024);
+        rate.store(0, Relaxed);
+        stop.store(true, Relaxed);
+        assert!(io::copy(&mut flow.meter(&bytes[..], "x"), &mut io::sink()).is_err());
+    }
+}
