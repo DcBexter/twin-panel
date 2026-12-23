@@ -84,6 +84,8 @@ mod views;
 mod watch;
 mod wire;
 mod wired;
+#[cfg(all(unix, not(target_os = "macos")))]
+mod xdnd;
 
 use eframe::egui::{
     self, pos2, vec2, Align2, Color32, FontId, Key, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, UiBuilder,

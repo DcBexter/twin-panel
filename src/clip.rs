@@ -94,8 +94,14 @@ pub fn from_uri(s: &str) -> Option<PathBuf> {
 
 /// The paths of a list of addresses, as "text/uri-list" and the file managers write it.
 #[cfg(any(test, all(unix, not(target_os = "macos"))))]
-fn from_list(text: &str) -> Vec<PathBuf> {
+pub fn from_list(text: &str) -> Vec<PathBuf> {
     text.lines().filter_map(from_uri).collect()
+}
+
+/// The paths as such a list.
+#[cfg(any(test, all(unix, not(target_os = "macos"))))]
+pub fn to_list(paths: &[PathBuf]) -> Vec<u8> {
+    paths.iter().flat_map(|p| format!("{}\r\n", uri(p)).into_bytes()).collect()
 }
 
 #[cfg(test)]
@@ -283,13 +289,13 @@ mod real {
 #[cfg(all(unix, not(target_os = "macos")))]
 #[cfg_attr(test, allow(dead_code))]
 pub mod real {
-    use super::{from_list, uri, Files};
+    use super::{from_list, to_list, uri, Files};
     use std::io::Read;
     use std::time::{Duration, Instant};
     use wl_clipboard_rs::{copy, paste};
 
     const GNOME: &str = "x-special/gnome-copied-files";
-    const LIST: &str = "text/uri-list";
+    pub const LIST: &str = "text/uri-list";
     const KDE: &str = "application/x-kde-cutselection";
     const TEXT: [&str; 3] = ["text/plain;charset=utf-8", "text/plain", "UTF8_STRING"];
     /// How long another program may take to answer.
@@ -300,11 +306,7 @@ pub mod real {
         let uris: Vec<String> = f.paths.iter().map(|p| uri(p)).collect();
         let text = f.paths.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join("\n");
         let gnome = format!("{}\n{}", if f.cut { "cut" } else { "copy" }, uris.join("\n"));
-        let mut v = vec![
-            (GNOME, gnome.into_bytes()),
-            (LIST, uris.iter().flat_map(|u| format!("{u}\r\n").into_bytes()).collect()),
-            (KDE, vec![b'0' + f.cut as u8]),
-        ];
+        let mut v = vec![(GNOME, gnome.into_bytes()), (LIST, to_list(&f.paths)), (KDE, vec![b'0' + f.cut as u8])];
         v.extend(TEXT.map(|t| (t, text.clone().into_bytes())));
         v
     }
@@ -384,7 +386,7 @@ pub mod real {
         rx.recv_timeout(WAIT).unwrap_or(Ok(None))
     }
 
-    mod x11 {
+    pub mod x11 {
         use super::{Duration, Instant, WAIT};
         use x11rb::connection::{Connection, RequestConnection};
         use x11rb::protocol::xproto::*;
@@ -393,10 +395,10 @@ pub mod real {
         use x11rb::wrapper::ConnectionExt as _;
         use x11rb::{COPY_DEPTH_FROM_PARENT, CURRENT_TIME, NONE};
 
-        type Res<T> = Result<T, Box<dyn std::error::Error>>;
+        pub type Res<T> = Result<T, Box<dyn std::error::Error>>;
 
         /// A connection of its own with a window nobody sees.
-        fn open() -> Res<(RustConnection, Window)> {
+        pub fn open() -> Res<(RustConnection, Window)> {
             let (c, screen) = x11rb::connect(None)?;
             let (win, root) = (c.generate_id()?, c.setup().roots[screen].root);
             let events = CreateWindowAux::new().event_mask(EventMask::PROPERTY_CHANGE);
@@ -404,7 +406,7 @@ pub mod real {
             Ok((c, win))
         }
 
-        fn atom(c: &RustConnection, name: &str) -> Res<Atom> {
+        pub fn atom(c: &RustConnection, name: &str) -> Res<Atom> {
             Ok(c.intern_atom(false, name.as_bytes())?.reply()?.atom)
         }
 
@@ -425,9 +427,14 @@ pub mod real {
             Ok(())
         }
 
-        /// Answers one event; false = the clipboard belongs to another program now.
+        /// Waits for one event and answers it; false = the clipboard belongs to another program now.
         fn serve(c: &RustConnection, targets: Atom, forms: &[(Atom, Vec<u8>)]) -> Res<bool> {
-            let r = match c.wait_for_event()? {
+            answer(c, targets, forms, &c.wait_for_event()?)
+        }
+
+        /// Answers a question for what this program offers; false = another program offers something now.
+        pub fn answer(c: &RustConnection, targets: Atom, forms: &[(Atom, Vec<u8>)], e: &Event) -> Res<bool> {
+            let r = match e {
                 Event::SelectionClear(_) => return Ok(false),
                 Event::SelectionRequest(r) => r,
                 _ => return Ok(true),
@@ -668,6 +675,7 @@ mod tests {
         assert_eq!((from_uri("file://no.such.host/x"), from_uri("file:///a%00b")), (None, None));
         assert!(from_uri(&format!("file://{}/x", host())).is_some());
         assert_eq!(from_list("# x\r\nfile:///c:/a\r\n\r\n").len(), 1);
+        assert_eq!(to_list(&["/a b".into(), "/c".into()]), b"file:///a%20b\r\nfile:///c\r\n");
     }
 
     #[test]

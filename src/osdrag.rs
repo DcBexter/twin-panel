@@ -23,6 +23,8 @@ pub struct Flight {
 pub enum Sys {
     #[cfg(windows)]
     Shell,
+    #[cfg(all(unix, not(target_os = "macos")))]
+    X11,
     /// the drags of the tests: what was handed over
     #[cfg(test)]
     Fake(std::rc::Rc<std::cell::RefCell<Vec<Vec<PathBuf>>>>),
@@ -37,7 +39,15 @@ impl Sys {
             let _ = cc;
             Some(Sys::Shell)
         }
-        #[cfg(not(windows))]
+        #[cfg(all(unix, not(target_os = "macos")))]
+        {
+            use winit::raw_window_handle::{HasDisplayHandle, RawDisplayHandle};
+            match cc.display_handle().ok()?.as_raw() {
+                RawDisplayHandle::Xlib(_) | RawDisplayHandle::Xcb(_) => Some(Sys::X11),
+                _ => None,
+            }
+        }
+        #[cfg(target_os = "macos")]
         {
             let _ = cc;
             None
@@ -56,12 +66,23 @@ impl Sys {
                 f.done.store(true, Relaxed);
                 Some(Arc::new(f))
             }
+            #[cfg(all(unix, not(target_os = "macos")))]
+            Sys::X11 => {
+                let f = Arc::new(Flight::default());
+                let (list, flight, ctx) = (super::clip::to_list(paths), f.clone(), ctx.clone());
+                std::thread::spawn(move || {
+                    let _ = super::xdnd::drag(list, &flight, &ctx);
+                    flight.done.store(true, Relaxed);
+                    ctx.request_repaint();
+                });
+                Some(f)
+            }
             #[cfg(test)]
             Sys::Fake(seen) => {
                 seen.borrow_mut().push(paths.to_vec());
                 Some(Arc::new(Flight::default()))
             }
-            #[cfg(not(windows))]
+            #[cfg(target_os = "macos")]
             #[allow(unreachable_patterns)]
             _ => None,
         }
