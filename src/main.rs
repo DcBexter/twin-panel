@@ -670,15 +670,15 @@ impl Panel {
             self.vol = fsops::vol_info(&self.dir);
             return Ok(());
         }
-        let mut v = match self.x.full.take().filter(|_| self.branch) {
+        let plain = self.remote.is_none() && self.zip.is_none();
+        let mut v = match self.x.full.take().filter(|_| self.branch && plain) {
             Some(v) => v,
             None => {
                 let v = self.read_source(hidden)?;
-                self.x.cut = self.branch && self.x.feed.is_empty() && v.len() >= fsops::BRANCH_FIRST;
+                self.x.cut = plain && self.branch && self.x.feed.is_empty() && v.len() >= fsops::BRANCH_FIRST;
                 v
             }
         };
-        let plain = self.remote.is_none() && self.zip.is_none();
         let (list, dir) = (self.list.clone(), self.dir.clone());
         self.filter_visible(&mut v, &list, &dir, plain);
         let local = plain.then_some(dir.as_path());
@@ -712,7 +712,7 @@ impl Panel {
         match (&self.remote, &self.zip) {
             (Some(_), _) if self.link.is_none() => Err(std::io::Error::other("FTP: not connected")),
             (Some(_), _) => Ok(ftplink::entries(&self.listed)),
-            (None, Some((z, pre))) => fsops::list_zip(z, pre),
+            (None, Some((z, pre))) => fsops::list_packed(z, pre, self.branch),
             (None, None) if self.branch && !self.x.feed.is_empty() => Ok(fsops::list_paths(&self.dir, &self.x.feed)),
             (None, None) if self.branch => fsops::list_branch(&self.dir, hidden, fsops::BRANCH_FIRST, |_| true),
             (None, None) => fsops::list_dir(&self.dir, hidden),
@@ -2017,16 +2017,13 @@ impl App {
 
     /// Opens the file under the cursor in the editor; inside an archive a copy of it, which goes back once it is changed.
     fn edit_cur(&mut self, a: usize, dir: &Path) {
-        let cur = self.panels[a].cur().filter(|e| !e.is_dir).map(|e| dir.join(&e.name));
-        if let (Some(p), Some((arc, pre))) = (&cur, self.panels[a].zip.clone()) {
-            let name = p.file_name().unwrap_or_default().to_string_lossy();
+        let Some(name) = self.panels[a].cur().filter(|e| !e.is_dir).map(|e| e.name.clone()) else { return };
+        if let Some((arc, pre)) = self.panels[a].zip.clone() {
             return self.arc_edit(arc, format!("{pre}{name}"));
         }
-        if let Some(p) = cur {
-            if !self.in_zip() {
-                if let Err(e) = fsops::edit(&p, &self.opts.editor) {
-                    self.error(e);
-                }
+        if !self.in_zip() {
+            if let Err(e) = fsops::edit(&dir.join(name), &self.opts.editor) {
+                self.error(e);
             }
         }
     }
@@ -2158,7 +2155,8 @@ impl App {
     fn rename_one(&mut self, names: &[String]) {
         if let [one] = names {
             if self.panels[self.active].zip.is_some() || !self.in_zip() {
-                self.rename = Some((one.clone(), true));
+                // in a branch view the file stays in its folder: only the name itself is written anew
+                self.rename = Some((extra::leaf(one).to_string(), true));
             }
         }
     }
@@ -2329,7 +2327,8 @@ impl App {
                 }
                 let dst = full(t);
                 if let Some((zip, pre)) = self.panels[a].zip.clone() {
-                    match Job::unpack(title, &zip, &pre, Some(names.as_slice()), &dst) {
+                    let plan = fsops::Plan { paths: !self.panels[a].branch, ..Default::default() };
+                    match Job::unpack_plan(title, &zip, &pre, Some(names.as_slice()), &dst, plan) {
                         Ok(j) => self.start(j),
                         Err(e) => self.error(e),
                     }
@@ -2360,7 +2359,7 @@ impl App {
             return;
         };
         let new = new.trim();
-        if new.is_empty() || new == old {
+        if new.is_empty() || new == extra::leaf(&old) {
             return;
         }
         if p.remote.is_some() {

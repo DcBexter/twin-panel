@@ -226,8 +226,8 @@ impl PanelX {
 
     /// Whether a name is one of the branch's files or lies inside one of its folders.
     fn in_branch(&self, name: &str) -> bool {
-        let sep = std::path::MAIN_SEPARATOR;
-        self.branch_of.iter().any(|d| name == *d || name.strip_prefix(d.as_str()).is_some_and(|r| r.starts_with(sep)))
+        let below = |d: &str| name.strip_prefix(d).is_some_and(|r| r.starts_with(std::path::is_separator));
+        self.branch_of.iter().any(|d| name == *d || below(d))
     }
 
     /// Whether a file passes the pattern, the programs-only switch and the quick filter.
@@ -2188,9 +2188,8 @@ impl App {
     }
 
     fn mark_like(&mut self, a: usize, kind: u8, on: bool) {
-        let sep = std::path::MAIN_SEPARATOR;
         let parts = |n: &str| {
-            let (path, leaf) = n.rsplit_once(sep).unwrap_or(("", n));
+            let (path, leaf) = n.rsplit_once(std::path::is_separator).unwrap_or(("", n));
             let (stem, ext) = mech::split_name(leaf);
             [path.to_lowercase(), stem.to_lowercase(), ext.to_lowercase()]
         };
@@ -2597,7 +2596,8 @@ impl App {
     fn branch_sel(&mut self, h: &Here) {
         let a = h.a;
         let names = self.panels[a].targets();
-        if names.is_empty() || self.panels[a].tree.is_some() || self.in_zip() {
+        let p = &self.panels[a];
+        if names.is_empty() || p.tree.is_some() || p.zip.is_none() && self.in_zip() {
             return;
         }
         let p = &mut self.panels[a];

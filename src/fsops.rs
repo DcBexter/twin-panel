@@ -165,14 +165,15 @@ pub fn zname<R: Read>(f: &zip::read::ZipFile<'_, R>, cp: Option<u32>) -> Option<
 fn unpack_path(
     name: &str,
     prefix: &str,
-    names: Option<&[String]>,
+    names: Option<&HashSet<&str>>,
     is_dir: bool,
     paths: bool,
     errors: &mut Vec<String>,
 ) -> Option<PathBuf> {
     let rest = name.strip_prefix(prefix)?;
-    let first = rest.split('/').next().unwrap_or("");
-    if names.is_some_and(|n| !n.iter().any(|s| s == first)) {
+    // a name taken along is that of the entry or of a folder above it
+    let mut ups = rest.match_indices('/').map(|(i, _)| &rest[..i]).chain([rest]);
+    if names.is_some_and(|n| !ups.any(|s| n.contains(s))) {
         return None;
     }
     let Some(rel) = safe_rel(rest) else {
@@ -380,6 +381,11 @@ pub fn zip_put<W: Write + io::Seek>(
 
 /// Entries directly below `prefix` ("" or "folder/sub/") inside a ZIP file.
 pub fn list_zip(zip: &Path, prefix: &str) -> io::Result<Vec<Entry>> {
+    list_packed(zip, prefix, false)
+}
+
+/// The same, or with `branch` every file below `prefix`, named by its path from there with `/`, as in the archive.
+pub fn list_packed(zip: &Path, prefix: &str, branch: bool) -> io::Result<Vec<Entry>> {
     let mut ar = open_zip(zip)?;
     let mut out: Vec<Entry> = Vec::new();
     let mut dirs = HashSet::new();
@@ -391,7 +397,11 @@ pub fn list_zip(zip: &Path, prefix: &str) -> io::Result<Vec<Entry>> {
         let Some(rest) = name.strip_prefix(prefix) else {
             continue;
         };
-        let (first, deeper) = match rest.split_once('/') {
+        // no folders, and nothing with a path that would lead out
+        if branch && rest.split('/').any(|c| matches!(c, "" | "." | "..")) {
+            continue;
+        }
+        let (first, deeper) = match rest.split_once('/').filter(|_| !branch) {
             Some((a, _)) => (a, true),
             None => (rest, false),
         };
@@ -1637,14 +1647,15 @@ impl Job {
         let mut links = Vec::new();
         // who empties the archive afterwards must know that something stayed behind
         let mut left = 0;
-        let mut seen = std::collections::HashSet::new();
+        let mut seen = HashSet::new();
+        let names: Option<HashSet<&str>> = names.map(|n| n.iter().map(String::as_str).collect());
         for i in 0..ar.len() {
             let Some((f, name)) = ar.by_index_raw(i).ok().and_then(|f| zname(&f, cp).map(|n| (f, n))) else {
                 left += 1;
                 continue;
             };
             let name = name.replace('\\', "/");
-            let Some(rel) = unpack_path(&name, prefix, names, f.is_dir(), paths, &mut job.errors) else {
+            let Some(rel) = unpack_path(&name, prefix, names.as_ref(), f.is_dir(), paths, &mut job.errors) else {
                 continue;
             };
             if filtered(&only, &rel, f.is_dir()) {

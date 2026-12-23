@@ -423,3 +423,78 @@ fn from_an_archive_to_a_server() {
     let up = |p: &str| fs.lock().unwrap().get(p).cloned().flatten();
     assert_eq!((up("/pub/a.txt"), up("/pub/d/b.txt")), (Some(b"AAA".to_vec()), Some(b"BBB".to_vec())));
 }
+
+/// Ctrl+B in an archive: all its files in one list, to look at, take out, rename and delete.
+#[test]
+fn a_branch_view_in_an_archive() {
+    let files = [("top.txt", "top"), ("d/a.txt", "one"), ("d/deep/a.txt", "two"), ("d/deep/b.txt", "b"), ("out/", "")];
+    let all: &[&str] = &["top.txt", "d"];
+    let mut r = rig("arcbranch", &files, &[("x.zip", all), ("x.7z", all)]);
+    for arc in ["x.zip", "x.7z"] {
+        r.go(1, "out");
+        enter(&mut r, 0, arc);
+        let names = |r: &Rig, n: usize| {
+            let mut v: Vec<String> = r.names(n).iter().map(|s| s.to_string()).collect();
+            v.sort();
+            v
+        };
+        r.key(Key::B, CTRL);
+        assert!(r.app.panels[0].branch && r.calm(), "{arc}");
+        assert_eq!(names(&r, 0), ["..", "d/a.txt", "d/deep/a.txt", "d/deep/b.txt", "top.txt"]);
+        r.on("d/deep/a.txt");
+        r.key(Key::F3, NONE);
+        r.wait();
+        assert!(matches!(&r.app.dlg, Dlg::View(v) if v.lines() == ["two"]), "{arc}");
+        r.key(Key::Escape, NONE);
+        // side by side, or with their folders
+        r.mark(&["d/deep/b.txt", "top.txt"]);
+        r.key(Key::F5, NONE);
+        r.key(Key::Enter, NONE);
+        r.wait();
+        assert_eq!((r.read("out/b.txt"), r.read("out/top.txt")), ("b".into(), "top".into()));
+        r.mark(&["d/deep/a.txt"]);
+        r.key(Key::F5, NONE);
+        r.click(Role::CheckBox, "Ordner ab dem aktuellen Ordner am Ziel anlegen", 0);
+        r.key(Key::Enter, NONE);
+        r.wait();
+        assert_eq!(r.read("out/d/deep/a.txt"), "two");
+        assert!(!r.has("out/a.txt"));
+        // two files with one name moved out side by side: one is left out, so both stay in the archive
+        r.mark(&["d/a.txt", "d/deep/a.txt"]);
+        r.key(Key::F6, NONE);
+        r.key(Key::Enter, NONE);
+        r.asks();
+        r.click(Role::Button, "Überspringen", 0);
+        r.wait();
+        assert!(r.said().1.contains("Im Archiv bleibt alles"), "{arc}");
+        assert_eq!((r.read("out/a.txt"), names(&r, 0).len()), ("one".into(), 5));
+        // within the archive they cannot become one either
+        enter(&mut r, 1, arc);
+        side(&mut r, 0);
+        r.mark(&["d/a.txt", "d/deep/a.txt"]);
+        r.key(Key::F6, NONE);
+        r.wait();
+        assert!(r.said().1.contains("two files would have this name"), "{arc}");
+        r.mark(&[]);
+        // a new name stays in the folder
+        r.on("d/deep/b.txt");
+        r.key(Key::F6, SHIFT);
+        assert_eq!(r.app.rename.take().unwrap().0, "b.txt");
+        r.app.do_rename("c.txt");
+        r.wait();
+        assert_eq!(r.app.panels[0].cur().unwrap().name, "d/deep/c.txt", "{arc}");
+        r.mark(&["d/a.txt", "d/deep/c.txt"]);
+        r.key(Key::F8, NONE);
+        asked(&mut r);
+        push(&mut r, "Ja");
+        r.wait();
+        assert!(r.app.panels[0].branch, "the view stays");
+        assert_eq!(names(&r, 0), ["..", "d/deep/a.txt", "top.txt"], "{arc}");
+        assert_eq!(peek(&r, "d/deep/a.txt"), "two");
+        r.key(Key::B, CTRL);
+        assert_eq!(names(&r, 0), ["..", "d", "top.txt"]);
+        for f in ["a.txt", "b.txt", "top.txt", "d/deep/a.txt"] {
+            std::fs::remove_file(r.p("out").join(f)).unwrap();
+        }
+    }
+}

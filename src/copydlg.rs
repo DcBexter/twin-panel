@@ -545,8 +545,9 @@ impl CopyWin {
     /// Copies out of an open archive: the entries are unpacked into the target folder.
     fn copy_out_of_archive(&self, app: &mut App, queue: bool, t: &str, zip: &Path, pre: &str) {
         let dst = self.from.join(t);
-        // the folders of the archive come along, as they always did
-        let plan = fsops::Plan { over: self.over as u8, only: only_of(&self.only), paths: true, ..Default::default() };
+        // the folders of the archive come along, as they always did; files of a branch view arrive side by side
+        let paths = !self.branch || self.relative;
+        let plan = fsops::Plan { over: self.over as u8, only: only_of(&self.only), paths, ..Default::default() };
         let title = tr(app.de, "Kopieren", "Copy");
         match fsops::Job::unpack_plan(title, zip, pre, Some(self.names.as_slice()), &dst, plan) {
             Ok(j) if self.kind == Kind::Move => {

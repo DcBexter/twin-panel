@@ -344,8 +344,10 @@ impl App {
         let Some(name) = pack::clean_name(new).filter(|n| !n.contains('/')) else {
             return self.error(tr(self.de, "Ungültiger Name", "Invalid name"));
         };
-        let c = Change { rename: vec![(format!("{pre}{old}"), format!("{pre}{name}"))], ..Default::default() };
-        self.arc_change(arc, c, Some(name), |_| {});
+        // the branch view shows the folder in front of the name: the file stays in it
+        let land = format!("{}{name}", &old[..old.len() - extra::leaf(old).len()]);
+        let c = Change { rename: vec![(format!("{pre}{old}"), format!("{pre}{land}"))], ..Default::default() };
+        self.arc_change(arc, c, Some(land), |_| {});
     }
 
     /// F7 or Shift+F4 inside an archive: asks for the name.
@@ -357,7 +359,8 @@ impl App {
         }
         let de = self.de;
         let title = if dir { tr(de, "Neuer Ordner", "New folder") } else { tr(de, "Neue Datei", "New file") };
-        let text = self.panels[a].cur().filter(|e| e.name != ".." && !dir).map(|e| e.name.clone()).unwrap_or_default();
+        let text = self.panels[a].cur().filter(|e| e.name != ".." && !dir);
+        let text = text.map(|e| extra::leaf(&e.name).to_string()).unwrap_or_default();
         let label = tr(de, "Name im Archiv:", "Name in the archive:");
         self.input(super::Ask::ArcNew(dir), title, label.into(), text);
     }
@@ -474,8 +477,11 @@ impl App {
         if arc != to {
             return false;
         }
-        let pairs: Vec<(String, String)> =
-            names.iter().map(|n| (format!("{pre}{n}"), format!("{into}{n}"))).filter(|p| p.0 != p.1).collect();
+        let pairs: Vec<(String, String)> = names
+            .iter()
+            .map(|n| (format!("{pre}{n}"), format!("{into}{}", extra::leaf(n))))
+            .filter(|p| p.0 != p.1)
+            .collect();
         if pairs.iter().any(|p| into.starts_with(&format!("{}/", p.0))) {
             self.error(tr(self.de, "Ein Ordner kann nicht in sich selbst.", "A folder cannot go into itself."));
         } else if !pairs.is_empty() {

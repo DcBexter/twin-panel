@@ -202,7 +202,7 @@ pub fn rjoin(dir: &str, name: &str) -> String {
 
 /// The file name of a list entry (the branch view lists files with their sub-folder).
 pub fn leaf(n: &str) -> &str {
-    n.rsplit(std::path::MAIN_SEPARATOR).next().unwrap_or(n)
+    n.rsplit(std::path::is_separator).next().unwrap_or(n)
 }
 
 /// Time and size of a file: what tells that it changed.
@@ -1143,7 +1143,7 @@ impl App {
 
     fn toggle_branch(&mut self, a: usize) {
         let on = !self.panels[a].branch;
-        if on && (self.panels[a].tree.is_some() || self.in_zip()) {
+        if on && (self.panels[a].tree.is_some() || self.panels[a].zip.is_none() && self.in_zip()) {
             return;
         }
         self.panels[a].branch = on;

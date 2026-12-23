@@ -72,7 +72,11 @@ impl Plan<'_> {
         let gone = |n: &str| c.remove.iter().any(|d| below(n, d).is_some());
         let old: HashMap<String, bool> =
             have.iter().filter(|(n, _)| !gone(n)).map(|(n, dir)| (fold(n), *dir)).collect();
+        let mut taken = HashSet::new();
         for (_, to) in &c.rename {
+            if !taken.insert(fold(to)) {
+                return Err(oe(format!("{to}: two files would have this name")));
+            }
             if old.contains_key(&fold(to)) && !c.rename.iter().any(|r| fold(&r.0) == fold(to)) {
                 return Err(io::Error::new(io::ErrorKind::AlreadyExists, to.clone()));
             }
