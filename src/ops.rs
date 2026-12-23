@@ -460,7 +460,7 @@ impl App {
             carry: s.on("operation.kopiere_kommentare_mit"),
         });
         if self.shot.is_none() {
-            tray::set(s.on("operation.bewege_symbol_in"));
+            tray::set(s.on("operation.bewege_symbol_in"), self.de);
         }
     }
 }
@@ -594,7 +594,7 @@ pub mod tray {
     }
 
     /// Called from the thread that owns the window.
-    pub fn set(on: bool) {
+    pub fn set(on: bool, _de: bool) {
         ON.store(on, Relaxed);
         // SAFETY: no arguments, no state
         let me = unsafe { GetCurrentThreadId() };
@@ -717,9 +717,12 @@ pub mod tray {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(all(unix, not(target_os = "macos")))]
+pub(crate) use super::tray;
+
+#[cfg(target_os = "macos")]
 pub mod tray {
-    pub fn set(_on: bool) {}
+    pub fn set(_on: bool, _de: bool) {}
 }
 
 #[cfg(test)]

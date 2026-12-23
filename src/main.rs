@@ -77,6 +77,7 @@ mod thumbs;
 mod tools;
 #[cfg(all(unix, not(target_os = "macos")))]
 mod trashwin;
+mod tray;
 mod update;
 mod viewer;
 mod views;
@@ -4290,6 +4291,7 @@ fn main() -> eframe::Result {
             #[cfg(all(unix, not(target_os = "macos")))]
             if app.shot.is_none() {
                 bus::serve(&mut app, &cc.egui_ctx);
+                tray::window(cc);
             }
             apply_args(&mut app, &args, page, search);
             startargs::apply(&mut app, &start);

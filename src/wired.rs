@@ -20,6 +20,12 @@ pub fn limit(key: &str, val: &str, de: bool) -> Option<&'static str> {
         "operation.nach_updates_suchen" => {
             Some(tr(de, "Twin Panel hat keinen Update-Dienst im Netz.", "Twin Panel has no update service on the net."))
         }
+        #[cfg(all(unix, not(target_os = "macos")))]
+        "operation.bewege_symbol_in" if std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty()) => Some(tr(
+            de,
+            "Unter Wayland kann kein Programm sein verkleinertes Fenster zurückholen; es bleibt in der Taskleiste.",
+            "On Wayland no program can bring its minimised window back; it stays in the task bar.",
+        )),
         _ => None,
     }
 }
@@ -27,7 +33,8 @@ pub fn limit(key: &str, val: &str, de: bool) -> Option<&'static str> {
 /// A setting that means something on other systems only; the settings window leaves it out.
 pub fn elsewhere(key: &str) -> bool {
     match key {
-        "kopieren.benutze_explorer_loeschmetho" | "operation.bewege_symbol_in" => cfg!(not(windows)),
+        "kopieren.benutze_explorer_loeschmetho" => cfg!(not(windows)),
+        "operation.bewege_symbol_in" => cfg!(target_os = "macos"),
         "viewer.terminal" => cfg!(any(windows, target_os = "macos")),
         // plocate knows no sizes
         "operation.everything" => cfg!(all(unix, not(target_os = "macos"))),
