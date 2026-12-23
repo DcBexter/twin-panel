@@ -401,7 +401,7 @@ impl Win {
         let Some(mut f) = self.front.take() else { return };
         let mut rep = Reply::default();
         let cancel_text = tr(de, "Abbrechen", "Cancel");
-        let r = egui::Modal::new(egui::Id::unique("front")).show(ctx, |ui| match &mut f {
+        let r = more::modal(ctx, "front").show(ctx, |ui| match &mut f {
             Front::Text { title, text, .. } => text_ui(ui, cancel_text, title, text, &mut rep),
             Front::Pick { title, items, .. } => pick_ui(ui, cancel_text, title, items, &mut rep),
             Front::File { dir, typed, rows, .. } => file_ui(ui, de, cancel_text, dir, typed, rows, &mut rep),
@@ -506,7 +506,7 @@ fn text_ui(ui: &mut egui::Ui, cancel_text: &str, title: &str, text: &mut String,
         field.request_focus();
     }
     ui.horizontal(|ui| {
-        rep.done |= ui.button("   OK   ").clicked();
+        rep.done |= more::push(ui, "OK");
         rep.cancel = ui.button(cancel_text).clicked();
     });
 }
@@ -622,7 +622,7 @@ fn cols_ui(
         if ui.add_enabled(cols.len() < 20, egui::Button::new(tr(de, "Spalte hinzufügen", "Add column"))).clicked() {
             cols.push((tr(de, "Datum und Zeit", "Date and time").into(), "110".into(), false, 1));
         }
-        rep.done = ui.button("   OK   ").clicked();
+        rep.done = more::push(ui, "OK");
         rep.cancel = ui.button(cancel_text).clicked();
     });
 }

@@ -748,7 +748,7 @@ impl App {
     pub fn bar_dialog(&mut self, ctx: &egui::Context, ed: &mut Edit, keep: &mut bool) {
         let de = self.de;
         let (mut ok, mut load, mut pick_cmd) = (false, false, false);
-        let r = egui::Modal::new(egui::Id::unique("bar")).show(ctx, |ui| {
+        let r = more::modal(ctx, "bar").show(ctx, |ui| {
             ui.set_width(600.0);
             ui.strong(match ed.k {
                 0 => tr(de, "Symbolleiste bearbeiten", "Edit the toolbar"),
@@ -898,7 +898,7 @@ fn bar_list_buttons(ui: &mut egui::Ui, de: bool, ed: &mut Edit) {
             ed.pick = (n + 1).min(len);
             ed.list.insert(ed.pick, Btn::default());
         }
-        if ui.add_enabled(n < len, egui::Button::new(tr(de, "Löschen", "Delete"))).clicked() {
+        if more::push_if(ui, n < len, tr(de, "Löschen", "Delete")) {
             ed.list.remove(n);
             ed.pick = n.min(ed.list.len().saturating_sub(1));
         }
@@ -992,9 +992,9 @@ fn bar_picture_grid(ui: &mut egui::Ui, de: bool, b: &mut Btn, pics: &mut bool) {
 /// OK, Cancel and Help under the bar window.
 fn bar_buttons(ui: &mut egui::Ui, de: bool, ok: &mut bool, keep: &mut bool, note: &mut String) {
     ui.horizontal(|ui| {
-        *ok = ui.button("   OK   ").clicked();
-        *keep &= !ui.button(tr(de, "Abbrechen", "Cancel")).clicked();
-        if ui.button(tr(de, "Hilfe", "Help")).clicked() {
+        *ok = more::push(ui, "OK");
+        *keep &= !more::push(ui, tr(de, "Abbrechen", "Cancel"));
+        if more::push(ui, tr(de, "Hilfe", "Help")) {
             *note = tr(de, HELP.0, HELP.1).into();
         }
     });

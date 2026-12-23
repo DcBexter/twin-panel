@@ -2,7 +2,7 @@
 //!
 //! An entry is `[title, command, folder]`. The title alone says what it is: `-` a line, `-Name` opens a
 //! submenu, `--` closes it. A `&` marks the letter that picks the entry.
-use super::{egui, runas, tr, wire, wired, App, Dlg, Path, PathBuf};
+use super::{egui, more, runas, tr, wire, wired, App, Dlg, Path, PathBuf};
 use wired::MenuItem;
 
 pub type Fav = [String; 3];
@@ -149,7 +149,7 @@ impl App {
             .input(|i| i.events.iter().find_map(|e| if let egui::Event::Text(t) = e { Some(t.clone()) } else { None }));
         let mut go = typed.and_then(|t| hit(&self.hot, &rows, &t));
         let (mut back, mut add, mut edit) = (false, false, false);
-        let r = egui::Modal::new(egui::Id::unique("hot")).show(ctx, |ui| {
+        let r = more::modal(ctx, "hot").show(ctx, |ui| {
             ui.set_width(540.0);
             ui.strong(tr(de, "Verzeichnis-Favoriten", "Directory hotlist"));
             if let Some(n) = *at {
@@ -171,7 +171,7 @@ impl App {
                 let b = egui::Button::new(tr(de, "Aktuelles Verzeichnis hinzufügen", "Add current directory"));
                 add = ui.add_enabled(plain_dir && !known && self.hot.len() < MAX, b).clicked();
                 edit = ui.button(tr(de, "Bearbeiten …", "Edit …")).clicked();
-                *keep &= !ui.button(tr(de, "Schließen", "Close")).clicked();
+                *keep &= !more::push(ui, tr(de, "Schließen", "Close"));
             });
         });
         *keep &= !r.should_close();
@@ -202,7 +202,7 @@ impl App {
     pub fn fav_dlg(&mut self, ctx: &egui::Context, ed: &mut Edit, keep: &mut bool) {
         let de = self.de;
         let mut ok = false;
-        let r = egui::Modal::new(egui::Id::unique("start")).show(ctx, |ui| {
+        let r = more::modal(ctx, "start").show(ctx, |ui| {
             ui.set_width(580.0);
             ui.strong(if ed.hot {
                 tr(de, "Verzeichnis-Favoriten ändern", "Change directory hotlist")
@@ -223,8 +223,8 @@ impl App {
             edit_buttons(ui, de, ed);
             ui.separator();
             ui.horizontal(|ui| {
-                ok = ui.button("   OK   ").clicked();
-                *keep &= !ui.button(tr(de, "Abbrechen", "Cancel")).clicked();
+                ok = more::push(ui, "OK");
+                *keep &= !more::push(ui, tr(de, "Abbrechen", "Cancel"));
             });
         });
         *keep &= !r.should_close();
