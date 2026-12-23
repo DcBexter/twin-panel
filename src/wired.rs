@@ -248,13 +248,59 @@ fn key_name(k: Key, m: egui::Modifiers) -> Option<&'static str> {
         Key::ArrowRight => "RIGHT",
         Key::ArrowUp => "UP",
         Key::ArrowDown => "DOWN",
-        // with Ctrl or Alt; alone they arrive as text. The * has no key of its own in egui
+        // with Ctrl or Alt; alone they arrive as text. The * has no key of its own in egui, see `star_key`
         Key::Plus if m.ctrl || m.alt => "+",
         Key::Minus if m.ctrl || m.alt => "-",
         Key::Plus | Key::Minus => return None,
         k => k.name(),
     };
     key_names().into_iter().find(|x| *x == n)
+}
+
+/// The keys of the main keyboard that type a * with Shift (US and many others: 8, German: the one right of Ü):
+/// egui tells only the key, not the sign, and with Ctrl it gives no text.
+fn star_key(k: Key, m: egui::Modifiers) -> bool {
+    m.ctrl && m.shift && matches!(k, Key::Num8 | Key::CloseBracket)
+}
+
+/// Windows: the * of the number pad went down; egui passes nothing on for it.
+#[cfg(windows)]
+static NUM_STAR: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Was the * of the number pad pressed since the last call?
+// ponytail: Windows only; elsewhere Ctrl with that key never reaches the program, the * of the main keyboard does
+pub fn num_star() -> bool {
+    #[cfg(windows)]
+    {
+        NUM_STAR.swap(false, std::sync::atomic::Ordering::Relaxed)
+    }
+    #[cfg(not(windows))]
+    false
+}
+
+/// Looks at every message before the window gets it, for `num_star`.
+#[cfg(windows)]
+pub fn watch_num_star(options: &mut eframe::NativeOptions) {
+    use winit::platform::windows::EventLoopBuilderExtWindows;
+    /// The start of a MSG.
+    #[repr(C)]
+    struct Msg {
+        window: isize,
+        message: u32,
+        key: usize,
+    }
+    const KEY_DOWN: [u32; 2] = [0x100, 0x104];
+    const MULTIPLY: usize = 0x6A;
+    options.event_loop_builder = Some(Box::new(|builder| {
+        builder.with_msg_hook(|msg| {
+            // SAFETY: winit hands over the MSG it has just taken from the queue
+            let m = unsafe { &*msg.cast::<Msg>() };
+            if KEY_DOWN.contains(&m.message) && m.key == MULTIPLY {
+                NUM_STAR.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+            false // the window gets it as always
+        });
+    }));
 }
 
 /// Linux: the Super key is no modifier for egui, only a key that is held; from here on it counts as the command key.
@@ -783,11 +829,15 @@ impl App {
         if self.x.keys.is_empty() {
             return false;
         }
-        let Some(name) = name.or_else(|| key_name(key, m)) else {
-            return false;
+        let win = win_key(m);
+        let find = |name: &str, shift: bool| {
+            let combo = combo(m.ctrl, m.alt, shift, win, name);
+            self.x.keys.iter().find(|k| k.0 == combo).map(|k| k.1.clone())
         };
-        let combo = combo(m.ctrl, m.alt, m.shift, win_key(m), name);
-        let Some(line) = self.x.keys.iter().find(|k| k.0 == combo).map(|k| k.1.clone()) else {
+        // a command for the key itself counts before one for the * it types with Shift
+        let star = name.is_none() && star_key(key, m);
+        let line = name.or_else(|| key_name(key, m)).and_then(|n| find(n, m.shift));
+        let Some(line) = line.or_else(|| find("*", false).filter(|_| star)) else {
             return false;
         };
         self.run_typed(&line);

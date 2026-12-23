@@ -1,6 +1,6 @@
 //! Panels and commands played through the keys: Shift with the page keys marks a range, command chains,
 //! and the panels' names in a line the command line runs.
-use super::e2e::{Rig, CTRL, NONE, SHIFT};
+use super::e2e::{Rig, ALT, CTRL, NONE, SHIFT};
 use super::*;
 use egui::{Event, Modifiers as M, PointerButton, Pos2, Role};
 
@@ -400,6 +400,25 @@ fn typed_places_and_names_completed_by_the_keyboard() {
     assert!(!r.marked(0).is_empty());
     r.text("+");
     assert!(r.calm() && r.marked(0).is_empty());
+    // Ctrl+*: a sign the main keyboard types with Shift, on 8 or on the key right of Ü
+    let rec = |key: &str, cmd: &str| vec![key.to_string(), cmd.to_string(), String::new()];
+    r.app.set.set_recs("keys", &[rec("CTRL+*", "cm_SelectAll"), rec("ALT+*", "cm_ClearAll")]);
+    r.app.wired_changed();
+    let ctrl_shift = CTRL | SHIFT;
+    for key in [Key::Num8, Key::CloseBracket] {
+        r.key(key, ctrl_shift);
+        assert!(!r.marked(0).is_empty(), "{key:?}");
+        r.run(vec![egui::Event::Text("*".into())], ALT);
+        r.settle();
+        assert!(r.marked(0).is_empty());
+    }
+    // a command for the key itself comes first
+    r.app.set.set_recs("keys", &[rec("CTRL+*", "cm_SelectAll"), rec("CTRL+SHIFT+8", "cm_ClearAll")]);
+    r.app.wired_changed();
+    r.key(Key::CloseBracket, ctrl_shift);
+    assert!(!r.marked(0).is_empty());
+    r.key(Key::Num8, ctrl_shift);
+    assert!(r.marked(0).is_empty());
 }
 
 #[test]

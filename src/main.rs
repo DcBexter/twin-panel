@@ -1596,6 +1596,7 @@ impl App {
     }
 
     fn keys(&mut self, ctx: &egui::Context) {
+        let star = wired::num_star();
         if !self.idle(ctx) || self.rename.is_some() || ctx.egui_wants_keyboard_input() {
             return;
         }
@@ -1617,10 +1618,18 @@ impl App {
             self.x.qfocus = self.quick_keys(ctx, &events);
             return;
         }
+        let m = ctx.input(|i| if i.focused { i.modifiers } else { Default::default() });
+        if star && m.ctrl {
+            self.own_key(Some("*"), Key::Plus, m);
+        }
         for e in events {
             match e {
-                // Alt with a key arrives as text too on Windows; the key itself is handled below
-                egui::Event::Text(_) if ctx.input(|i| i.modifiers.alt && !i.modifiers.ctrl) => {}
+                // Alt with a key arrives as text too on Windows; the key itself is handled below, but the * has none
+                egui::Event::Text(s) if ctx.input(|i| i.modifiers.alt && !i.modifiers.ctrl) => {
+                    if s == "*" {
+                        self.own_key(Some("*"), Key::Plus, egui::Modifiers::ALT);
+                    }
+                }
                 // without Ctrl and Alt these three arrive as text; a layout may need Shift for them, so a command
                 // for the key with Shift counts first, then the one without
                 egui::Event::Text(s)
@@ -4279,6 +4288,8 @@ fn main() -> eframe::Result {
     }
     viewport = saved_position(viewport, &conf);
     let mut options = eframe::NativeOptions::default();
+    #[cfg(windows)]
+    wired::watch_num_star(&mut options);
     if let Some(path) = &shot {
         make_shot_dir(path);
         (viewport, options) = picture_mode(viewport, options);
