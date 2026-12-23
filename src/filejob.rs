@@ -1211,19 +1211,72 @@ mod tests {
         }
     }
 
+    /// A move between two real drives, where the build folder and the temp folder lie on different ones.
+    #[cfg(windows)]
+    #[test]
+    fn a_move_to_another_drive_takes_everything_along() {
+        let here = Path::new(env!("CARGO_MANIFEST_DIR")).join("target");
+        let (Ok(a), b) = (tempfile::tempdir_in(here), tempfile::tempdir().unwrap()) else { return };
+        if same_dev(a.path(), b.path()) {
+            return;
+        }
+        let (s, d) = (a.path().join("s"), b.path().join("d"));
+        std::fs::create_dir_all(s.join("sub")).unwrap();
+        write(s.join("sub/x"), vec![1; 300 << 10]).unwrap();
+        write(s.join("sub/x:note"), "beside").unwrap();
+        set_attrs(&s.join("sub/x"), [Some(true), None, Some(true), None]).unwrap();
+        let mut j = Job::copy("t", vec![(s.clone(), d.clone())], true);
+        j.conf.verify = true;
+        assert_eq!((run(&mut j), &j.errors), (None, &vec![]), "{}", j.err_text);
+        assert!(!s.exists());
+        assert_eq!(
+            (read(d.join("sub/x")).unwrap().len(), read(d.join("sub/x:note")).unwrap()),
+            (300 << 10, b"beside".to_vec())
+        );
+        assert_eq!(get_attrs(&d.join("sub/x"))[0..3], [true, false, true][..]);
+        set_attrs(&d.join("sub/x"), [Some(false), None, None, None]).unwrap();
+    }
+
+    /// A move between two real drives: the memory drive and the one with the temp folder.
     #[cfg(target_os = "linux")]
     #[test]
-    fn extended_attributes_come_along() {
-        let t = tempfile::tempdir().unwrap();
-        let p = |n: &str| t.path().join(n);
-        write(p("a"), "x").unwrap();
-        let set = Command::new("setfattr").args(["-n", "user.note", "-v", "hello"]).arg(p("a")).status();
-        if !set.is_ok_and(|s| s.success()) {
-            return; // no such program, or a drive without them
+    fn a_move_to_another_drive_takes_everything_along() {
+        use std::ffi::{c_char, c_int, c_void, CString};
+        use std::os::unix::{ffi::OsStrExt, fs::symlink, fs::PermissionsExt};
+        extern "C" {
+            fn setxattr(p: *const c_char, n: *const c_char, v: *const c_void, size: usize, flags: c_int) -> c_int;
+            fn getxattr(p: *const c_char, n: *const c_char, v: *mut c_void, size: usize) -> isize;
         }
-        let mut j = Job::copy("t", vec![(p("a"), p("b"))], false);
-        assert_eq!(run(&mut j), None);
-        let out = Command::new("getfattr").args(["--only-values", "-n", "user.note"]).arg(p("b")).output().unwrap();
-        assert_eq!(out.stdout, b"hello");
+        let (Ok(a), b) = (tempfile::tempdir_in("/dev/shm"), tempfile::tempdir().unwrap()) else { return };
+        if same_dev(a.path(), b.path()) {
+            return;
+        }
+        let (s, d) = (a.path().join("s"), b.path().join("d"));
+        std::fs::create_dir_all(s.join("sub")).unwrap();
+        write(s.join("sub/run.sh"), vec![1; 300 << 10]).unwrap();
+        std::fs::set_permissions(s.join("sub/run.sh"), std::fs::Permissions::from_mode(0o750)).unwrap();
+        symlink("run.sh", s.join("sub/link")).unwrap();
+        symlink("nowhere", s.join("dead")).unwrap();
+        let c = |p: &Path| CString::new(p.as_os_str().as_bytes()).unwrap();
+        // SAFETY: all strings end with a zero, the sizes are those of the buffers
+        let marked = unsafe {
+            setxattr(c(&s.join("sub/run.sh")).as_ptr(), c"user.note".as_ptr(), b"hello".as_ptr().cast(), 5, 0) == 0
+        };
+        let mut j = Job::copy("t", vec![(s.clone(), d.clone())], true);
+        j.conf.verify = true;
+        assert_eq!((run(&mut j), &j.errors), (None, &vec![]), "{}", j.err_text);
+        assert!(!s.exists() && names(a.path()).is_empty());
+        assert_eq!(read(d.join("sub/link")).unwrap(), vec![1; 300 << 10]);
+        assert_eq!(std::fs::metadata(d.join("sub/run.sh")).unwrap().permissions().mode() & 0o777, 0o750);
+        assert_eq!(std::fs::read_link(d.join("dead")).unwrap(), Path::new("nowhere"));
+        if marked {
+            let mut v = [0u8; 5];
+            // SAFETY: as above
+            let n =
+                unsafe { getxattr(c(&d.join("sub/run.sh")).as_ptr(), c"user.note".as_ptr(), v.as_mut_ptr().cast(), 5) };
+            assert_eq!((n, &v), (5, b"hello"));
+        } else {
+            eprintln!("this drive takes no extended attributes");
+        }
     }
 }
