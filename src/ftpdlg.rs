@@ -1,23 +1,27 @@
 //! The windows around server connections: the connection list with its folders, the connection details,
 //! the firewall servers, the quick connection and "Neue URL...". Saved connections and folders are one
 //! list of `Entry` records (settings key "ftp"); the firewall servers are the records "ftp.proxy.N".
-use super::{conf, egui, form, ftp, sys, tr, App, Dlg, Out};
+use super::{conf, egui, extra, form, ftp, ftpget, ftplink::Link, more, sys, tr, App, Dlg, Out};
 #[path = "ftp_vault.rs"]
 mod vault;
+#[cfg(all(unix, not(target_os = "macos")))]
+use super::keyring;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::sync::atomic::Ordering::Relaxed;
 use zeroize::{Zeroize, Zeroizing};
 
 /// How many connections and folders the list keeps.
 const MAX_ENTRIES: usize = 100;
 /// The settings records of the firewall servers.
 const PROXY: &str = "ftp.proxy";
+/// The certificates accepted by the person: server ("host:port") and SHA-256.
+const PINS: &str = "ftp.pins";
 /// The password an anonymous login sends (a text, not an address of anybody).
 const ANON_PASS: &str = "anonymous@twin-panel.example";
 /// The commands the keep-alive can send (the drop-down order).
-const KEEP_CMDS: [&str; 3] = ["NOOP", "PWD", "SYST"];
+pub const KEEP_CMDS: [&str; 3] = ["NOOP", "PWD", "SYST"];
 /// The code pages of the names: (German, English, number). None = automatic; the last entry takes a number typed in.
-const CODES: [(&str, &str, Option<u32>); 22] = [
+pub const CODES: [(&str, &str, Option<u32>); 22] = [
     ("Selbst erkennen, bevorzugt UTF-8", "Detect, UTF-8 preferred", None),
     ("ANSI dieses Systems", "ANSI of this system", Some(0)),
     ("DOS dieses Systems", "DOS of this system", Some(1)),
@@ -70,14 +74,43 @@ pub struct Entry {
     /// MLSD: None = as the server takes it, Some(true) = always, Some(false) = never
     pub mlsd: Option<bool>,
     pub cache: bool,
+    /// minutes the server's MLSD times are ahead of UTC (0 = the server sends UTC)
+    pub time_shift: i64,
     /// the firewall server by its name; "" = none
     pub proxy: String,
     /// the folder the connection sits in; "" = the top level
     pub folder: String,
     pub dir: bool,
+    /// TLS from the first byte: None = only on port 990
+    pub implicit: Option<bool>,
+    /// PEM files with the own certificate and its key ("" = none; the key may be in the certificate's file)
+    pub cert: String,
+    pub key: String,
 }
 
 impl Entry {
+    /// A connection that is not kept, for an address somebody typed.
+    pub fn of_address(a: &Address, set: &conf::Settings) -> Entry {
+        Entry {
+            name: a.host.clone(),
+            host: a.host.clone(),
+            port: a.port,
+            user: a.user.clone(),
+            pass: a.pass.clone(),
+            remote: a.path.clone(),
+            ssl: a.ssl,
+            passive: set.on("ftp.standardmaessig_den_passivmo"),
+            keep_secs: 90,
+            cache: true,
+            ..Default::default()
+        }
+    }
+
+    /// The server as `Link::end` names it.
+    pub fn endpoint(&self) -> String {
+        format!("{}{}", if self.ssl { "ftps://" } else { "" }, ftp::host_port(&self.host, self.port))
+    }
+
     /// The record of one settings line, or None when it has no name.
     pub fn parse(line: &str) -> Option<Entry> {
         let f: Vec<String> = line.split('\t').map(unesc).collect();
@@ -112,16 +145,21 @@ impl Entry {
             proxy: g(17).into(),
             folder: g(18).into(),
             dir: g(19) == "1",
+            time_shift: g(20).parse::<i64>().unwrap_or(0).clamp(-840, 840),
+            implicit: match g(21) {
+                "1" => Some(true),
+                "0" => Some(false),
+                _ => None,
+            },
+            cert: g(22).into(),
+            key: g(23).into(),
         })
     }
 
     /// The settings line of this record.
     pub fn line(&self) -> String {
         let b = |v: bool| (if v { "1" } else { "0" }).to_string();
-        let mlsd = match self.mlsd {
-            None => String::new(),
-            Some(v) => b(v),
-        };
+        let tri = |v: Option<bool>| v.map_or(String::new(), b);
         let f = [
             self.name.clone(),
             self.host.clone(),
@@ -138,11 +176,15 @@ impl Entry {
             self.keep_cmd.to_string(),
             self.keep_secs.to_string(),
             self.codepage.clone(),
-            mlsd,
+            tri(self.mlsd),
             b(self.cache),
             self.proxy.clone(),
             self.folder.clone(),
             b(self.dir),
+            if self.time_shift == 0 { String::new() } else { self.time_shift.to_string() },
+            tri(self.implicit),
+            self.cert.clone(),
+            self.key.clone(),
         ];
         f.iter().map(|s| esc(s)).collect::<Vec<_>>().join("\t")
     }
@@ -170,6 +212,28 @@ fn unhex(s: &str) -> Option<Vec<u8>> {
     (0..s.len()).step_by(2).map(|i| s.get(i..i + 2).and_then(|x| u8::from_str_radix(x, 16).ok())).collect()
 }
 
+/// What the password of a connection is kept for: it is given out for no other server.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn target(e: &Entry) -> String {
+    format!("{}://{}@{}:{}", if e.ssl { "ftps" } else { "ftp" }, e.user, e.host, e.port)
+}
+
+/// Takes the password of a connection that is gone out of the keyring, unless a copy of the connection still uses it.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn ring_gone(app: &App, pass: &str) {
+    if pass.starts_with(keyring::PREFIX) && !app.ftps.iter().any(|e| e.pass == pass) {
+        keyring::forget(pass);
+    }
+}
+
+/// Whether the account of the person protects passwords here (Windows, or a keyring on Linux).
+fn account() -> bool {
+    #[cfg(all(unix, not(target_os = "macos")))]
+    return keyring::here();
+    #[cfg(any(windows, target_os = "macos"))]
+    cfg!(windows)
+}
+
 /// New saved passwords must never fall back to plaintext.
 fn seal(plain: &str) -> Result<String, String> {
     if plain.is_empty() {
@@ -182,6 +246,10 @@ fn seal(plain: &str) -> Result<String, String> {
 fn open_secret(stored: &str) -> Result<String, String> {
     if stored.starts_with(vault::PREFIX) {
         return Err("Unlock phrase required".into());
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    if stored.starts_with(keyring::PREFIX) {
+        return Err("in the keyring".into());
     }
     let Some(h) = stored.strip_prefix("dpapi:") else {
         return Ok(stored.to_string());
@@ -247,12 +315,12 @@ pub fn parse_address(s: &str) -> Result<Address, String> {
 }
 
 /// A server name without spaces, slashes or "@".
-fn valid_host(h: &str) -> bool {
+pub fn valid_host(h: &str) -> bool {
     !h.is_empty() && !h.chars().any(|c| c.is_whitespace() || c.is_control() || matches!(c, '/' | '\\' | '@'))
 }
 
 /// Percent-decoding of a URL part ("%20" = space); what is not an escape stays as it is.
-fn pct(s: &str) -> String {
+pub fn pct(s: &str) -> String {
     let b = s.as_bytes();
     let mut out = Vec::new();
     let mut i = 0;
@@ -315,7 +383,7 @@ fn code_index(s: &str) -> (usize, String) {
 }
 
 /// An anonymous login: the user is "anonymous" or none.
-fn is_anonymous(user: &str) -> bool {
+pub fn is_anonymous(user: &str) -> bool {
     user.trim().is_empty() || user.trim().eq_ignore_ascii_case("anonymous")
 }
 
@@ -344,7 +412,13 @@ fn firewall(set: &conf::Settings, name: &str) -> Result<Option<ftp::Proxy>, Stri
         .ok()
         .filter(|p| *p > 0)
         .ok_or_else(|| format!("Firewall-Server {name}: der Port ist keine Zahl"))?;
-    Ok(Some(ftp::Proxy { socks: f(1) == "socks", host: f(2), port, user: f(4), pass: open_secret(&f(5))? }))
+    Ok(Some(ftp::Proxy {
+        kind: ftp::ProxyKind::from_record(&f(1)),
+        host: f(2),
+        port,
+        user: f(4),
+        pass: open_secret(&f(5))?,
+    }))
 }
 
 /// What this program cannot do for a connection, said before anything is started; None = it can.
@@ -414,7 +488,7 @@ fn start_in(c: &mut ftp::Ftp, cd: Option<&str>, de: bool) -> (String, Option<Str
 #[derive(Default, Clone)]
 struct FirewallForm {
     name: String,
-    socks: bool,
+    kind: ftp::ProxyKind,
     server: String,
     user: String,
     pass: String,
@@ -429,7 +503,7 @@ impl FirewallForm {
         let f = |i: usize| r.get(i).cloned().unwrap_or_default();
         FirewallForm {
             name: f(0),
-            socks: f(1) == "socks",
+            kind: ftp::ProxyKind::from_record(&f(1)),
             server: format!("{}:{}", f(2), f(3)),
             user: f(4),
             pass: open_secret(&f(5)).unwrap_or_default(),
@@ -483,7 +557,7 @@ impl form::Tool for List {
         };
         let mut v = ListView { list, de, picked, entry_sel, folder_sel, act: None, cancel: false };
         let closed =
-            form::window(ctx, "ftplist", tr(de, "Mit FTP-Server verbinden", "Connect to an FTP server"), 470.0, |ui| {
+            form::window(ctx, "ftplist", tr(de, "Mit FTP-Server verbinden", "Connect to an FTP server"), 498.0, |ui| {
                 ui.label(tr(de, "Verbinden mit", "Connect to"));
                 ui.horizontal_top(|ui| {
                     list_rows(ui, &mut v);
@@ -520,11 +594,13 @@ fn row_label(e: &Entry) -> String {
 /// The rows in a scroll area.
 fn list_rows(ui: &mut egui::Ui, v: &mut ListView) {
     let list = v.list;
-    egui::ScrollArea::vertical().max_height(309.0).min_scrolled_width(341.0).show(ui, |ui| {
+    more::sheet(ui, |ui| {
         ui.set_width(341.0);
-        for i in rows(list) {
-            list_row(ui, v, i);
-        }
+        egui::ScrollArea::vertical().max_height(300.0).auto_shrink(false).show(ui, |ui| {
+            for i in rows(list) {
+                list_row(ui, v, i);
+            }
+        })
     });
 }
 
@@ -556,8 +632,8 @@ fn list_row(ui: &mut egui::Ui, v: &mut ListView, i: usize) {
 /// The buttons beside the list; each one that is clicked leaves its request in `v`.
 fn list_buttons(ui: &mut egui::Ui, v: &mut ListView) {
     let de = v.de;
-    ui.vertical(|ui| {
-        let w = egui::vec2(120.0, 25.0);
+    ui.with_layout(egui::Layout::top_down(egui::Align::Center), |ui| {
+        let w = egui::vec2(142.0, 25.0);
         list_new_buttons(ui, v, de, w);
         list_edit_buttons(ui, v, de, w);
         v.cancel = ui.add(egui::Button::new(tr(de, "Abbrechen", "Cancel")).min_size(w)).clicked();
@@ -723,7 +799,9 @@ fn delete_dialog(app: &mut App, n: String) {
 fn delete_entry(app: &mut App, n: &str) {
     if let Some(i) = find(&app.ftps, n) {
         let dir = app.ftps[i].dir;
-        app.ftps.remove(i);
+        let _gone = app.ftps.remove(i);
+        #[cfg(all(unix, not(target_os = "macos")))]
+        ring_gone(app, &_gone.pass);
         if dir {
             for e in app.ftps.iter_mut().filter(|e| e.folder == n) {
                 e.folder.clear();
@@ -759,11 +837,9 @@ fn seal_dialog(app: &mut App) {
 /// Protects each saved password that is not protected yet; those that fail stay unchanged.
 fn seal_all(app: &mut App) {
     let mut bad = 0;
-    for e in app
-        .ftps
-        .iter_mut()
-        .filter(|e| !e.dir && !e.pass.is_empty() && !e.pass.starts_with("dpapi:") && !e.pass.starts_with(vault::PREFIX))
-    {
+    for e in app.ftps.iter_mut().filter(|e| {
+        !e.dir && !e.pass.is_empty() && !["dpapi:", "ring:", vault::PREFIX].iter().any(|p| e.pass.starts_with(p))
+    }) {
         match seal(&e.pass) {
             Ok(s) => {
                 e.pass = s;
@@ -805,9 +881,9 @@ impl form::Tool for FolderName {
             if !self.err.is_empty() {
                 ui.colored_label(egui::Color32::RED, self.err.as_str());
             }
-            ui.horizontal(|ui| {
-                ok |= ui.button("OK").clicked();
-                cancel = ui.button(tr(de, "Abbrechen", "Cancel")).clicked();
+            more::buttons(ui, |ui| {
+                ok |= more::push(ui, "OK");
+                cancel = more::push(ui, tr(de, "Abbrechen", "Cancel"));
             });
         });
         if cancel || closed {
@@ -927,9 +1003,9 @@ impl form::Tool for PassAsk {
         );
         let closed = form::window(ctx, "ftppass", tr(de, "FTP-Passwort", "FTP password"), 360.0, |ui| {
             self.fields(ui, de, &who, &mut ok);
-            ui.horizontal(|ui| {
-                ok |= ui.button("OK").clicked();
-                cancel = ui.button(tr(de, "Abbrechen", "Cancel")).clicked();
+            more::buttons(ui, |ui| {
+                ok |= more::push(ui, "OK");
+                cancel = more::push(ui, tr(de, "Abbrechen", "Cancel"));
             });
         });
         if cancel || closed {
@@ -965,6 +1041,9 @@ struct Flags {
     tab: Option<usize>,
     ok: bool,
     cancel: bool,
+    /// the certificate accepted for the server, and the wish to forget it
+    pin: Option<String>,
+    forget: bool,
 }
 
 /// A caption in the fixed-width column of the connection details.
@@ -1022,7 +1101,7 @@ impl Details {
             Some(e) => e,
             None => Entry {
                 port: 21,
-                protect: cfg!(windows),
+                protect: account(),
                 passive: app.set.on("ftp.standardmaessig_den_passivmo"),
                 keep_secs: 90,
                 cache: true,
@@ -1031,7 +1110,9 @@ impl Details {
             },
         };
         let portable = e.pass.starts_with(vault::PREFIX);
-        let pass = if portable {
+        // "ring:" only exists on Linux: the keyring is asked when it connects
+        let kept = portable || e.pass.starts_with("ring:");
+        let pass = if kept {
             String::new()
         } else {
             e.secret().unwrap_or_else(|_| {
@@ -1049,8 +1130,8 @@ impl Details {
             edit,
             tab: 0,
             server: if e.port == 21 { e.host.clone() } else { format!("{}:{}", e.host, e.port) },
-            locked: portable || !err.is_empty(),
-            portable: portable || !cfg!(windows),
+            locked: kept || !err.is_empty(),
+            portable: portable || !account(),
             phrase: Zeroizing::default(),
             confirm: Zeroizing::default(),
             ask_each_time: e.pass.is_empty(),
@@ -1088,6 +1169,10 @@ impl Details {
         e.user = e.user.trim().to_string();
         e.remote = e.remote.trim().to_string();
         e.local = e.local.trim().to_string();
+        (e.cert, e.key) = (e.cert.trim().to_string(), e.key.trim().to_string());
+        if let Some(p) = [&e.cert, &e.key].into_iter().find(|p| !p.is_empty() && !Path::new(p).is_file()) {
+            return Err(format!("{}: {p}", tr(de, "Die Datei gibt es nicht", "The file does not exist")));
+        }
         if !e.local.is_empty() && !Path::new(&e.local).is_dir() {
             return Err(format!(
                 "{}: {}",
@@ -1137,6 +1222,8 @@ impl Details {
         if e.pass.is_empty() {
             e.protect = false;
         }
+        #[cfg(all(unix, not(target_os = "macos")))]
+        let (sealed, to) = (e.pass.clone(), target(&e));
         let previous = match self.edit.as_ref().and_then(|n| find(&app.ftps, n)) {
             Some(i) => {
                 // a connection keeps its folder
@@ -1162,7 +1249,29 @@ impl Details {
                 tr(de, "Verbindung konnte nicht gespeichert werden.", "Could not save connection.")
             ));
         }
+        #[cfg(all(unix, not(target_os = "macos")))]
+        self.keep_in_ring(app, &sealed, &to, &previous.map(|p| p.1.pass).unwrap_or_default());
         Ok(())
+    }
+
+    /// Puts a new password into the keyring and takes the one it had before out of it.
+    #[cfg(all(unix, not(target_os = "macos")))]
+    fn keep_in_ring(&mut self, app: &mut App, sealed: &str, to: &str, old: &str) {
+        ring_gone(app, old);
+        let de = app.de;
+        let new = sealed.starts_with(keyring::PREFIX) && sealed != old;
+        let Some(slot) = keyring::slot(sealed, to).filter(|_| new) else { return };
+        let (label, pass) = (format!("Twin Panel: {to}"), Zeroizing::new(std::mem::take(&mut self.pass)));
+        app.spawn(tr(de, "Schlüsselbund", "Keyring"), move |_, _| match slot.store(&label, &pass) {
+            Ok(()) => Out::Msg(String::new(), String::new(), false),
+            Err(e) => {
+                let text = "Das Passwort kam nicht in den Schlüsselbund; beim Verbinden wird danach gefragt.";
+                Out::Err(format!(
+                    "{} ({e})",
+                    tr(de, text, "The password is not in the keyring; you will be asked for it on connecting.")
+                ))
+            }
+        });
     }
     /// What the buttons and the requests of one frame ask for; true = the window stays open.
     fn finish(&mut self, app: &mut App, f: Flags, closed: bool) -> bool {
@@ -1170,6 +1279,10 @@ impl Details {
             self.e.user = "anonymous".into();
             self.ask_each_time = true;
             self.pass.clear();
+        }
+        if f.forget {
+            set_pin(&mut app.set, &self.e.host, self.e.port, None);
+            app.save_conf();
         }
         if f.pick {
             self.pick.open(app, Path::new(&self.e.local));
@@ -1234,6 +1347,11 @@ impl Details {
 
     /// The typed password sealed with the unlock phrase (portable) or with the account of this Windows user.
     fn seal_pass(&mut self, de: bool, e: &Entry) -> Result<String, String> {
+        #[cfg(all(unix, not(target_os = "macos")))]
+        if !self.portable {
+            return Ok(keyring::number());
+        }
+        #[cfg(any(windows, target_os = "macos"))]
         if !self.portable {
             return seal(&self.pass).map_err(|_| {
                 self.portable = true;
@@ -1275,11 +1393,15 @@ impl Details {
             ));
             return;
         }
-        if cfg!(windows) {
+        if account() {
             ui.checkbox(&mut self.portable, tr(de, "Eigenes Hauptpasswort verwenden", "Use a personal unlock phrase"));
         }
         if !self.portable {
-            ui.label(tr(de, "Geschützt durch dein Windows-Konto.", "Protected by your Windows account."));
+            ui.label(if cfg!(windows) {
+                tr(de, "Geschützt durch dein Windows-Konto.", "Protected by your Windows account.")
+            } else {
+                tr(de, "Liegt im Schlüsselbund deines Kontos.", "Kept in the keyring of your account.")
+            });
             return;
         }
         ui.label(tr(
@@ -1310,8 +1432,8 @@ impl Details {
             ui.add_space(4.0);
             ui.checkbox(&mut self.e.ssl, "FTPS (TLS)").on_hover_text(tr(
                 de,
-                "Port 21 für explizites TLS, 990 für implizites TLS.",
-                "Port 21 for explicit TLS, 990 for implicit TLS.",
+                "Verschlüsselt. Wie TLS beginnt, steht unter \"Erweitert\".",
+                "Encrypted. How TLS begins is set under \"Advanced\".",
             ));
             let anon = tr(
                 de,
@@ -1366,7 +1488,7 @@ impl Details {
     }
 
     /// The tab "Erweitert".
-    fn advanced(&mut self, ui: &mut egui::Ui, de: bool) {
+    fn advanced(&mut self, ui: &mut egui::Ui, de: bool, f: &mut Flags) {
         let label = |ui: &mut egui::Ui, text: &str| {
             ui.add_sized([150.0, 20.0], egui::Label::new(text));
         };
@@ -1424,19 +1546,57 @@ impl Details {
         );
         ui.checkbox(&mut self.e.cache, tr(de, "Besuchte Ordner zwischenspeichern", "Keep visited folders in a cache"));
         ui.horizontal(|ui| {
-            label(ui, tr(de, "Client-Zertifikat:", "Client certificate:"));
-            // Mutual TLS with a client certificate is not available.
-            ui.add_enabled_ui(false, |ui| {
-                let mut cur = 0;
-                form::combo(ui, "ftp_cert", &mut cur, &[tr(de, "(keines)", "(none)")], 230.0);
-            })
-            .response
-            .on_hover_text(tr(
+            label(ui, tr(de, "Zeitversatz der Zeiten:", "Time offset of the times:"));
+            ui.add(egui::DragValue::new(&mut self.e.time_shift).range(-840..=840).suffix(" min")).on_hover_text(tr(
                 de,
-                "Nur das Serverzertifikat wird geprüft.",
-                "Only the server certificate is verified.",
+                "Nur wenn der Server Ortszeit statt UTC meldet: die Minuten dazu, die er vorgeht.",
+                "Only if the server sends local time instead of UTC: the minutes it is ahead.",
             ));
         });
+        ui.add_enabled_ui(self.e.ssl, |ui| self.tls_rows(ui, de, f));
+    }
+
+    /// The part of the tab "Erweitert" about TLS.
+    fn tls_rows(&mut self, ui: &mut egui::Ui, de: bool, f: &mut Flags) {
+        let label = |ui: &mut egui::Ui, text: &str| {
+            ui.add_sized([150.0, 20.0], egui::Label::new(text));
+        };
+        ui.horizontal(|ui| {
+            label(ui, tr(de, "TLS beginnt:", "TLS begins:"));
+            let items = [
+                tr(de, "Automatisch (sofort nur auf Port 990)", "Automatic (at once only on port 990)"),
+                tr(de, "Auf Anforderung (AUTH TLS)", "On request (AUTH TLS)"),
+                tr(de, "Sofort (implizit)", "At once (implicit)"),
+            ];
+            let mut cur = self.e.implicit.map_or(0, |i| 1 + i as usize);
+            if form::combo(ui, "ftp_implicit", &mut cur, &items, 230.0) {
+                self.e.implicit = [None, Some(false), Some(true)][cur];
+            }
+        });
+        for (text, field, hint) in [
+            (
+                tr(de, "Client-Zertifikat:", "Client certificate:"),
+                &mut self.e.cert,
+                tr(de, "PEM-Datei, leer = keines", "PEM file, empty = none"),
+            ),
+            (
+                tr(de, "Schlüssel dazu:", "Its key:"),
+                &mut self.e.key,
+                tr(de, "PEM-Datei, leer = im Zertifikat", "PEM file, empty = with the certificate"),
+            ),
+        ] {
+            ui.horizontal(|ui| {
+                label(ui, text);
+                ui.add(egui::TextEdit::singleline(field).hint_text(hint).desired_width(230.0));
+            });
+        }
+        if let Some(p) = f.pin.clone() {
+            ui.horizontal(|ui| {
+                label(ui, tr(de, "Vertrautes Zertifikat:", "Trusted certificate:"));
+                ui.label(format!("{}…", print_text(&p[..p.len().min(16)]))).on_hover_text(print_text(&p));
+                f.forget |= ui.button(tr(de, "Vergessen", "Forget")).clicked();
+            });
+        }
     }
 }
 impl form::Tool for Details {
@@ -1450,13 +1610,13 @@ impl form::Tool for Details {
         let de = app.de;
         let names = firewall_names(&app.set);
         let mut tab = self.tab;
-        let mut f = Flags::default();
+        let mut f = Flags { pin: pin(&app.set, &self.e.host, self.e.port), ..Default::default() };
         let closed = form::window(ctx, "ftpdetails", tr(de, "FTP-Verbindung", "FTP connection"), 394.0, |ui| {
             form::tabs(ui, &mut tab, &[tr(de, "Allgemeines", "General"), tr(de, "Erweitert", "Advanced")]);
             if tab == 0 {
                 self.general(ui, de, &names, &mut f);
             } else {
-                self.advanced(ui, de);
+                self.advanced(ui, de, &mut f);
             }
             if !self.err.is_empty() {
                 ui.colored_label(egui::Color32::RED, self.err.as_str());
@@ -1472,7 +1632,7 @@ impl form::Tool for Details {
     }
 }
 
-/// A firewall server: its type (HTTP CONNECT or SOCKS5), the server, a login. Its password is kept sealed.
+/// A firewall server: its type, the server, a login. Its password is kept sealed.
 pub struct Firewall {
     old: Option<String>,
     e: FirewallForm,
@@ -1484,7 +1644,10 @@ impl form::Tool for Firewall {
         let de = app.de;
         let mut ok = enter;
         let mut cancel = false;
-        let kinds = [tr(de, "HTTP (CONNECT)", "HTTP (CONNECT)"), "SOCKS5"];
+        use ftp::ProxyKind::*;
+        let kinds =
+            ["HTTP (CONNECT)", "SOCKS5", "SOCKS4a", "FTP: USER name@server", "FTP: SITE server", "FTP: OPEN server"];
+        let order = [Http, Socks5, Socks4, User, Site, Open];
         let closed = form::window(ctx, "ftpfirewall", tr(de, "Firewall-Server", "Firewall server"), 380.0, |ui| {
             let label = |ui: &mut egui::Ui, text: &str| {
                 ui.add_sized([110.0, 20.0], egui::Label::new(text));
@@ -1495,9 +1658,9 @@ impl form::Tool for Firewall {
             });
             ui.horizontal(|ui| {
                 label(ui, tr(de, "Typ:", "Type:"));
-                let mut kind = usize::from(self.e.socks);
+                let mut kind = order.iter().position(|k| *k == self.e.kind).unwrap_or(0);
                 if form::combo(ui, "ftp_fw_kind", &mut kind, &kinds, 250.0) {
-                    self.e.socks = kind == 1;
+                    self.e.kind = order[kind];
                 }
             });
             ui.horizontal(|ui| {
@@ -1515,9 +1678,9 @@ impl form::Tool for Firewall {
             if !self.err.is_empty() {
                 ui.colored_label(egui::Color32::RED, self.err.as_str());
             }
-            ui.horizontal(|ui| {
-                ok |= ui.button("OK").clicked();
-                cancel = ui.button(tr(de, "Abbrechen", "Cancel")).clicked();
+            more::buttons(ui, |ui| {
+                ok |= more::push(ui, "OK");
+                cancel = more::push(ui, tr(de, "Abbrechen", "Cancel"));
             });
         });
         if cancel || closed {
@@ -1542,7 +1705,7 @@ impl Firewall {
         let de = app.de;
         let name = self.e.name.trim().replace(['\t', '\n', '\r'], " ");
         let (host, port) = match split_host_port(&self.e.server) {
-            Some((h, 0)) => (h, if self.e.socks { 1080 } else { 3128 }),
+            Some((h, 0)) => (h, self.e.kind.usual_port()),
             Some(hp) => hp,
             None => {
                 return Err(tr(
@@ -1575,7 +1738,7 @@ impl Firewall {
         })?;
         let row = vec![
             name.clone(),
-            if self.e.socks { "socks" } else { "http" }.to_string(),
+            self.e.kind.record().to_string(),
             host,
             port.to_string(),
             self.e.user.trim().to_string(),
@@ -1631,9 +1794,9 @@ impl form::Tool for Quick {
             if !self.err.is_empty() {
                 ui.colored_label(egui::Color32::RED, self.err.as_str());
             }
-            ui.horizontal(|ui| {
-                ok |= ui.button("OK").clicked();
-                cancel = ui.button(tr(de, "Abbrechen", "Cancel")).clicked();
+            more::buttons(ui, |ui| {
+                ok |= more::push(ui, "OK");
+                cancel = more::push(ui, tr(de, "Abbrechen", "Cancel"));
             });
         });
         if let Some(n) = f.proxy_edit {
@@ -1649,6 +1812,10 @@ impl form::Tool for Quick {
         }
         if !ok {
             return true;
+        }
+        if !self.url && ftpget::is_web(self.text.trim()) {
+            app.get_window(self.text.trim());
+            return false;
         }
         let Some(a) = self.address(de) else {
             return true;
@@ -1687,20 +1854,14 @@ impl Quick {
     /// The connection that the typed address names; anonymous logins get the fixed mail address as password.
     fn entry(&self, app: &App, a: Address) -> Entry {
         let anon = self.anon && a.user.is_empty();
-        Entry {
-            name: a.host.clone(),
-            host: a.host,
-            port: a.port,
-            user: if anon { "anonymous".into() } else { a.user },
-            pass: if anon { ANON_PASS.into() } else { a.pass },
-            remote: a.path,
-            ssl: a.ssl,
-            passive: app.set.on("ftp.standardmaessig_den_passivmo"),
-            keep_secs: 90,
-            cache: true,
-            proxy: if self.proxy_on { self.proxy.clone() } else { String::new() },
-            ..Default::default()
+        let mut e = Entry::of_address(&a, &app.set);
+        if anon {
+            (e.user, e.pass) = ("anonymous".into(), ANON_PASS.into());
         }
+        if self.proxy_on {
+            e.proxy = self.proxy.clone();
+        }
+        e
     }
 
     /// A URL goes into the list without its password, instead of connecting; true = the window stays open.
@@ -1716,6 +1877,119 @@ impl Quick {
         false
     }
 }
+/// The certificate accepted for a server.
+fn pin(set: &conf::Settings, host: &str, port: u16) -> Option<String> {
+    let at = format!("{host}:{port}").to_lowercase();
+    set.recs(PINS).into_iter().find(|r| r.len() == 2 && r[0] == at).map(|mut r| r.remove(1))
+}
+
+/// Keeps `print` as the only certificate of a server; None forgets it.
+fn set_pin(set: &mut conf::Settings, host: &str, port: u16, print: Option<&str>) {
+    let at = format!("{host}:{port}").to_lowercase();
+    let mut recs = set.recs(PINS);
+    recs.retain(|r| r[0] != at);
+    // the newest first: the list keeps a limited number
+    if let Some(p) = print {
+        recs.insert(0, vec![at, p.to_string()]);
+    }
+    set.set_recs(PINS, &recs);
+}
+
+/// A fingerprint as certificate windows show it: "AB:CD:...", 16 bytes in a row.
+fn print_text(p: &str) -> String {
+    let pairs: Vec<String> = p.as_bytes().chunks(2).map(|b| String::from_utf8_lossy(b).to_uppercase()).collect();
+    pairs.chunks(16).map(|c| c.join(":")).collect::<Vec<_>>().join("\n")
+}
+
+/// The question about a certificate the system does not trust, or that is not the one accepted before.
+struct CertAsk {
+    login: ftp::Login,
+    cd: Option<String>,
+    bad: ftp::BadCert,
+}
+
+impl form::Tool for CertAsk {
+    // Enter does nothing here: trusting a server is a decision, not a habit
+    fn show(&mut self, app: &mut App, ctx: &egui::Context, _enter: bool) -> bool {
+        let de = app.de;
+        let changed = self.bad.why == ftp::Why::Changed;
+        let title = match changed {
+            true => tr(
+                de,
+                "Achtung: Das Zertifikat des Servers ist ein anderes",
+                "Warning: the server's certificate is a different one",
+            ),
+            false => tr(de, "Zertifikat des Servers prüfen", "Check the server's certificate"),
+        };
+        let why = match self.bad.why {
+            ftp::Why::Changed => tr(
+                de,
+                "Der Server zeigt nicht mehr das Zertifikat, dem du vertraut hast. Entweder wurde es erneuert, oder jemand gibt sich als dieser Server aus. Frage den Betreiber, bevor du vertraust.",
+                "The server no longer shows the certificate you trusted. Either it was renewed, or somebody pretends to be this server. Ask its operator before you trust it.",
+            ),
+            ftp::Why::Issuer => tr(
+                de,
+                "Es ist selbst ausgestellt oder von einer Stelle, die dieser Computer nicht kennt.",
+                "It is self-signed, or from an authority this computer does not know.",
+            ),
+            ftp::Why::Name => tr(de, "Es ist für einen anderen Servernamen ausgestellt.", "It was issued for another server name."),
+            ftp::Why::Time => tr(de, "Es ist abgelaufen oder noch nicht gültig.", "It has expired or is not valid yet."),
+            ftp::Why::Other => tr(de, "Es ist ungültig.", "It is not valid."),
+        };
+        let (mut yes, mut no) = (false, false);
+        let closed = form::window(ctx, "ftpcert", title, 480.0, |ui| {
+            ui.label(format!("{}:{}", self.login.host, self.login.port));
+            ui.label(why);
+            if let Some(old) = self.login.conf.trust.pin.as_ref().filter(|_| changed) {
+                ui.label(tr(de, "Bisher, SHA-256:", "Until now, SHA-256:"));
+                ui.monospace(print_text(old));
+            }
+            ui.label(tr(de, "Fingerabdruck, SHA-256:", "Fingerprint, SHA-256:"));
+            ui.monospace(print_text(&self.bad.print));
+            ui.label(tr(
+                de,
+                "Vertraue nur, wenn der Fingerabdruck stimmt. Danach gilt für diesen Server nur noch dieses Zertifikat.",
+                "Trust it only when the fingerprint is right. From then on only this certificate counts for this server.",
+            ));
+            more::buttons(ui, |ui| {
+                yes = more::push(ui, tr(de, "Vertrauen", "Trust"));
+                no = more::push(ui, tr(de, "Abbrechen", "Cancel"));
+            });
+        });
+        if yes {
+            set_pin(&mut app.set, &self.login.host, self.login.port, Some(&self.bad.print));
+            app.save_conf();
+            self.login.conf.trust.pin = Some(self.bad.print.clone());
+            app.ftp_open(self.login.clone(), self.cd.clone());
+        }
+        !(yes || no || closed)
+    }
+}
+
+/// A typed `ftp://` address: the open connection changes its folder, or a new one is made.
+pub fn open_address(app: &mut App, text: &str) {
+    let mut q =
+        Quick { url: false, text: text.into(), anon: false, proxy_on: false, proxy: String::new(), err: String::new() };
+    let Some(a) = q.address(app.de) else { return app.error(q.err) };
+    let mut e = q.entry(app, a);
+    if let Some(link) = app.link_to(&e.endpoint()).filter(|_| !e.remote.is_empty()) {
+        return app.ftp_show(app.ftp_panel(), link, &e.remote, None);
+    }
+    // a name that is saved brings its login along
+    if e.user.is_empty() {
+        if let Some(known) =
+            app.ftps.iter().find(|k| !k.dir && k.host.eq_ignore_ascii_case(&e.host) && k.port == e.port)
+        {
+            let remote = std::mem::take(&mut e.remote);
+            e = known.clone();
+            if !remote.is_empty() {
+                e.remote = remote;
+            }
+        }
+    }
+    app.ftp_with_pass(e);
+}
+
 impl App {
     /// The panel the remote folder of a new connection goes to (the setting "ftp.neu_in").
     pub fn ftp_panel(&self) -> usize {
@@ -1727,37 +2001,56 @@ impl App {
         }
     }
 
-    /// Connects with what the connection says; `typed` is a password typed for this connection only.
+    /// All a connection needs, from what its entry says; `typed` is a password typed for this connection only.
     /// What this program cannot do is refused before anything is started.
-    pub fn ftp_go(&mut self, e: &Entry, typed: Option<String>) -> Result<(), String> {
+    pub fn ftp_login(&self, e: &Entry, typed: Option<String>) -> Result<ftp::Login, String> {
         let de = self.de;
         if let Some(m) = refusal(e, de) {
             return Err(m);
         }
         let proxy = firewall(&self.set, &e.proxy)?;
+        if e.ssl && proxy.as_ref().is_some_and(|p| p.kind.by_login()) {
+            return Err(tr(
+                de,
+                "FTPS geht nicht über einen Firewall-Server, der selbst FTP spricht. HTTP oder SOCKS geht.",
+                "FTPS does not work through a firewall server that speaks FTP itself. HTTP or SOCKS does.",
+            )
+            .into());
+        }
         let pass = match typed {
             Some(p) => p,
             None => e.secret()?,
         };
         let pass = if pass.is_empty() && is_anonymous(&e.user) { ANON_PASS.to_string() } else { pass };
         let user = if e.user.trim().is_empty() { "anonymous".to_string() } else { e.user.trim().to_string() };
+        let conf = self.ftp_conf(ftp::Conf {
+            tls: e.ssl,
+            passive: e.passive,
+            init: e.cmds.split(';').map(str::trim).filter(|c| !c.is_empty()).map(String::from).collect(),
+            keep: e.keep.then(|| (KEEP_CMDS[e.keep_cmd.min(KEEP_CMDS.len() - 1)].to_string(), e.keep_secs)),
+            codepage: codepage_of(e),
+            mlsd: e.mlsd,
+            time_shift: e.time_shift,
+            cache: e.cache,
+            proxy,
+            implicit: e.implicit,
+            trust: ftp::Trust { pin: pin(&self.set, &e.host, e.port), cert: e.cert.clone(), key: e.key.clone() },
+            ..Default::default()
+        });
+        Ok(ftp::Login { host: e.host.clone(), port: e.port, user, pass, conf })
+    }
+
+    /// Connects with what the connection says.
+    pub fn ftp_go(&mut self, e: &Entry, typed: Option<String>) -> Result<(), String> {
+        let login = self.ftp_login(e, typed)?;
         let local = e.local.trim();
         if !local.is_empty() && !Path::new(local).is_dir() {
             return Err(format!(
                 "{}: {local}",
-                tr(de, "Das lokale Verzeichnis gibt es nicht", "The local folder does not exist")
+                tr(self.de, "Das lokale Verzeichnis gibt es nicht", "The local folder does not exist")
             ));
         }
-        let mut conf = self.ftp_conf(e.passive);
-        conf.tls = e.ssl;
-        conf.init = e.cmds.split(';').map(str::trim).filter(|c| !c.is_empty()).map(String::from).collect();
-        conf.keep = e.keep.then(|| (KEEP_CMDS[e.keep_cmd.min(KEEP_CMDS.len() - 1)].to_string(), e.keep_secs));
-        conf.codepage = codepage_of(e);
-        conf.mlsd = e.mlsd;
-        conf.cache = e.cache;
-        conf.proxy = proxy;
-        let cd = Some(e.remote.trim().to_string()).filter(|r| !r.is_empty());
-        self.ftp_open(e.host.clone(), e.port, user, pass, conf, cd);
+        self.ftp_open(login, Some(e.remote.trim().to_string()).filter(|r| !r.is_empty()));
         if !local.is_empty() {
             // the local folder shows in the panel the remote folder does not go to
             let other = 1 - self.ftp_panel();
@@ -1766,58 +2059,57 @@ impl App {
         Ok(())
     }
 
-    /// Opens a connection in the background; the remote panel shows the folder `cd`, else the server's home.
-    pub fn ftp_open(
-        &mut self,
-        host: String,
-        port: u16,
-        user: String,
-        pass: String,
-        conf: ftp::Conf,
-        cd: Option<String>,
-    ) {
-        self.ftp_off();
-        let de = self.de;
-        let title = format!("FTP: {host}");
-        self.spawn(&title, move |stop, _| {
-            let mut c = match ftp::Ftp::connect(&host, port, &user, &pass, conf, stop) {
-                Ok(c) => c,
-                Err(e) => return Out::Ftp(None, None, Err(e.to_string())),
-            };
-            let (dir, note) = start_in(&mut c, cd.as_deref(), de);
-            Out::Ftp(Some(Box::new(c)), Some(dir), Ok(note.unwrap_or_default()))
+    /// Opens a connection in the background; the panel the settings name then shows the folder `cd`, else the
+    /// server's home. A connection of the other panel stays as it is.
+    pub fn ftp_open(&mut self, login: ftp::Login, cd: Option<String>) {
+        let (de, i) = (self.de, self.ftp_panel());
+        self.ftp_spawn(&format!("FTP: {}", login.host), move |stop, _| {
+            let link = Link::to(login.clone());
+            let got = link.run(stop, |c| {
+                let (dir, note) = start_in(c, cd.as_deref(), de);
+                let items = c.list(&dir)?;
+                Ok((dir, note, items))
+            });
+            match got {
+                Ok((dir, note, items)) => Out::Then(Box::new(move |app| {
+                    app.ftp_shown(i, link, dir, items, None);
+                    if let Some(note) = note {
+                        app.info("FTP", note);
+                    }
+                })),
+                Err(_) if stop.load(Relaxed) => extra::fail(super::ftpcopy::cancelled()),
+                Err(e) => match ftp::BadCert::of(&e) {
+                    Some(bad) => Out::Then(Box::new(move |app| app.tool(CertAsk { login, cd, bad }))),
+                    None => Out::Err(e.to_string()),
+                },
+            }
         });
     }
 
-    /// Once a frame: sends the keep-alive command when the idle connection is due, and asks for the next wake-up.
-    pub fn ftp_keep(&mut self, ctx: &egui::Context) {
-        let Some(c) = self.ftp.as_mut() else { return };
-        let Some(left) = c.keep_in() else { return };
-        if !left.is_zero() {
-            ctx.request_repaint_after(left.max(Duration::from_millis(50)));
-            return;
-        }
-        match c.keep() {
-            Ok(()) => {
-                if let Some(next) = c.keep_in() {
-                    ctx.request_repaint_after(next.max(Duration::from_millis(50)));
+    /// Connects with the password the keyring holds, asking for it when there is none.
+    #[cfg(all(unix, not(target_os = "macos")))]
+    fn ftp_from_keyring(&mut self, e: Entry) {
+        let slot = keyring::slot(&e.pass, &target(&e));
+        self.spawn(tr(self.de, "Schlüsselbund", "Keyring"), move |_, _| {
+            let pass = slot.and_then(|s| s.load());
+            Out::Then(Box::new(move |app: &mut App| match pass {
+                Some(p) => {
+                    if let Err(m) = app.ftp_go(&e, Some(p)) {
+                        app.error(m);
+                    }
                 }
-            }
-            Err(e) => {
-                self.ftp_off();
-                let text = tr(
-                    self.de,
-                    "Die Verbindung zum Server ist abgebrochen.",
-                    "The connection to the server broke off.",
-                );
-                self.error(format!("{text} {e}"));
-            }
-        }
+                None => app.tool(PassAsk { e, typed: Zeroizing::default(), unlock: false, failed: false }),
+            }))
+        })
     }
 
     /// Connects, asking for the password first when the connection has none saved.
     pub fn ftp_with_pass(&mut self, e: Entry) {
         let unlock = e.pass.starts_with(vault::PREFIX);
+        #[cfg(all(unix, not(target_os = "macos")))]
+        if e.pass.starts_with(keyring::PREFIX) && refusal(&e, self.de).is_none() {
+            return self.ftp_from_keyring(e);
+        }
         let needs = unlock || e.secret().map(|p| p.is_empty() && !is_anonymous(&e.user)).unwrap_or(true);
         if needs && refusal(&e, self.de).is_none() {
             self.tool(PassAsk { e, typed: Zeroizing::default(), unlock, failed: false });
@@ -1849,6 +2141,7 @@ impl App {
 mod tests {
     use super::*;
     use std::sync::atomic::AtomicBool;
+    use std::time::Duration;
 
     fn conn(name: &str, folder: &str) -> Entry {
         Entry { name: name.into(), host: "example.org".into(), port: 21, folder: folder.into(), ..Default::default() }
@@ -1906,6 +2199,8 @@ mod tests {
             cache: true,
             proxy: "fw".into(),
             folder: "Folder".into(),
+            implicit: Some(true),
+            cert: "/me.pem".into(),
             ..Default::default()
         };
         assert_eq!(Entry::parse(&e.line()).unwrap(), e);
@@ -2077,7 +2372,8 @@ mod tests {
             &[vec!["fw".into(), "socks".into(), "proxy.example".into(), "1080".into(), "".into(), "".into()]],
         );
         let fw = firewall(&set, "fw").unwrap().unwrap();
-        assert_eq!((fw.socks, fw.host.as_str(), fw.port), (true, "proxy.example", 1080));
+        assert_eq!((fw.kind, fw.host.as_str(), fw.port), (ftp::ProxyKind::Socks5, "proxy.example", 1080));
+        assert_eq!(ftp::ProxyKind::from_record("socks4"), ftp::ProxyKind::Socks4);
         assert!(firewall(&set, "missing").is_err());
         assert!(firewall(&set, "").unwrap().is_none());
         assert_eq!(firewall_names(&set), vec!["fw".to_string()]);

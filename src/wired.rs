@@ -1,8 +1,8 @@
 //! Settings wired last: the user's own menu, redefined keys and aliases, sounds after file operations,
 //! the history list with the often used folders, and dragging files with the mouse.
 use super::{
-    arch, cmds, conf, conf_data, conf_path, confx, copydlg, egui, fsops, icon_at, mech, more, picks, text, thumbs, tr,
-    vec2, viewer, views, wire, Align2, App, Arc, Ask, Cmd, Dlg, Key, Path, PathBuf, Rect, Stroke, StrokeKind, MENUS,
+    arch, cmds, conf, conf_data, conf_path, confx, egui, fsops, icon_at, marks, mech, more, picks, places, runas,
+    thumbs, tr, vec2, viewer, wire, App, Arc, Cmd, Dlg, Key, Path, PathBuf, MENUS,
 };
 use conf::Win;
 use conf_data::Ctl;
@@ -12,26 +12,26 @@ pub fn limit(key: &str, val: &str, de: bool) -> Option<&'static str> {
     let explorer = tr(de, "Den Explorer gibt es nur unter Windows.", "Explorer exists on Windows only.");
     match key {
         "kopieren.kopiermethode_nur_fuer" if val == "2" && cfg!(not(windows)) => Some(explorer),
-        "kopieren.benutze_explorer_loeschmetho" if cfg!(not(windows)) => Some(explorer),
-        "kopieren.usb_speichersticks" if cfg!(not(windows)) => Some(tr(
+        "kopieren.usb_speichersticks" if cfg!(target_os = "macos") => Some(tr(
             de,
-            "Wechsellaufwerke erkennt Twin Panel nur unter Windows; ein * im Feld gilt für alle Laufwerke.",
-            "Twin Panel recognises removable drives on Windows only; a * in the field stands for all drives.",
+            "Wechsellaufwerke erkennt Twin Panel nur unter Windows und Linux; ein * im Feld gilt für alle Laufwerke.",
+            "Twin Panel recognises removable drives on Windows and Linux only; a * in the field stands for all drives.",
         )),
         "operation.nach_updates_suchen" => {
             Some(tr(de, "Twin Panel hat keinen Update-Dienst im Netz.", "Twin Panel has no update service on the net."))
         }
-        "operation.bewege_symbol_in" if cfg!(not(windows)) => Some(tr(
-            de,
-            "Ein Symbol neben der Uhr gibt es bei Twin Panel nur unter Windows.",
-            "Twin Panel has an icon beside the clock on Windows only.",
-        )),
-        "diverses.win" if cfg!(all(unix, not(target_os = "macos"))) => Some(tr(
-            de,
-            "Die Super-Taste meldet dieses System dem Programm nicht.",
-            "This system does not report the Super key to the program.",
-        )),
         _ => None,
+    }
+}
+
+/// A setting that means something on other systems only; the settings window leaves it out.
+pub fn elsewhere(key: &str) -> bool {
+    match key {
+        "kopieren.benutze_explorer_loeschmetho" | "operation.bewege_symbol_in" => cfg!(not(windows)),
+        "viewer.terminal" => cfg!(any(windows, target_os = "macos")),
+        // plocate knows no sizes
+        "operation.everything" => cfg!(all(unix, not(target_os = "macos"))),
+        _ => false,
     }
 }
 
@@ -49,7 +49,14 @@ pub enum MenuItem {
     /// title, key text, command line
     Cmd(String, String, String),
     Sub(String, Vec<MenuItem>),
+    /// the start menu (0) or the folder favourites (1) as a submenu; without a title their entries stand here
+    List(String, usize),
 }
+
+/// The start menu and the folder favourites as menu entries.
+pub type Lists = [Vec<MenuItem>; 2];
+/// What the menu files call them.
+const LISTS: [&str; 3] = ["STARTMENU", "FAVOURITES", "FAVORITES"];
 
 /// Takes a MENUITEM line (`l`, and its upper case form `up`) into `top`: a separator or a command.
 fn push_menu_item(top: &mut Vec<MenuItem>, l: &str, up: &str) {
@@ -78,6 +85,7 @@ fn quoted(s: &str) -> Option<(&str, &str)> {
 }
 
 /// Reads a menu file: `POPUP "title"` … `END_POPUP` around `MENUITEM "title", command` and `MENUITEM SEPARATOR`.
+/// `STARTMENU "title"` and `FAVOURITES "title"` stand for the user's own lists.
 /// A title can carry "\t" and the text of a key; "&" marks are dropped, lines of other kinds are skipped.
 pub fn parse_menu(text: &str) -> Vec<MenuItem> {
     fn fold(stack: &mut Vec<(String, Vec<MenuItem>)>) {
@@ -98,6 +106,9 @@ pub fn parse_menu(text: &str) -> Vec<MenuItem> {
             }
         } else if up.starts_with("MENUITEM") {
             push_menu_item(&mut stack.last_mut().unwrap().1, l, &up);
+        } else if let Some(k) = LISTS.iter().position(|n| up.starts_with(n)) {
+            let title = quoted(&l[LISTS[k].len()..]).map_or(String::new(), |q| parse_menu_title(q.0).0);
+            stack.last_mut().unwrap().1.push(MenuItem::List(title, k.min(1)));
         }
     }
     while stack.len() > 1 {
@@ -121,6 +132,9 @@ pub fn menu_text(de: bool) -> String {
     let mut out = String::new();
     for (d, e, items) in MENUS {
         out += &format!("POPUP \"{}\"\n", tr(de, d, e));
+        if items.iter().any(|i| i.3 == Some(Cmd::EditStart)) {
+            out += "  STARTMENU\n  MENUITEM SEPARATOR\n";
+        }
         for (d, e, key, cmd) in items.iter() {
             if *d == "-" {
                 out += "  MENUITEM SEPARATOR\n";
@@ -134,7 +148,7 @@ pub fn menu_text(de: bool) -> String {
     out
 }
 
-fn menu_rows(ui: &mut egui::Ui, items: &[MenuItem], run: &mut Option<String>) {
+pub fn menu_rows(ui: &mut egui::Ui, items: &[MenuItem], lists: &Lists, run: &mut Option<String>) {
     for it in items {
         match it {
             MenuItem::Sep => drop(ui.separator()),
@@ -144,13 +158,30 @@ fn menu_rows(ui: &mut egui::Ui, items: &[MenuItem], run: &mut Option<String>) {
                     ui.close();
                 }
             }
-            MenuItem::Sub(t, sub) => drop(ui.menu_button(t.as_str(), |ui| menu_rows(ui, sub, run))),
+            MenuItem::Sub(t, sub) => drop(ui.menu_button(t.as_str(), |ui| menu_rows(ui, sub, lists, run))),
+            MenuItem::List(t, k) if t.is_empty() => list_rows(ui, lists, *k, run),
+            MenuItem::List(t, k) => drop(ui.menu_button(t.as_str(), |ui| list_rows(ui, lists, *k, run))),
         }
     }
 }
 
+/// The entries of a list of the user's own; what was picked is told as NUL, the list and the place in it.
+fn list_rows(ui: &mut egui::Ui, lists: &Lists, k: usize, run: &mut Option<String>) {
+    let mut place = None;
+    menu_rows(ui, &lists[k], &Default::default(), &mut place);
+    if let Some(n) = place {
+        *run = Some(format!("\0{k}{n}"));
+    }
+}
+
 /// The menu bar from a menu file. Returns its first button; `run` gets the command line of a picked entry.
-pub fn menu_bar(ui: &mut egui::Ui, items: &[MenuItem], run: &mut Option<String>) -> Option<egui::Id> {
+pub fn menu_bar(
+    ui: &mut egui::Ui,
+    items: &[MenuItem],
+    lists: &Lists,
+    de: bool,
+    run: &mut Option<String>,
+) -> Option<egui::Id> {
     let mut first = None;
     for it in items {
         let resp = match it {
@@ -162,7 +193,12 @@ pub fn menu_bar(ui: &mut egui::Ui, items: &[MenuItem], run: &mut Option<String>)
                 }
                 resp
             }
-            MenuItem::Sub(t, sub) => ui.menu_button(t.as_str(), |ui| menu_rows(ui, sub, run)).response,
+            MenuItem::Sub(t, sub) => ui.menu_button(t.as_str(), |ui| menu_rows(ui, sub, lists, run)).response,
+            MenuItem::List(t, k) => {
+                let own = [tr(de, "Starter", "Start"), tr(de, "Favoriten", "Favourites")][*k];
+                let title = if t.is_empty() { own } else { t };
+                ui.menu_button(title, |ui| list_rows(ui, lists, *k, run)).response
+            }
         };
         first = first.or(Some(resp.id));
         ui.ctx().accesskit_node_builder(resp.id, |n| n.set_role(egui::Role::MenuItem));
@@ -186,18 +222,18 @@ const FORM: [&str; 8] = [
 const NO_CMD: (&str, &str) = ("Wie bisher (kein eigener Befehl)", "As before (no command of your own)");
 
 /// The names of the keys that can be redefined, as the settings file and the key table write them.
-fn key_names() -> Vec<&'static str> {
+pub fn key_names() -> Vec<&'static str> {
     let c = conf_data::PAGES.iter().flat_map(|p| p.ctls).find(|c| c.key == "diverses.taste");
     // "EINF (INS)" is INS
     c.map_or(vec![], |c| c.items_en.split('|').collect())
 }
 
-fn combo(ctrl: bool, alt: bool, shift: bool, win: bool, key: &str) -> String {
+pub fn combo(ctrl: bool, alt: bool, shift: bool, win: bool, key: &str) -> String {
     let m = [(ctrl, "CTRL+"), (alt, "ALT+"), (shift, "SHIFT+"), (win, "WIN+")];
     m.iter().filter(|m| m.0).map(|m| m.1).collect::<String>() + key
 }
 
-fn key_name(k: Key) -> Option<&'static str> {
+fn key_name(k: Key, m: egui::Modifiers) -> Option<&'static str> {
     let n = match k {
         Key::Insert => "INS",
         Key::Delete => "DEL",
@@ -208,9 +244,24 @@ fn key_name(k: Key) -> Option<&'static str> {
         Key::Space => "SPACE",
         Key::Backspace => "BACK",
         Key::Tab => "TAB",
+        Key::ArrowLeft => "LEFT",
+        Key::ArrowRight => "RIGHT",
+        Key::ArrowUp => "UP",
+        Key::ArrowDown => "DOWN",
+        // with Ctrl or Alt; alone they arrive as text. The * has no key of its own in egui
+        Key::Plus if m.ctrl || m.alt => "+",
+        Key::Minus if m.ctrl || m.alt => "-",
+        Key::Plus | Key::Minus => return None,
         k => k.name(),
     };
-    key_names().into_iter().find(|x| *x == n && !matches!(n, "+" | "-" | "*"))
+    key_names().into_iter().find(|x| *x == n)
+}
+
+/// Linux: the Super key is no modifier for egui, only a key that is held; from here on it counts as the command key.
+pub fn with_super(ctx: &egui::Context, m: egui::Modifiers) -> egui::Modifiers {
+    let held = cfg!(all(unix, not(target_os = "macos")))
+        && ctx.input(|i| i.key_down(Key::SuperLeft) || i.key_down(Key::SuperRight));
+    egui::Modifiers { mac_cmd: m.mac_cmd || held, ..m }
 }
 
 /// Is a Windows (macOS: command) key held?
@@ -677,14 +728,32 @@ impl App {
         if self.command(line) {
             return;
         }
-        if line == "cd.." || line == "cd .." {
-            return self.parent();
+        let cd = line.get(..2).filter(|c| c.eq_ignore_ascii_case("cd")).map(|_| line[2..].trim());
+        match cd {
+            Some("..") => return self.parent(),
+            // "cd \", "cd/" and "cd x" are the command; "cdrecord" is a program
+            Some(to) if !to.is_empty() && line[2..].starts_with([' ', '/', '\\', '.', '"']) => {
+                // the system's own cd changes the drive with "/d"; here it always does
+                return self.open_place(a, to.strip_prefix("/d ").filter(|_| cfg!(windows)).unwrap_or(to));
+            }
+            _ => {}
         }
-        if let Some(arg) = line.strip_prefix("cd ") {
-            return self.goto(a, dir.join(arg.trim().trim_matches('"')), None, None);
+        // a typed absolute folder (or one with ~ or %VAR%) or a server is opened, as if "cd" stood before it
+        let typed = places::typed_path(&dir, line);
+        let whole = line.starts_with(['~', '%']) || Path::new(line.trim_matches('"')).is_absolute();
+        if (whole && typed.is_dir()) || places::is_address(line) {
+            return self.open_place(a, line);
         }
-        if let Err(e) = fsops::run_cmd(&dir, line) {
+        if let Err(e) = runas::start(&dir, line, self.de) {
             self.error(e);
+        }
+    }
+
+    /// A line from the command line, a key, an alias or the menu file: its %-marks take the panels' names first.
+    pub fn run_typed(&mut self, line: &str) {
+        match self.fill(line) {
+            Ok(l) => self.run_line(&l),
+            Err(e) => self.error(e),
         }
     }
 
@@ -692,7 +761,17 @@ impl App {
     pub fn alias(&self, line: &str) -> Option<String> {
         let (first, rest) = line.split_once(' ').unwrap_or((line, ""));
         let a = self.x.alias.iter().find(|a| a.0.eq_ignore_ascii_case(first))?;
-        Some(format!("{} {rest}", a.1).trim().to_string())
+        Some(marks::with_args(&a.1, rest).unwrap_or_else(|| format!("{} {rest}", a.1).trim().to_string()))
+    }
+
+    /// A picked entry of the user's own menu: a line, or an entry of the start menu or the favourites.
+    pub fn menu_run(&mut self, line: &str) {
+        let Some(place) = line.strip_prefix('\0') else { return self.run_typed(line) };
+        let hot = place.starts_with('1');
+        let list = if hot { &self.hot } else { &self.starts };
+        if let Some(f) = place.get(1..).and_then(|n| list.get(n.parse::<usize>().ok()?)).cloned() {
+            self.fav_run(&f, hot);
+        }
     }
 
     /// A key the settings give another command. False = not one of them.
@@ -700,14 +779,14 @@ impl App {
         if self.x.keys.is_empty() {
             return false;
         }
-        let Some(name) = name.or_else(|| key_name(key)) else {
+        let Some(name) = name.or_else(|| key_name(key, m)) else {
             return false;
         };
         let combo = combo(m.ctrl, m.alt, m.shift, win_key(m), name);
         let Some(line) = self.x.keys.iter().find(|k| k.0 == combo).map(|k| k.1.clone()) else {
             return false;
         };
-        self.run_line(&line);
+        self.run_typed(&line);
         true
     }
 
@@ -718,12 +797,7 @@ impl App {
         self.x.alias = lines_of(&self.set, "alias");
         self.ops_changed();
         // the page "FTP" counts for the connection that is open, too
-        if let Some(passive) = self.ftp.as_ref().map(|c| c.conf.passive) {
-            let conf = self.ftp_conf(passive);
-            if let Some(c) = &mut self.ftp {
-                c.conf = conf;
-            }
-        }
+        self.each_conf(|c| *c = self.ftp_conf(c.clone()));
         let max = self.set.num("verlauf.oft_max", 1, 10000);
         if self.x.often.len() > max {
             self.x.often.sort_by_key(|o| std::cmp::Reverse(o.1));
@@ -870,159 +944,13 @@ impl App {
     /// A file operation is over: its sound, when the settings name one.
     pub fn job_sound(&self, job: &fsops::Job) {
         let secs = job.t0.map_or(0.0, |t| t.elapsed().as_secs_f32());
-        if let Some(f) = sound_for(&self.set, job.what, !job.errors.is_empty(), secs).filter(|_| self.shot.is_none()) {
+        self.end_sound(job.what, !job.errors.is_empty(), secs);
+    }
+
+    /// The sound at the end of an operation of kind `what` that took `secs`.
+    pub fn end_sound(&self, what: u8, failed: bool, secs: f32) {
+        if let Some(f) = sound_for(&self.set, what, failed, secs).filter(|_| self.shot.is_none()) {
             play(f);
-        }
-    }
-}
-
-// ---- dragging with the mouse ----
-
-pub enum Drag {
-    /// the marked files of this side hang on the mouse
-    Files(usize),
-    /// a rubber band over this side's list: where it began, and what was marked before
-    Band(usize, egui::Pos2, Vec<bool>),
-}
-
-impl App {
-    /// Once a frame: files dragged to the other panel or onto the F8 button, and the rubber band that marks.
-    /// ponytail: a drop lands in the folder the other panel shows, never in a folder row under the mouse; the band does not scroll the list
-    pub fn drag_frame(&mut self, ui: &egui::Ui) {
-        let ctx = ui.ctx().clone();
-        let read = |i: &egui::InputState| {
-            (
-                i.pointer.press_origin(),
-                i.pointer.latest_pos(),
-                i.pointer.primary_down(),
-                i.pointer.is_decidedly_dragging(),
-                i.modifiers.shift,
-                i.key_pressed(Key::Escape),
-            )
-        };
-        let (origin, pos, down, moving, shift, esc) = ctx.input(read);
-        let bar = views::bar_held();
-        let free = self.idle(&ctx) && self.rename.is_none();
-        let Some(drag) = self.x.drag.take() else {
-            self.drag_start(origin, down && moving && free && !bar);
-            return;
-        };
-        if esc || !free {
-            return;
-        }
-        let over = |r: Option<Rect>| pos.zip(r).is_some_and(|(q, r)| r.contains(q));
-        match drag {
-            Drag::Files(side) => {
-                let (to_panel, to_f8) = (over(self.x.rects[1 - side]), over(self.x.f8));
-                if down {
-                    self.drag_hover(side, (to_panel, to_f8), shift, pos, &ctx);
-                    return;
-                }
-                self.active = side;
-                self.drop_files(to_panel, to_f8, shift, &ctx);
-            }
-            Drag::Band(side, from, base) => {
-                let (true, Some(q)) = (down, pos) else { return };
-                self.drag_band(side, from, base, q, &ctx);
-            }
-        }
-    }
-
-    /// Starts a drag where the mouse was pressed: the files of a row, or the rubber band beside them.
-    fn drag_start(&mut self, origin: Option<egui::Pos2>, armed: bool) {
-        let side =
-            origin.filter(|_| armed).and_then(|o| (0..2).find(|i| self.x.rects[*i].is_some_and(|r| r.contains(o))));
-        let (Some(o), Some(side)) = (origin, side) else { return };
-        if self.panels[side].tree.is_some() || self.quick == Some(side) {
-            return;
-        }
-        let (top, rows) = &self.x.rows[side];
-        let at = rows.iter().position(|r| r.0.contains(o));
-        // with the right button marking, a row is taken anywhere; else by its icon or name, and the space beside it is the rubber band's
-        let grab = at.is_some_and(|k| self.opts.rmb || o.x <= rows[k].1);
-        let pan = &mut self.panels[side];
-        let row = at.map(|k| top + k).filter(|n| grab && pan.entries.get(*n).is_some_and(|e| e.name != ".."));
-        if let Some(n) = row {
-            // a row that is not marked goes alone
-            if !pan.entries[n].selected {
-                pan.entries.iter_mut().for_each(|e| e.selected = false);
-                pan.cursor = n;
-            }
-            self.x.drag = Some(Drag::Files(side));
-        } else if !self.opts.rmb && !grab && self.set.on("operation.gummiband_markierung") {
-            self.x.drag = Some(Drag::Band(side, o, pan.entries.iter().map(|e| e.selected).collect()));
-        }
-        if self.x.drag.is_some() {
-            self.active = side;
-        }
-    }
-
-    /// The files are carried: the cursor shows where a drop would land, and the count and the action are shown beside it.
-    fn drag_hover(
-        &mut self,
-        side: usize,
-        (to_panel, to_f8): (bool, bool),
-        shift: bool,
-        pos: Option<egui::Pos2>,
-        ctx: &egui::Context,
-    ) {
-        let n = self.panels[side].entries.iter().filter(|e| e.selected).count().max(1);
-        let de = self.de;
-        let what = if to_f8 {
-            ("löschen", "delete")
-        } else if shift {
-            ("verschieben", "move")
-        } else {
-            ("kopieren", "copy")
-        };
-        ctx.set_cursor_icon(if to_panel || to_f8 { egui::CursorIcon::Grabbing } else { egui::CursorIcon::NoDrop });
-        Self::paint_drag_label(ctx, pos, &format!("{n} × {}", tr(de, what.0, what.1)));
-        self.x.drag = Some(Drag::Files(side));
-    }
-
-    /// The label that follows the cursor while files are carried.
-    fn paint_drag_label(ctx: &egui::Context, at: Option<egui::Pos2>, label: &str) {
-        let Some(q) = at else { return };
-        let p = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("drag")));
-        let b = Rect::from_min_size(q + vec2(14.0, 16.0), vec2(label.chars().count() as f32 * 6.5 + 10.0, 18.0));
-        p.rect(b, 2.0, more::pal().paper, Stroke::new(1.0, more::pal().edge), StrokeKind::Inside);
-        text(&p, b.left() + 5.0, b.center().y - 1.0, Align2::LEFT_CENTER, label, more::pal().ink);
-    }
-
-    /// The files are dropped: onto the other panel they are copied or moved, onto F8 they are deleted.
-    fn drop_files(&mut self, to_panel: bool, to_f8: bool, shift: bool, ctx: &egui::Context) {
-        if to_panel {
-            self.drop_run(if shift { Cmd::Move } else { Cmd::Copy }, self.set.on("diverses.drag_drop_kopieren"), ctx);
-        } else if to_f8 {
-            self.drop_run(Cmd::Delete, self.set.on("diverses.drag_drop_auf"), ctx);
-        }
-    }
-
-    /// The rubber band from `from` to `q` marks the rows it touches; the rows marked before it stay marked.
-    fn drag_band(&mut self, side: usize, from: egui::Pos2, base: Vec<bool>, q: egui::Pos2, ctx: &egui::Context) {
-        let band = Rect::from_two_pos(from, q);
-        let (top, rows) = &self.x.rows[side];
-        for (k, r) in rows.iter().enumerate() {
-            if let Some(e) = self.panels[side].entries.get_mut(top + k).filter(|e| e.name != "..") {
-                e.selected = base.get(top + k).copied().unwrap_or(false) || band.intersects(r.0);
-            }
-        }
-        let p = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("drag")));
-        let clip = self.x.rects[side].unwrap_or(band);
-        p.with_clip_rect(clip).rect_stroke(band, 0.0, Stroke::new(1.0, more::pal().ink), StrokeKind::Inside);
-        self.x.drag = Some(Drag::Band(side, from, base));
-    }
-
-    /// A command the mouse asked for by dropping; without `ask` its question is answered at once.
-    fn drop_run(&mut self, c: Cmd, ask: bool, ctx: &egui::Context) {
-        self.run(c, ctx);
-        if ask {
-            return;
-        }
-        match std::mem::replace(&mut self.dlg, Dlg::None) {
-            Dlg::Input { ask: a @ Ask::Copy, text, .. } => self.input_done(a, text),
-            Dlg::Tool(t) => copydlg::quick(self, t),
-            other => self.dlg = other,
         }
     }
 }
@@ -1042,10 +970,16 @@ mod tests {
             MenuItem::Cmd("Packen...".into(), "Alt+F5".into(), "cm_PackFiles".into()),
             MenuItem::Sep,
             sub,
+            MenuItem::List(String::new(), 0),
             MenuItem::Cmd("oben".into(), String::new(), "cd ..".into()),
         ];
         // the popup left open is closed at the end of the file
         assert_eq!(m, [MenuItem::Sub("Datei".into(), file)]);
+        let own = parse_menu("STARTMENU \"&Start\"\nPOPUP \"x\"\nfavorites\n");
+        assert_eq!(
+            own,
+            [MenuItem::List("Start".into(), 0), MenuItem::Sub("x".into(), vec![MenuItem::List("".into(), 1)])]
+        );
         assert!(parse_menu("END_POPUP\nMENUITEM \"x\"\nPOPUP ohne\n").is_empty());
         // the built-in menu survives the way through a file
         let own = parse_menu(&menu_text(true));
@@ -1100,8 +1034,9 @@ mod tests {
         assert_eq!((sound_for(&set, 0, false, 9.0), sound_for(&set, 0, false, 11.0)), (None, Some("copy.wav".into())));
         assert_eq!(combo(true, false, true, false, "F5"), "CTRL+SHIFT+F5");
         assert_eq!(
-            (key_name(Key::F5), key_name(Key::Num7), key_name(Key::PageUp), key_name(Key::ArrowUp)),
-            (Some("F5"), Some("7"), Some("PGUP"), None)
+            [Key::F5, Key::Num7, Key::PageUp, Key::ArrowUp, Key::Plus].map(|k| key_name(k, Default::default())),
+            [Some("F5"), Some("7"), Some("PGUP"), Some("UP"), None]
         );
+        assert_eq!(key_name(Key::Plus, egui::Modifiers::CTRL), Some("+"));
     }
 }

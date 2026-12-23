@@ -1,5 +1,10 @@
 //! The windows around single files: attributes, comment, new folder, new file, split, combine, encode, decode, checksums.
-use super::{codec, egui, extra, form, fsops, mech, preselect, props, sys, tools, tr, App, Dlg, Out, Path, PathBuf};
+#[cfg(all(unix, not(target_os = "macos")))]
+use super::rights;
+use super::{
+    admin, codec, egui, extra, form, fsops, mech, more, newnames, preselect, props, sys, tools, tr, App, Dlg, Out,
+    Path, PathBuf,
+};
 use std::{fs, io};
 
 /// The "±" button: keeps the text in the drop-down of the field `name`, or takes it out when it is there.
@@ -33,19 +38,58 @@ fn cursor_stem(app: &App) -> String {
     }
 }
 
-/// True for one step of a path: a name that Windows accepts, not "." or "..".
-fn ok_step(s: &str) -> bool {
-    s != "." && s != ".." && !s.contains(|c: char| c.is_control() || ":*?\"<>|".contains(c))
+/// True for one step of a path: a name the system accepts, not "." or "..". Windows refuses more characters than Linux.
+pub fn ok_step(s: &str) -> bool {
+    if s == "." || s == ".." {
+        return false;
+    }
+    if cfg!(windows) {
+        !s.contains(|c: char| c.is_control() || ":*?\"<>|".contains(c))
+    } else {
+        !s.contains('\0')
+    }
 }
 
 /// The folder steps of each name in "a\b|c/d": None when a name is empty or has a step that is not allowed.
+/// On Linux "\" is a letter like others.
 fn folder_steps(spec: &str) -> Option<Vec<Vec<&str>>> {
     spec.split('|')
         .map(|p| {
-            let steps: Vec<&str> = p.split(['\\', '/']).map(str::trim).filter(|s| !s.is_empty()).collect();
+            let steps: Vec<&str> = p.split(std::path::is_separator).map(str::trim).filter(|s| !s.is_empty()).collect();
             (!steps.is_empty() && steps.iter().all(|s| ok_step(s))).then_some(steps)
         })
         .collect()
+}
+
+/// The names a text for new ones stands for (see newnames.rs), or None when it is none.
+fn new_names(app: &App, text: &str) -> Option<Vec<String>> {
+    let p = &app.panels[app.active];
+    let cur = p.cur().filter(|e| e.name != "..");
+    let from = newnames::From {
+        dir: &p.dir,
+        name: cur.map_or("", |e| e.name.as_str()),
+        mtime: cur.map_or(0, |e| e.mtime),
+        now: chrono::Local::now().timestamp(),
+    };
+    let taken = |n: &str| p.dir.join(n).symlink_metadata().is_ok();
+    let all = newnames::Mask::new(text.trim())?.all(&from, &taken);
+    (!all.is_empty()).then_some(all)
+}
+
+/// Under the field: what a text with placeholders will make. It is worked out again when the text changes.
+fn preview(ui: &mut egui::Ui, app: &App, text: &str, seen: &mut (String, String)) {
+    if !text.starts_with('<') {
+        return;
+    }
+    if seen.0 != text {
+        let line = match new_names(app, text).as_deref() {
+            Some([one]) => one.clone(),
+            Some([first, .., last]) => format!("{first}  …  {last}"),
+            _ => tr(app.de, "Ungültiger Name", "Invalid name").into(),
+        };
+        *seen = (text.into(), line);
+    }
+    ui.add(egui::Label::new(seen.1.as_str()).truncate());
 }
 
 // ----- new folder (F7) -----
@@ -54,11 +98,17 @@ fn folder_steps(spec: &str) -> Option<Vec<Vec<&str>>> {
 pub struct FolderWin {
     text: String,
     fresh: bool,
+    seen: (String, String),
 }
 
 pub fn open_folder(app: &mut App) {
     let text = cursor_stem(app);
-    app.tool(FolderWin { text, fresh: true });
+    open_folder_named(app, text);
+}
+
+/// The same with a name in it already.
+pub fn open_folder_named(app: &mut App, text: String) {
+    app.tool(FolderWin { text, fresh: true, seen: Default::default() });
 }
 
 impl form::Tool for FolderWin {
@@ -74,7 +124,9 @@ impl form::Tool for FolderWin {
                     preselect(ui.ctx(), te.id, self.text.chars().count());
                     self.fresh = false;
                 }
+                preview(ui, app, &self.text, &mut self.seen);
                 ui.horizontal(|ui| {
+                    newnames::menu(ui, de, &mut self.text);
                     plus = ui
                         .button("±")
                         .on_hover_text(tr(
@@ -83,8 +135,10 @@ impl form::Tool for FolderWin {
                             "Keep in the list or take it out",
                         ))
                         .clicked();
-                    ok |= ui.button("   OK   ").clicked();
-                    cancel = ui.button(tr(de, "Abbrechen", "Cancel")).clicked();
+                    more::at_end(ui, |ui| {
+                        ok |= more::push(ui, "OK");
+                        cancel = more::push(ui, tr(de, "Abbrechen", "Cancel"));
+                    });
                 });
             });
         if plus {
@@ -96,26 +150,30 @@ impl form::Tool for FolderWin {
         if !ok || self.text.trim().is_empty() {
             return true;
         }
-        let Some(steps) = folder_steps(&self.text) else {
+        let all = new_names(app, &self.text).map(|v| v.join("|"));
+        let Some(steps) = all.as_deref().and_then(folder_steps) else {
             app.error(tr(de, "Ungültiger Name", "Invalid name"));
             return true;
         };
         let a = app.active;
         let dir = app.panels[a].dir.clone();
-        let mut errs = Vec::new();
+        let (mut errs, mut denied) = (Vec::new(), Vec::new());
         for s in &steps {
             let p = s.iter().fold(dir.clone(), |p, st| p.join(st));
             if let Err(e) = fs::create_dir_all(&p) {
                 errs.push(format!("{}: {e}", p.display()));
+                if e.kind() == io::ErrorKind::PermissionDenied {
+                    denied.push(admin::Op::MkDir(p));
+                }
             }
         }
-        let first = steps[0][0].to_string();
+        let last = steps[steps.len() - 1][0].to_string();
         app.reload();
-        app.panels[a].resort(Some(first.as_str()));
+        app.panels[a].resort(Some(last.as_str()));
         if errs.is_empty() {
             return false;
         }
-        app.error(errs.join("\n"));
+        admin::report(app, errs.join("\n"), denied);
         true
     }
 }
@@ -127,11 +185,43 @@ pub struct FileWin {
     text: String,
     fresh: bool,
     pick: form::Pick,
+    seen: (String, String),
 }
 
 pub fn open_file(app: &mut App) {
     let text = String::new();
-    app.tool(FileWin { text, fresh: true, pick: form::Pick::default() });
+    app.tool(FileWin { text, fresh: true, pick: form::Pick::default(), seen: Default::default() });
+}
+
+impl FileWin {
+    /// Makes the files typed that are not there yet, one of them also opens in the editor; true = the window stays.
+    fn create(&self, app: &mut App) -> bool {
+        let de = app.de;
+        let a = app.active;
+        let Some(names) = new_names(app, &self.text) else {
+            app.error(tr(de, "Ungültiger Name", "Invalid name"));
+            return true;
+        };
+        let dir = app.panels[a].dir.clone();
+        let make = |n: &String| {
+            let p = dir.join(n); // an absolute path replaces the folder
+            let new = || fs::OpenOptions::new().write(true).create_new(true).open(&p).map(|_| ());
+            if p.exists() {
+                return Ok(());
+            }
+            new()
+        };
+        let made: std::io::Result<()> = names.iter().try_for_each(make);
+        app.reload();
+        app.panels[a].resort(names.last().map(String::as_str));
+        // several new files are only made: that many editors are no help
+        let edit = |_| if let [one] = &names[..] { fsops::edit(&dir.join(one), &app.opts.editor) } else { Ok(()) };
+        if let Err(e) = made.and_then(edit) {
+            app.error(e);
+            return true;
+        }
+        false
+    }
 }
 
 impl form::Tool for FileWin {
@@ -147,7 +237,9 @@ impl form::Tool for FileWin {
                 preselect(ui.ctx(), te.id, self.text.chars().count());
                 self.fresh = false;
             }
+            preview(ui, app, &self.text, &mut self.seen);
             ui.horizontal(|ui| {
+                newnames::menu(ui, de, &mut self.text);
                 plus = ui
                     .button("±")
                     .on_hover_text(tr(
@@ -156,9 +248,11 @@ impl form::Tool for FileWin {
                         "Keep in the list or take it out",
                     ))
                     .clicked();
-                tree = ui.button(tr(de, "Verzeichnisbaum", "Folder tree")).clicked();
-                ok |= ui.button("   OK   ").clicked();
-                cancel = ui.button(tr(de, "Abbrechen", "Cancel")).clicked();
+                tree = more::push(ui, tr(de, "Verzeichnisbaum", "Folder tree"));
+                more::at_end(ui, |ui| {
+                    ok |= more::push(ui, "OK");
+                    cancel = more::push(ui, tr(de, "Abbrechen", "Cancel"));
+                });
             });
         });
         if plus {
@@ -179,18 +273,7 @@ impl form::Tool for FileWin {
         if !ok || self.text.trim().is_empty() {
             return true;
         }
-        let a = app.active;
-        let text = self.text.trim().to_string();
-        let p = app.panels[a].dir.join(&text); // an absolute path replaces the folder
-        let made =
-            if p.exists() { Ok(()) } else { fs::OpenOptions::new().write(true).create_new(true).open(&p).map(|_| ()) };
-        app.reload();
-        app.panels[a].resort(Some(text.as_str()));
-        if let Err(e) = made.and_then(|_| fsops::edit(&p, &app.opts.editor)) {
-            app.error(e);
-            return true;
-        }
-        false
+        self.create(app)
     }
 }
 
@@ -207,6 +290,9 @@ pub struct LabelWin {
 pub fn open_label(app: &mut App) {
     let a = app.active;
     let dir = app.panels[a].dir.clone();
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let root = crate::disks::root_of(&dir).display().to_string();
+    #[cfg(any(windows, target_os = "macos"))]
     let root = dir.ancestors().last().unwrap_or(&dir).display().to_string();
     let text = app.panels[a].vol.0.clone();
     app.tool(LabelWin { text, fresh: true, dir, root });
@@ -224,9 +310,9 @@ impl form::Tool for LabelWin {
                 preselect(ui.ctx(), te.id, self.text.chars().count());
                 self.fresh = false;
             }
-            ui.horizontal(|ui| {
-                ok |= ui.button("   OK   ").clicked();
-                cancel = ui.button(tr(de, "Abbrechen", "Cancel")).clicked();
+            more::buttons(ui, |ui| {
+                ok |= more::push(ui, "OK");
+                cancel = more::push(ui, tr(de, "Abbrechen", "Cancel"));
             });
         });
         if closed || cancel {
@@ -235,6 +321,17 @@ impl form::Tool for LabelWin {
         if !ok {
             return true;
         }
+        // the system may ask for a password first
+        #[cfg(all(unix, not(target_os = "macos")))]
+        {
+            let (dir, name) = (self.dir.clone(), self.text.trim().to_string());
+            app.spawn(&title, move |_, _| match fsops::set_label(&dir, &name) {
+                Ok(()) => crate::Out::Msg(String::new(), String::new(), true),
+                Err(e) => crate::Out::Err(e.to_string()),
+            });
+            false
+        }
+        #[cfg(any(windows, target_os = "macos"))]
         match fsops::set_label(&self.dir, &self.text) {
             Ok(()) => {
                 app.reload_keep();
@@ -300,8 +397,10 @@ impl form::Tool for CommentWin {
             ui.horizontal(|ui| {
                 ui.checkbox(&mut self.dos, tr(de, "Benutze OEM (DOS)-Schrift", "Use OEM (DOS) font"));
                 ui.label(self.text.chars().count().to_string());
-                ok = ui.button("F2 OK").clicked();
-                cancel = ui.button(tr(de, "Abbrechen", "Cancel")).clicked();
+                more::at_end(ui, |ui| {
+                    ok = more::push(ui, "F2 OK");
+                    cancel = more::push(ui, tr(de, "Abbrechen", "Cancel"));
+                });
             });
         });
         if closed || cancel {
@@ -606,9 +705,9 @@ impl Files {
             Work::Encode => self.encode_fields(ui, de, name, c),
             Work::Decode => self.decode_fields(ui, de, c),
         }
-        ui.horizontal(|ui| {
-            c.ok |= ui.button("   OK   ").clicked();
-            c.cancel = ui.button(tr(de, "Abbrechen", "Cancel")).clicked();
+        more::buttons(ui, |ui| {
+            c.ok |= more::push(ui, "OK");
+            c.cancel = more::push(ui, tr(de, "Abbrechen", "Cancel"));
         });
     }
 
@@ -649,7 +748,7 @@ impl Files {
             tr(de, "ins Verzeichnis:", "into the folder:")
         ));
         ui.add(egui::TextEdit::singleline(&mut self.dst).desired_width(f32::INFINITY));
-        c.tree = ui.button(tr(de, "Verzeichnisbaum", "Folder tree")).clicked();
+        c.tree = more::push(ui, tr(de, "Verzeichnisbaum", "Folder tree"));
         ui.separator();
         ui.label(tr(de, "Codieren als", "Encode as"));
         for (n, l) in [(0, "MIME (Base64)"), (1, "UUE-Codierung"), (2, "XXE-Codierung")] {
@@ -686,7 +785,7 @@ fn target_field(ui: &mut egui::Ui, de: bool, dst: &mut String) -> bool {
     let mut tree = false;
     ui.horizontal(|ui| {
         ui.add(egui::TextEdit::singleline(dst).desired_width(300.0));
-        tree = ui.button(tr(de, "Verzeichnisbaum", "Folder tree")).clicked();
+        tree = more::push(ui, tr(de, "Verzeichnisbaum", "Folder tree"));
     });
     tree
 }
@@ -915,9 +1014,9 @@ impl form::Tool for SumWin {
             self.name_row(ui, de);
             self.method_grid(ui, de);
             self.options(ui, de);
-            ui.horizontal(|ui| {
-                ok |= ui.button("   OK   ").clicked();
-                cancel = ui.button(tr(de, "Abbrechen", "Cancel")).clicked();
+            more::buttons(ui, |ui| {
+                ok |= more::push(ui, "OK");
+                cancel = more::push(ui, tr(de, "Abbrechen", "Cancel"));
             });
         });
         // the name follows the method: "a.sfv" becomes "a.md5"
@@ -1052,21 +1151,23 @@ impl form::Tool for CheckWin {
             ui.checkbox(&mut self.only_bad, tr(de, "Nur Fehler", "Errors only"));
             let only = self.only_bad;
             let count = if only { self.errors.len() } else { v.rows.len() };
-            let height = ui.text_style_height(&egui::TextStyle::Body);
-            egui::ScrollArea::vertical().id_salt(("sum_rows", only)).max_height(280.0).show_rows(
-                ui,
-                height,
-                count,
-                |ui, range| {
-                    for i in range {
-                        let (m, name) = &v.rows[if only { self.errors[i] } else { i }];
-                        ui.add(egui::Label::new(format!("{} {name}", mark_text(de, *m))).truncate())
-                            .on_hover_text(name);
-                    }
-                },
-            );
-            ui.horizontal(|ui| {
-                close |= ui.button(tr(de, "Schließen", "Close")).clicked();
+            more::sheet(ui, |ui| {
+                let height = ui.spacing().interact_size.y;
+                egui::ScrollArea::vertical().id_salt(("sum_rows", only)).max_height(280.0).show_rows(
+                    ui,
+                    height,
+                    count,
+                    |ui, range| {
+                        for i in range {
+                            let (m, name) = &v.rows[if only { self.errors[i] } else { i }];
+                            ui.add(egui::Label::new(format!("{} {name}", mark_text(de, *m))).truncate())
+                                .on_hover_text(name);
+                        }
+                    },
+                )
+            });
+            more::buttons(ui, |ui| {
+                close |= more::push(ui, tr(de, "Schließen", "Close"));
             });
         });
         !(closed || close)
@@ -1084,11 +1185,15 @@ pub struct Row {
 
 /// The settings sets are kept under this name: one record per set, the name first.
 const SETS: &str = "attrsets";
+/// The rights and the owner stand in a set like one of its rows, under this name.
+#[cfg(all(unix, not(target_os = "macos")))]
+const RIGHTS: &str = "rights";
 /// Items of the F2 combo: 0 its caption, 1 saves the window's settings, 2 deletes a saved one, 3 and up load them.
 const SAVE_ITEM: usize = 1;
 const DEL_ITEM: usize = 2;
 
 /// The flags in the order of the window, with their index in the array r, a, h, s of get_attrs.
+#[cfg(any(windows, target_os = "macos"))]
 const FLAGS: [(usize, &str, &str); 4] = [
     (1, "a  Archiv-Bit", "a  Archive bit"),
     (0, "r  schreibgeschützt", "r  read-only"),
@@ -1111,6 +1216,8 @@ pub struct AttrWin {
     pick: usize,
     /// the name of a settings set while it is typed
     naming: Option<String>,
+    #[cfg(all(unix, not(target_os = "macos")))]
+    rights: rights::Fields,
 }
 
 /// The buttons of the window that do something at once.
@@ -1127,6 +1234,8 @@ enum Act {
 /// it fills the window in, and with "=" in front the change is made at once, without the window.
 pub fn open_attr(app: &mut App, paths: Vec<PathBuf>, arg: &str) {
     let (date, time) = stamp_of(&paths[0]).unwrap_or_default();
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let rights = rights::Fields::new(&paths);
     let mut w = AttrWin {
         paths,
         flags: [None; 4],
@@ -1138,6 +1247,8 @@ pub fn open_attr(app: &mut App, paths: Vec<PathBuf>, arg: &str) {
         rows: Vec::new(),
         pick: 0,
         naming: None,
+        #[cfg(all(unix, not(target_os = "macos")))]
+        rights,
     };
     if w.params(app, arg) {
         w.run(app);
@@ -1201,6 +1312,8 @@ impl AttrWin {
             r.push(props::PROPS[row.prop].en.to_string());
             r.push(row.value.clone());
         }
+        #[cfg(all(unix, not(target_os = "macos")))]
+        r.extend([RIGHTS.to_string(), self.rights.encode()]);
         r
     }
 
@@ -1219,6 +1332,10 @@ impl AttrWin {
         self.date = at(4);
         self.time = at(5);
         self.plug = at(6) == "1";
+        #[cfg(all(unix, not(target_os = "macos")))]
+        if let Some(i) = r.iter().skip(7).step_by(2).position(|k| k == RIGHTS) {
+            self.rights.decode(&at(8 + 2 * i));
+        }
         self.rows = r
             .iter()
             .skip(7)
@@ -1270,6 +1387,8 @@ impl AttrWin {
     }
 
     fn from(&mut self, p: &Path) {
+        #[cfg(all(unix, not(target_os = "macos")))]
+        self.rights.from(p);
         self.flags = fsops::get_attrs(p).map(Some);
         if let Some((d, t)) = stamp_of(p) {
             self.date = d;
@@ -1297,7 +1416,15 @@ impl AttrWin {
         } else {
             None
         };
-        let all = self.all_targets();
+        #[cfg(all(unix, not(target_os = "macos")))]
+        let rights = match self.rights.change() {
+            Ok(r) => r,
+            Err(e) => {
+                app.error(e);
+                return true;
+            }
+        };
+        let (paths, sub) = (self.paths.clone(), self.sub);
         let flags = self.flags;
         let rows: Vec<(usize, String)> =
             if self.plug { self.rows.iter().map(|r| (r.prop, r.value.clone())).collect() } else { Vec::new() };
@@ -1305,27 +1432,59 @@ impl AttrWin {
         let conf = tools::note_conf();
         app.spawn(title, move |stop, note| {
             tools::note_conf_set(conf);
+            let all = all_targets(&paths, sub);
             let errs = write_attrs(&all, when, flags, &rows, stop, note);
+            #[cfg(all(unix, not(target_os = "macos")))]
+            let (refused, bad) = write_rights(&all, rights, stop);
+            #[cfg(all(unix, not(target_os = "macos")))]
+            let errs = [errs, bad].concat();
+            #[cfg(all(unix, not(target_os = "macos")))]
+            if !refused.is_empty() {
+                let text = summarize_errors(errs);
+                return Out::Then(Box::new(move |app: &mut App| {
+                    app.reload_keep();
+                    admin::report(app, text, refused);
+                }));
+            }
             Out::Msg(title.into(), summarize_errors(errs), true)
         });
         false
     }
+}
 
-    /// The paths to change: the chosen ones, and with the subfolder check box also what lies below the folders.
-    fn all_targets(&self) -> Vec<PathBuf> {
-        let mut all = Vec::new();
-        for p in &self.paths {
-            all.push(p.clone());
-            if self.sub && p.is_dir() {
-                fsops::walk(p, &mut |q, _| {
-                    if q != p.as_path() {
-                        all.push(q.to_path_buf());
-                    }
-                });
-            }
+/// The paths to change: the chosen ones, and with the subfolder check box also what lies below the folders. A link
+/// below them is left out: a change would hit its target, which may lie anywhere.
+fn all_targets(paths: &[PathBuf], sub: bool) -> Vec<PathBuf> {
+    let mut all = Vec::new();
+    for p in paths {
+        all.push(p.clone());
+        if sub && p.is_dir() {
+            fsops::walk(p, &mut |q, _| {
+                if q != p.as_path() && !q.is_symlink() {
+                    all.push(q.to_path_buf());
+                }
+            });
         }
-        all
     }
+    all
+}
+
+/// Changes the rights and the owner. What lies in a folder goes before it: the folder may be closed afterwards.
+/// Returns what the administrator could still do, and all errors.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn write_rights(all: &[PathBuf], c: rights::Change, stop: &tools::Stop) -> (Vec<admin::Op>, Vec<String>) {
+    let (mut refused, mut bad) = (vec![], vec![]);
+    if c.is_none() {
+        return (refused, bad);
+    }
+    for p in all.iter().rev().take_while(|_| !stop.load(std::sync::atomic::Ordering::Relaxed)) {
+        let Err(e) = c.apply(p) else { continue };
+        bad.push(format!("{}: {e}", p.display()));
+        if e.kind() == io::ErrorKind::PermissionDenied {
+            refused.push(admin::Op::Rights(p.clone(), c));
+        }
+    }
+    (refused, bad)
 }
 
 /// Sets the time, the flags and the plugin values of each file in turn. Returns the errors.
@@ -1383,7 +1542,7 @@ impl form::Tool for AttrWin {
         let key = |k| ctx.input(|i| i.modifiers.alt && i.key_pressed(k));
         let keys = (key(egui::Key::Num1), key(egui::Key::Num2));
         let mut c = AttrClicks { ok: enter && valid, ..Default::default() };
-        let closed = form::window(ctx, "attr", &title, 400.0, |ui| {
+        let closed = form::window(ctx, "attr", &title, 424.0, |ui| {
             self.fields(ui, de, &item_refs, valid, keys, &mut c);
         });
         let names = props::names(de, true);
@@ -1456,10 +1615,10 @@ impl AttrWin {
             self.plugin_rows(ui, de, &names, &labels, c);
         }
         self.source_group(ui, de, keys, c);
-        ui.horizontal(|ui| {
-            c.ok |= ui.add_enabled(valid, egui::Button::new("   OK   ")).clicked();
-            c.cancel = ui.button(tr(de, "Abbrechen", "Cancel")).clicked();
-            if ui.button(tr(de, "Hilfe", "Help")).clicked() {
+        more::buttons(ui, |ui| {
+            c.ok |= more::push_if(ui, valid, "OK");
+            c.cancel = more::push(ui, tr(de, "Abbrechen", "Cancel"));
+            if more::push(ui, tr(de, "Hilfe", "Help")) {
                 c.act = Some(Act::Help);
             }
         });
@@ -1468,9 +1627,13 @@ impl AttrWin {
     /// The attribute check boxes: set, unchanged or cleared.
     fn flags_group(&mut self, ui: &mut egui::Ui, de: bool) {
         ui.group(|ui| {
-            ui.strong(tr(de, "Attribute ändern", "Change attributes"));
-            ui.label(tr(de, "(grau=unverändert Haken=setzen)", "(grey=unchanged tick=set)"));
-            // outside Windows only read-only exists
+            ui.set_min_width(ui.available_width());
+            ui.weak(tr(de, "grau = unverändert, Haken = setzen", "grey = unchanged, tick = set"));
+            // the rights say it all
+            #[cfg(all(unix, not(target_os = "macos")))]
+            self.rights.ui(ui, de, self.sub);
+            // macOS shows read-only alone
+            #[cfg(any(windows, target_os = "macos"))]
             for (i, de_label, en_label) in FLAGS.iter().filter(|f| cfg!(windows) || f.0 == 0) {
                 form::tri(ui, &mut self.flags[*i], tr(de, de_label, en_label));
             }
@@ -1480,11 +1643,16 @@ impl AttrWin {
     /// The date and time of the change, with the buttons that take them from the first file or from now.
     fn date_group(&mut self, ui: &mut egui::Ui, de: bool, c: &mut AttrClicks) {
         ui.group(|ui| {
+            ui.set_min_width(ui.available_width());
             ui.checkbox(&mut self.set_date, tr(de, "Datum/Zeit ändern:", "Change date/time:"));
             ui.add_enabled_ui(self.set_date, |ui| {
                 egui::Grid::new("attr_date").num_columns(3).show(ui, |ui| {
                     ui.label(tr(de, "Datum:", "Date:"));
-                    ui.add(egui::TextEdit::singleline(&mut self.date).hint_text("dd.mm.yyyy").desired_width(130.0));
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.date)
+                            .hint_text("dd.mm.yyyy")
+                            .min_size(egui::vec2(130.0, 0.0)),
+                    );
                     if ui
                         .button(">>")
                         .on_hover_text(tr(de, "Datum und Zeit der ersten Datei", "Date and time of the first file"))
@@ -1494,7 +1662,11 @@ impl AttrWin {
                     }
                     ui.end_row();
                     ui.label(tr(de, "Zeit:", "Time:"));
-                    ui.add(egui::TextEdit::singleline(&mut self.time).hint_text("hh:mm:ss").desired_width(130.0));
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.time)
+                            .hint_text("hh:mm:ss")
+                            .min_size(egui::vec2(130.0, 0.0)),
+                    );
                     if ui.button(tr(de, "Aktuelles", "Now")).clicked() {
                         c.act = Some(Act::Now);
                     }
@@ -1513,8 +1685,8 @@ impl AttrWin {
                         .hint_text(tr(de, "Name der Einstellung", "Name of the settings"))
                         .desired_width(200.0),
                 );
-                c.save_name = ui.button(tr(de, "Speichern", "Save")).clicked();
-                c.drop_name = ui.button(tr(de, "Abbrechen", "Cancel")).clicked();
+                c.save_name = more::push(ui, tr(de, "Speichern", "Save"));
+                c.drop_name = more::push(ui, tr(de, "Abbrechen", "Cancel"));
             });
         }
     }
@@ -1719,16 +1891,19 @@ mod tests {
 
     #[test]
     fn folders_nested_several_and_refused() {
+        #[cfg(windows)]
         assert_eq!(folder_steps("a\\b/c|d").unwrap(), vec![vec!["a", "b", "c"], vec!["d"]]);
+        #[cfg(not(windows))]
+        assert_eq!(folder_steps("a\\b/c|d").unwrap(), vec![vec!["a\\b", "c"], vec!["d"]]);
         assert!(folder_steps("a||b").is_none());
         assert!(folder_steps("a/../b").is_none());
-        assert!(folder_steps("x:y").is_none());
+        assert_eq!(folder_steps("x:y").is_none(), cfg!(windows));
         let mut r = Rig::plain("attrdlg-folder", &[("a/", ""), ("f.txt", "f")]);
         r.on("f.txt");
         r.key(Key::F7, NONE);
         // the name under the cursor, without its extension, is typed over
         assert!(form::state::<FolderWin>(&mut r.app.dlg).is_some());
-        r.text("n1|n2\\n3");
+        r.text("n1|n2/n3");
         r.key(Key::Enter, NONE);
         assert!(r.calm());
         assert!(r.p("n1").is_dir() && r.p("n2/n3").is_dir());
@@ -2043,6 +2218,8 @@ mod attr_tests {
             rows: Vec::new(),
             pick: 0,
             naming: None,
+            #[cfg(all(unix, not(target_os = "macos")))]
+            rights: Default::default(),
         }
     }
 

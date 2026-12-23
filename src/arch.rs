@@ -1,16 +1,17 @@
 //! Archives in the window: the pack dialog, passwords, entering, testing and changing archives,
 //! and what the three packer pages of the settings mean for `pack`.
 use super::{
-    cmds, conf, conf_data, egui, extra, fsops, mech, pack, preselect, tr, wire, App, Dlg, Job, Out, Path, PathBuf,
-    Tree, RED,
+    arcwin, cmds, conf, conf_data, egui, extra, fsops, mech, more, pack, preselect, tr, wire, App, Dlg, Job, Out, Path,
+    PathBuf, Tree, RED,
 };
+use crate::arcedit::Clash;
 use pack::Kind;
 use std::io;
 
 type Then = Box<dyn FnOnce(&mut App) + Send>;
 
 /// The packers of the pack window, row by row: label, the target's prefix, the ending, the format.
-pub const KINDS: [(&str, &str, &str, Kind); 9] = [
+pub const KINDS: [(&str, &str, &str, Kind); 15] = [
     ("ZIP", "zip", "zip", Kind::Zip),
     ("RAR*", "rar", "rar", Kind::Rar),
     ("TAR", "tar", "tar", Kind::Tar),
@@ -20,10 +21,19 @@ pub const KINDS: [(&str, &str, &str, Kind); 9] = [
     ("LHA*", "lha", "lzh", Kind::Lha),
     ("ACE*", "ace", "ace", Kind::Ace),
     ("TGZ", "tgz", "tgz", Kind::Tgz),
+    ("TAR.XZ", "txz", "tar.xz", Kind::TarXz),
+    ("TAR.BZ2", "tbz2", "tar.bz2", Kind::TarBz2),
+    ("TAR.ZST", "tzst", "tar.zst", Kind::TarZst),
+    ("XZ", "xz", "xz", Kind::Xz),
+    ("BZ2", "bz2", "bz2", Kind::Bz2),
+    ("ZST", "zst", "zst", Kind::Zst),
 ];
 
 /// The endings a target's name can lose when another packer is picked.
-const ENDS: [&str; 11] = ["tar.gz", "zip", "rar", "tar", "arj", "7z", "gz", "lzh", "lha", "ace", "tgz"];
+const ENDS: [&str; 17] = [
+    "tar.gz", "tar.xz", "tar.bz2", "tar.zst", "zip", "rar", "tar", "arj", "7z", "gz", "lzh", "lha", "ace", "tgz", "xz",
+    "bz2", "zst",
+];
 
 /// What the pack window holds.
 pub struct Draft {
@@ -42,6 +52,11 @@ pub struct Draft {
     pub separate: bool,
     pub nobase: bool,
     pub lock: bool,
+    /// 7z: the password locks the names too; ZIP: the old, weak way to lock
+    pub hide: bool,
+    pub old_crypt: bool,
+    /// a move out of another archive: what leaves that one afterwards
+    pub gone: Option<(PathBuf, String, Vec<String>)>,
     pub level: u8,
     /// megabytes per part
     pub size: String,
@@ -119,7 +134,7 @@ fn split_target(t: &str) -> (Option<usize>, &str) {
 }
 
 /// A file name without its archive ending.
-fn stem_of(name: &str) -> &str {
+pub fn stem_of(name: &str) -> &str {
     for e in ENDS {
         let at = name.len().saturating_sub(e.len() + 1);
         if at > 0 && name.is_char_boundary(at) && name[at..].starts_with('.') && name[at + 1..].eq_ignore_ascii_case(e)
@@ -184,45 +199,50 @@ pub fn conf_of(s: &conf::Settings, rig: bool) -> pack::Conf {
         seven_how: s.num("7zip.methode", 0, 3) as u8,
         seven_sw: seven_switches(s),
         seven_names: s.on("7zip.auch_namen_verschluesseln"),
-        date_newest: s.on("packer.archiv_datum_das"),
         rig,
     }
 }
 
-/// True when files can be added to this archive and deleted in it: a ZIP file that is read as it is.
-fn adds(zip: &Path, conf: &pack::Conf) -> bool {
-    conf.kind(&zip.file_name().unwrap_or_default().to_string_lossy()) == Some(Kind::Zip) && pack::cached(zip).is_none()
+/// What to install for a format whose program is missing.
+fn package(kind: Option<Kind>) -> &'static str {
+    match kind {
+        _ if cfg!(windows) => "7-Zip, WinRAR",
+        Some(Kind::Rar) => "unrar, rar, 7zip-rar",
+        Some(Kind::Arj) => "arj, 7zip",
+        Some(Kind::Lha) => "lhasa, 7zip",
+        Some(Kind::Ace) => "unace",
+        _ => "7zip, libarchive-tools",
+    }
 }
 
-fn no_prog(de: bool, e: &io::Error) -> String {
+fn no_prog(de: bool, kind: Option<Kind>, e: &io::Error) -> String {
     let text = tr(
         de,
-        "Das Packprogramm für dieses Format wurde nicht gefunden. Es wird unter Einstellungen, Seite \"Archive\", eingetragen.",
-        "The packer program for this format was not found. It is named in the settings, page \"Archives\".",
+        "Für dieses Format fehlt ein Packprogramm. Eines davon installieren, oder ein anderes unter Einstellungen, Seite \"Archive\", eintragen:",
+        "A packer program is missing for this format. Install one of these, or name another one in the settings, page \"Archives\":",
     );
-    format!("{text}\n{e}")
+    format!("{text}\n{}\n({e})", package(kind))
 }
 
-fn pack_err(de: bool, arc: &Path, e: &io::Error) -> String {
+fn pack_err(de: bool, req: &pack::Req, e: &io::Error) -> String {
     let text = match e.kind() {
-        io::ErrorKind::NotFound => return no_prog(de, e),
-        io::ErrorKind::AlreadyExists => tr(
-            de,
-            "Das Archiv gibt es schon. Hinzufügen geht hier nur bei ZIP-Dateien.",
-            "The archive exists already. Adding works for ZIP files only.",
-        ),
+        io::ErrorKind::ResourceBusy => return arcwin::change_err(de, &req.arc, e),
+        io::ErrorKind::NotFound if !req.kind.is_own() || req.volume > 0 || req.sfx => {
+            return no_prog(de, Some(req.kind), e)
+        }
         io::ErrorKind::Unsupported => tr(
             de,
-            "Dieses Format kann hier nur gelesen werden, oder dem Packer fehlen die Angaben zum Packen.",
-            "This format can only be read here, or the packer lacks its arguments for packing.",
+            "Dieses Format oder dieses Archiv kann hier nur gelesen werden, oder dem Packer fehlen die Angaben zum Packen.",
+            "This format or this archive can only be read here, or the packer lacks its arguments for packing.",
         ),
         _ => "",
     };
-    format!("{}\n{text}\n{e}", arc.display()).replace("\n\n", "\n")
+    format!("{}\n{text}\n{e}", req.arc.display()).replace("\n\n", "\n")
 }
 
 /// The window asks for the archive's password and tries again with it.
-fn ask_pass(arc: PathBuf, bad: String, f: Then) -> Out {
+pub fn ask_pass(arc: PathBuf, bad: &str, f: Then) -> Out {
+    let bad = bad.to_string();
     Out::Then(Box::new(move |app: &mut App| app.dlg = Dlg::Pass { arc, text: String::new(), bad, then: Some(f) }))
 }
 
@@ -300,7 +320,7 @@ fn pack_volume(de: bool, d: &Draft, plain: bool) -> Result<u64, String> {
     }
 }
 
-/// The format must suit the options: self-extracting archives and single-file GZ.
+/// The format must suit the options: self-extracting archives, and formats that hold one file.
 fn pack_kind_ok(de: bool, d: &Draft, kind: Kind, srcs: &[PathBuf]) -> Result<(), String> {
     if d.sfx && !matches!(kind, Kind::Seven | Kind::Rar | Kind::Arj | Kind::Ace) {
         return fail(
@@ -309,11 +329,11 @@ fn pack_kind_ok(de: bool, d: &Draft, kind: Kind, srcs: &[PathBuf]) -> Result<(),
             "Self-extracting archives are made with 7-ZIP, RAR, ARJ or ACE only (external packer).",
         );
     }
-    if kind == Kind::Gz && !d.separate && (srcs.len() != 1 || is_folder(&srcs[0])) {
+    if kind.is_single() && !d.separate && (srcs.len() != 1 || is_folder(&srcs[0])) {
         return fail(
             de,
-            "GZ packt genau eine Datei. Für mehrere: TGZ, oder separate Archive.",
-            "GZ packs exactly one file. For several: TGZ, or separate archives.",
+            "Dieses Format hält genau eine Datei. Für mehrere: eines mit TAR, oder separate Archive.",
+            "This format holds exactly one file. For several: one with TAR, or separate archives.",
         );
     }
     Ok(())
@@ -326,7 +346,7 @@ fn separate_reqs(
     name: &str,
     slot: usize,
     srcs: Vec<PathBuf>,
-) -> Vec<(pack::Req, String)> {
+) -> Vec<pack::Req> {
     let end = match &name[stem_of(name).len()..] {
         "" => format!(".{}", KINDS[slot].2),
         e => e.to_string(),
@@ -336,7 +356,7 @@ fn separate_reqs(
             let n = s.file_name().unwrap_or_default().to_string_lossy().into_owned();
             let stem = if is_folder(&s) { n.as_str() } else { mech::split_name(&n).0 };
             let target = arc.with_file_name(format!("{stem}{end}"));
-            (req(target, vec![s]), String::new())
+            req(target, vec![s])
         })
         .collect()
 }
@@ -401,6 +421,14 @@ fn pack_left(ui: &mut egui::Ui, d: &mut Draft, de: bool) {
                 ui.end_row();
             }
         });
+        match KINDS[d.kind].3 {
+            Kind::Zip => ui.checkbox(
+                &mut d.old_crypt,
+                tr(de, "Alte Verschlüsselung (schwach, für alte Programme)", "Old encryption (weak, for old programs)"),
+            ),
+            Kind::Seven => ui.checkbox(&mut d.hide, tr(de, "Auch die Namen verschlüsseln", "Encrypt the names too")),
+            _ => ui.label(""),
+        };
     }
 }
 
@@ -433,18 +461,88 @@ fn pack_right(ui: &mut egui::Ui, d: &mut Draft, de: bool, picked: &mut Option<us
 
 /// The button row of the pack window: OK, the tree, cancel and help.
 fn pack_buttons(ui: &mut egui::Ui, d: &mut Draft, de: bool, go: &mut bool, tree: &mut bool, keep: &mut bool) {
-    *go |= ui.button("   OK   ").clicked();
-    *tree = ui.button(tr(de, "Verzeichnisbaum", "Tree")).clicked();
-    *keep &= !ui.button(tr(de, "Abbrechen", "Cancel")).clicked();
-    if ui.button(tr(de, "Hilfe", "Help")).clicked() {
+    *go |= more::push(ui, "OK");
+    *tree = more::push(ui, tr(de, "Verzeichnisbaum", "Tree"));
+    *keep &= !more::push(ui, tr(de, "Abbrechen", "Cancel"));
+    if more::push(ui, tr(de, "Hilfe", "Help")) {
         d.note = tr(
             de,
-            "Das Ziel nennt vorn den Packer (zip:, tgz:, 7z: ...) und dann das Archiv. ZIP, TAR, GZ, TGZ und 7-ZIP packt Twin Panel selbst; die Formate mit * brauchen ihr Programm aus den Einstellungen. Ein ZIP-Archiv, das es schon gibt, nimmt die Dateien dazu.",
-            "The target names the packer first (zip:, tgz:, 7z: ...), then the archive. Twin Panel packs ZIP, TAR, GZ, TGZ and 7-ZIP itself; the formats with * need their program from the settings. A ZIP archive that exists already takes the files in.",
+            "Das Ziel nennt vorn den Packer (zip:, tgz:, 7z: ...) und dann das Archiv. Die Formate ohne * packt Twin Panel selbst; die mit * brauchen ihr Programm. GZ, XZ, BZ2 und ZST halten genau eine Datei, die Formate mit TAR beliebig viele. Ein Archiv, das es schon gibt, nimmt die Dateien dazu.",
+            "The target names the packer first (zip:, tgz:, 7z: ...), then the archive. Twin Panel packs the formats without * itself; those with * need their program. GZ, XZ, BZ2 and ZST hold exactly one file, the TAR formats any number. An archive that exists already takes the files in.",
         )
         .into();
     }
 }
+
+/// A ZIP file: the password is tried on its first locked file.
+fn try_zip_pass(arc: PathBuf, pw: &str, wrong: &str, f: Then) -> Out {
+    match fsops::zip_pass_ok(&arc, pw) {
+        true => {
+            pack::pass_set(&arc, pw);
+            Out::Then(f)
+        }
+        false => ask_pass(arc, wrong, f),
+    }
+}
+
+/// What comes of an archive that could not be read; `typed`: a password was given.
+fn unlisted(de: bool, conf: &pack::Conf, arc: PathBuf, typed: bool, e: io::Error, f: Then) -> Out {
+    let wrong = tr(de, "Das Passwort stimmt nicht.", "The password is wrong.");
+    match e {
+        e if pack::wants_pass(&e) => ask_pass(arc, if typed { wrong } else { "" }, f),
+        e if e.kind() == io::ErrorKind::Interrupted => extra::fail(e),
+        e if e.kind() == io::ErrorKind::NotFound => Out::Err(no_prog(de, conf.kind_at(&arc), &e)),
+        // a packer program does not say why it failed: with a password typed, that is the first guess
+        e if typed => ask_pass(arc, &format!("{wrong}\n{e}"), f),
+        e => Out::Err(format!("{}\n{e}", arc.display())),
+    }
+}
+
+/// The archive the pack window names: its path, its file name, the row of `KINDS` and the format.
+struct Target {
+    arc: PathBuf,
+    name: String,
+    slot: usize,
+    kind: Kind,
+}
+
+/// Reads the target field; a relative name lies in `dir`, one without an extension gets that of its packer.
+fn pack_target(de: bool, dir: &Path, d: &Draft, conf: &pack::Conf) -> Result<Target, String> {
+    let (pre, rest) = split_target(d.target.trim());
+    let rest = rest.trim();
+    if rest.is_empty() || rest.ends_with(['/', '\\']) {
+        fail(de, "Bitte einen Namen für das Archiv angeben.", "Please name the archive.")?;
+    }
+    let slot = pre.unwrap_or(d.kind);
+    let mut arc = dir.join(rest);
+    let mut name = arc.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    if !name.contains('.') {
+        name = format!("{name}.{}", KINDS[slot].2);
+        arc.set_file_name(&name);
+    }
+    let kind = match pre {
+        Some(n) => KINDS[n].3,
+        None => conf.kind(&name).unwrap_or(KINDS[slot].3),
+    };
+    Ok(Target { arc, name, slot, kind })
+}
+
+/// What leaves the archive the files came from once the runs `q` are done.
+fn leaving(de: bool, mut gone: Gone, q: &[pack::Req]) -> Result<Gone, String> {
+    let same =
+        |p: &Path, z: &Path| std::fs::canonicalize(p).is_ok_and(|p| std::fs::canonicalize(z).is_ok_and(|z| p == z));
+    if let Some((from, _, names)) = &mut gone {
+        if q.iter().any(|r| same(&r.arc, from)) {
+            fail(de, "Quelle und Ziel sind dasselbe Archiv.", "Source and target are the same archive.")?;
+        }
+        // only what is packed leaves the other archive
+        names.retain(|n| q.iter().any(|r| r.srcs.iter().any(|s| s.ends_with(n))));
+    }
+    Ok(gone)
+}
+
+/// Entries that leave an archive: the archive, the folder in it, their names.
+type Gone = Option<(PathBuf, String, Vec<String>)>;
 
 impl App {
     pub fn pack_conf(&self) -> pack::Conf {
@@ -461,36 +559,29 @@ impl App {
         let de = self.de;
         let conf = self.pack_conf();
         if pw.is_none() && pack::ready(&arc, &conf) {
-            return match fsops::zip_locked(&arc) {
-                true => self.dlg = Dlg::Pass { arc, text: String::new(), bad: String::new(), then: Some(f) },
-                false => f(self),
-            };
+            return self.arc_listed(arc, f);
         }
         self.spawn(tr(de, "Archiv lesen", "Reading archive"), move |stop, note| {
             let wrong = tr(de, "Das Passwort stimmt nicht.", "The password is wrong.");
             if let Some(pw) = &pw {
                 if pack::ready(&arc, &conf) {
-                    // a ZIP file: the password is tried on its first locked file
-                    return match fsops::zip_pass_ok(&arc, pw) {
-                        true => {
-                            pack::pass_set(&arc, pw);
-                            Out::Then(f)
-                        }
-                        false => ask_pass(arc, wrong.into(), f),
-                    };
+                    return try_zip_pass(arc, pw, wrong, f);
                 }
                 pack::pass_set(&arc, pw);
             }
             match pack::prepare(&arc, &conf, stop, note) {
                 Ok(_) => Out::Then(f),
-                Err(e) if pack::wants_pass(&e) => ask_pass(arc, String::new(), f),
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => extra::fail(e),
-                Err(e) if e.kind() == io::ErrorKind::NotFound => Out::Err(no_prog(de, &e)),
-                // a packer program does not say why it failed: with a password typed, that is the first guess
-                Err(e) if pw.is_some() => ask_pass(arc, format!("{wrong}\n{e}"), f),
-                Err(e) => Out::Err(format!("{}\n{e}", arc.display())),
+                Err(e) => unlisted(de, &conf, arc, pw.is_some(), e, f),
             }
         });
+    }
+
+    /// Runs `f` for an archive that can be listed as it is; a locked one asks for its password first.
+    fn arc_listed(&mut self, arc: PathBuf, f: Then) {
+        match fsops::zip_locked(&arc) {
+            true => self.dlg = Dlg::Pass { arc, text: String::new(), bad: String::new(), then: Some(f) },
+            false => f(self),
+        }
     }
 
     /// Alt+F5, Alt+Shift+F5, and F5/F6 towards an archive: the pack window.
@@ -498,7 +589,7 @@ impl App {
         let (a, o) = (self.active, 1 - self.active);
         let de = self.de;
         let names = self.panels[a].targets();
-        if names.is_empty() || self.in_zip() {
+        if names.is_empty() || (self.panels[a].zip.is_none() && self.in_zip()) {
             return;
         }
         if self.panels[o].remote.is_some() {
@@ -511,31 +602,44 @@ impl App {
                 ),
             );
         }
-        let dir = self.panels[a].dir.clone();
+        let there = self.panels[o].zip.clone();
+        if there.as_ref().is_some_and(|(z, _)| self.arc_closed(z)) {
+            return;
+        }
+        let Some((arc, pre)) = self.panels[a].zip.clone() else {
+            return self.pack_from(self.panels[a].dir.clone(), names, mv, None);
+        };
+        if mv && (self.arc_closed(&arc) || self.arc_shift(&names)) {
+            return;
+        }
+        // out of an archive: by way of the temp folder
+        let gone = (arc, pre, names.clone());
+        let list = names.clone();
+        self.arc_carry(&names, move |app, tmp| app.pack_from(tmp, list, false, mv.then_some(gone)));
+    }
+
+    /// The pack window for the names in the folder `dir`. `gone`: what leaves the archive they came from afterwards.
+    fn pack_from(&mut self, dir: PathBuf, names: Vec<String>, mv: bool, gone: Option<(PathBuf, String, Vec<String>)>) {
+        let o = 1 - self.active;
         let (path, inside) = match self.panels[o].zip.clone() {
-            Some((zip, pre)) => {
-                if !adds(&zip, &self.pack_conf()) {
-                    let text = tr(
-                        de,
-                        "In dieses Archiv kann nichts hinzugefügt werden: Hinzufügen geht nur bei ZIP-Dateien.",
-                        "Nothing can be added to this archive: adding works for ZIP files only.",
-                    );
-                    return self.info("ZIP", text);
-                }
-                (zip.clone(), Some((zip, pre)))
-            }
+            Some((zip, pre)) => (zip.clone(), Some((zip, pre))),
             None => {
+                let here = &self.panels[self.active];
+                let from = here.zip.as_ref().map_or(&here.dir, |z| &z.0);
                 let stem = match names.as_slice() {
                     [one] => mech::split_name(extra::leaf(one)).0.to_string(),
-                    _ => dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or("archive".into()),
+                    _ => from.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or("archive".into()),
                 };
-                (self.panels[o].dir.join(stem + ".zip"), None)
+                (self.panels[o].dir.join(stem_of(&stem).to_string() + ".zip"), None)
             }
         };
+        let conf = self.pack_conf();
+        let there = inside.as_ref().and_then(|i| conf.kind_at(&i.0));
+        let kind = KINDS.iter().position(|k| Some(k.3) == there).unwrap_or(0);
         self.dlg = Dlg::Pack(Box::new(Draft {
             srcs: names.iter().map(|n| dir.join(n)).collect(),
-            target: format!("zip:{}", path.display()),
-            kind: 0,
+            target: format!("{}:{}", KINDS[kind].1, path.display()),
+            kind,
             inside,
             paths: true,
             recurse: true,
@@ -545,6 +649,9 @@ impl App {
             separate: false,
             nobase: true,
             lock: false,
+            hide: conf.seven_names,
+            old_crypt: self.set.on("zip.altverschl"),
+            gone,
             level: self.opts.zip_level.clamp(0, 9) as u8,
             size: "100".into(),
             pass: Default::default(),
@@ -555,25 +662,10 @@ impl App {
     }
 
     /// OK in the pack window: the packing runs it asks for. An error text keeps the window open.
-    fn pack_go(&mut self, d: &Draft) -> Result<(), String> {
+    pub fn pack_go(&mut self, d: &Draft) -> Result<(), String> {
         let de = self.de;
         let conf = self.pack_conf();
-        let (pre, rest) = split_target(d.target.trim());
-        let rest = rest.trim();
-        if rest.is_empty() || rest.ends_with(['/', '\\']) {
-            return fail(de, "Bitte einen Namen für das Archiv angeben.", "Please name the archive.");
-        }
-        let slot = pre.unwrap_or(d.kind);
-        let mut arc = self.panels[self.active].dir.join(rest);
-        let mut name = arc.file_name().unwrap_or_default().to_string_lossy().into_owned();
-        if !name.contains('.') {
-            name = format!("{name}.{}", KINDS[slot].2);
-            arc.set_file_name(&name);
-        }
-        let kind = match pre {
-            Some(n) => KINDS[n].3,
-            None => conf.kind(&name).unwrap_or(KINDS[slot].3),
-        };
+        let Target { arc, name, slot, kind } = pack_target(de, &self.panels[self.active].dir, d, &conf)?;
         // a folder that is not packed must not be moved either
         let srcs: Vec<PathBuf> = d.srcs.iter().filter(|s| d.recurse || !is_folder(s)).cloned().collect();
         if srcs.is_empty() {
@@ -583,13 +675,28 @@ impl App {
                 "Nothing to pack: folders are only packed with \"Recursively pack subdirectories\".",
             );
         }
-        let plain = matches!(kind, Kind::Tar | Kind::Gz | Kind::Tgz | Kind::Lha | Kind::Uc2);
+        if d.mv && srcs.iter().any(|s| arc.starts_with(s)) {
+            return fail(
+                de,
+                "Das Archiv liegt in dem, was danach gelöscht werden soll.",
+                "The archive lies in what is to be deleted afterwards.",
+            );
+        }
+        let plain = kind.is_tar() || kind.is_single() || matches!(kind, Kind::Lha | Kind::Uc2);
         let pass = pack_pass(de, d, plain)?;
         let volume = pack_volume(de, d, plain)?;
         pack_kind_ok(de, d, kind, &srcs)?;
         let prefix = match &d.inside {
             Some((z, pre)) if *z == arc => pre.clone(),
             _ => String::new(),
+        };
+        let how = fsops::ZipOpt {
+            prefix,
+            pass,
+            level: Some(d.level.min(9) as i64),
+            hide: d.hide,
+            old_crypt: d.old_crypt,
+            ..self.arc_how()
         };
         let req = |arc: PathBuf, srcs: Vec<PathBuf>| pack::Req {
             kind,
@@ -598,16 +705,17 @@ impl App {
             paths: d.paths,
             recurse: d.recurse,
             nobase: d.separate && d.nobase,
-            level: d.level.min(9),
-            pass: pass.clone(),
+            how: how.clone(),
+            clash: Clash::Ask,
             volume,
             sfx: d.sfx,
             mv: d.mv,
         };
-        let mut q =
-            if d.separate { separate_reqs(&req, &arc, &name, slot, srcs) } else { vec![(req(arc, srcs), prefix)] };
+        let mut q = if d.separate { separate_reqs(&req, &arc, &name, slot, srcs) } else { vec![req(arc, srcs)] };
         q.reverse();
+        let gone = leaving(de, d.gone.clone(), &q)?;
         self.x.packq = q;
+        self.x.arc_gone = gone;
         self.x.pack_names = None;
         self.pack_next();
         Ok(())
@@ -615,80 +723,130 @@ impl App {
 
     /// Starts the next packing run that waits; each run comes back here when it is done.
     pub fn pack_next(&mut self) {
-        let Some((req, prefix)) = self.x.packq.pop() else {
+        let Some(mut req) = self.x.packq.pop() else {
+            // the last one is done: a move out of another archive ends there
+            if let Some((arc, pre, names)) = self.x.arc_gone.take() {
+                self.arc_remove(arc, &pre, &names);
+            }
             return;
         };
         let conf = self.pack_conf();
-        let route = pack::route(&req, &conf);
-        if route != pack::Route::Zip {
-            // an own writer leaves the files where they are, and so does a packer of the table
-            let own = route == pack::Route::Own || matches!(req.kind, Kind::Row(_));
-            return self.pack_external(req, conf, own);
+        let own = pack::own_way(&req, &conf);
+        if own && req.kind == Kind::Zip && self.set.num("zip.unicode", 0, 6) == 0 {
+            let names = pack::items(&req.srcs, req.paths, req.recurse, req.nobase, conf.short_zip);
+            req.how.names = match self.x.pack_names {
+                Some(n) => n,
+                None if names.iter().all(|i| fsops::dos_name(&i.1)) => 0,
+                None => return self.ask_pack_names(req),
+            };
         }
-        let items = pack::items(&req.srcs, req.paths, req.recurse, req.nobase, conf.short_zip);
-        let names = match (self.set.num("zip.unicode", 0, 6), self.x.pack_names) {
-            (0, Some(n)) => n,
-            (0, None) if items.iter().all(|i| fsops::dos_name(&i.1)) => 0,
-            (0, None) => return self.ask_pack_names(req, prefix),
-            (4, _) => 1,
-            (5, _) => 2,
-            (6, _) => 3,
-            _ => 0,
-        };
-        let opt = fsops::ZipOpt {
-            prefix,
-            pass: req.pass.clone(),
-            names,
-            level: Some(req.level as i64),
-            temp: conf.temp.clone(),
-            newest: conf.date_newest,
-        };
-        let title = tr(self.de, "Packen", "Pack");
-        let moved = req.srcs.clone();
-        match Job::pack_with(title, items, &req.arc, opt) {
-            Ok(j) => {
-                self.job = Some(j);
-                if req.mv {
-                    self.x.after = Some((req.arc, moved));
-                }
-            }
-            Err(e) => {
-                self.x.packq.clear();
-                self.error(format!("{}\n{e}", req.arc.display()));
-            }
+        if !own && req.arc.exists() && req.clash == Clash::Ask {
+            return self.ask_clash(req, String::new());
         }
+        self.pack_run(req, conf, own);
     }
 
-    /// Packing with an own writer or an external packer: one run, and a move deletes the files after it.
-    fn pack_external(&mut self, req: pack::Req, conf: pack::Conf, own: bool) {
-        let title = tr(self.de, "Packen", "Pack");
-        let moved = req.srcs.clone();
-        let trash = self.opts.trash;
-        self.spawn(title, move |stop, note| match pack::pack(&req, &conf, stop, note) {
-            Ok(()) => Out::Then(Box::new(move |app: &mut App| {
-                if req.mv && own {
-                    app.job = Some(Job::delete(tr(app.de, "Löschen", "Delete"), moved, trash));
-                } else {
-                    app.reload();
-                    app.pack_next();
-                }
-            })),
-            Err(e) => Out::Then(Box::new(move |app: &mut App| {
-                app.x.packq.clear();
-                app.reload();
-                if e.kind() != io::ErrorKind::Interrupted {
-                    app.error(pack_err(app.de, &req.arc, &e));
-                }
-            })),
+    /// The archive, or files in it, are there already: replace, leave out, or nothing at all.
+    fn ask_clash(&mut self, req: pack::Req, names: String) {
+        let de = self.de;
+        let mut rest = std::mem::take(&mut self.x.packq);
+        let gone = self.x.arc_gone.take();
+        let mut options = vec![tr(de, "Ersetzen", "Replace")];
+        // what was left out must not be deleted as if it were packed
+        if !req.mv && gone.is_none() && !names.is_empty() {
+            options.push(tr(
+                de,
+                "Die vorhandenen behalten, den Rest packen",
+                "Keep those that are there, pack the rest",
+            ));
+        }
+        let mut title = if names.is_empty() {
+            tr(
+                de,
+                "Das Archiv gibt es schon. Der Packer ersetzt darin gleiche Namen:",
+                "The archive exists. The packer replaces equal names in it:",
+            )
+        } else {
+            tr(de, "Das gibt es im Archiv schon:", "The archive has these already:")
+        }
+        .to_string();
+        let lines: Vec<&str> = if names.is_empty() { vec![] } else { names.lines().collect() };
+        title += &lines.iter().take(12).map(|l| format!("\n{l}")).collect::<String>();
+        match lines.len() {
+            0 => title += &format!("\n{}", req.arc.display()),
+            n if n > 12 => title += &format!("\n... (+{})", n - 12),
+            _ => {}
+        }
+        self.choose(&title, options.into_iter().map(String::from).collect(), move |app, n| {
+            rest.push(pack::Req { clash: [Clash::Replace, Clash::Skip][n.min(1)], ..req });
+            app.x.packq = rest;
+            app.x.arc_gone = gone;
+            app.pack_next();
         });
     }
 
+    /// One packing run beside the window; a move deletes the files after it.
+    fn pack_run(&mut self, req: pack::Req, conf: pack::Conf, own: bool) {
+        let title = tr(self.de, "Packen", "Pack");
+        let (trash, seen) = (self.opts.trash, self.arc_seen(&req.arc));
+        let t0 = std::time::Instant::now();
+        self.spawn(title, move |stop, note| {
+            let res = pack::pack(&req, &conf, stop, note).and_then(|()| {
+                if own {
+                    arcwin::write_up((&req.arc, seen), &conf, &req.how, stop, note)
+                } else {
+                    Ok(())
+                }
+            });
+            Out::Then(Box::new(move |app: &mut App| app.pack_done((req, conf, own), res, trash, t0)))
+        });
+    }
+
+    /// After a packing run: the move deletes, the next run starts, or a question or a message comes up.
+    fn pack_done(
+        &mut self,
+        (req, conf, own): (pack::Req, pack::Conf, bool),
+        res: io::Result<()>,
+        trash: bool,
+        t0: std::time::Instant,
+    ) {
+        // a packer of the table leaves the files where they are, as the own way does
+        let stay = own || matches!(req.kind, Kind::Row(_));
+        match res {
+            Ok(()) if req.mv && stay => self.job = Some(Job::delete(tr(self.de, "Löschen", "Delete"), req.srcs, trash)),
+            Ok(()) => {
+                self.reload();
+                if self.x.packq.is_empty() {
+                    self.end_sound(3, false, t0.elapsed().as_secs_f32());
+                }
+                self.pack_next();
+            }
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists && req.clash == Clash::Ask => {
+                self.ask_clash(req, e.to_string())
+            }
+            Err(e) if pack::wants_pass(&e) => {
+                let arc = req.arc.clone();
+                let again = move |app: &mut App| app.pack_run(req, conf, own);
+                self.dlg = Dlg::Pass { arc, text: String::new(), bad: String::new(), then: Some(Box::new(again)) };
+            }
+            Err(e) => {
+                self.x.packq.clear();
+                self.x.arc_gone = None;
+                self.reload();
+                if e.kind() != io::ErrorKind::Interrupted {
+                    self.end_sound(3, true, t0.elapsed().as_secs_f32());
+                    self.error(pack_err(self.de, &req, &e));
+                }
+            }
+        }
+    }
+
     /// Asks for the file name encoding of a ZIP run; the question owns the runs that wait.
-    fn ask_pack_names(&mut self, req: pack::Req, prefix: String) {
+    fn ask_pack_names(&mut self, req: pack::Req) {
         let de = self.de;
         // closing the question drops all the runs that wait
         let mut rest = std::mem::take(&mut self.x.packq);
-        rest.push((req, prefix));
+        rest.push(req);
         let options = [
             tr(de, "Als UTF-8 speichern", "Save as UTF-8"),
             tr(de, "Im Extra-Feld speichern", "Save in the extra field"),
@@ -708,14 +866,8 @@ impl App {
     /// F8 inside an archive.
     pub fn arc_delete(&mut self, zip: PathBuf, pre: String, names: Vec<String>) {
         let de = self.de;
-        let conf = self.pack_conf();
-        if !adds(&zip, &conf) {
-            let text = tr(
-                de,
-                "Löschen geht nur in ZIP-Dateien; dieses Archiv kann nur gelesen und entpackt werden.",
-                "Deleting works in ZIP files only; this archive can only be read and unpacked.",
-            );
-            return self.info("ZIP", text);
+        if self.arc_closed(&zip) {
+            return;
         }
         let text = match names.as_slice() {
             [one] => format!("\"{one}\" {}", tr(de, "aus dem Archiv löschen?", "delete from the archive?")),
@@ -726,17 +878,11 @@ impl App {
             ),
         };
         let title = tr(de, "Löschen", "Delete");
-        let full: Vec<String> = names.iter().map(|n| format!("{pre}{}", n.replace('\\', "/"))).collect();
-        let yes = move |app: &mut App| match Job::zip_delete(title, &zip, &full, conf.temp.clone()) {
-            Ok(j) => app.job = Some(j),
-            Err(e) => app.error(e),
-        };
+        let yes = move |app: &mut App| app.arc_remove(zip, &pre, &names);
         self.dlg = Dlg::Confirm { title: title.into(), text, yes: Some(Box::new(yes)) };
     }
 
     /// Tests the archives one after the other (the last of `left` first) and shows what `text` gathered.
-    // ponytail: an archive of another format that cannot be read at all ends the row with its
-    // error; the rest stays untested
     pub fn test_arcs(&mut self, mut left: Vec<PathBuf>, text: String) {
         let de = self.de;
         let title = tr(de, "Archiv testen", "Test archive");
@@ -744,31 +890,32 @@ impl App {
             return self.info(title, text.trim_end());
         };
         let conf = self.pack_conf();
-        let first = z.clone();
-        let run = move |app: &mut App| {
-            app.spawn(title, move |stop, note| {
-                if let Ok(mut n) = note.lock() {
-                    *n = z.display().to_string();
+        self.spawn(title, move |stop, note| {
+            pack::say(note, z.display());
+            let name = arcwin::shown(&z);
+            let line = match pack::prepare(&z, &conf, stop, note).and_then(|_| fsops::test_zip(&z, stop)) {
+                Ok((n, bad)) if bad.is_empty() => {
+                    format!("{name}: {n} {}\n", tr(de, "Dateien in Ordnung", "files OK"))
                 }
-                let name = z.file_name().unwrap_or_default().to_string_lossy().into_owned();
-                let line = match fsops::test_zip(&z, stop) {
-                    Ok((n, bad)) if bad.is_empty() => {
-                        format!("{name}: {n} {}\n", tr(de, "Dateien in Ordnung", "files OK"))
-                    }
-                    Ok((_, bad)) => {
-                        format!("{name}: {} {}\n  {}\n", bad.len(), tr(de, "fehlerhaft:", "damaged:"), bad.join("\n  "))
-                    }
-                    Err(e) if e.kind() == io::ErrorKind::Interrupted => return extra::fail(e),
-                    Err(e) => format!("{name}: {e}\n"),
-                };
-                Out::Then(Box::new(move |app: &mut App| app.test_arcs(left, text + &line)))
-            });
-        };
-        // a ZIP file that is broken is a result of the test, not a reason to stop
-        match adds(&first, &conf) && !pack::ready(&first, &conf) {
-            true => run(self),
-            false => self.arc_then(first, run),
-        }
+                Ok((_, bad)) => {
+                    format!("{name}: {} {}\n  {}\n", bad.len(), tr(de, "fehlerhaft:", "damaged:"), bad.join("\n  "))
+                }
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => return extra::fail(e),
+                Err(e) if pack::wants_pass(&e) => {
+                    let again = z.clone();
+                    let go = move |app: &mut App| {
+                        left.push(z);
+                        app.test_arcs(left, text)
+                    };
+                    return ask_pass(again, "", Box::new(go));
+                }
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                    format!("{name}: {}\n", no_prog(de, conf.kind_at(&z), &e))
+                }
+                Err(e) => format!("{name}: {e}\n"),
+            };
+            Out::Then(Box::new(move |app: &mut App| app.test_arcs(left, text + &line)))
+        });
     }
 
     /// The pack window; returns the settings page to open when its "configure" button was pressed.
@@ -788,9 +935,9 @@ impl App {
             d.kind = k; // a prefix typed by hand picks the packer too
         }
         let (mut go, mut picked, mut tree, mut conf) = (enter, None, false, false);
-        let r = egui::Modal::new(egui::Id::unique("pack")).show(ctx, |ui| {
+        let r = more::modal(ctx, "pack").show(ctx, |ui| {
             ui.set_width(575.0);
-            ui.strong(tr(de, "Dateien packen", "Pack files"));
+            more::title(ui, tr(de, "Dateien packen", "Pack files"));
             ui.horizontal_top(|ui| {
                 ui.vertical(|ui| pack_left(ui, d, de));
                 ui.vertical(|ui| pack_right(ui, d, de, &mut picked, &mut conf));
@@ -798,7 +945,7 @@ impl App {
             if !d.note.is_empty() {
                 ui.label(d.note.as_str());
             }
-            ui.horizontal(|ui| pack_buttons(ui, d, de, &mut go, &mut tree, keep));
+            more::buttons(ui, |ui| pack_buttons(ui, d, de, &mut go, &mut tree, keep));
         });
         *keep &= !r.should_close();
         if let Some(n) = picked {
@@ -858,9 +1005,9 @@ impl App {
         match dlg {
             Dlg::Pass { arc, text, bad, then } => {
                 let mut go = enter;
-                let r = egui::Modal::new(egui::Id::unique("arcpass")).show(ctx, |ui| {
+                let r = more::modal(ctx, "arcpass").show(ctx, |ui| {
                     ui.set_width(420.0);
-                    ui.strong(tr(de, "Passwort", "Password"));
+                    more::title(ui, tr(de, "Passwort", "Password"));
                     ui.add(egui::Label::new(arc.display().to_string()).truncate());
                     if !bad.is_empty() {
                         ui.colored_label(RED, bad.as_str());
@@ -870,9 +1017,9 @@ impl App {
                     if ui.memory(|m| m.focused().is_none()) {
                         te.request_focus();
                     }
-                    ui.horizontal(|ui| {
-                        go |= ui.button("   OK   ").clicked();
-                        *keep &= !ui.button(cancel_text).clicked();
+                    more::buttons(ui, |ui| {
+                        go |= more::push(ui, "OK");
+                        *keep &= !more::push(ui, cancel_text);
                     });
                 });
                 *keep &= !r.should_close();

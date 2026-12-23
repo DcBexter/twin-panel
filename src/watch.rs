@@ -77,6 +77,9 @@ impl App {
         );
         let hidden = self.hidden;
         let p = &mut self.panels[i];
+        if watcher && p.branch && p.entries.len() >= fsops::BRANCH_FIRST {
+            return; // reading a big tree again takes a while: only on request
+        }
         let names = |p: &Panel, marked: bool| -> HashSet<String> {
             p.entries.iter().filter(|e| e.selected || !marked).map(|e| e.name.clone()).collect()
         };
@@ -84,7 +87,7 @@ impl App {
         let old = (watcher && at_end).then(|| names(p, false));
         let totals = (watcher && !foot).then(|| p.x.totals.unwrap_or_else(|| p.entries.counts().0));
         let vol = p.vol.clone();
-        if p.load(hidden, None, None).is_err() {
+        if p.load(hidden, None).is_err() {
             // the folder is gone: the usual way up
             return self.reload();
         }
@@ -107,7 +110,6 @@ impl App {
                 p.vol = vol;
             }
         }
-        self.qcache = None;
     }
 
     /// Once a frame. `focused`: the window is in front.

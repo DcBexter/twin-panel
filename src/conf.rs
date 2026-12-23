@@ -21,7 +21,7 @@ const NAMED: [u32; 16] = [
     0xFFFF00, 0x0000FF, 0xFF00FF, 0x00FFFF, 0xFFFFFF,
 ];
 
-fn slot(k: &str) -> Option<usize> {
+pub fn slot(k: &str) -> Option<usize> {
     DEFAULTS.binary_search_by(|d| d.0.cmp(k)).ok()
 }
 
@@ -190,7 +190,7 @@ pub fn look(s: &Settings) -> Look {
         text: s.color("farben.text").unwrap_or(pal.ink),
         back,
         back2: s.color("farben.hinter2").unwrap_or(back),
-        mark: s.color("farben.markierung").unwrap_or(RED),
+        mark: s.color("farben.markierung").unwrap_or(if more::pal().dark { rgb(255, 110, 100) } else { RED }),
         cursor: s.color("farben.cursor"),
         cursor_text: s.color("farben.cursortext").unwrap_or(Color32::WHITE),
         inv_cursor: s.on("farben.benutze_invertierten_cursor"),
@@ -347,6 +347,8 @@ pub fn list_opts(s: &Settings) -> ListOpts {
         ignore: if s.on("ignorier.folgende_dateien_und") { wired::ignore_lines(s) } else { vec![] },
         margin: if s.on("operation.extra_zeilen_unterhalb") { s.num("operation.extra_zeilen", 0, 99) } else { 0 },
         views: modes::parse(s),
+        saved: super::find::saved(s),
+        types: more::type_colors(s).into_iter().map(|t| t.0).collect(),
     }
 }
 
@@ -494,6 +496,22 @@ pub struct Win {
     pub front: Option<confx::Front>,
 }
 
+/// The heading above page `n`, where a section of the list begins.
+fn section_head(ui: &mut egui::Ui, n: usize, section: (&str, &str), de: bool) {
+    if !section.0.is_empty() {
+        ui.add_space(if n == 0 { 0.0 } else { 5.0 });
+        ui.weak(tr(de, section.0, section.1));
+        ui.add_space(1.0);
+    }
+}
+
+/// A row that is the heading of a group of controls, with less room above the first one.
+fn head_row(ui: &mut egui::Ui, c: &Ctl, first: bool, de: bool) {
+    ui.add_space(if first { 2.0 } else { 12.0 });
+    let ink = if ui.visuals().dark_mode { ui.visuals().hyperlink_color } else { more::BLUE };
+    ui.colored_label(ink, tr(de, c.de, c.en));
+}
+
 /// One page of the list, `here` when it is the one shown. True = clicked.
 fn page_row(ui: &mut egui::Ui, n: usize, name: &str, here: bool) -> bool {
     let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 18.0), Sense::hover());
@@ -568,11 +586,16 @@ impl Win {
         let k = more::conf_scale().0;
         let screen = ctx.content_rect().size() / k - vec2(24.0, 24.0);
         let size = vec2(860.0, 660.0).min(screen).max(vec2(480.0, 320.0));
-        let frame = egui::Frame::popup(&ctx.global_style()).inner_margin(12.0).fill(more::pal().chrome);
-        let modal = egui::Modal::new(egui::Id::unique("options")).frame(frame).show(ctx, |ui| {
-            let (win, _) = ui.allocate_exact_size(size - vec2(24.0, 24.0), Sense::hover());
-            self.draw(ui, win, de, &mut act);
-        });
+        let frame =
+            egui::Frame::popup(&ctx.global_style()).inner_margin(12.0).corner_radius(8.0).fill(more::pal().chrome);
+        let modal = egui::Modal::new(egui::Id::unique("options"))
+            .frame(frame)
+            .backdrop_color(Color32::from_black_alpha(40))
+            .show(ctx, |ui| {
+                more::title(ui, tr(de, "Einstellungen", "Options"));
+                let (win, _) = ui.allocate_exact_size(size - vec2(24.0, 55.0), Sense::hover());
+                self.draw(ui, win, de, &mut act);
+            });
         // bigger dialogs: the whole window grows around its middle
         let mid = modal.response.rect.center().to_vec2();
         ctx.set_transform_layer(modal.response.layer_id, egui::emath::TSTransform::new(mid * (1.0 - k), k));
@@ -587,12 +610,12 @@ impl Win {
     fn mixer(&mut self, ctx: &egui::Context, de: bool) {
         let Some((key, mut col)) = self.mix else { return };
         let (mut ok, mut cancel) = (false, false);
-        let r = egui::Modal::new(egui::Id::unique("mix")).show(ctx, |ui| {
-            ui.strong(tr(de, "Farbe", "Colour"));
+        let r = more::modal(ctx, "mix").show(ctx, |ui| {
+            more::title(ui, tr(de, "Farbe", "Colour"));
             egui::color_picker::color_picker_color32(ui, &mut col, egui::color_picker::Alpha::Opaque);
-            ui.horizontal(|ui| {
-                ok = ui.button("   OK   ").clicked();
-                cancel = ui.button(tr(de, "Abbrechen", "Cancel")).clicked();
+            more::buttons(ui, |ui| {
+                ok = more::push(ui, "OK");
+                cancel = more::push(ui, tr(de, "Abbrechen", "Cancel"));
             });
         });
         self.mix = Some((key, col));
@@ -614,7 +637,7 @@ impl Win {
             white: more::pal().paper,
             line: Stroke::new(1.0, if dark { more::pal().soft } else { rgb(220, 220, 220) }),
         };
-        toolkit_look(ui, cv.white, dark);
+        toolkit_look(ui, cv.white);
         let (top, foot) = win.split_top_bottom_at_y(win.bottom() - 38.0);
         let (left, right) = top.split_left_right_at_x(top.left() + 190.0);
         self.draw_pages(&mut area(ui, left, "left"), de);
@@ -624,18 +647,11 @@ impl Win {
 
     /// The list of pages, in sections; the arrow keys move through it.
     fn draw_pages(&mut self, ui: &mut egui::Ui, de: bool) {
-        let free = ui.memory(|m| m.focused().is_none()) && !egui::Popup::is_any_open(ui.ctx());
-        let step = ui.input(|i| i.key_pressed(Key::ArrowDown) as isize - i.key_pressed(Key::ArrowUp) as isize);
-        let step = if free && self.mix.is_none() && self.front.is_none() { step } else { 0 };
-        let mut page = self.page.saturating_add_signed(step).min(PAGES.len() - 1);
+        let mut page = self.page.saturating_add_signed(self.key_step(ui)).min(PAGES.len() - 1);
         egui::ScrollArea::vertical().id_salt("pages").auto_shrink(false).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             for (n, pg) in PAGES.iter().enumerate() {
-                if !pg.section.0.is_empty() {
-                    ui.add_space(10.0_f32.min(n as f32 * 10.0));
-                    ui.weak(tr(de, pg.section.0, pg.section.1));
-                    ui.add_space(3.0);
-                }
+                section_head(ui, n, pg.section, de);
                 if page_row(ui, n, tr(de, pg.de, pg.en), n == self.page) {
                     page = n;
                 }
@@ -644,6 +660,17 @@ impl Win {
         if page != self.page {
             self.page = page;
             self.note.clear();
+        }
+    }
+
+    /// The pages the arrow keys move by, while nothing else takes them.
+    fn key_step(&self, ui: &egui::Ui) -> isize {
+        let free = ui.memory(|m| m.focused().is_none()) && !egui::Popup::is_any_open(ui.ctx());
+        let step = ui.input(|i| i.key_pressed(Key::ArrowDown) as isize - i.key_pressed(Key::ArrowUp) as isize);
+        if free && self.mix.is_none() && self.front.is_none() {
+            step
+        } else {
+            0
         }
     }
 
@@ -656,10 +683,12 @@ impl Win {
             ui.spacing_mut().item_spacing = vec2(8.0, 3.0);
             let mut j = 0;
             for row in pg.ctls.chunk_by(|_, c| c.place == Place::Next) {
+                if row.iter().any(|c| wired::elsewhere(c.key)) {
+                    j += row.len();
+                    continue;
+                }
                 if row[0].kind == Kind::Head {
-                    ui.add_space(if j == 0 { 2.0 } else { 12.0 });
-                    let ink = ui.visuals().hyperlink_color;
-                    ui.colored_label(ink, tr(de, row[0].de, row[0].en));
+                    head_row(ui, &row[0], j == 0, de);
                 } else {
                     ui.horizontal(|ui| self.draw_row(ui, cv, row, j, de, act));
                 }
@@ -1035,25 +1064,14 @@ struct Slot {
 }
 
 /// The toolkit's look for the window: white fields with a thin edge, blue under the mouse.
-fn toolkit_look(ui: &mut egui::Ui, white: Color32, dark: bool) {
+fn toolkit_look(ui: &mut egui::Ui, white: Color32) {
     for f in ui.style_mut().text_styles.values_mut() {
         *f = small();
     }
-    // buttons, fields and lists: white with a thin edge, blue under the mouse
     let v = ui.visuals_mut();
+    more::framed(v);
     v.text_edit_bg_color = Some(white);
     (v.selection.bg_fill, v.selection.stroke) = (rgb(0, 120, 215), Stroke::new(1.0, Color32::WHITE));
-    let looks = [
-        (&mut v.widgets.inactive, rgb(253, 253, 253), rgb(208, 208, 208)),
-        (&mut v.widgets.hovered, rgb(224, 238, 249), rgb(0, 120, 212)),
-        (&mut v.widgets.active, rgb(204, 228, 247), rgb(0, 84, 153)),
-        (&mut v.widgets.open, rgb(253, 253, 253), rgb(0, 120, 212)),
-    ];
-    // the dark mode keeps the toolkit's dark fields
-    for (w, fill, edge) in looks.into_iter().filter(|_| !dark) {
-        (w.weak_bg_fill, w.bg_fill, w.bg_stroke) = (fill, fill, Stroke::new(1.0, edge));
-        (w.corner_radius, w.expansion) = (3.0.into(), 0.0);
-    }
 }
 
 /// Background and text colour of list row `n`.
@@ -1103,6 +1121,8 @@ impl App {
     pub fn opts_changed(&mut self) {
         self.opts = opts_of(&self.set, self.shot.is_some());
         wire::log_set(self.opts.log.clone());
+        #[cfg(all(unix, not(target_os = "macos")))]
+        super::lnx::set_terminal(self.set.get("viewer.terminal"));
         tools::HOUR_OFF.store(self.opts.hour_diff, Ordering::Relaxed);
         self.wired_changed();
         let list = Arc::new(list_opts(&self.set));

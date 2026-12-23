@@ -7,7 +7,7 @@ use std::cell::RefCell;
 use std::io::{Read, Seek};
 
 /// Points per unit of the tab stop fields.
-const TAB_UNIT: f32 = 1.705;
+pub const TAB_UNIT: f32 = 1.705;
 
 #[derive(Clone, PartialEq)]
 pub struct More {
@@ -113,11 +113,7 @@ pub fn more(s: &conf::Settings) -> More {
         menu_3d: s.on("symbole.zeige_3d_rahmen"),
         menu_marks: s.on("symbole.zeige_markierte_menuepunkte"),
         icon_lib: s.free("icons.lib").to_string(),
-        types: if s.on("farben.nach_typ") {
-            s.recs("types").iter().filter_map(|r| Some((r.first()?.clone(), conf::parse_color(r.get(1)?)?))).collect()
-        } else {
-            vec![]
-        },
+        types: type_colors(s),
         stops: ["format.tab_erw", "format.tab_groesse", "format.tab_datum", "format.tab_attr", "format.tab_kommentar"]
             .map(|k| s.num(k, 0, 5000) as f32),
         stops_fit: s.on("format.tabs_an_fensterbreite"),
@@ -214,21 +210,167 @@ pub fn set_fonts(ctx: &egui::Context, m: Option<&More>) {
 pub fn style(ctx: &egui::Context, m: &More, on: bool) {
     let (fam, size) =
         if on { (family(2), 12.0 * m.scale) } else { (family(1), m.fonts[1].as_ref().map_or(12.0, |f| px(f.2))) };
+    let k = size / 12.0;
     ctx.all_styles_mut(|s| {
         for (ts, font) in s.text_styles.iter_mut() {
             if !matches!(ts, egui::TextStyle::Heading | egui::TextStyle::Monospace) {
                 *font = FontId::new(size, fam.clone());
             }
         }
-        s.spacing.interact_size.y = (size * 17.0 / 12.0).round();
+        // the main window is dense like the lists in it; the dialogs leave room around what is clicked
+        let sp = &mut s.spacing;
+        (sp.interact_size.y, sp.button_padding, sp.item_spacing) = if on {
+            ((22.0 * k).round(), vec2(10.0 * k, 3.0 * k), vec2(8.0 * k, 4.0 * k))
+        } else {
+            ((17.0 * k).round(), vec2(6.0, 1.0), vec2(8.0, 3.0))
+        };
+        widgets(&mut s.visuals, on);
     });
 }
 
-impl More {
-    /// The dialogs look different from the main window.
-    pub fn styled(&self) -> bool {
-        self.scale != 1.0 || self.fonts[1].is_some() || self.fonts[2].is_some()
+/// Buttons, fields and lists of the dialogs: white with a thin edge, blue under the mouse. The main window has flat ones.
+fn widgets(v: &mut egui::Visuals, on: bool) {
+    let std = if v.dark_mode { egui::Visuals::dark() } else { egui::Visuals::light() };
+    let ink = v.widgets.inactive.fg_stroke;
+    (v.widgets.inactive, v.widgets.hovered) = (std.widgets.inactive, std.widgets.hovered);
+    (v.widgets.active, v.widgets.open) = (std.widgets.active, std.widgets.open);
+    (v.widgets.inactive.fg_stroke, v.text_edit_bg_color) = (ink, std.text_edit_bg_color);
+    // the labels are as easy to read as the buttons
+    v.widgets.noninteractive.fg_stroke.color = pal().ink;
+    if on {
+        framed(v);
     }
+}
+
+/// The look of `widgets` for one style.
+pub fn framed(v: &mut egui::Visuals) {
+    let looks = if v.dark_mode {
+        [
+            (rgb(56, 56, 56), rgb(96, 96, 96)),
+            (rgb(66, 76, 88), rgb(80, 150, 215)),
+            (rgb(48, 84, 120), rgb(110, 175, 235)),
+        ]
+    } else {
+        v.text_edit_bg_color = Some(Color32::WHITE);
+        [
+            (rgb(253, 253, 253), rgb(200, 200, 200)),
+            (rgb(224, 238, 249), rgb(0, 120, 212)),
+            (rgb(204, 228, 247), rgb(0, 84, 153)),
+        ]
+    };
+    let w = &mut v.widgets;
+    let states = [(&mut w.inactive, looks[0]), (&mut w.hovered, looks[1]), (&mut w.active, looks[2])];
+    for (s, (fill, edge)) in states.into_iter().chain([(&mut w.open, (looks[0].0, looks[1].1))]) {
+        (s.weak_bg_fill, s.bg_fill, s.bg_stroke) = (fill, fill, Stroke::new(1.0, edge));
+        (s.corner_radius, s.expansion) = (3.0.into(), 0.0);
+    }
+}
+
+/// Headings on light ground.
+pub const BLUE: Color32 = rgb(0, 84, 153);
+
+/// The frame every dialog is shown in: room at the edges and the panels behind it only a little darker.
+pub fn modal(ctx: &egui::Context, id: &str) -> egui::Modal {
+    egui::Modal::new(egui::Id::unique(id)).frame(paper(ctx)).backdrop_color(Color32::from_black_alpha(40))
+}
+
+/// The same frame for a window beside the work.
+pub fn paper(ctx: &egui::Context) -> egui::Frame {
+    egui::Frame::popup(&ctx.global_style()).inner_margin(12.0).corner_radius(8.0).fill(pal().chrome)
+}
+
+/// The title bar of a dialog, as wide as its frame, with a cross that closes it.
+pub fn title(ui: &mut egui::Ui, text: impl Into<egui::WidgetText>) {
+    let bar = head(ui, text);
+    let r = Rect::from_min_max(pos2(bar.right() - 44.0, bar.top()), bar.max);
+    let cross = ui.interact(r, ui.scope_id().with("cross"), egui::Sense::click());
+    cross.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "×"));
+    let hot = cross.hovered();
+    if hot {
+        let round = egui::CornerRadius { ne: 8, ..Default::default() };
+        ui.painter().rect_filled(r.shrink2(vec2(0.5, 0.0)), round, rgb(196, 43, 28));
+    }
+    let line = Stroke::new(1.0, if hot { Color32::WHITE } else { pal().ink });
+    let c = r.center();
+    ui.painter().line_segment([c - vec2(4.5, 4.5), c + vec2(4.5, 4.5)], line);
+    ui.painter().line_segment([c + vec2(-4.5, 4.5), c + vec2(4.5, -4.5)], line);
+    if cross.clicked() {
+        ui.close();
+    }
+}
+
+/// The title bar without a cross, for work that only its own button ends.
+pub fn head(ui: &mut egui::Ui, text: impl Into<egui::WidgetText>) -> Rect {
+    // the frame is as big as its content turned out in the frame before
+    let area = ui.ctx().memory(|m| m.area_rect(ui.layer_id().id)).unwrap_or(ui.max_rect().expand(12.0));
+    let at = ui.cursor().min - vec2(12.0, 12.0);
+    let bar = Rect::from_min_size(at, vec2(area.width(), 28.0));
+    let round = egui::CornerRadius { nw: 8, ne: 8, ..Default::default() };
+    ui.painter().rect_filled(bar.shrink2(vec2(1.0, 0.0)).with_min_y(bar.top() + 1.0), round, pal().paper);
+    let row =
+        Rect::from_min_max(pos2(at.x + 12.0, at.y), pos2(at.x + 12.0 + ui.available_width() - 32.0, bar.bottom()));
+    let layout = egui::Layout::left_to_right(egui::Align::Center);
+    // a child of its own: it reaches into the margin and must not make the frame grow
+    let mut line = ui.new_child(egui::UiBuilder::new().max_rect(row).layout(layout));
+    line.add(egui::Label::new(text).selectable(false).truncate());
+    ui.add_space(23.0);
+    bar
+}
+
+/// The row of buttons that ends a dialog, at its right end and a little apart from what stands above it.
+pub fn buttons<R>(ui: &mut egui::Ui, body: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    ui.add_space(6.0);
+    ui.horizontal(|ui| at_end(ui, body)).inner
+}
+
+/// Puts `body` at the right end of a row, its parts in their order.
+pub fn at_end<R>(ui: &mut egui::Ui, body: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let id = ui.scope_id().with("at_end");
+    // as wide as it was the last time; where that is not known yet, the frame is laid out once more
+    let wide = ui.data(|d| d.get_temp::<f32>(id));
+    if !ui.is_sizing_pass() {
+        ui.add_space((ui.available_width() - wide.unwrap_or(f32::INFINITY) - 0.5).max(0.0));
+    }
+    let r = ui.scope(|ui| ui.horizontal(body).inner);
+    let now = r.response.rect.width();
+    if wide.is_none_or(|w| (w - now).abs() > 0.5) {
+        ui.data_mut(|d| d.insert_temp(id, now));
+        ui.ctx().request_discard("a row of buttons got its width");
+    }
+    r.inner
+}
+
+/// The paper a list in a dialog lies on. Its rows are close to each other, as wide as the list and
+/// `interact_size.y` high.
+pub fn sheet<R>(ui: &mut egui::Ui, body: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let p = pal();
+    let list = |ui: &mut egui::Ui| {
+        let row = (ui.text_style_height(&egui::TextStyle::Body) + 4.0).max(20.0);
+        let s = ui.spacing_mut();
+        (s.item_spacing.y, s.interact_size.y, s.button_padding) = (0.0, row, vec2(5.0, 1.0));
+        ui.with_layout(egui::Layout::top_down_justified(egui::Align::LEFT), body).inner
+    };
+    egui::Frame::new().fill(p.paper).stroke(Stroke::new(1.0, p.edge)).inner_margin(3.0).show(ui, list).inner
+}
+
+/// The ground under the heads of a list's columns, on its sheet.
+pub fn heads(ui: &egui::Ui, r: Rect) {
+    ui.painter().rect_filled(r.expand2(vec2(3.0, 0.0)).with_min_y(r.top() - 3.0), 0.0, pal().soft);
+}
+
+/// A button that ends a dialog or starts its work: all of them are equally big. True = clicked.
+pub fn push(ui: &mut egui::Ui, text: &str) -> bool {
+    push_if(ui, true, text)
+}
+
+pub fn push_if(ui: &mut egui::Ui, on: bool, text: &str) -> bool {
+    let size = vec2(8.8 * ui.spacing().button_padding.x, 0.0);
+    let mut b = egui::Button::new(text).min_size(size);
+    if on && ["OK", "Ja", "Yes", "Übernehmen", "Take over"].contains(&text) {
+        b = b.stroke(Stroke::new(1.0, rgb(0, 120, 212)));
+    }
+    // the row keeps the text in the middle, also below other things
+    ui.horizontal(|ui| ui.add_enabled(on, b).clicked()).inner
 }
 
 thread_local! {
@@ -429,18 +571,19 @@ pub fn font_files() -> Vec<(String, String)> {
             ["/System/Library/Fonts", "/Library/Fonts", "/usr/share/fonts", "/usr/local/share/fonts"]
                 .map(PathBuf::from),
         );
-        dirs.extend(std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".fonts")));
-        dirs.extend(std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Library/Fonts")));
+        for own in [".fonts", ".local/share/fonts", "Library/Fonts"] {
+            dirs.extend(std::env::var_os("HOME").map(|h| PathBuf::from(h).join(own)));
+        }
     }
     let mut v = vec![];
-    // ponytail: two folder levels and single-font files only (.ttf/.otf); collections (.ttc) need a face index
+    // ponytail: of a collection (.ttc) the first font only; the others need a number in the setting
     let mut walk = |d: &Path, deep: u8, dirs: &mut Vec<(PathBuf, u8)>| {
         for e in std::fs::read_dir(d).into_iter().flatten().flatten().take(4000) {
             let p = e.path();
             let ext = p.extension().and_then(|x| x.to_str()).unwrap_or("").to_ascii_lowercase();
             if p.is_dir() && deep < 3 {
                 dirs.push((p, deep + 1));
-            } else if ext == "ttf" || ext == "otf" {
+            } else if ["ttf", "otf", "ttc"].contains(&ext.as_str()) {
                 let stem = p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
                 let name = std::fs::File::open(&p).ok().and_then(font_name).unwrap_or(stem);
                 v.push((name, p.display().to_string()));
@@ -461,6 +604,13 @@ pub fn font_files() -> Vec<(String, String)> {
 pub fn font_name(mut f: impl Read + Seek) -> Option<String> {
     let mut head = [0u8; 12];
     f.read_exact(&mut head).ok()?;
+    if head.starts_with(b"ttcf") {
+        // a collection: the first font's directory lies elsewhere
+        let mut at = [0u8; 4];
+        f.read_exact(&mut at).ok()?;
+        f.seek(std::io::SeekFrom::Start(u32::from_be_bytes(at).into())).ok()?;
+        f.read_exact(&mut head).ok()?;
+    }
     let mut dir = vec![0u8; u16_be(&head, 4)?.min(64) * 16];
     f.read_exact(&mut dir).ok()?;
     let (at, len) = name_place(&dir)?;
@@ -585,7 +735,9 @@ pub fn row_pic(e: &Entry, m: &More, place: u8) -> u8 {
 /// A shortcut gets a small arrow in the corner of its picture.
 pub fn overlay(p: &egui::Painter, b: Rect, e: &Entry, m: &More) {
     let ext = e.name.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
-    if m.overlay && !e.is_dir && matches!(ext.as_str(), "lnk" | "url" | "desktop") {
+    // a symbolic link gets the arrow too, folders included
+    let linked = !e.link.is_empty();
+    if m.overlay && (linked || (!e.is_dir && matches!(ext.as_str(), "lnk" | "url" | "desktop"))) {
         let k = b.width() / 16.0;
         let box_ = Rect::from_min_size(b.left_bottom() + vec2(0.0, -7.0 * k), vec2(7.0 * k, 7.0 * k));
         p.rect(box_, 0.0, Color32::WHITE, Stroke::new(1.0, rgb(110, 110, 110)), StrokeKind::Inside);
@@ -608,12 +760,22 @@ pub fn raise(p: &egui::Painter, r: Rect) {
     p.vline(r.right() - 0.5, r.y_range(), dark);
 }
 
+/// The file types with a colour of their own: wildcards, "<" and a regular expression, or ">" and a saved search.
+pub fn type_colors(s: &conf::Settings) -> Vec<(String, Color32)> {
+    if !s.on("farben.nach_typ") {
+        return vec![];
+    }
+    s.recs("types").iter().filter_map(|r| Some((r.first()?.clone(), conf::parse_color(r.get(1)?)?))).collect()
+}
+
 /// Background and text colour of a row: the colour of its file type wins over the plain text colour.
 pub fn row_colors(o: &Opts, n: usize, e: &Entry, bar: bool) -> (Color32, Color32) {
     let (fill, color) = conf::row_colors(&o.look, n, e.selected, bar);
-    let own =
-        (!e.selected && !bar && e.name != "..").then(|| o.m.types.iter().find(|t| mech::wild(&t.0, &e.name))).flatten();
-    (fill, own.map_or(color, |t| t.1))
+    let fits = |(n, t): &(usize, &(String, Color32))| {
+        e.tint == Some(*n) || !super::find::special(&t.0) && mech::wild(&t.0, &e.name)
+    };
+    let own = (!e.selected && !bar && e.name != "..").then(|| o.m.types.iter().enumerate().find(fits)).flatten();
+    (fill, own.map_or(color, |t| t.1 .1))
 }
 
 /// The columns of the full list between `left` and `right`.
@@ -626,6 +788,9 @@ pub struct Stops {
     pub attr: f32,
 }
 
+/// The room for the attributes at the right edge: four letters, or the nine of the rights outside Windows.
+const ATTR_W: f32 = if cfg!(windows) { 37.0 } else { 66.0 };
+
 pub fn stops(o: &Opts, left: f32, right: f32) -> Stops {
     let [ext, size, date, attr, _] = o.m.stops;
     let u = |n: f32| (n * TAB_UNIT).round();
@@ -633,7 +798,7 @@ pub fn stops(o: &Opts, left: f32, right: f32) -> Stops {
     let extra = mech::date_extra(&o.fmt) as f32 * 6.0;
     let (ext_x, size_end, date_x, attr_x) = if o.m.stops_fit {
         // the attributes keep their place at the right edge; the others keep their distances
-        let attr_x = right - 37.0;
+        let attr_x = right - ATTR_W;
         let date_x = attr_x - u(attr - date) - extra;
         (date_x - u(date - ext), date_x - u(date - size) - 0.5, date_x, attr_x)
     } else {
@@ -658,7 +823,7 @@ pub fn tip(e: &Entry, pan: &Panel, o: &Opts, cut: bool) -> Option<String> {
     if o.m.tip_notes {
         lines.extend(pan.notes.get(&e.name).cloned());
     }
-    let field = |f: u8| modes::field_text(e, f, &pan.dir, &pan.notes, &pan.x.times, o);
+    let field = |f: u8| modes::field_text(e, f, pan, o);
     if o.m.tip_sys && e.name != ".." {
         lines.push(format!("{}  {}", field(0), field(1)).trim().to_string());
     }
@@ -713,22 +878,24 @@ pub fn font_ui(
     pt: &mut String,
 ) -> (bool, bool, bool) {
     ui.strong(tr(de, "Schrift wählen", "Pick a font"));
-    egui::ScrollArea::vertical().max_height(300.0).auto_shrink([false, false]).show(ui, |ui| {
-        for (n, f) in files.iter().enumerate() {
-            if ui.selectable_label(*pick == Some(n), f.0.as_str()).clicked() {
-                *pick = Some(n);
+    sheet(ui, |ui| {
+        egui::ScrollArea::vertical().max_height(300.0).auto_shrink([false, false]).show(ui, |ui| {
+            for (n, f) in files.iter().enumerate() {
+                if ui.selectable_label(*pick == Some(n), f.0.as_str()).clicked() {
+                    *pick = Some(n);
+                }
             }
-        }
+        })
     });
     ui.horizontal(|ui| {
         ui.label(tr(de, "Größe in Punkt:", "Size in points:"));
         ui.add(egui::TextEdit::singleline(pt).char_limit(4).desired_width(40.0));
     });
     let mut out = (false, false, false);
-    ui.horizontal(|ui| {
-        out.0 = ui.button("   OK   ").clicked();
+    buttons(ui, |ui| {
+        out.0 = push(ui, "OK");
         out.1 = ui.button(tr(de, "Standardschrift", "Standard font")).clicked();
-        out.2 = ui.button(tr(de, "Abbrechen", "Cancel")).clicked();
+        out.2 = push(ui, tr(de, "Abbrechen", "Cancel"));
     });
     out
 }
@@ -803,8 +970,10 @@ pub fn table_ui(
             let fresh = |h: &(String, u8)| ["", "#0000ff", "0"][h.1.min(2) as usize].to_string();
             rows.push(heads.iter().map(fresh).collect());
         }
-        out.0 = ui.button("   OK   ").clicked();
-        out.1 = ui.button(tr(de, "Abbrechen", "Cancel")).clicked();
+        at_end(ui, |ui| {
+            out.0 = push(ui, "OK");
+            out.1 = push(ui, tr(de, "Abbrechen", "Cancel"));
+        });
     });
     out
 }
@@ -911,7 +1080,7 @@ impl conf::Win {
             }
             "farben.nach_typ_definieren" => {
                 let heads = [
-                    (tr(de, "Dateitypen (z. B. *.txt *.md)", "File types (e.g. *.txt *.md)"), 0),
+                    (tr(de, "Dateitypen: *.txt *.md oder >Suche", "File types: *.txt *.md or >search"), 0),
                     (tr(de, "Farbe", "Colour"), 1),
                 ];
                 self.table("types", tr(de, "Farben nach Dateityp", "Colours by file type"), &heads);
@@ -1014,8 +1183,11 @@ mod tests {
         let o = Opts::default();
         assert_eq!((o.m.row, o.m.icon, o.m.name_dx, o.m.scale), (ROW, 16.0, 20.0, 1.0));
         let s = stops(&o, 0.0, 500.0);
-        let date = 500.0 - 126.0 - mech::date_extra(&o.fmt) as f32 * 6.0;
-        assert_eq!((s.attr, s.date, s.size, s.ext, s.size_end), (463.0, date, date - 54.0, date - 92.0, date - 5.5));
+        let date = 500.0 - ATTR_W - 89.0 - mech::date_extra(&o.fmt) as f32 * 6.0;
+        assert_eq!(
+            (s.attr, s.date, s.size, s.ext, s.size_end),
+            (500.0 - ATTR_W, date, date - 54.0, date - 92.0, date - 5.5)
+        );
     }
 
     #[test]

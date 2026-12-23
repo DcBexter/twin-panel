@@ -1,6 +1,6 @@
 //! The system's own menu for files, the kinds of new files, the quick view in a window of its own,
 //! and the code page of an archive's names.
-use super::{cmds, copydlg, egui, fsops, sys, tr, vec2, views, App, Key, PathBuf, Sense};
+use super::{cmds, copydlg, egui, fsops, sys, tr, App, PathBuf};
 use std::{fs, io};
 
 /// How long the right button is held on a row before the menu opens, when that button marks (seconds).
@@ -47,8 +47,14 @@ impl App {
         if k > 0 && local && self.system_menu(&paths) {
             return;
         }
+        #[cfg(all(unix, not(target_os = "macos")))]
+        if k < 2 && local {
+            return crate::apps::context(self, paths);
+        }
         if k < 2 {
-            self.choose_cmd(tr(de, "Datei", "File"), cmds::CONTEXT);
+            let server = self.panels[a].remote.is_some();
+            let items = if server { cmds::CONTEXT_FTP } else { cmds::CONTEXT };
+            self.choose_cmd(tr(de, "Datei", "File"), items);
         }
     }
 
@@ -116,28 +122,34 @@ impl App {
             app.goto(a, dir, Some((zip, String::new())), None);
         });
     }
+}
 
-    /// The quick view in a window of its own: it shows the file under the active panel's cursor.
-    pub fn sep_quick(&mut self, ctx: &egui::Context) {
-        if !self.x.sepq {
-            return;
-        }
-        self.quick_fill(self.active);
-        let title = tr(self.de, "Schnellansicht", "Quick view");
-        let build = egui::ViewportBuilder::default().with_title(title).with_inner_size([560.0, 440.0]);
-        let close = ctx.show_viewport_immediate(egui::ViewportId::from_hash_of("sepq"), build, |ui, class| {
-            // a system without further windows shows it inside the main window
-            let inside = class == egui::ViewportClass::EmbeddedWindow;
-            let size = if inside { vec2(480.0, 360.0) } else { ui.available_size() };
-            let (area, _) = ui.allocate_exact_size(size, Sense::hover());
-            views::quick_ui(ui, ui.painter(), 2, area, self.qcache.as_ref(), &mut self.pics);
-            ui.input(|i| i.viewport().close_requested() || (!inside && i.key_pressed(Key::Escape)))
-        });
-        if close {
-            self.x.sepq = false;
-            self.qcache = None;
-        }
-    }
+/// The list of keys: headings, and below each the keys in one column and what they do in the next.
+pub fn keys_table(ui: &mut egui::Ui, text: &str) {
+    egui::Grid::new("keys").num_columns(2).spacing([16.0, 4.0]).min_row_height(16.0).max_col_width(330.0).show(
+        ui,
+        |ui| {
+            for line in text.lines() {
+                let line = line.replace("  /  ", " / ");
+                for part in line.split("      ") {
+                    match part.split_once("  ") {
+                        Some((key, does)) => {
+                            ui.add(egui::Label::new(key).extend());
+                            ui.add(egui::Label::new(does).wrap());
+                        }
+                        None if part == line => {
+                            ui.label(egui::RichText::new(part).size(15.0));
+                        }
+                        None => {
+                            ui.label("");
+                            ui.label(part);
+                        }
+                    }
+                    ui.end_row();
+                }
+            }
+        },
+    );
 }
 
 #[cfg(test)]
@@ -334,7 +346,7 @@ mod tests {
         assert!(r.app.x.sepq && r.app.quick.is_none());
         r.app.panels[0].resort(Some("a.txt"));
         r.settle();
-        assert!(r.app.qcache.as_ref().is_some_and(|q| q.2.iter().any(|l| l.contains("eins"))), "{:?}", r.app.qcache);
+        assert!(r.app.qcache.as_ref().is_some_and(|q| q.v.lines() == ["eins"]));
         r.app.command("cm_SeparateQuickView");
         r.settle();
         assert!(!r.app.x.sepq);

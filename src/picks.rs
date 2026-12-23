@@ -1,5 +1,6 @@
 //! Windows to choose from or to read: the command chooser ("Befehl wählen"), the folder tree
 //! ("Verzeichnisbaum"), the system information and the version information of a program file.
+use super::more;
 use super::{
     drive_index, egui, form, fsops, mech, ops, sys, tr, vec2, views, App, Arc, Duration, Key, Mutex, Path, PathBuf,
     Sense, Tree, ROW,
@@ -78,10 +79,10 @@ impl form::Tool for CmdPick {
                     category_list(ui, de, &mut cat);
                 });
                 ui.vertical(|ui| {
-                    ui.horizontal(|ui| {
-                        ui.add_sized([170.0, 16.0], egui::Label::new(tr(de, "Befehl:", "Command:")));
-                        ui.label(tr(de, "Beschreibung:", "Description:"));
-                    });
+                    let (r, _) = ui.allocate_exact_size(vec2(CMD_X, 16.0), Sense::hover());
+                    let at = |x: f32| egui::Rect::from_min_size(r.min + vec2(x, 0.0), r.size());
+                    ui.put(at(4.0), left(tr(de, "Befehl:", "Command:")));
+                    ui.put(at(CMD_X), left(tr(de, "Beschreibung:", "Description:")));
                     arrow_step(&mut sel, &cmds, down, up);
                     command_rows(ui, de, &lines, &mut sel, &mut ok);
                 });
@@ -90,9 +91,9 @@ impl form::Tool for CmdPick {
                 ui.label(tr(de, "Filter:", "Filter:"));
                 ui.add(egui::TextEdit::singleline(&mut filter).desired_width(300.0));
             });
-            ui.horizontal(|ui| {
-                ok |= ui.button("OK").clicked();
-                cancel = ui.button(tr(de, "Abbrechen", "Cancel")).clicked();
+            more::buttons(ui, |ui| {
+                ok |= more::push(ui, "OK");
+                cancel = more::push(ui, tr(de, "Abbrechen", "Cancel"));
             });
         });
         self.cat = cat;
@@ -114,13 +115,16 @@ impl form::Tool for CmdPick {
 
 /// The categories of the commands: "All" first, then the groups.
 fn category_list(ui: &mut egui::Ui, de: bool, cat: &mut usize) {
-    egui::ScrollArea::vertical().id_salt("cmd_cats").max_height(255.0).min_scrolled_width(150.0).show(ui, |ui| {
-        let all = std::iter::once(tr(de, "Alle", "All")).chain(GROUPS.iter().map(|g| tr(de, g.0, g.1)));
-        for (i, n) in all.enumerate() {
-            if ui.selectable_label(*cat == i, n).clicked() {
-                *cat = i;
+    more::sheet(ui, |ui| {
+        ui.set_width(165.0);
+        egui::ScrollArea::vertical().id_salt("cmd_cats").max_height(255.0).show(ui, |ui| {
+            let all = std::iter::once(tr(de, "Alle", "All")).chain(GROUPS.iter().map(|g| tr(de, g.0, g.1)));
+            for (i, n) in all.enumerate() {
+                if ui.selectable_label(*cat == i, n).clicked() {
+                    *cat = i;
+                }
             }
-        }
+        })
     });
 }
 
@@ -138,40 +142,52 @@ fn arrow_step(sel: &mut Option<&'static str>, cmds: &[&'static str], down: bool,
     *sel = cmds.get(next).copied();
 }
 
+/// Where the description of a command starts in its row.
+const CMD_X: f32 = 190.0;
+
+/// A label at the left edge of the place it is put in.
+fn left(text: &str) -> impl egui::Widget + '_ {
+    move |ui: &mut egui::Ui| {
+        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+            ui.add(egui::Label::new(text).truncate().selectable(false))
+        })
+        .inner
+    }
+}
+
+/// One command with its description.
+fn command_row(ui: &mut egui::Ui, de: bool, row: &Row, sel: &mut Option<&'static str>, ok: &mut bool) {
+    let (name, de_t, en_t) = row;
+    let r = ui.add(egui::Button::selectable(*sel == Some(*name), *name));
+    ui.put(r.rect.with_min_x(r.rect.left() + CMD_X - 4.0), left(tr(de, de_t, en_t)));
+    if r.clicked() {
+        *sel = Some(*name);
+    }
+    if r.double_clicked() {
+        *sel = Some(*name);
+        *ok = true;
+    }
+}
+
 /// The rows of the command list: a click picks a command, a double click takes it.
 fn command_rows(ui: &mut egui::Ui, de: bool, lines: &[Line], sel: &mut Option<&'static str>, ok: &mut bool) {
-    egui::ScrollArea::vertical().id_salt("cmd_list").max_height(255.0).auto_shrink([false, false]).show_rows(
-        ui,
-        18.0,
-        lines.len(),
-        |ui, range| {
+    more::sheet(ui, |ui| {
+        let high = ui.spacing().interact_size.y;
+        let area = egui::ScrollArea::vertical().id_salt("cmd_list").max_height(255.0).auto_shrink([false, false]);
+        area.show_rows(ui, high, lines.len(), |ui, range| {
             for line in &lines[range] {
                 match line {
                     Line::Head(h) => {
-                        ui.strong(h.as_str());
+                        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), high), Sense::hover());
+                        ui.put(r, left(h));
+                        let line = egui::Stroke::new(1.0, more::pal().edge);
+                        ui.painter().hline(r.x_range(), r.bottom() - 1.0, line);
                     }
-                    Line::Cmd((name, de_t, en_t)) => {
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 0.0;
-                            let a = ui.add_sized([170.0, 18.0], egui::Button::selectable(*sel == Some(*name), *name));
-                            let b = ui.add_sized(
-                                [296.0, 18.0],
-                                egui::Label::new(tr(de, de_t, en_t)).truncate().sense(Sense::click()),
-                            );
-                            let r = a.union(b);
-                            if r.clicked() {
-                                *sel = Some(*name);
-                            }
-                            if r.double_clicked() {
-                                *sel = Some(*name);
-                                *ok = true;
-                            }
-                        });
-                    }
+                    Line::Cmd(row) => command_row(ui, de, row, sel, ok),
                 }
             }
-        },
-    );
+        })
+    });
 }
 
 /// "Verzeichnisbaum" (Alt+F10): the folders of a drive, a quick search, Everything when it is there,
@@ -251,9 +267,9 @@ impl TreeWin {
         let (mut toggle, mut abort) = (false, false);
         let closed = form::window(ctx, "treescan", tr(de, "Verzeichnisbaum", "Directory tree"), 300.0, |ui| {
             ui.label(format!("{} {n}", tr(de, "Verzeichnisse gelesen:", "Folders read:")));
-            ui.horizontal(|ui| {
+            more::buttons(ui, |ui| {
                 toggle = ui.button(if paused { tr(de, "Weiter", "Resume") } else { "Pause" }).clicked();
-                abort = ui.button(tr(de, "Abbrechen", "Cancel")).clicked();
+                abort = more::push(ui, tr(de, "Abbrechen", "Cancel"));
             });
         });
         ctx.request_repaint_after(Duration::from_millis(100));
@@ -335,9 +351,9 @@ impl form::Tool for TreeWin {
                 rescan = true;
             }
             quick_row(ui, de, &mut quick, &mut rescan);
-            ui.horizontal(|ui| {
-                ok |= ui.button("OK").clicked();
-                cancel = ui.button(tr(de, "Abbrechen", "Cancel")).clicked();
+            more::buttons(ui, |ui| {
+                ok |= more::push(ui, "OK");
+                cancel = more::push(ui, tr(de, "Abbrechen", "Cancel"));
                 print = ui.button(tr(de, "Drucken...", "Print...")).clicked();
             });
         });
@@ -401,13 +417,11 @@ fn drive_labels(drives: &[PathBuf]) -> Vec<String> {
 fn tree_top_row(ui: &mut egui::Ui, de: bool, have_es: bool, drive: &mut usize, every: &mut bool, items: &[&str]) {
     ui.horizontal(|ui| {
         form::combo(ui, "tree_drive", drive, items, 273.0);
-        let box_ = ui.add_enabled(have_es, egui::Checkbox::new(every, "'Everything'"));
+        let box_ = ui.add_enabled(have_es, egui::Checkbox::new(every, ops::FAST));
         if !have_es {
-            box_.on_disabled_hover_text(tr(
-                de,
-                "Everything (es.exe) ist auf diesem System nicht zu finden.",
-                "Everything (es.exe) is not found on this system.",
-            ));
+            let name = if cfg!(windows) { "Everything (es.exe)" } else { ops::FAST };
+            let text = tr(de, "ist auf diesem System nicht zu finden.", "is not found on this system.");
+            box_.on_disabled_hover_text(format!("{name} {text}"));
         }
     });
 }
@@ -516,10 +530,17 @@ fn walk(root: &Path, hidden: bool, found: &Mutex<Vec<PathBuf>>, pause: &AtomicBo
 
 /// The folders below `root` as Everything lists them.
 fn es_folders(es: &Path, root: &Path) -> Vec<PathBuf> {
-    let mut c = Command::new(es);
-    c.arg("-path").arg(root).arg("/ad");
-    let text = sys::output(&mut c).unwrap_or_default();
-    text.lines().map(|l| PathBuf::from(l.trim())).filter(|p| p.starts_with(root) && p != root).collect()
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let text = String::from_utf8_lossy(&ops::located(es, root).unwrap_or_default()).into_owned();
+    #[cfg(any(windows, target_os = "macos"))]
+    let text = {
+        let mut c = Command::new(es);
+        c.arg("-path").arg(root).arg("/ad");
+        sys::output(&mut c).unwrap_or_default()
+    };
+    // plocate lists the files, too
+    let dir = |p: &PathBuf| cfg!(not(all(unix, not(target_os = "macos")))) || p.is_dir();
+    text.lines().map(|l| PathBuf::from(l.trim())).filter(|p| p.starts_with(root) && p != root && dir(p)).collect()
 }
 
 /// (key of `facts`, German, English) label.
@@ -618,6 +639,15 @@ impl SysWin {
     }
 }
 
+/// A text at the left of a field `w` wide.
+fn cell(ui: &mut egui::Ui, w: f32, text: &str) {
+    let left = egui::Layout::left_to_right(egui::Align::Center);
+    ui.allocate_ui_with_layout(vec2(w, 18.0), left, |ui| {
+        ui.set_min_width(w);
+        ui.add(egui::Label::new(text).truncate());
+    });
+}
+
 impl form::Tool for SysWin {
     fn show(&mut self, app: &mut App, ctx: &egui::Context, _enter: bool) -> bool {
         let de = app.de;
@@ -639,25 +669,25 @@ impl form::Tool for SysWin {
         let names: Vec<&str> = SYS_TABS.iter().map(|t| tr(de, t.0, t.1)).collect();
         let tab = &mut self.tab;
         let mut close = false;
-        let closed = form::window(ctx, "sysinfo", tr(de, "System-Information", "System information"), 322.0, |ui| {
+        let closed = form::window(ctx, "sysinfo", tr(de, "System-Information", "System information"), 308.0, |ui| {
             form::tabs(ui, tab, &names);
             let (_, _, groups) = SYS_TABS[*tab];
             for (title, title_en, rows) in groups.iter() {
                 ui.group(|ui| {
-                    ui.set_width(293.0);
+                    ui.set_width(294.0);
                     if !title.is_empty() {
                         ui.strong(tr(de, title, title_en));
                     }
                     egui::Grid::new(("sys_rows", *tab, *title)).num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
                         for (key, d, e) in rows.iter() {
-                            ui.add_sized([130.0, 18.0], egui::Label::new(tr(de, d, e)).truncate());
-                            ui.add_sized([145.0, 18.0], egui::Label::new(value(key)).truncate());
+                            cell(ui, 130.0, tr(de, d, e));
+                            cell(ui, 145.0, &value(key));
                             ui.end_row();
                         }
                     });
                 });
             }
-            close = ui.button("OK").clicked();
+            more::buttons(ui, |ui| close = more::push(ui, "OK"));
         });
         !(closed || close)
     }
@@ -929,14 +959,17 @@ impl form::Tool for VersionWin {
         let tab = &mut self.tab;
         let (mut ok, mut open_props) = (false, false);
         let closed = form::window(ctx, "version", &title, 400.0, |ui| {
-            form::tabs(ui, tab, &names);
+            // the other tabs hold what only Windows files have
+            if cfg!(windows) {
+                form::tabs(ui, tab, &names);
+            }
             match *tab {
                 0 => general_tab(ui, de, &name, &general, &mut ro, &mut hid),
                 4 => details_tab(ui, de, &details),
                 _ => open_props = other_tab(ui, de),
             }
             ui.separator();
-            ok = ui.button("OK").clicked();
+            more::buttons(ui, |ui| ok = more::push(ui, "OK"));
         });
         self.readonly = ro;
         self.hidden = hid;
@@ -1107,7 +1140,7 @@ mod tests {
         let mut r = Rig::plain("treees", &[("ta/", "")]);
         cmd(&mut r, "cm_CDtree");
         if crate::ops::es_exe().is_none() {
-            assert!(r.greyed("'Everything'"));
+            assert!(r.greyed(crate::ops::FAST));
         }
         r.key(Key::Escape, NONE);
         assert!(r.calm());
@@ -1156,8 +1189,10 @@ mod tests {
         assert!(r.sees(Role::Label, "Ort:"));
         assert_eq!(form::state::<VersionWin>(&mut r.app.dlg).unwrap().size, 5);
         assert!(size_text(5, true).ends_with("(5 bytes)"));
-        r.click(Role::Button, "Details", 0);
-        assert!(r.sees(Role::Label, "Typ"));
+        if cfg!(windows) {
+            r.click(Role::Button, "Details", 0);
+            assert!(r.sees(Role::Label, "Typ"));
+        }
         r.click(Role::Button, "OK", 0);
         assert!(r.calm());
     }

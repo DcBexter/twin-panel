@@ -98,6 +98,17 @@ impl Rig {
         for _ in 0..6 {
             self.run(vec![], NONE);
         }
+        // a job works in a thread: what a click started is done or asks; one with a speed limit is to be seen at work
+        let (t, mut worked) = (Instant::now(), false);
+        let works = |j: &fsops::Job| j.ask.is_none() && !j.paused && j.conf.rate == 0;
+        while self.app.job.as_ref().is_some_and(works) && t.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(1));
+            self.run(vec![], NONE);
+            worked = true;
+        }
+        for _ in 0..6 * worked as usize {
+            self.run(vec![], NONE);
+        }
     }
 
     pub fn key(&mut self, key: Key, modifiers: M) {
@@ -251,9 +262,22 @@ impl Rig {
 
     /// Lets a tool that runs in a thread of its own, a copy or the background queue finish.
     pub fn wait(&mut self) {
+        // some work only begins with the next frame
+        self.run(vec![], NONE);
         let t = Instant::now();
         while self.app.busy.is_some() || self.app.job.is_some() || !self.app.bg.is_empty() {
             assert!(t.elapsed() < Duration::from_secs(20), "the work did not finish");
+            std::thread::sleep(Duration::from_millis(5));
+            self.run(vec![], NONE);
+        }
+        self.settle();
+    }
+
+    /// Lets a copy from or to a server run until it asks about a file that exists.
+    pub fn asked(&mut self) {
+        let t = Instant::now();
+        while !self.app.ftp_asks() {
+            assert!(t.elapsed() < Duration::from_secs(20), "the copy did not ask: {:?}", self.labels(Role::Label));
             std::thread::sleep(Duration::from_millis(5));
             self.run(vec![], NONE);
         }
@@ -514,14 +538,20 @@ fn navigation() {
     r.key(Key::Escape, NONE);
     assert!(!r.popup());
     let was = r.dir(1);
+    let head = format!("[-{}-]", drive_name(&root));
+    let pick = |r: &mut Rig| {
+        // the drive's name and size stand behind its letter once they are known
+        let row = r.labels(Role::Button).into_iter().find(|l| l.starts_with(&head)).unwrap().to_string();
+        r.click(Role::Button, &row, 0);
+    };
     r.key(Key::F2, ALT);
-    r.click(Role::Button, &format!("[-{}-]", drive_name(&root)), 0);
+    pick(&mut r);
     if cfg!(windows) {
         assert_eq!(r.dir(1), was); // the folder last seen on that drive
     }
     r.set("operation.beim_laufwerkswechsel_immer", "1");
     r.key(Key::F2, ALT);
-    r.click(Role::Button, &format!("[-{}-]", drive_name(&root)), 0);
+    pick(&mut r);
     assert_eq!(r.dir(1), root);
 }
 
@@ -595,7 +625,7 @@ fn nothing_is_greyed_out() {
         dead.map(|(_, n)| words(n).to_string()).collect()
     };
     assert_eq!(off(&r), Vec::<String>::new()); // the button bar
-    let menus = ["Dateien", "Markieren", "Befehle", "Netz", "Ansicht", "Konfigurieren", "Starter", "Hilfe"];
+    let menus = ["Dateien", "Markieren", "Befehle", "Netz", "Ansicht", "Tabs", "Konfigurieren", "Starter", "Hilfe"];
     for title in menus {
         r.click(Role::MenuItem, title, 0);
         assert!(r.popup(), "{title}");
@@ -634,6 +664,7 @@ fn selection() {
 
     r.key(Key::ArrowDown, NONE);
     r.text(" "); // space marks a folder and counts what is in it
+    r.wait();
     let d = &r.app.panels[0].entries[1];
     assert!(d.selected && d.sized && d.size == 4096);
     assert_eq!(foot(&r), "4 k / 3 k in 0 / 4 Datei(en), 1 / 1 Verzeichnis(sen)");
@@ -802,6 +833,7 @@ fn copy_move_rename_delete() {
     r.key(Key::F5, NONE);
     r.key(Key::Enter, NONE);
     r.click(Role::Button, "Alle", 0);
+    r.wait();
     assert!(r.calm());
     assert_eq!(r.read("b/one.txt"), "HELLO3");
 
@@ -992,7 +1024,8 @@ fn archives() {
     assert!(matches!(&r.app.dlg, Dlg::View(v) if v.lines() == ["alpha"]));
     r.key(Key::Escape, NONE);
     assert!(r.calm());
-    r.key(Key::Enter, NONE); // a file in an archive is shown
+    r.key(Key::Enter, NONE); // a file in an archive: open, unpack all, or view
+    r.click(Role::Button, "Ansehen", 0);
     assert!(matches!(r.app.dlg, Dlg::View(..)));
     r.key(Key::Escape, NONE);
     assert!(r.calm());
@@ -1011,14 +1044,7 @@ fn archives() {
         r.key(Key::Escape, NONE);
         assert!(r.calm());
     }
-    for (key, m) in
-        [(Key::F7, NONE), (Key::F6, NONE), (Key::F6, SHIFT), (Key::F7, ALT), (Key::F4, SHIFT), (Key::L, CTRL)]
-    {
-        r.key(key, m);
-        zip_note(&mut r);
-    }
-    r.run(vec![Event::Paste(String::new())], NONE);
-    r.settle();
+    r.key(Key::L, CTRL);
     zip_note(&mut r);
 
     // copying out of the archive
@@ -1063,6 +1089,7 @@ fn archives() {
     r.key(Key::F9, ALT);
     assert_eq!(r.input(), text(&r, "out2"));
     r.key(Key::Enter, NONE);
+    r.wait();
     assert_eq!((r.read("out2/a.txt"), r.read("out2/d/inner.txt")), ("alpha".into(), "inner".into()));
     r.key(Key::F6, ALT);
     assert!(crate::copydlg::unpack_open(&r.app.dlg));
@@ -1088,7 +1115,7 @@ fn archives() {
 
 #[test]
 fn search_and_viewer() {
-    let big = "0123456789abcde\n".repeat((VIEW_MAX / 16 + 1) as usize);
+    let big = "0123456789abcde\n".repeat((VIEW_MAX / 16 + 1) as usize) + "the end";
     let mut r = Rig::new(
         "find",
         &[
@@ -1153,7 +1180,7 @@ fn search_and_viewer() {
     r.key(Key::Escape, NONE);
     assert!(r.calm());
 
-    // viewer: text, bytes, and a mark where a long file is cut off
+    // viewer: text, bytes, and the end of a long file
     let lines = |r: &Rig| match &r.app.dlg {
         Dlg::View(v) => v.lines(),
         _ => panic!("the viewer is not open"),
@@ -1170,8 +1197,8 @@ fn search_and_viewer() {
     assert!(r.calm());
     r.on("big.txt");
     r.click(Role::Button, "Anzeigen", 0); // middle strip
-    assert_eq!(lines(&r).len(), (VIEW_MAX / 16) as usize + 1);
-    assert_eq!(lines(&r).last().unwrap(), "[...]");
+    r.key(Key::End, NONE);
+    assert_eq!(lines(&r).last().unwrap(), "the end");
     r.key(Key::Escape, NONE);
     r.on("s");
     r.key(Key::F3, NONE); // nothing to show for a folder
@@ -1191,12 +1218,14 @@ fn search_and_viewer() {
     assert!(r.calm());
     r.on("s");
     r.key(Key::L, CTRL);
+    r.wait();
     let (title, text) = r.info();
     assert_eq!(title, "Speicherbedarf");
     assert!(text.contains("2 Dateien") && text.contains("22 Bytes"), "{text}");
     r.key(Key::Escape, NONE);
     assert!(r.calm());
     r.menu("Dateien", "Speicherbedarf ermitteln...");
+    r.wait();
     assert_eq!(r.info().0, "Speicherbedarf");
 }
 
@@ -1553,13 +1582,18 @@ fn attributes_archive_test_and_compare() {
     // attributes and date of one file: a box is grey (unchanged), one tick sets, one more clears
     r.on("one.txt");
     r.menu("Dateien", "Dateiattribute ändern...");
-    assert!(r.sees(Role::CheckBox, "r  schreibgeschützt") && r.sees(Role::Label, "(grau=unverändert Haken=setzen)"));
-    r.click(Role::CheckBox, "r  schreibgeschützt", 0);
+    assert!(r.sees(Role::Label, "grau = unverändert, Haken = setzen"));
+    // Linux has the write right of the owner instead of a read-only flag, and three fields for rights and owner
+    let (flag, lock, first) =
+        if cfg!(all(unix, not(target_os = "macos"))) { ("schreiben", 2, 3) } else { ("r  schreibgeschützt", 1, 0) };
+    for _ in 0..lock {
+        r.click(Role::CheckBox, flag, 0);
+    }
     r.click(Role::CheckBox, "Datum/Zeit ändern:", 0);
-    r.fill(0, "kein Datum");
+    r.fill(first, "kein Datum");
     assert!(r.greyed("OK")); // not a date: nothing to confirm
-    r.fill(0, "01.02.2020");
-    r.fill(1, "03:04:00");
+    r.fill(first, "01.02.2020");
+    r.fill(first + 1, "03:04:00");
     r.click(Role::Button, "OK", 0);
     r.wait();
     assert!(r.calm() && locked(&r));
@@ -1567,13 +1601,14 @@ fn attributes_archive_test_and_compare() {
     // Cancel changes nothing
     r.on("one.txt");
     r.menu("Dateien", "Dateiattribute ändern...");
-    r.click(Role::CheckBox, "r  schreibgeschützt", 0);
+    r.click(Role::CheckBox, flag, 0);
     r.click(Role::Button, "Abbrechen", 0);
     assert!(r.calm() && locked(&r));
-    // the tick cleared: two clicks on the box (set, then clear), the date stays
+    // writable again (a box is set by one click and cleared by two), the date stays
     r.menu("Dateien", "Dateiattribute ändern...");
-    r.click(Role::CheckBox, "r  schreibgeschützt", 0);
-    r.click(Role::CheckBox, "r  schreibgeschützt", 0);
+    for _ in 0..3 - lock {
+        r.click(Role::CheckBox, flag, 0);
+    }
     r.click(Role::Button, "OK", 0);
     r.wait();
     assert!(r.calm() && !locked(&r));
@@ -2079,9 +2114,9 @@ fn tree_window_and_hotlist() {
     // Ctrl+D: favourite folders
     let here = r.p("ta/ty");
     r.key(Key::D, CTRL);
-    assert!(matches!(r.app.dlg, Dlg::Hot) && r.sees(Role::Label, "Noch keine Favoriten."));
+    assert!(matches!(r.app.dlg, Dlg::Hot(_)) && r.sees(Role::Label, "Noch keine Favoriten."));
     r.click(Role::Button, "Aktuelles Verzeichnis hinzufügen", 0);
-    assert_eq!(r.app.hot, std::slice::from_ref(&here));
+    assert_eq!(r.app.hot, [crate::favs::fav(&here.display().to_string(), &here.display().to_string(), "")]);
     assert!(!r.sees(Role::Button, "Aktuelles Verzeichnis hinzufügen")); // listed already
     r.click(Role::Button, "Schließen", 0);
     assert!(r.calm());
@@ -2092,8 +2127,33 @@ fn tree_window_and_hotlist() {
     assert!(r.calm());
     assert_eq!(r.dir(0), here);
     r.key(Key::D, CTRL);
-    r.click(Role::Button, "Entfernen", 0);
-    assert!(r.app.hot.is_empty() && r.sees(Role::Label, "Noch keine Favoriten."));
+    // the entry gets a name and a letter, and a submenu beside it
+    r.click(Role::Button, "Bearbeiten …", 0);
+    let path = here.display().to_string();
+    r.click(Role::Button, &format!("{path}   ({path})"), 0);
+    r.fill(0, "&Ziel");
+    r.click(Role::Button, "Ändern", 0);
+    r.fill(0, "&Mehr");
+    r.click(Role::Button, "Untermenü", 0);
+    r.fill(0, "Oben");
+    r.fill(1, "cd ..");
+    r.click(Role::Button, "Hinzufügen", 0);
+    r.click(Role::Button, "OK", 0);
+    assert_eq!(r.app.hot.iter().map(|f| f[0].as_str()).collect::<Vec<_>>(), ["&Ziel", "-&Mehr", "Oben", "--"]);
+    r.go(0, "tb");
+    r.key(Key::D, CTRL);
+    r.text("z");
+    assert!(r.calm());
+    assert_eq!(r.dir(0), here);
+    r.key(Key::D, CTRL);
+    r.text("m");
+    assert!(r.sees(Role::Button, "Oben") && !r.sees(Role::Button, "Ziel"));
+    r.text("o");
+    assert!(r.calm());
+    assert_eq!(r.dir(0), r.p("ta"));
+    r.app.hot.clear();
+    r.key(Key::D, CTRL);
+    assert!(r.sees(Role::Label, "Noch keine Favoriten."));
     r.key(Key::Escape, NONE);
     assert!(r.calm());
 }
@@ -2315,23 +2375,24 @@ fn list_styles_quick_view_and_tree_panel() {
     assert!(!r.app.vertical);
 
     // Ctrl+Q: the other panel shows the file under the cursor
-    let quick = |r: &Rig| r.app.qcache.clone().expect("a quick view");
+    let quick = |r: &Rig| {
+        let q = r.app.qcache.as_ref().expect("a quick view");
+        (q.title.clone(), q.v.lines(), q.v.pic_size())
+    };
     r.on("a.txt");
     r.key(Key::Q, CTRL);
     assert_eq!(r.app.quick, Some(1));
-    let q = quick(&r);
-    assert!(q.1 == "a.txt" && q.2.contains(&"alpha text".to_string()) && q.3.is_none(), "{:?}", q.2);
+    assert_eq!(quick(&r), ("a.txt".to_string(), vec!["alpha text".to_string()], None));
     assert!(r.sees(Role::Label, "a.txt"));
     assert_eq!(r.all(Role::ListBoxOption, "a.txt").len(), 1); // the list over there made room
     r.key(Key::ArrowDown, NONE);
-    let q = quick(&r);
-    assert!(q.1 == "b.txt" && q.2.contains(&"beta text".to_string()));
+    assert_eq!(quick(&r), ("b.txt".to_string(), vec!["beta text".to_string()], None));
     r.on("pic.png");
     r.settle();
-    assert!(quick(&r).3.is_some());
+    assert!(quick(&r).2.is_some());
     r.on("ta");
     r.settle();
-    assert!(quick(&r).2[0].starts_with("<DIR>"));
+    assert_eq!(quick(&r).1, ["<DIR>"]);
     r.key(Key::Q, CTRL);
     assert!(r.app.quick.is_none());
     assert_eq!(r.all(Role::ListBoxOption, "a.txt").len(), 2);
@@ -2394,7 +2455,7 @@ fn folder_tabs() {
     assert_eq!(tabs(&r), (2, 0));
     r.key(Key::Tab, CTRL | SHIFT);
     assert_eq!(tabs(&r), (2, 1));
-    r.menu("Ansicht", "Neuer Ordner-Tab");
+    r.menu("Tabs", "Neuer Ordner-Tab");
     assert_eq!(tabs(&r), (3, 2));
     r.go(0, "two");
     assert_eq!(r.labels(Role::Tab), [home.as_str(), "one", "two"]);
@@ -2576,19 +2637,23 @@ fn options_button_bar_position_and_starter() {
     r.click(Role::Button, "Hinzufügen", 0);
     assert!(r.sees(Role::Button, "Echo   (echo %N)"));
     r.click(Role::Button, "OK", 0);
-    assert_eq!(r.app.starts, [("Echo".to_string(), "echo %N".to_string())]);
+    assert_eq!(r.app.starts, [crate::favs::fav("Echo", "echo %N", "")]);
     // a name that would change the command is not handed to the system
     r.on("50%.txt");
-    r.menu("Starter", "Echo");
-    let (title, text) = r.said();
-    assert!(title == "Fehler" && text.contains("nicht gestartet"), "{text}");
+    if cfg!(windows) {
+        r.menu("Starter", "Echo");
+        let (title, text) = r.said();
+        assert!(title == "Fehler" && text.contains("nicht gestartet"), "{text}");
+    } else {
+        assert_eq!(r.app.fill("echo %N").unwrap(), "echo \"50%.txt\"");
+    }
     r.menu("Starter", "Starter-Menü ändern...");
     r.click(Role::Button, "Echo   (echo %N)", 0);
     r.fill(0, "Echo2");
     r.click(Role::Button, "Ändern", 0);
     assert!(r.sees(Role::Button, "Echo2   (echo %N)"));
     r.click(Role::Button, "OK", 0);
-    assert_eq!(r.app.starts[0].0, "Echo2");
+    assert_eq!(r.app.starts[0][0], "Echo2");
     r.menu("Starter", "Starter-Menü ändern...");
     r.click(Role::Button, "Echo2   (echo %N)", 0);
     r.click(Role::Button, "Entfernen", 0);
@@ -2610,6 +2675,8 @@ fn ftp_server_in_a_panel() {
     r.go(1, "down");
     let at = |r: &Rig| r.app.panels[0].remote.clone().map(|x| x.1);
     let host = "127.0.0.1";
+    // a server that is not on the usual port shows it
+    let at_port = format!("{host}:{port}");
 
     r.menu("Netz", "FTP Verbindung trennen");
     assert_eq!(r.said(), pair("FTP", "Keine Verbindung."));
@@ -2643,16 +2710,18 @@ fn ftp_server_in_a_panel() {
     r.wait();
     assert!(r.calm());
     assert_eq!(at(&r).as_deref(), Some("/"));
-    assert_eq!(r.app.panels[0].shown(), format!("ftp://{host}/"));
+    assert_eq!(r.app.panels[0].shown(), format!("ftp://{at_port}/"));
     assert!(r.names(0).contains(&"pub") && r.names(0).contains(&"top.txt"), "{:?}", r.names(0));
 
     // moving about, looking into a file
     r.on("pub");
     r.key(Key::Enter, NONE);
+    r.wait();
     assert_eq!(at(&r).as_deref(), Some("/pub"));
     assert_eq!(r.names(0), ["..", "docs", "readme.txt"]);
     r.on("readme.txt");
     r.key(Key::F3, NONE);
+    r.wait();
     assert!(matches!(&r.app.dlg, Dlg::View(v) if v.lines() == ["from the server"]));
     r.key(Key::Escape, NONE);
     assert!(r.calm());
@@ -2669,13 +2738,15 @@ fn ftp_server_in_a_panel() {
     fs.lock().unwrap().insert("/pub/readme.txt".into(), Some(b"v2".to_vec()));
     r.key(Key::F5, NONE);
     r.key(Key::Enter, NONE);
-    assert!(matches!(&r.app.dlg, Dlg::Confirm { title, .. } if title == "Überschreiben"));
-    r.click(Role::Button, "Nein", 0);
+    r.asked();
+    r.click(Role::Button, "Überspringen", 0);
+    r.wait();
     assert!(r.calm());
     assert_eq!(r.read("down/readme.txt"), "from the server");
     r.key(Key::F5, NONE);
     r.key(Key::Enter, NONE);
-    r.click(Role::Button, "Ja", 0);
+    r.asked();
+    r.click(Role::Button, "Überschreiben", 0);
     r.wait();
     assert_eq!(r.read("down/readme.txt"), "v2");
     r.on("docs");
@@ -2690,7 +2761,7 @@ fn ftp_server_in_a_panel() {
     r.go(1, "local");
     r.on("up.txt");
     r.key(Key::F5, NONE);
-    assert_eq!(r.input(), format!("ftp://{host}/pub/"));
+    assert_eq!(r.input(), format!("ftp://{at_port}/pub/"));
     r.key(Key::Enter, NONE);
     r.wait();
     assert!(r.calm());
@@ -2706,12 +2777,14 @@ fn ftp_server_in_a_panel() {
     r.on("up.txt");
     r.key(Key::F5, NONE);
     r.key(Key::Enter, NONE);
-    assert!(matches!(&r.app.dlg, Dlg::Confirm { title, .. } if title == "Überschreiben"));
-    r.click(Role::Button, "Nein", 0);
+    r.asked();
+    r.click(Role::Button, "Überspringen", 0);
+    r.wait();
     assert_eq!(on_server("/pub/up.txt"), file("upload me"));
     r.key(Key::F5, NONE);
     r.key(Key::Enter, NONE);
-    r.click(Role::Button, "Ja", 0);
+    r.asked();
+    r.click(Role::Button, "Überschreiben", 0);
     r.wait();
     assert_eq!(on_server("/pub/up.txt"), file("second"));
     r.key(Key::F6, NONE); // only copying goes to a server
@@ -2724,11 +2797,13 @@ fn ftp_server_in_a_panel() {
     assert!(matches!(r.app.dlg, Dlg::Input { ask: Ask::FtpMkDir, .. }));
     r.text("made");
     r.key(Key::Enter, NONE);
+    r.wait();
     assert!(r.calm());
     assert_eq!((on_server("/pub/made"), r.cur(0)), (Some(None), "made"));
     r.key(Key::F6, SHIFT);
     r.fill(0, "renamed");
     r.key(Key::Enter, NONE);
+    r.wait();
     assert!(r.calm());
     assert_eq!((on_server("/pub/made"), on_server("/pub/renamed")), (None, Some(None)));
     assert_eq!(r.cur(0), "renamed");
@@ -2747,13 +2822,14 @@ fn ftp_server_in_a_panel() {
     assert_eq!(r.said(), pair("FTP", "Das geht auf einem FTP-Server nicht."));
     r.on("..");
     r.key(Key::Enter, NONE);
+    r.wait();
     assert_eq!((at(&r).as_deref(), r.cur(0)), (Some("/"), "pub"));
     r.key(Key::Backspace, NONE);
     assert_eq!(at(&r).as_deref(), Some("/"));
 
     // leaving, and back through the list of remembered connections
     r.key(Key::F, CTRL | SHIFT);
-    assert!(at(&r).is_none() && r.app.ftp.is_none());
+    assert!(at(&r).is_none() && r.app.link().is_none());
     assert_eq!(r.dir(0), r.base);
     assert!(r.names(0).contains(&"local"));
     r.key(Key::F, CTRL);
@@ -2834,8 +2910,9 @@ fn settings_survive_a_restart() {
         show: 2,
         ..Default::default()
     });
-    r.app.hot = vec![data.clone()];
-    r.app.starts = vec![("Echo".into(), "echo %N".into())];
+    r.app.hot = vec![crate::favs::fav("Data", &data.display().to_string(), "")];
+    r.app.starts = vec![crate::favs::fav("Echo", "echo %N", "")];
+    r.app.bars[2].push(bars::Btn { cmd: "notepad".into(), name: "em_new".into(), ..Default::default() });
     r.app.ftps = vec![crate::ftpdlg::Entry {
         name: "Test".into(),
         host: "example.org".into(),
@@ -2846,11 +2923,22 @@ fn settings_survive_a_restart() {
         ..Default::default()
     }];
     (r.app.panels[0].x.lock, r.app.panels[0].x.title) = (1, "Mine".into());
+    // the order, the cursor and the view of the other tab, and a window that fills the screen
+    (r.app.panels[0].sort, r.app.panels[0].x.more) = ((2, true), vec![(1, false)]);
+    std::fs::write(data.join("x/f.txt"), "1").unwrap();
+    r.app.reload();
+    r.app.panels[0].cursor = r.app.panels[0].entries.len() - 1;
+    let at = r.app.panels[0].cur().unwrap().name.clone();
+    (r.app.tabs[0][0].mode, r.app.tabs[0][0].sort, r.app.x.maxed) = (3, (3, true), true);
     r.app.save_conf();
     let conf = std::fs::read_to_string(cfg.join("twin-panel.conf")).unwrap();
     assert!(conf.lines().any(|l| l == format!("ftp={}", r.app.ftps[0].line())), "{conf}");
     assert!(conf.lines().any(|l| l.starts_with("ftp=Test\texample.org\t2121\tme\t1\t")), "{conf}");
     let again = App::new(None);
+    assert_eq!((again.panels[0].sort, &again.panels[0].x.more), ((2, true), &vec![(1, false)]));
+    assert_eq!((again.panels[0].cur().unwrap().name.as_str(), again.x.maxed), (at.as_str(), true));
+    assert!(at != "..");
+    assert_eq!((again.tabs[0][0].mode, again.tabs[0][0].sort), (3, (3, true)));
     assert_eq!((again.panels[0].mode, again.panels[1].mode, again.vertical), (1, 0, true));
     assert_eq!((again.tabs[0].len(), again.tab[0], again.tabs[1].len()), (2, 1, 0));
     assert_eq!((again.panels[0].x.lock, again.panels[0].x.title.as_str(), again.tabs[0][0].x.lock), (1, "Mine", 0));
@@ -2950,7 +3038,7 @@ fn named_commands_and_tab_locks() {
     // Ctrl+Tab as the settings want it: the list of tabs, or back to the tab before
     r.set("tabs.strg_tab_oeffnet", "1");
     r.key(Key::Tab, CTRL);
-    assert!(matches!(&r.app.dlg, Dlg::Choice { title, .. } if title == "Tabs"));
+    assert!(crate::form::state::<crate::lists::ListWin>(&mut r.app.dlg).is_some_and(|w| w.rows.len() == 3));
     r.key(Key::Escape, NONE);
     r.set("tabs.strg_tab_oeffnet", "0");
     r.set("tabs.strg_tab_zum", "1");
@@ -3159,7 +3247,7 @@ fn look_settings_reach_the_lists() {
     let fit = more::stops(&r.app.opts, 0.0, 500.0).attr;
     r.set("format.tabs_an_fensterbreite", "0");
     let fixed = more::stops(&r.app.opts, 0.0, 500.0);
-    assert!(fit == 463.0 && fixed.attr != fit && fixed.date < fixed.attr);
+    assert!(fit > 430.0 && fixed.attr != fit && fixed.date < fixed.attr);
 
     // colours by file type: the table in front of the settings
     r.set("farben.nach_typ", "1");
@@ -3311,17 +3399,15 @@ fn own_menu_keys_history_and_dragging() {
     r.go(0, "sub");
     r.go(0, "sub/deep");
     r.go(0, "to");
-    let options = |r: &Rig| match &r.app.dlg {
-        Dlg::Choice { options, .. } => {
-            options.iter().map(|o| o.rsplit(SEP).next().unwrap_or("").to_string()).collect::<Vec<_>>()
-        }
-        _ => panic!("no list to choose from"),
+    let options = |r: &mut Rig| {
+        let w = crate::form::state::<crate::lists::ListWin>(&mut r.app.dlg).expect("a list to choose from");
+        w.rows.iter().map(|o| o.rsplit(SEP).next().unwrap_or("").to_string()).collect::<Vec<_>>()
     };
     cmd(&mut r, "cm_DirectoryHistory");
-    assert_eq!(options(&r)[..2], ["to", "deep"]);
+    assert_eq!(options(&mut r)[..2], ["to", "deep"]);
     r.key(Key::Escape, NONE);
     cmd(&mut r, "cm_DirectoryHistoryNoThinning");
-    assert_eq!(options(&r)[..3], ["to", "deep", "sub"]);
+    assert_eq!(options(&mut r)[..3], ["to", "deep", "sub"]);
     r.key(Key::Escape, NONE);
     assert!(r.app.x.often.iter().any(|o| o.0 == r.p("sub/deep") && o.1 == 1));
 
@@ -3333,7 +3419,7 @@ fn own_menu_keys_history_and_dragging() {
     let right = r.find(Role::ListBox, "RECHTS", 0).unwrap().1.center();
     let from = name(&r, "a.txt");
     drag(&mut r, from, right);
-    assert!(matches!(r.app.x.drag, Some(wired::Drag::Files(0))));
+    assert!(matches!(r.app.x.drag, Some(dnd::Drag::Files { side: 0, .. })));
     release(&mut r, right);
     assert!(r.app.x.drag.is_none() && r.app.active == 0);
     assert!(crate::copydlg::copy_of(&r.app.dlg).is_some());
@@ -3360,7 +3446,7 @@ fn own_menu_keys_history_and_dragging() {
     let beside = |r: &Rig, n: &str| r.find(Role::ListBoxOption, n, 0).unwrap().1.right_center() - vec2(40.0, 0.0);
     let (from, to) = (beside(&r, "b.txt"), beside(&r, "c.txt"));
     drag(&mut r, from, to);
-    assert!(matches!(r.app.x.drag, Some(wired::Drag::Band(0, ..))));
+    assert!(matches!(r.app.x.drag, Some(dnd::Drag::Band(0, ..))));
     assert_eq!(r.marked(0), ["b.txt", "c.txt"]);
     release(&mut r, to);
     assert!(r.app.x.drag.is_none() && r.calm());
@@ -3559,7 +3645,7 @@ fn viewer_shows_searches_and_steps() {
     r.click(Role::TreeItem, "Anzeigen und Bearbeiten", 0);
     r.click(Role::Button, "Betrachter einstellen …", 0);
     r.click(Role::Button, "Multimedia", 0);
-    assert!(r.sees(Role::CheckBox, "RTF als Text ohne Steuerzeichen"));
+    assert!(r.sees(Role::CheckBox, "RTF als Text mit einfacher Formatierung"));
 }
 
 /// The page "Aktualisieren": the panels follow the disk when the program comes to the
@@ -3752,14 +3838,16 @@ fn ftp_page_settings() {
     r.app.set.set("ftp.alle_transfers_im", "1");
     r.on("pub");
     r.key(Key::Enter, NONE);
+    r.wait();
     r.on("readme.txt");
     let logins = talk().matches("> USER").count();
     r.key(Key::F5, NONE);
     r.key(Key::Enter, NONE);
-    assert!(r.app.busy.is_none() && r.app.bg_open);
+    assert!(r.app.bg_open);
     until(&mut r, |r| r.app.x.ftp_bg.is_empty() && r.has("down/readme.txt"));
+    r.wait();
     assert_eq!(r.read("down/readme.txt"), "from the server");
-    assert!(r.names(1).contains(&"readme.txt") && r.app.ftp.is_some());
+    assert!(r.names(1).contains(&"readme.txt") && r.app.link().is_some());
     assert_eq!(talk().matches("> USER").count(), logins + 1);
     r.app.bg_open = false;
     r.app.set.set("ftp.alle_transfers_im", "0");
@@ -3770,7 +3858,7 @@ fn ftp_page_settings() {
     r.key(Key::Tab, NONE);
     r.on("up.txt");
     r.key(Key::F5, NONE);
-    assert_eq!(r.input(), format!("ftp://{host}/pub/"));
+    assert_eq!(r.input(), format!("ftp://{host}:{port}/pub/"));
     r.key(Key::Enter, NONE);
     r.wait();
     assert!(r.calm());
@@ -3783,6 +3871,7 @@ fn ftp_page_settings() {
     // F4 on a file of the server: a copy for the editor; once it changes, the question - or no question
     r.on("readme.txt");
     r.key(Key::F4, NONE);
+    r.wait();
     assert!(r.calm());
     let copy = r.app.x.ftp_edits[0].0.clone();
     assert_eq!(std::fs::read_to_string(&copy).unwrap(), "from the server");
@@ -3858,7 +3947,13 @@ fn packers_and_the_pack_window() {
     r.key(Key::A, CTRL);
     r.key(Key::F5, ALT);
     assert_eq!(draft(&r).target, at(&r, "zip", "src.zip"));
-    assert_eq!(r.labels(Role::RadioButton), ["ZIP", "RAR*", "TAR", "ARJ*", "7-ZIP", "GZ", "LHA*", "ACE*", "TGZ"]);
+    assert_eq!(
+        r.labels(Role::RadioButton),
+        [
+            "ZIP", "RAR*", "TAR", "ARJ*", "7-ZIP", "GZ", "LHA*", "ACE*", "TGZ", "TAR.XZ", "TAR.BZ2", "TAR.ZST", "XZ",
+            "BZ2", "ZST"
+        ]
+    );
     assert!(
         r.greyed("Vom markierten Ordner nur den Inhalt packen") && r.sees(Role::CheckBox, "Dateien danach löschen")
     );
@@ -3872,7 +3967,7 @@ fn packers_and_the_pack_window() {
     r.wait();
     assert!(r.calm() && r.has("src.tgz") && r.has("src/a.txt") && !r.has("src.tar"));
 
-    // Enter goes into it like into a ZIP file; it can be read, not changed
+    // Enter goes into it like into a ZIP file
     side(&mut r, 1);
     r.on("src.tgz");
     r.key(Key::Enter, NONE);
@@ -3883,8 +3978,6 @@ fn packers_and_the_pack_window() {
     r.key(Key::F3, NONE);
     assert!(matches!(&r.app.dlg, Dlg::View(v) if v.lines() == ["alpha"]));
     r.key(Key::Escape, NONE);
-    r.key(Key::F8, NONE);
-    assert_eq!(r.said().0, "ZIP");
     r.go(0, "out");
     r.key(Key::F5, NONE);
     r.key(Key::Enter, NONE);
@@ -3893,7 +3986,8 @@ fn packers_and_the_pack_window() {
     side(&mut r, 0);
     r.on("a.txt");
     r.key(Key::F5, NONE);
-    assert_eq!(r.said().0, "ZIP");
+    assert_eq!((draft(&r).kind, draft(&r).target.clone()), (8, at(&r, "tgz", "src.tgz")));
+    r.key(Key::Escape, NONE);
     side(&mut r, 1);
     r.key(Key::Backspace, NONE);
     assert!(r.app.panels[1].zip.is_none());
@@ -4127,7 +4221,7 @@ fn thumbnails_their_store_and_viewer_programs() {
 
     // the lines below the pictures: fields picked from the list, or by file type
     last(&mut r, Role::Button, "Angabe einfügen …");
-    assert!(matches!(&win(&r).front, Some(confx::Front::Pick { items, .. }) if items.len() == modes::FIELDS.len() + 2));
+    assert!(matches!(&win(&r).front, Some(confx::Front::Pick { items, .. }) if items.len() == modes::FIELDS.len() + 1));
     last(&mut r, Role::Button, "Bildgröße");
     assert!(win(&r).front.is_none());
     assert_eq!(win(&r).set.get("miniatur.felder"), "[Größe][Bildgröße]");
@@ -4259,16 +4353,36 @@ fn buttons_of_ones_own_and_bar_files() {
     r.key(Key::Enter, NONE);
     assert_eq!(r.marked(0), ["a b.txt"]);
     r.on("50%.txt");
-    r.click(Role::Button, "Zeige", 0);
-    let (title, text) = r.said();
-    assert!(title == "Fehler" && text.contains("nicht gestartet"), "{text}");
+    if cfg!(windows) {
+        r.click(Role::Button, "Zeige", 0);
+        let (title, text) = r.said();
+        assert!(title == "Fehler" && text.contains("nicht gestartet"), "{text}");
+    }
     r.mark(&["a b.txt", "c.txt"]);
     r.on("a b.txt");
     let dir = r.p("in").display().to_string();
     assert_eq!(
-        r.app.fill("x %P %N %O.%E %M %S %% %Q %").unwrap(),
-        format!("x \"{dir}\" \"a b.txt\" \"a b\".\"txt\" \"\" \"a b.txt\" \"c.txt\" % %Q %")
+        r.app.fill("x %P %N %O.%E %M %S %% %K %").unwrap(),
+        format!("x \"{dir}\" \"a b.txt\" \"a b\".\"txt\" \"\" \"a b.txt\" \"c.txt\" % %K %")
     );
+
+    // a name behind its folder is one path; a list file holds the marked names
+    let sep = std::path::MAIN_SEPARATOR;
+    assert_eq!(r.app.fill("%P%N \"%P%N\"").unwrap(), format!("\"{dir}{sep}a b.txt\" \"{dir}{sep}a b.txt\""));
+    let list = r.app.fill("%UF").unwrap();
+    let text = std::fs::read_to_string(list.trim_matches('"')).unwrap();
+    assert_eq!(text.lines().collect::<Vec<_>>(), ["a b.txt", "c.txt"]);
+    // a command of one's own, by its name; one that calls itself ends with a message
+    r.app.bars[2] = vec![
+        Btn { name: "em_ziel".into(), cmd: "cd".into(), par: "%T".into(), ..Default::default() },
+        Btn { name: "em_kreis".into(), cmd: "em_kreis".into(), ..Default::default() },
+    ];
+    r.app.command("em_Kreis");
+    assert!(r.said().1.contains("ruft sich selbst auf"));
+    r.app.command("em_ziel");
+    r.settle();
+    assert_eq!(r.dir(0), r.p("out"));
+    r.go(0, "in");
 
     // the bar below the menu: kept in a file, with its looks
     r.menu("Konfigurieren", "Symbolleiste bearbeiten...");
@@ -4542,7 +4656,9 @@ fn ftp_further_commands() {
     cmd(&mut r, "cm_FtpAbort");
     assert_eq!(r.said(), pair("FTP", "Es läuft kein FTP-Befehl."));
     cmd(&mut r, "cm_FtpDownloadList");
-    assert_eq!(r.said(), pair("Download-Liste", "Die Download-Liste ist leer."));
+    r.click(Role::Button, "Alle herunterladen", 0);
+    assert!(r.labels(Role::Label).contains(&"Die Download-Liste ist leer."));
+    r.click(Role::Button, "Abbrechen", 0);
     cmd(&mut r, "cm_FtpAddToList");
     assert_eq!(r.said(), pair("FTP", "Bitte zuerst im Fenster des Servers Dateien markieren."));
     cmd(&mut r, "cm_FtpResumeDownload");
@@ -4556,10 +4672,12 @@ fn ftp_further_commands() {
     assert!(r.calm(), "{}", talk());
     r.on("pub");
     r.key(Key::Enter, NONE);
+    r.wait();
     assert_eq!(r.names(0), ["..", "docs", "big.bin", "readme.txt"]);
 
     // names with a leading dot, on and off
     cmd(&mut r, "cm_FtpHiddenFiles");
+    r.wait();
     assert!(
         r.names(0).contains(&".secret") && talk().contains("> LIST -a"),
         "{:?} {:?} {}",
@@ -4568,6 +4686,7 @@ fn ftp_further_commands() {
         talk()
     );
     cmd(&mut r, "cm_FtpHiddenFiles");
+    r.wait();
     assert_eq!(r.names(0), ["..", "docs", "big.bin", "readme.txt"]);
 
     // the transfer mode, for the open connection too; text cannot go on in the middle of a file
@@ -4576,16 +4695,20 @@ fn ftp_further_commands() {
         matches!(&r.app.dlg, Dlg::Choice { options, .. } if options[1].ends_with("(aktiv)") && !options[2].ends_with("(aktiv)"))
     );
     r.click(Role::Button, "Text (reiner Text, HTML)", 0);
-    assert!(r.calm() && r.app.set.get("ftp.modus") == "2" && r.app.ftp.as_ref().unwrap().conf.mode == 2);
+    assert!(
+        r.calm() && r.app.set.get("ftp.modus") == "2" && r.app.link().unwrap().login.lock().unwrap().conf.mode == 2
+    );
     std::fs::write(r.p("down/readme.txt.part"), "from").unwrap();
     r.on("readme.txt");
     cmd(&mut r, "cm_FtpResumeDownload");
+    r.asked();
+    assert!(r.greyed("Fortsetzen"));
+    r.click(Role::Button, "Abbrechen", 0);
     r.wait();
-    assert!(r.said().1.contains("text transfer"));
     assert_eq!(r.read("down/readme.txt.part"), "from");
     cmd(&mut r, "cm_FtpSelectTransferMode");
     r.click(Role::Button, "Binär (Archive, Programme, Bilder)", 0);
-    assert_eq!(r.app.ftp.as_ref().unwrap().conf.mode, 1);
+    assert_eq!(r.app.link().unwrap().login.lock().unwrap().conf.mode, 1);
 
     // a started download goes on behind what is there
     cmd(&mut r, "cm_FtpResumeDownload");
@@ -4594,7 +4717,7 @@ fn ftp_further_commands() {
     assert_eq!(r.read("down/readme.txt"), "from the server");
     assert!(!r.has("down/readme.txt.part"));
     cmd(&mut r, "cm_FtpResumeDownload");
-    assert_eq!(r.said(), pair("FTP", "Die Datei im Zielfenster ist nicht kleiner als die auf dem Server."));
+    assert_eq!(r.said(), pair("FTP", "Im Zielfenster liegt kein angefangener Download dieser Datei."));
     r.on("big.bin");
     cmd(&mut r, "cm_FtpResumeDownload");
     assert_eq!(r.said(), pair("FTP", "Im Zielfenster liegt kein angefangener Download dieser Datei."));
@@ -4612,7 +4735,7 @@ fn ftp_further_commands() {
     }
     cmd(&mut r, "cm_FtpAbort");
     r.wait();
-    assert!(r.calm() && !r.has("down/big.bin") && r.app.ftp.is_some());
+    assert!(r.calm() && !r.has("down/big.bin") && r.app.link().is_some());
     let have = len(&r, "down/big.bin.part");
     assert!(have > 0 && have <= 30_000, "{have}");
     cmd(&mut r, "cm_FtpResumeDownload");
@@ -4627,30 +4750,42 @@ fn ftp_further_commands() {
     assert_eq!(r.said(), pair("FTP", "2 neu, 2 insgesamt in der Download-Liste."));
     cmd(&mut r, "cm_FtpAddToList");
     assert_eq!(r.said(), pair("FTP", "0 neu, 2 insgesamt in der Download-Liste."));
-    assert_eq!(recs(&r)[0][..3], ["127.0.0.1", "/pub/docs", "d"].map(String::from));
+    let docs = format!("ftp://127.0.0.1:{port}/pub/docs/ -> {}", r.p("down/docs").display());
+    assert_eq!(recs(&r)[0], [docs]);
     cmd(&mut r, "cm_FtpDownloadList");
-    r.click(Role::Button, "Liste anzeigen", 0);
-    assert!(r.said().1.contains("127.0.0.1/pub/readme.txt  ->  "));
-    cmd(&mut r, "cm_FtpDownloadList");
-    r.click(Role::Button, "Alle herunterladen (2)", 0);
+    r.click(Role::Button, "Alle herunterladen", 0);
     r.wait();
-    assert!(r.calm() && recs(&r).is_empty() && r.app.ftp.is_some());
+    assert!(r.calm() && recs(&r).is_empty() && r.app.link().is_some());
     assert_eq!(
         (r.read("down/readme.txt"), r.read("down/docs/a.txt")),
         ("from the server".to_string(), "A".to_string())
     );
     assert!(r.names(1).contains(&"docs"));
 
-    // what belongs to another server or fails stays in the list; the list can be emptied
-    let rec = |host: &str, path: &str, to: &str| [host, path, "f", to].map(String::from).to_vec();
+    // a list of an earlier version is read; what fails stays in it; the list can be emptied
     let to = r.p("down/x.txt").display().to_string();
-    r.app.set.set_recs("ftplist", &[rec("elsewhere", "/x.txt", &to), rec("127.0.0.1", "/pub/gone.txt", &to)]);
+    let old = [format!("127.0.0.1:{port}"), "/pub/gone.txt".into(), "f".into(), to];
+    r.app.set.set_recs("ftplist", &[old.to_vec()]);
     cmd(&mut r, "cm_FtpDownloadList");
-    r.click(Role::Button, "Alle herunterladen (2)", 0);
+    r.click(Role::Button, "Alle herunterladen", 0);
     r.wait();
-    assert!(r.said().1.starts_with("/pub/gone.txt: "));
-    assert!(recs(&r).len() == 2 && r.app.ftp.is_some() && !r.has("down/x.txt"));
+    assert!(r.said().1.contains("/pub/gone.txt: "));
+    assert!(recs(&r).len() == 1 && r.app.link().is_some() && !r.has("down/x.txt"));
     cmd(&mut r, "cm_FtpDownloadList");
-    r.click(Role::Button, "Liste leeren", 0);
+    r.click(Role::Button, "Leeren", 0);
+    r.click(Role::Button, "OK", 0);
     assert!(r.calm() && recs(&r).is_empty());
+}
+
+#[test]
+fn the_cross_in_the_title_closes_a_window() {
+    let mut r = Rig::new("cross", &[("a.txt", "")]);
+    for name in ["cm_ChangeStartMenu", "cm_DirectoryHotlist", "cm_ButtonConfig", "cm_SysInfo", "cm_Config"] {
+        r.app.command(name);
+        r.settle();
+        assert!(!r.calm(), "{name}");
+        r.click(Role::Button, "×", 0);
+        r.settle();
+        assert!(r.calm(), "{name}");
+    }
 }

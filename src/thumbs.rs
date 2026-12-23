@@ -14,8 +14,6 @@ use std::time::SystemTime;
 const MAX_LINES: usize = 4;
 /// The store's list of what each picture belongs to: file name, tab, path of the file.
 const INDEX: &str = "index.txt";
-/// A field only the thumbnails have.
-const DIMS: (&str, &str) = ("Bildgröße", "Image size");
 /// Tick box and file types of each source, in the order they are tried: the preview inside a picture
 /// file, the viewer programs, the system's method, the picture program, text.
 const SRC: [(&str, &str); 5] = [
@@ -149,33 +147,11 @@ pub fn lines(c: &Conf, name: &str, dims: Option<(u32, u32)>, field: impl Fn(u8) 
     let Some((_, text)) = c.fields.iter().find(|f| mech::wild(&f.0, name)) else {
         return Vec::new();
     };
-    let value = |n: &str| {
-        let same = |f: &(&str, &str)| {
-            f.0.eq_ignore_ascii_case(n) || f.1.eq_ignore_ascii_case(n) || f.0.to_lowercase() == n.to_lowercase()
-        };
-        if same(&DIMS) {
-            return Some(dims.map(|d| format!("{} x {}", d.0, d.1)).unwrap_or_default());
-        }
-        modes::FIELDS.iter().position(same).map(|f| field(f as u8))
+    let value = |f: u8| match f {
+        modes::DIMS => dims.map(|d| format!("{} x {}", d.0, d.1)).unwrap_or_default(),
+        f => field(f),
     };
-    let fill = |line: &str| {
-        let (mut out, mut rest) = (String::new(), line);
-        while let Some((head, tail)) = rest.split_once('[') {
-            out += head;
-            match tail.split_once(']').and_then(|(n, after)| Some((value(n)?, after))) {
-                Some((v, after)) => {
-                    out += &v;
-                    rest = after;
-                }
-                None => {
-                    out.push('[');
-                    rest = tail;
-                }
-            }
-        }
-        out + rest
-    };
-    text.split("\\n").take(MAX_LINES).map(fill).collect()
+    text.split("\\n").take(MAX_LINES).map(|l| modes::fill(l, value)).collect()
 }
 
 /// What the worker found for a file.
@@ -311,13 +287,17 @@ fn run(prog: &str, args: &[String]) -> bool {
 /// ponytail: a path with spaces reaches the program quoted as one whole argument; Irfanview may want
 /// its own quoting then
 fn by_program(prog: &str, params: &str, path: &Path, size: u32) -> Option<DynamicImage> {
+    by_words(prog, cmds::split_args(params), ["%T", "%S", "%F"], path, size)
+}
+
+/// The same with the parameters one by one; `marks` stand for the PNG file, the size and the file.
+fn by_words(prog: &str, words: Vec<String>, marks: [&str; 3], path: &Path, size: u32) -> Option<DynamicImage> {
     let id: String = format!("{:?}", std::thread::current().id()).chars().filter(char::is_ascii_digit).collect();
     let out = std::env::temp_dir().join(format!("twin-panel-thumb-{}-{id}.png", std::process::id()));
     let (file, to, s) = (path.display().to_string(), out.display().to_string(), size.to_string());
-    let args: Vec<String> = cmds::split_args(params)
-        .into_iter()
-        .map(|a| a.replace("%F", &file).replace("%T", &to).replace("%S", &s))
-        .collect();
+    // the file comes last: its name may hold a mark itself
+    let args: Vec<String> =
+        words.into_iter().map(|a| a.replace(marks[0], &to).replace(marks[1], &s).replace(marks[2], &file)).collect();
     let im = run(prog, &args).then(|| image::open(&out).ok()).flatten();
     let _ = fs::remove_file(&out);
     im
@@ -346,8 +326,8 @@ fn embedded(path: &Path, size: u32) -> Option<DynamicImage> {
 }
 
 /// The system's own way to a small picture: on Windows what the Explorer shows, on macOS Quick Look,
-/// elsewhere the pictures other programs left in the shared thumbnail folder.
-fn system(path: &Path, size: u32) -> Option<DynamicImage> {
+/// elsewhere the shared thumbnail folder of the desktop and its thumbnail makers.
+pub fn system(path: &Path, size: u32) -> Option<DynamicImage> {
     #[cfg(windows)]
     {
         let (w, h, px) = sys::shell_thumb(path, size)?;
@@ -411,8 +391,14 @@ fn system(path: &Path, size: u32) -> Option<DynamicImage> {
         let pic = kinds
             .iter()
             .map(|k| cache.join("thumbnails").join(k).join(&name))
-            .find(|p| age(p).is_some_and(|t| Some(t) >= age(path)))?;
-        image::open(pic).ok()
+            .find(|p| age(p).is_some_and(|t| Some(t) >= age(path)));
+        // no other program has looked at the file yet: the desktop's own maker for its type does it
+        pic.and_then(|p| image::open(p).ok()).or_else(|| {
+            let mut words = crate::apps::Env::system().thumbnailer(&crate::apps::mime_of(path))?;
+            words.iter_mut().filter(|w| *w == "%u").for_each(|w| w.clone_from(&uri));
+            let prog = words.remove(0);
+            by_words(&prog, words, ["%o", "%s", "%i"], path, size)
+        })
     }
 }
 
@@ -488,9 +474,7 @@ pub fn make(path: &Path, size: u32, conf: Option<&Conf>) -> Got {
         return Got::None;
     };
     let ext = mech::split_name(name).1.to_lowercase();
-    let asks = |c: &Conf| {
-        c.fields.iter().any(|f| f.1.contains(&format!("[{}]", DIMS.0)) || f.1.contains(&format!("[{}]", DIMS.1)))
-    };
+    let asks = |c: &Conf| c.fields.iter().any(|f| modes::names(&f.1, modes::DIMS));
     let dims = || conf.is_some_and(asks).then(|| image::image_dimensions(path).ok()).flatten();
     let kept = conf.and_then(|c| c.store.as_ref()).map(|s| slot(&s.0, path, size));
     if let Some(im) = kept.as_deref().and_then(|k| stored(k, &md)) {
@@ -511,7 +495,7 @@ pub fn make(path: &Path, size: u32, conf: Option<&Conf>) -> Got {
 }
 
 fn add_field(win: &mut conf::Win, n: usize, de: bool) {
-    let name = modes::FIELDS.iter().chain([&DIMS]).nth(n).map(|f| format!("[{}]", tr(de, f.0, f.1)));
+    let name = modes::FIELDS.get(n).map(|f| format!("[{}]", tr(de, f.0, f.1)));
     let text = format!("{}{}", win.set.get("miniatur.felder"), name.as_deref().unwrap_or("\\n"));
     win.set.set("miniatur.felder", &text);
 }
@@ -519,8 +503,7 @@ fn add_field(win: &mut conf::Win, n: usize, de: bool) {
 /// The buttons of the pages "Vorschaubilder" and "Erweiterungen". False = the button is not one of them.
 /// `rig`: a test or a picture run, which keeps away from the person's own folders.
 pub fn conf_push(win: &mut conf::Win, key: &str, de: bool, rig: bool) -> bool {
-    let names =
-        || -> Vec<String> { modes::FIELDS.iter().chain([&DIMS]).map(|f| tr(de, f.0, f.1).to_string()).collect() };
+    let names = || -> Vec<String> { modes::FIELDS.iter().map(|f| tr(de, f.0, f.1).to_string()).collect() };
     let text = (
         tr(de, "Endungen", "Endings"),
         tr(de, "Programm", "Program"),

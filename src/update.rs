@@ -312,7 +312,8 @@ impl App {
 
     /// Looks for an update once after the start, unseen, and takes in what it found.
     pub fn update_frame(&mut self, ctx: &egui::Context) {
-        if self.shot.is_some() {
+        // the tests never go to the internet
+        if self.shot.is_some() || cfg!(test) {
             return;
         }
         let now = chrono::Utc::now().timestamp();
@@ -432,11 +433,14 @@ fn button(ui: &mut egui::Ui, text: &str) -> bool {
 
 fn window(ctx: &egui::Context, width: f32, add: impl FnOnce(&mut egui::Ui)) -> bool {
     let frame = egui::Frame::popup(&ctx.global_style()).inner_margin(20.0);
-    let r = egui::Modal::new(egui::Id::unique("update")).frame(frame).show(ctx, |ui| {
-        ui.set_width(width);
-        ui.spacing_mut().item_spacing.y = 6.0;
-        add(ui);
-    });
+    let r = egui::Modal::new(egui::Id::unique("update"))
+        .frame(frame)
+        .backdrop_color(Color32::from_black_alpha(40))
+        .show(ctx, |ui| {
+            ui.set_width(width);
+            ui.spacing_mut().item_spacing.y = 6.0;
+            add(ui);
+        });
     !r.should_close()
 }
 
@@ -454,8 +458,7 @@ impl form::Tool for Fresh {
                 "The program loads the new version and then starts again by itself. All settings are kept.",
             );
             ui.label(format!("{} {VERSION}. {text}", tr(de, "Installiert ist Version", "Installed is version")));
-            ui.add_space(10.0);
-            ui.horizontal(|ui| {
+            super::more::buttons(ui, |ui| {
                 go |= main_button(ui, tr(de, "Jetzt installieren", "Install now"));
                 later = button(ui, tr(de, "Später", "Later"));
                 news = button(ui, tr(de, "Was ist neu?", "What is new?"));
@@ -499,8 +502,7 @@ impl form::Tool for Versions {
                     }
                 });
             });
-            ui.add_space(10.0);
-            ui.horizontal(|ui| close |= main_button(ui, tr(de, "Abbrechen", "Cancel")));
+            super::more::buttons(ui, |ui| close |= main_button(ui, tr(de, "Abbrechen", "Cancel")));
         });
         let picked = pick.is_some();
         if let Some(v) = pick {
@@ -583,8 +585,7 @@ impl form::Tool for About {
             });
             let text = "Beim Start nach Updates suchen (höchstens alle 6 Stunden)";
             ui.checkbox(&mut looks, tr(de, text, "Look for updates at start (every 6 hours at most)"));
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
+            super::more::buttons(ui, |ui| {
                 close |= main_button(ui, tr(de, "Schließen", "Close"));
                 let look = button(ui, tr(de, "Nach Updates suchen", "Look for updates")).then_some(0);
                 run = button(ui, tr(de, "Andere Version …", "Another version …")).then_some(1).or(look);

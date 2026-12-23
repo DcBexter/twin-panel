@@ -2,9 +2,10 @@
 //! marking by touch only, and the icon beside the clock.
 
 use super::{
-    cmd_id, egui, more, mpsc, pos2, sys, tools, tr, views, Align2, App, Arc, Dlg, HashMap, Job, Ordering, Path,
-    PathBuf, Rect,
+    cmd_id, egui, fsops, more, mpsc, places, pos2, sys, tools, tr, views, Align2, App, Arc, Dlg, Entry, HashMap, Job,
+    Key, Ordering, Out, Path, PathBuf, Rect,
 };
+use std::collections::HashSet;
 use std::sync::atomic::AtomicBool;
 
 // ---- the command line completes paths ----
@@ -18,12 +19,19 @@ pub struct Comp {
     tail: usize,
     /// where the last name of the path begins, and the names that would fit
     pub list: (usize, Vec<String>),
+    /// the list is on screen, so the arrow keys and Tab are its own
+    pub shown: bool,
+    /// the name the arrow keys stand on
+    pick: Option<usize>,
 }
 
 /// Whether the line changes the folder, and where its path begins.
 fn word_start(line: &str) -> (bool, usize) {
     let cd = line.get(..3).is_some_and(|c| c.eq_ignore_ascii_case("cd "));
-    (cd, if cd { 3 } else { line.rfind(' ').map_or(0, |i| i + 1) })
+    let open = line.matches('"').count() % 2 == 1;
+    let space = if cd { 3 } else { line.rfind(' ').map_or(0, |i| i + 1) };
+    // behind an open quote a path may hold spaces
+    (cd, line.rfind('"').filter(|_| open).map_or(space, |i| i + 1))
 }
 
 /// Where the name being typed begins in `line`, and what in the folders fits it (folders only after "cd").
@@ -38,7 +46,7 @@ pub fn completions(line: &str, dir: &Path) -> (usize, Vec<String>) {
         return (0, Vec::new());
     }
     let low = leaf.to_lowercase();
-    let mut v: Vec<String> = std::fs::read_dir(dir.join(base))
+    let mut v: Vec<String> = std::fs::read_dir(places::typed_path(dir, base))
         .into_iter()
         .flatten()
         .flatten()
@@ -64,6 +72,48 @@ impl App {
         true
     }
 
+    /// The keys of the list of names: the arrows choose, Tab takes the chosen or first name, Enter a chosen one.
+    pub fn comp_key(&mut self, key: Key) -> bool {
+        let c = &mut self.x.comp;
+        let n = c.list.1.len();
+        if !c.shown || n == 0 {
+            return false;
+        }
+        let take = match (key, c.pick) {
+            (Key::ArrowDown, k) => {
+                c.pick = Some(k.map_or(0, |k| (k + 1) % n));
+                return true;
+            }
+            (Key::ArrowUp, k) => {
+                c.pick = Some(k.unwrap_or(0).checked_sub(1).unwrap_or(n - 1));
+                return true;
+            }
+            (Key::Tab, k) => k.unwrap_or(0),
+            (Key::Enter, Some(k)) => k,
+            _ => return false,
+        };
+        self.comp_take(take);
+        true
+    }
+
+    /// The `k`-th name of the list goes into the line, a folder with a separator behind it.
+    fn comp_take(&mut self, k: usize) {
+        let c = &mut self.x.comp;
+        let Some(name) = c.list.1.get(k).cloned() else { return };
+        (c.tail, c.pick, c.shown) = (0, None, false);
+        let (cd, word) = word_start(&self.cmdline);
+        let from = places::typed_path(&self.panels[self.active].dir, &self.cmdline[word..c.list.0]);
+        self.cmdline.truncate(c.list.0);
+        self.cmdline.push_str(&name);
+        // a program would take a name with a space for two; the quote stays open while the path can go on
+        if !cd && name.contains(' ') && self.cmdline.matches('"').count().is_multiple_of(2) {
+            self.cmdline.insert(word, '"');
+        }
+        if from.join(&name).is_dir() {
+            self.cmdline.push(std::path::MAIN_SEPARATOR);
+        }
+    }
+
     /// After the command line was drawn: the list of fitting names above it, and the first one appended.
     pub fn complete(&mut self, ui: &egui::Ui, te: &egui::Response, cmd: Rect) {
         let pan = &self.panels[self.active];
@@ -75,6 +125,7 @@ impl App {
         if self.cmdline != self.x.comp.seen {
             retype(&mut self.cmdline, &mut self.x.comp, &pan.dir, &self.set, ui, te);
         }
+        self.x.comp.shown = false;
         let c = &self.x.comp;
         if c.tail > 0 && !te.has_focus() {
             tail_band(ui, te, &self.cmdline, c.tail);
@@ -88,14 +139,10 @@ impl App {
         {
             return;
         }
-        if let Some(n) = completion_popup(ui, cmd, &c.list.1) {
-            let dir = pan.dir.join(&self.cmdline[word_start(&self.cmdline).1..c.list.0]).join(&n).is_dir();
-            self.cmdline.truncate(c.list.0);
-            self.cmdline.push_str(&n);
-            if dir {
-                self.cmdline.push(std::path::MAIN_SEPARATOR);
-            }
-            self.x.comp.tail = 0;
+        let clicked = completion_popup(ui, cmd, &c.list.1, c.pick);
+        self.x.comp.shown = true;
+        if let Some(n) = clicked {
+            self.comp_take(n);
         }
     }
 }
@@ -113,7 +160,7 @@ fn retype(
     // the line without what was appended last time is what the person typed
     let typed = c.seen.len() - c.tail;
     let grown = cmdline.len() > typed && cmdline.get(..typed) == c.seen.get(..typed);
-    c.tail = 0;
+    (c.tail, c.pick) = (0, None);
     c.list = completions(cmdline, dir);
     let leaf = &cmdline[c.list.0.min(cmdline.len())..];
     let exact = c.list.1.iter().any(|n| n.eq_ignore_ascii_case(leaf));
@@ -150,8 +197,8 @@ fn tail_band(ui: &egui::Ui, te: &egui::Response, cmdline: &str, tail: usize) {
     p.rect_filled(band, 0.0, ui.visuals().selection.bg_fill.gamma_multiply(0.45));
 }
 
-/// The list of fitting names above the command line; the name clicked is returned.
-fn completion_popup(ui: &egui::Ui, cmd: Rect, names: &[String]) -> Option<String> {
+/// The list of fitting names above the command line; the number of the name clicked is returned.
+fn completion_popup(ui: &egui::Ui, cmd: Rect, names: &[String], on: Option<usize>) -> Option<usize> {
     let mut pick = None;
     egui::Area::new(egui::Id::unique("complete"))
         .order(egui::Order::Foreground)
@@ -160,9 +207,9 @@ fn completion_popup(ui: &egui::Ui, cmd: Rect, names: &[String]) -> Option<String
         .show(ui.ctx(), |ui| {
             egui::Frame::popup(ui.style()).show(ui, |ui| {
                 ui.set_min_width(cmd.width().min(320.0));
-                for n in names {
-                    if ui.selectable_label(false, n.as_str()).clicked() {
-                        pick = Some(n.clone());
+                for (k, n) in names.iter().enumerate() {
+                    if ui.selectable_label(on == Some(k), n.as_str()).clicked() {
+                        pick = Some(k);
                     }
                 }
             });
@@ -188,7 +235,34 @@ impl Drop for Sizes {
     }
 }
 
+/// What the box for the fast search is called.
+pub const FAST: &str = if cfg!(all(unix, not(target_os = "macos"))) { "plocate" } else { "'Everything'" };
+
+/// Everything below `root` in the list of `plocate`. An error sends the search the usual way: the list does not know
+/// the folder, or its name means a pattern.
+/// ponytail: files newer than the list (it is made once a day) are not in it
+#[cfg(all(unix, not(target_os = "macos")))]
+pub fn located(prog: &Path, root: &Path) -> std::io::Result<Vec<u8>> {
+    let text = root.to_string_lossy();
+    if text.contains(['*', '?', '[', '\\', '\n']) {
+        return Err(std::io::ErrorKind::InvalidInput.into());
+    }
+    let mut c = std::process::Command::new(prog);
+    c.arg("--").arg(format!("{}/", text.trim_end_matches('/')));
+    sys::output(&mut c).map(String::into_bytes).and_then(|t| match t.is_empty() {
+        true => Err(std::io::ErrorKind::NotFound.into()),
+        false => Ok(t),
+    })
+}
+
 /// The search program's command line tool, where it is installed.
+#[cfg(all(unix, not(target_os = "macos")))]
+pub fn es_exe() -> Option<PathBuf> {
+    crate::lnx::on_path("plocate")
+}
+
+/// The search program's command line tool, where it is installed.
+#[cfg(any(windows, target_os = "macos"))]
 pub fn es_exe() -> Option<PathBuf> {
     let name = if cfg!(windows) { "es.exe" } else { "es" };
     let path = std::env::var_os("PATH").unwrap_or_default();
@@ -203,6 +277,10 @@ pub fn es_exe() -> Option<PathBuf> {
 
 /// A folder's size as the search program knows it: the sizes of all files below it.
 fn es_size(es: &Path, dir: &Path) -> Option<u64> {
+    // plocate knows names only
+    if cfg!(all(unix, not(target_os = "macos"))) {
+        return None;
+    }
     let mut c = std::process::Command::new(es);
     c.arg("-path").arg(dir).args(["/a-d", "-get-total-size"]);
     sys::output(&mut c).ok()?.parse().ok()
@@ -330,6 +408,46 @@ impl App {
             views::touch_set(t);
         }
         self.sizes_frame(ctx);
+        self.branch_frame();
+    }
+
+    /// A branch view with many files showed the first ones at once: the others are read beside the window's work.
+    fn branch_frame(&mut self) {
+        if self.busy.is_some() || self.job.is_some() || !matches!(self.dlg, Dlg::None) {
+            return;
+        }
+        let Some(i) = (0..2).find(|i| self.panels[*i].x.cut) else { return };
+        self.panels[i].x.cut = false;
+        let (dir, hidden, de) = (self.panels[i].dir.clone(), self.hidden, self.de);
+        self.spawn(tr(de, "Zweigansicht", "Branch view"), move |stop, note| {
+            let seen = |n: usize| {
+                if let Ok(mut t) = note.lock() {
+                    *t = format!("{n} {}", tr(de, "Dateien", "files"));
+                }
+                !stop.load(Ordering::Relaxed)
+            };
+            match fsops::list_branch(&dir, hidden, fsops::BRANCH_MOST, seen) {
+                Ok(v) => Out::Then(Box::new(move |app: &mut App| app.branch_full(i, &dir, v))),
+                // stopped: the first files stay
+                Err(_) => Out::Msg(String::new(), String::new(), false),
+            }
+        });
+    }
+
+    fn branch_full(&mut self, i: usize, dir: &Path, v: Vec<Entry>) {
+        let hidden = self.hidden;
+        let p = &mut self.panels[i];
+        if !p.branch || p.dir != dir {
+            return; // the panel went on in the meantime
+        }
+        let marked: HashSet<String> = p.entries.iter().filter(|e| e.selected).map(|e| e.name.clone()).collect();
+        p.x.full = Some(v);
+        if let Err(e) = p.load(hidden, None) {
+            return self.error(e);
+        }
+        for e in &mut p.entries {
+            e.selected = marked.contains(&e.name);
+        }
     }
 
     /// The settings changed.

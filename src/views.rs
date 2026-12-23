@@ -1,15 +1,16 @@
 //! The list styles besides the full one, the folder tree, the quick view, and the parts all lists share.
 use super::{
-    arrow, ctl, drive_caption, drive_name, egui, icon, icon_at, modes, more, mpsc, pos2, rgb, text, thumbs, tr, vec2,
-    Align2, Arc, Cmd, Color32, Duration, Entry, FontId, HashMap, Opts, Panel, Path, PathBuf, Quick, Rect, Sense,
-    Stroke, StrokeKind, Tree, RED,
+    ctl, dnd, drive_caption, drive_name, egui, icon, icon_at, modes, more, mpsc, pos2, rgb, text, thumbs, tr, vec2,
+    Align2, Arc, Cmd, Color32, Duration, Entry, FontId, HashMap, Opts, Panel, Path, PathBuf, Rect, Sense, Stroke,
+    StrokeKind, Tree, RED,
 };
 use egui::Role;
 use std::fmt::Debug;
 use std::hash::Hash;
 
-/// File types shown as pictures (thumbnails, quick view).
-pub const PIC_EXT: [&str; 5] = ["png", "jpg", "jpeg", "gif", "bmp"];
+/// File types shown as pictures (thumbnails, viewer).
+pub const PIC_EXT: [&str; 15] =
+    ["png", "jpg", "jpeg", "gif", "bmp", "webp", "tif", "tiff", "ico", "tga", "qoi", "pnm", "pbm", "pgm", "ppm"];
 
 thread_local! {
     /// The list rows drawn since they were last asked for: where each is and where its name ends.
@@ -169,10 +170,12 @@ pub fn drive_buttons(
         }
         let b = Rect::from_min_size(pos2(x, band.top() + 1.0), vec2(w, 22.0));
         let resp = ctl(ui, b, ("drivebtn", key, n), Sense::click(), Role::Button, &name);
+        dnd::zone(b, dnd::Zone::Drive(d.clone()));
         drive_btn_paint(p, b, name == cur || resp.hovered(), &caption, opts);
         if caption != name {
             resp.clone().on_hover_text(&name);
         }
+        super::drivelist::right_click(&resp, key, d);
         if resp.clicked() {
             chosen = Some(d.clone());
         }
@@ -200,8 +203,11 @@ fn other_drives(ui: &egui::Ui, p: &egui::Painter, key: usize, b: Rect, rest: &[P
     text(p, b.center().x, b.center().y, Align2::CENTER_CENTER, "…", black);
     egui::Popup::menu(&more_btn).show(|ui| {
         for root in rest {
-            if ui.button(drive_name(root)).clicked() {
+            let resp = ui.button(drive_name(root));
+            if resp.clicked() {
                 *chosen = Some(root.clone());
+            }
+            if resp.clicked() || super::drivelist::right_click(&resp, key, root) {
                 ui.close();
             }
         }
@@ -442,21 +448,16 @@ fn alt_header(cx: &AltCx, head: Rect, pan: &Panel, todo: &mut Vec<Cmd>) {
     if (sorted && cx.active) || resp.hovered() {
         p.rect_filled(b, 0.0, if sorted { more::pal().sorted } else { more::pal().hot });
     }
-    let mut tx = b.left() + 2.0;
-    if sorted {
-        arrow(p, pos2(b.left() + 5.5, head.top() + 9.0), pan.sort.1);
-        tx += 8.0;
-    }
+    let tx = b.left() + 2.0 + crate::modes::sort_mark(p, b.min, pan, 0);
     text(&p.with_clip_rect(b), tx, head.top() + 10.0, Align2::LEFT_CENTER, "Name", black);
     if cx.opts.m.raised {
         more::raise(p, b);
     }
-    if resp.clicked() {
-        todo.push(Cmd::Sort(0));
-    }
+    crate::modes::sort_clicks(cx.ui, &resp, cx.de, 0, pan, todo);
     if cx.mode == 2 {
         p.vline(cx.split - 0.5, (head.top() + 1.0)..=(head.bottom() - 2.0), Stroke::new(1.0, more::pal().soft));
         text(p, cx.split + 2.0, head.top() + 10.0, Align2::LEFT_CENTER, tr(cx.de, "Kommentar", "Comment"), black);
+        crate::modes::edge((cx.ui, cx.i, cx.de), head, cx.split, (4, more::TAB_UNIT), todo);
     }
     p.hline(head.x_range(), head.bottom() - 0.5, Stroke::new(1.0, more::pal().edge));
 }
@@ -542,7 +543,7 @@ fn thumb_cell(cx: &AltCx, pan: &Panel, pics: &mut Pics, r: &Row) {
         Rect::from_min_max(pos2(r.c.left() + 2.0, frame.bottom()), pos2(r.c.right() - 2.0, frame.bottom() + 20.0));
     text(&pl.with_clip_rect(clip), clip.left() + 1.0, clip.center().y, Align2::LEFT_CENTER, &r.label, r.color);
     if cx.below > 0.0 {
-        let field = |f: u8| modes::field_text(r.e, f, &pan.dir, &pan.notes, &pan.x.times, opts);
+        let field = |f: u8| modes::field_text(r.e, f, pan, opts);
         let under =
             pl.with_clip_rect(Rect::from_min_max(pos2(clip.left(), clip.bottom()), pos2(clip.right(), r.c.bottom())));
         for (k, l) in thumbs::lines(&opts.th, &r.e.name, dims, field).iter().enumerate() {
@@ -736,6 +737,7 @@ pub fn tree_ui(
             None => path.display().to_string(),
         };
         let resp = ctl(ui, row, (key, "row", n), Sense::click(), Role::TreeItem, &name);
+        dnd::zone(row, dnd::Zone::Dir(path.clone()));
         let x = area.left() + 3.0 + *depth as f32 * 14.0;
         tree_row_paint(&pa, TreeRow { row, y, rh, x }, *open, &name, active && n == tree.cur);
         let on_mark = resp.interact_pointer_pos().is_some_and(|q| q.x >= x - 2.0 && q.x < x + 12.0);
@@ -752,32 +754,4 @@ pub fn tree_ui(
         scrollbar(ui, p, track, (key, "scroll"), &mut tree.top, Extent { total: len, vis, horizontal: false });
     }
     (click, toggle)
-}
-
-/// Quick view: the file under the other panel's cursor, as a picture or as its first lines.
-pub fn quick_ui(ui: &egui::Ui, p: &egui::Painter, i: usize, area: Rect, q: Option<&Quick>, pics: &mut Pics) {
-    let black = more::pal().ink;
-    p.rect_filled(area, 0.0, more::pal().paper);
-    let Some((_, title, lines, pic)) = q else {
-        return;
-    };
-    ctl(ui, area, ("quick", i), Sense::hover(), Role::Label, title);
-    let band = Rect::from_min_max(area.min, pos2(area.right(), area.top() + 20.0));
-    text(&p.with_clip_rect(band), area.left() + 4.0, band.center().y, Align2::LEFT_CENTER, title, black);
-    p.hline(area.x_range(), band.bottom() - 0.5, Stroke::new(1.0, more::pal().edge));
-    let body = Rect::from_min_max(pos2(area.left(), band.bottom()), area.max).shrink(4.0);
-    let pb = p.with_clip_rect(body);
-    if let Some((path, mtime)) = pic {
-        if let Some(Kept::Pic(t, _)) = pics.get(ui.ctx(), path, 1024, *mtime, None) {
-            let s = t.size_vec2();
-            let k = (body.width() / s.x.max(1.0)).min(body.height() / s.y.max(1.0)).min(1.0);
-            pb.image(t.id(), Rect::from_center_size(body.center(), s * k), unit_uv(), Color32::WHITE);
-            return;
-        }
-    }
-    // ponytail: the first screenful only, no scrolling; F3 shows the whole file
-    let h = 14.0;
-    for (n, l) in lines.iter().take((body.height() / h) as usize + 1).enumerate() {
-        pb.text(pos2(body.left(), body.top() + n as f32 * h), Align2::LEFT_TOP, l, FontId::monospace(12.0), black);
-    }
 }

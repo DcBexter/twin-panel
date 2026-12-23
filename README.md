@@ -8,14 +8,14 @@
 
 **Dateimanager mit zwei Fenstern für Windows und Linux**
 
-Kopieren, vergleichen, packen, umbenennen und FTP, alles auch über die Tastatur. Deutsch und Englisch, kostenlos und ohne Anmeldung.
+Kopieren, vergleichen, synchronisieren, packen, umbenennen und FTP, alles auch über die Tastatur. Deutsch und Englisch, kostenlos und ohne Anmeldung.
 
 ## Herunterladen
 
 - **Windows 10/11:** [Twin-Panel-Setup.exe](../../releases/latest/download/Twin-Panel-Setup.exe) herunterladen und starten. Danach liegt das Programm auf dem Desktop und im Startmenü. Warnt Windows vorher: „Weitere Informationen“ → „Trotzdem ausführen“.
 - **Windows ohne Installation:** [Twin-Panel.exe](../../releases/latest/download/Twin-Panel.exe) herunterladen und starten.
 - **Ubuntu ab 24.04, Debian ab 13:** [Twin-Panel-Linux-amd64.deb](../../releases/latest/download/Twin-Panel-Linux-amd64.deb) herunterladen und mit `sudo apt install ./Twin-Panel-Linux-amd64.deb` installieren.
-- **Anderes Linux:** [Twin-Panel-Linux-x86_64.tar.gz](../../releases/latest/download/Twin-Panel-Linux-x86_64.tar.gz) entpacken und `bin/twin-panel` starten. Für 7z-Archive wird zusätzlich `bsdtar` gebraucht.
+- **Anderes Linux:** [Twin-Panel-Linux-x86_64.tar.gz](../../releases/latest/download/Twin-Panel-Linux-x86_64.tar.gz) entpacken und `bin/twin-panel` starten. Für RAR-, CAB- und ISO-Dateien wird zusätzlich `bsdtar` gebraucht (Debian/Ubuntu: `libarchive-tools`).
 
 ## So geht’s
 
@@ -32,6 +32,9 @@ Kopieren, vergleichen, packen, umbenennen und FTP, alles auch über die Tastatur
 
 ## Gut zu wissen
 
+- **Umstieg von Total Commander:** Findet Twin Panel dessen Einstellungen, bietet es beim ersten Start an, sie zu übernehmen. Später geht das unter **Konfigurieren → Aus Total Commander übernehmen**, unter Linux auch mit einer mitgebrachten `wincmd.ini`. Die Dateien von Total Commander werden nur gelesen. Plugins und FTP-Passwörter kommen nicht mit.
+- **Linux:** Dateien öffnen sich in den Standardprogrammen des Systems. Welches Programm das ist, lässt sich in Twin Panel ansehen und ändern.
+- **Archive:** ZIP, 7z und TAR lassen sich öffnen und ändern, RAR, ARJ, LHA, CAB und ISO nur öffnen und entpacken.
 - **FTP:** Für eine verschlüsselte Verbindung **FTPS (TLS)** wählen, normales FTP überträgt das Passwort offen. Ein vergessenes Hauptpasswort lässt sich nicht wiederherstellen.
 - **Updates:** Gibt es eine neue Version, erscheint oben rechts ein blauer Knopf. Macht sie Probleme, führt **Hilfe → Andere Version installieren** zu jeder früheren zurück.
 - **Datenschutz:** Ins Internet geht das Programm nur für FTP-Verbindungen und um bei GitHub nach Updates zu suchen. Das lässt sich unter **Hilfe → Über Twin Panel** abschalten.
