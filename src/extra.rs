@@ -2,8 +2,8 @@
 //! the folder tree, tabs, saved settings, FTP, and the tools of the Files, Mark, Commands and Net menus.
 use super::{
     assoc, attrdlg, bars, cmds, cmpdlg, egui, favs, fsops, ftpdlg, mech, modes, more, mpsc, picks, pos2, renamer,
-    startargs, syncdlg, tools, tr, App, Arc, Ask, Busy, Cmd, Dlg, Duration, Job, Key, Mutex, Out, Panel, Path, PathBuf,
-    Tree, TOOLS,
+    startargs, syncdlg, sys, tools, tr, App, Arc, Ask, Busy, Cmd, Dlg, Duration, Job, Key, Mutex, Out, Panel, Path,
+    PathBuf, Tree, TOOLS,
 };
 use std::collections::HashSet;
 use std::io::{self, Write};
@@ -1282,6 +1282,20 @@ impl App {
         if n > 1 {
             let k = (self.tab[a] as i64 + d as i64).rem_euclid(n) as usize;
             self.tab_switch(a, k);
+        }
+    }
+
+    /// The first frame: a window restored onto a screen that is gone moves to the middle of the screen.
+    pub fn place_window(&mut self, ctx: &egui::Context) {
+        if self.x.placed {
+            return;
+        }
+        let Some(outer) = ctx.input(|i| i.viewport().outer_rect) else { return };
+        self.x.placed = true;
+        if !sys::on_screen(outer.min.x, outer.min.y, ctx.pixels_per_point()) {
+            if let Some(cmd) = egui::ViewportCommand::center_on_screen(ctx) {
+                ctx.send_viewport_cmd(cmd);
+            }
         }
     }
 

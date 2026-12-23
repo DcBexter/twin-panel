@@ -4134,6 +4134,7 @@ impl eframe::App for App {
         let ctx = ui.ctx().clone();
         let had = !matches!(self.dlg, Dlg::None);
         self.look(&ctx);
+        self.place_window(&ctx);
         self.screenshot(&ctx);
         self.clip_frame(&ctx);
         #[cfg(all(unix, not(target_os = "macos")))]
@@ -4310,9 +4311,9 @@ fn saved_position(viewport: egui::ViewportBuilder, conf: &str) -> egui::Viewport
     let Some([x, y, w, h]) = conf.lines().find_map(|l| extra::parse_pos(l.strip_prefix("pos=")?)) else {
         return viewport;
     };
+    // the screen it was on can be gone: checked in the first frame, when the scale of the screen is known
     let viewport = viewport.with_inner_size([w, h]);
-    // the screen it was on can be gone by now
-    if x.is_finite() && y.is_finite() && sys::on_screen(x, y, 1.0) {
+    if x.is_finite() && y.is_finite() {
         viewport.with_position([x, y])
     } else {
         viewport

@@ -341,6 +341,8 @@ pub struct AppX {
     pub ask_word: String,
     /// the window fills the screen when it opens
     pub maxed: bool,
+    /// the first frame has looked whether the window is on a screen
+    pub placed: bool,
     /// from the settings file: the order each panel had, and the name its cursor stood on
     pub start_sort: [String; 2],
     pub start_at: [Option<String>; 2],
