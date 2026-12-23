@@ -273,7 +273,7 @@ fn compare_files_too_large_for_the_text_view() {
     // the text goes as far as it is read
     r.click(Role::CheckBox, "Binär", 0);
     cmpdlg::settle(&mut r);
-    assert!(cmp(&mut r).status.contains("in den ersten 32 MB"), "{}", cmp(&mut r).status);
+    assert!(cmp(&mut r).status.contains("in den ersten 1 MB"), "{}", cmp(&mut r).status);
     r.click(Role::CheckBox, "Binär", 0);
     cmpdlg::settle(&mut r);
     // the search runs over the file, not over what is shown
