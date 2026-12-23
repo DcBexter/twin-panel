@@ -1,7 +1,7 @@
 //! Settings wired last: the user's own menu, redefined keys and aliases, sounds after file operations,
 //! the history list with the often used folders, and dragging files with the mouse.
 use super::{
-    arch, cmds, conf, conf_data, conf_path, confx, egui, fsops, icon_at, marks, mech, more, picks, places, runas,
+    arch, cmds, conf, conf_data, conf_path, confx, egui, fsops, icon_at, marks, mech, more, picks, places, runas, sys,
     thumbs, tr, vec2, viewer, wire, App, Arc, Cmd, Dlg, Key, Path, PathBuf, MENUS,
 };
 use conf::Win;
@@ -221,6 +221,33 @@ const FORM: [&str; 8] = [
 ];
 const NO_CMD: (&str, &str) = ("Wie bisher (kein eigener Befehl)", "As before (no command of your own)");
 
+/// Keys that type a sign, by the place it has on a US keyboard: on a German one [ is Ü, ; is Ö and ' is Ä. They can be
+/// redefined only with Ctrl or Alt, alone they arrive as text.
+const SIGNS: [(Key, &str); 10] = [
+    (Key::Comma, ","),
+    (Key::Period, "."),
+    (Key::Semicolon, ";"),
+    (Key::Quote, "'"),
+    (Key::OpenBracket, "["),
+    (Key::CloseBracket, "]"),
+    (Key::Backslash, "\\"),
+    (Key::Slash, "/"),
+    (Key::Equals, "="),
+    (Key::Backtick, "`"),
+];
+
+/// The key the system calls number `vk`, as the key table writes it: what it types, or else its place.
+pub fn sign_of(vk: u32) -> Option<&'static str> {
+    let (typed, place) = sys::key_place(vk);
+    // the places of [ ] ; ' ` \ = on the board; the others type what they are called everywhere
+    let at = [(0x1A, "["), (0x1B, "]"), (0x27, ";"), (0x28, "'"), (0x29, "`"), (0x2B, "\\"), (0x0D, "=")];
+    let named = |c: char| {
+        let s = c.to_string();
+        SIGNS.iter().map(|k| k.1).chain(["+", "-"]).find(|n| *n == s)
+    };
+    typed.and_then(named).or_else(|| at.iter().find(|p| p.0 == place).map(|p| p.1))
+}
+
 /// The names of the keys that can be redefined, as the settings file and the key table write them.
 pub fn key_names() -> Vec<&'static str> {
     let c = conf_data::PAGES.iter().flat_map(|p| p.ctls).find(|c| c.key == "diverses.taste");
@@ -252,7 +279,11 @@ fn key_name(k: Key, m: egui::Modifiers) -> Option<&'static str> {
         Key::Plus if m.ctrl || m.alt => "+",
         Key::Minus if m.ctrl || m.alt => "-",
         Key::Plus | Key::Minus => return None,
-        k => k.name(),
+        k => match SIGNS.iter().find(|s| s.0 == k) {
+            Some(s) if m.ctrl || m.alt => s.1,
+            Some(_) => return None,
+            None => k.name(),
+        },
     };
     key_names().into_iter().find(|x| *x == n)
 }

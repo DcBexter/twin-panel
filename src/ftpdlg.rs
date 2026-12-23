@@ -13,7 +13,7 @@ use zeroize::{Zeroize, Zeroizing};
 /// How many connections and folders the list keeps.
 const MAX_ENTRIES: usize = 100;
 /// The settings records of the firewall servers.
-const PROXY: &str = "ftp.proxy";
+pub const PROXY: &str = "ftp.proxy";
 /// The certificates accepted by the person: server ("host:port") and SHA-256.
 const PINS: &str = "ftp.pins";
 /// The password an anonymous login sends (a text, not an address of anybody).

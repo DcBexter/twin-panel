@@ -1232,10 +1232,7 @@ impl App {
             if self.in_zip() {
                 return;
             }
-            let hidden = self.hidden;
-            let p = &mut self.panels[a];
-            p.branch = false;
-            p.tree = Some(Tree::new(&p.dir, hidden));
+            self.tree_set(a);
         } else {
             self.panels[a].tree = None;
         }
@@ -1294,6 +1291,7 @@ impl App {
 
     /// The first frame: a window restored onto a screen that is gone moves to the middle of the screen.
     pub fn place_window(&mut self, ctx: &egui::Context) {
+        self.x.scale = ctx.pixels_per_point();
         if self.x.placed {
             return;
         }

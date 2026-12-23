@@ -132,7 +132,7 @@ pub fn order_read(p: &mut Panel, v: &str) {
 #[derive(Clone, Default, PartialEq)]
 pub struct Mode {
     pub title: String,
-    /// 0 unchanged, 1 brief, 2 full, 3 comments, 4 thumbnails, 6.. = a set of columns
+    /// 0 unchanged, 1 brief, 2 full, 3 comments, 4 thumbnails, 5 the folder tree, 6.. = a set of columns
     pub view: usize,
     /// 0 unchanged, then name, extension, size, date, unsorted
     pub sort: u8,
@@ -764,6 +764,15 @@ impl App {
         self.rename = None;
     }
 
+    /// Side `i` shows the folder tree in place of its list.
+    pub fn tree_set(&mut self, i: usize) {
+        let p = &mut self.panels[i];
+        if p.tree.is_none() && p.zip.is_none() {
+            p.branch = false;
+            p.tree = Some(super::Tree::new(&p.dir, self.hidden));
+        }
+    }
+
     /// The set of columns `k` on side `i`.
     pub fn cols_set(&mut self, i: usize, k: usize) {
         if k >= self.panels[i].list.views.sets.len() {
@@ -792,6 +801,7 @@ impl App {
             2 => self.style_set(i, 0, 0),
             3 => self.style_set(i, 2, 0),
             4 => self.style_set(i, 3, 0),
+            5 => self.tree_set(i),
             k if k >= 6 && k - 6 < lo.views.sets.len() => self.style_set(i, 4, k - 6),
             _ => {}
         }

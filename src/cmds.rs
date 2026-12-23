@@ -152,6 +152,8 @@ pub enum Q {
     ToFile(bool, bool, u8),
     MkDirOther,
     TabName,
+    /// the text the drive list shows for the drive in `AppX::ask_word`
+    DriveText,
     /// the parameters of a button that asks for them
     BarPar,
     /// the text behind the command in `AppX::ask_word`
@@ -353,6 +355,8 @@ pub struct AppX {
     pub maxed: bool,
     /// the first frame has looked whether the window is on a screen
     pub placed: bool,
+    /// pixels per point of the main window, known from the first frame on
+    pub scale: f32,
     /// from the settings file: the order each panel had, and the name its cursor stood on
     pub start_sort: [String; 2],
     pub start_at: [Option<String>; 2],
@@ -2005,6 +2009,7 @@ impl App {
                 self.panels[a].x.title = text.chars().take(100).collect();
                 self.save_conf();
             }
+            Q::DriveText => self.drive_text(text),
             Q::Text => {
                 let word = std::mem::take(&mut self.x.ask_word);
                 if !text.is_empty() {

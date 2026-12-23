@@ -419,6 +419,13 @@ fn typed_places_and_names_completed_by_the_keyboard() {
     assert!(!r.marked(0).is_empty());
     r.key(Key::Num8, ctrl_shift);
     assert!(r.marked(0).is_empty());
+    // keys that type a sign are called by their place on a US keyboard
+    r.app.set.set_recs("keys", &[rec("CTRL+;", "cm_SelectAll"), rec("ALT+,", "cm_ClearAll")]);
+    r.app.wired_changed();
+    r.key(Key::Semicolon, CTRL);
+    assert!(!r.marked(0).is_empty());
+    r.key(Key::Comma, ALT);
+    assert!(r.marked(0).is_empty());
 }
 
 #[test]
@@ -644,6 +651,23 @@ fn drives_show_their_size_and_have_a_menu() {
     r.click(Role::Button, "Im anderen Fenster öffnen", 0);
     r.settle();
     assert_eq!((r.dir(1), r.dir(0)), (drive.clone(), r.p("")));
+    // a text of one's own in place of the volume's name; an empty one brings that back
+    for text in ["Ablage", ""] {
+        r.key(Key::F1, egui::Modifiers::ALT);
+        let row = r.labels(Role::Button).into_iter().find(|l| l.starts_with(&head)).unwrap().to_string();
+        let pos = at(&r, Role::Button, &row, 0);
+        right_click(&mut r, pos);
+        r.click(Role::Button, "Text in der Laufwerksliste...", 0);
+        r.settle();
+        r.key(Key::A, CTRL);
+        r.key(Key::Delete, NONE);
+        r.text(text);
+        r.key(Key::Enter, NONE);
+        r.key(Key::F1, egui::Modifiers::ALT);
+        let named = |l: &&str| l.starts_with(&format!("{head}  Ablage"));
+        assert_eq!(r.labels(Role::Button).into_iter().any(|l| named(&l)), !text.is_empty());
+        r.key(Key::Escape, NONE);
+    }
 }
 
 /// What the settings file would hold for the switch `k` now.
@@ -775,4 +799,12 @@ fn text_in_files_filters_colours_and_picks_views() {
     r.app.reload();
     assert!(r.app.panels[0].x.looking);
     until(&mut r, |r| r.names(0) == ["..", "a.txt", "b.txt", "c.txt"] && !r.app.panels[0].x.looking);
+    // a view mode may show the folder tree, and another one the list again
+    r.app.set.set_recs("modes", &[rec(&["-"]), rec(&["Brief", "1"]), rec(&["Tree", "5"])]);
+    r.app.opts_changed();
+    r.app.mode_set(0, 2);
+    r.settle();
+    assert!(r.app.panels[0].tree.is_some());
+    r.app.mode_set(0, 1);
+    assert!(r.app.panels[0].tree.is_none());
 }

@@ -50,6 +50,39 @@ extern "system" {
 #[repr(C)]
 struct Point(i32, i32);
 
+#[cfg(windows)]
+#[link(name = "user32")]
+extern "system" {
+    fn MapVirtualKeyW(code: u32, kind: u32) -> u32;
+}
+
+/// What the key with the virtual number `vk` types on the keyboard in use, and its place (scan code).
+#[cfg(windows)]
+pub fn key_place(vk: u32) -> (Option<char>, u32) {
+    // SAFETY: plain numbers in and out; 2 = to the character (the highest bit marks an accent), 0 = to the scan code
+    let (c, place) = unsafe { (MapVirtualKeyW(vk, 2), MapVirtualKeyW(vk, 0)) };
+    (char::from_u32(c).filter(|c| *c != '\0'), place)
+}
+
+/// Elsewhere there is no such number: the key is taken for the one of a US keyboard.
+#[cfg(not(windows))]
+pub fn key_place(vk: u32) -> (Option<char>, u32) {
+    let us = [
+        (0xBA, ';'),
+        (0xBB, '='),
+        (0xBC, ','),
+        (0xBD, '-'),
+        (0xBE, '.'),
+        (0xBF, '/'),
+        (0xC0, '`'),
+        (0xDB, '['),
+        (0xDC, '\\'),
+        (0xDD, ']'),
+        (0xDE, '\''),
+    ];
+    (us.iter().find(|k| k.0 == vk).map(|k| k.1), 0)
+}
+
 /// Whether the title bar of a window at `x`, `y` (in points, `k` pixels each) can be reached on a screen that is there.
 /// Elsewhere than on Windows the desktop itself brings a lost window back.
 pub fn on_screen(x: f32, y: f32, k: f32) -> bool {
