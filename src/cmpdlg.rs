@@ -819,6 +819,14 @@ pub fn start(app: &mut App) {
     app.tool(w);
 }
 
+/// Opens the comparison of two files that another window chose (the row menu of the folder sync).
+pub fn open_pair(app: &mut App, l: &Path, r: &Path) {
+    let mut w = Cmp::new(app);
+    w.paths = [l.display().to_string(), r.display().to_string()];
+    w.compare(app);
+    app.tool(w);
+}
+
 /// The two files a comparison from the panels starts with: two marked files, else the cursor file and the
 /// file of the same name (or the cursor file) in the other panel. Local folders only.
 fn pick_pair(app: &App, a: usize) -> Option<(PathBuf, PathBuf)> {

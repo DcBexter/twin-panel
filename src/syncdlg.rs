@@ -1,7 +1,7 @@
 //! The window that synchronizes two folders. "Vergleichen" lists the files and folders of both
 //! sides with a direction per row; "Synchronisieren..." asks what to copy and delete, then runs
 //! the job machinery (fsops::Job) and compares again.
-use super::{conf, egui, form, fsops, mech, tools, tr, App, Job, Ordering, Out, Path, PathBuf};
+use super::{cmpdlg, conf, egui, form, fsops, mech, tools, tr, viewer, App, Dlg, Job, Ordering, Out, Path, PathBuf};
 use egui::{pos2, vec2, Align2, Color32, FontId, Sense};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::{fs, io};
@@ -16,6 +16,8 @@ const TO_L: u8 = 2;
 const SKIP: u8 = 3;
 /// delete on the right
 const DEL_R: u8 = 4;
+/// delete the file on the left (only from the row menu: a file that is on the left side)
+const DEL_L: u8 = 5;
 
 const MAX_FILES: usize = 200_000;
 /// the saved settings of the window: name, left folder, right folder, mask, the five boxes as 0 or 1
@@ -36,6 +38,8 @@ pub struct Opts {
     pub mask: String,
     /// the names (lower case) marked in the panels; None = everything
     pub only: Option<HashSet<String>>,
+    /// the wildcard filter of the folder names, same syntax as the file mask; "" = all folders
+    pub dirs: String,
 }
 
 /// One file or folder of a side, from the walk.
@@ -83,7 +87,12 @@ fn next_act(row: &Row, asym: bool) -> u8 {
 }
 
 fn sign(act: u8) -> &'static str {
-    ["=", "→", "←", "≠", "×"][act as usize]
+    ["=", "→", "←", "≠", "×", "×←"][act as usize]
+}
+
+/// A file on the left side can be deleted from its row menu (folders are not deleted that way).
+fn can_del_left(x: &Row) -> bool {
+    x.l.is_some() && !x.dir
 }
 
 fn at(base: &Path, rel: &str) -> PathBuf {
@@ -118,7 +127,9 @@ fn walk(dir: &Path, rel: &str, o: &Opts, top: bool, stop: &tools::Stop, out: &mu
         let path = e.path();
         let r = if rel.is_empty() { name.clone() } else { format!("{rel}/{name}") };
         if m.is_dir() {
-            walk_folder(&path, r, &m, o, stop, out)?;
+            if mech::wild(&o.dirs, &name) {
+                walk_folder(&path, r, &m, o, stop, out)?;
+            }
         } else if mech::wild(&o.mask, &name) {
             out.push(Item { rel: r, dir: false, empty: false, size: m.len(), mtime: tools::secs(&m), path });
         }
@@ -253,6 +264,7 @@ pub struct Work {
     pub rl_dirs: usize,
     pub del: usize,
     pub del_dirs: usize,
+    pub del_l: usize,
 }
 
 pub fn work(rows: &[Row]) -> Work {
@@ -271,6 +283,7 @@ pub fn work(rows: &[Row]) -> Work {
             (TO_L, true) => w.rl_dirs += 1,
             (DEL_R, false) => w.del += 1,
             (DEL_R, true) => w.del_dirs += 1,
+            (DEL_L, _) => w.del_l += 1,
             _ => {}
         }
     }
@@ -356,6 +369,7 @@ pub struct Run {
     cp_l: bool,
     del: bool,
     del_dirs: bool,
+    del_l: bool,
     ask: bool,
     verify: bool,
     pick: form::Pick,
@@ -377,6 +391,7 @@ impl Run {
             cp_l: work.rl + work.rl_dirs > 0,
             del: work.del > 0,
             del_dirs: work.del_dirs > 0,
+            del_l: work.del_l > 0,
             ask: true,
             verify: false,
             pick: form::Pick::default(),
@@ -429,8 +444,11 @@ impl Run {
     fn deletions(&self) -> Vec<PathBuf> {
         self.rows
             .iter()
-            .filter(|x| x.act == DEL_R && ((self.del && !x.dir) || (self.del_dirs && x.dir)))
-            .map(|x| at(&self.r, &x.rel))
+            .filter_map(|x| match x.act {
+                DEL_R if (self.del && !x.dir) || (self.del_dirs && x.dir) => Some(at(&self.r, &x.rel)),
+                DEL_L if self.del_l => Some(at(&self.l, &x.rel)),
+                _ => None,
+            })
             .collect()
     }
 
@@ -493,6 +511,7 @@ impl Run {
         }
         ui.add_space(4.0);
         ui.add_enabled(w.del > 0, egui::Checkbox::new(&mut self.del, labels.del.as_str()));
+        ui.add_enabled(w.del_l > 0, egui::Checkbox::new(&mut self.del_l, labels.del_l.as_str()));
         ui.add_enabled(
             w.del_dirs > 0,
             egui::Checkbox::new(
@@ -528,6 +547,7 @@ struct RunLabels {
     lr: String,
     rl: String,
     del: String,
+    del_l: String,
 }
 
 fn run_labels(w: &Work, de: bool, fmt: &mech::Fmt) -> RunLabels {
@@ -555,6 +575,13 @@ fn run_labels(w: &Work, de: bool, fmt: &mech::Fmt) -> RunLabels {
             "{}: {} {} {}",
             tr(de, "Rechts", "Right"),
             w.del,
+            tr(de, "Datei(en)", "file(s)"),
+            tr(de, "löschen", "delete")
+        ),
+        del_l: format!(
+            "{}: {} {} {}",
+            tr(de, "Links", "Left"),
+            w.del_l,
             tr(de, "Datei(en)", "file(s)"),
             tr(de, "löschen", "delete")
         ),
@@ -611,6 +638,8 @@ pub struct SyncWin {
     nodate: bool,
     asym: bool,
     only: bool,
+    /// the folder filter, see `Opts::dirs`
+    dirs: String,
     /// the filters → = ≠ ← doppelte einzelne: a row is listed when its symbol and its sides are on
     show: [bool; 6],
     rows: Vec<Row>,
@@ -628,6 +657,26 @@ pub struct SyncWin {
     again: bool,
     /// the name of the settings to save while it is typed
     naming: Option<String>,
+    /// a file to show or compare, asked for by the row menu or a key: the row and what to open
+    look_at: Option<(usize, Look)>,
+}
+
+/// What a row opens: its left file, its right file, or both files in the comparison.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Look {
+    Left,
+    Right,
+    Both,
+}
+
+/// Whether the row has the file (not a folder) that `k` needs.
+fn look_ok(x: &Row, k: Look) -> bool {
+    !x.dir
+        && match k {
+            Look::Left => x.l.is_some(),
+            Look::Right => x.r.is_some(),
+            Look::Both => x.l.is_some() && x.r.is_some(),
+        }
 }
 
 impl SyncWin {
@@ -643,6 +692,7 @@ impl SyncWin {
             nodate: false,
             asym: false,
             only: false,
+            dirs: "*.*".into(),
             show: [true; 6],
             rows: vec![],
             done: false,
@@ -656,6 +706,7 @@ impl SyncWin {
             run: None,
             again: false,
             naming: None,
+            look_at: None,
         }
     }
 
@@ -668,6 +719,8 @@ impl SyncWin {
         (self.l, self.r, self.mask) = (f(1), f(2), f(3));
         let on: Vec<bool> = f(4).bytes().map(|b| b == b'1').chain(std::iter::repeat(false)).take(5).collect();
         (self.sub, self.empty, self.content, self.nodate, self.asym) = (on[0], on[1], on[2], on[3], on[4]);
+        // the folder filter came with later versions: a record without it keeps every folder
+        self.dirs = Some(f(5)).filter(|d| !d.is_empty()).unwrap_or_else(|| "*.*".into());
         self.forget();
         true
     }
@@ -678,7 +731,7 @@ impl SyncWin {
             .iter()
             .map(|b| if *b { '1' } else { '0' })
             .collect();
-        let rec = vec![name.to_string(), self.l.clone(), self.r.clone(), self.mask.clone(), flags];
+        let rec = vec![name.to_string(), self.l.clone(), self.r.clone(), self.mask.clone(), flags, self.dirs.clone()];
         let mut recs = set.recs(SETS);
         match recs.iter_mut().find(|x| x[0].eq_ignore_ascii_case(name)) {
             Some(x) => *x = rec,
@@ -728,6 +781,7 @@ impl SyncWin {
             asym: self.asym,
             mask: self.mask.clone(),
             only: (self.only && !marks.is_empty()).then_some(marks),
+            dirs: self.dirs.clone(),
         };
         self.from = (l.clone(), r.clone());
         self.asym_run = self.asym;
@@ -863,6 +917,12 @@ impl SyncWin {
             ui.checkbox(&mut self.sub, tr(de, "Unterverzeichnisse", "Subfolders"));
             ui.checkbox(&mut self.content, tr(de, "nach Inhalt", "by content"));
             ui.checkbox(&mut self.nodate, tr(de, "Zeit nicht beachten", "Take no notice of the time"));
+            ui.label(tr(de, "Ordner-Filter:", "Folder filter:"));
+            form::field(ui, "sync-dirs", &mut self.dirs, &[], 150.0).on_hover_text(tr(
+                de,
+                "Nur Ordner mit diesem Namen (Platzhalter), wie der Dateifilter",
+                "Only folders with this name (wildcards), like the file filter",
+            ));
         });
     }
 
@@ -900,7 +960,7 @@ impl SyncWin {
     /// The buttons that start the synchronization and close the window.
     fn run_column(&self, ui: &mut egui::Ui, acts: &mut Acts, de: bool) {
         ui.vertical(|ui| {
-            let todo = self.done && self.rows.iter().any(|x| matches!(x.act, TO_R | TO_L | DEL_R));
+            let todo = self.done && self.rows.iter().any(|x| matches!(x.act, TO_R | TO_L | DEL_R | DEL_L));
             if ui.add_enabled(todo, egui::Button::new(tr(de, "Synchronisieren...", "Synchronize..."))).clicked() {
                 acts.run = true;
             }
@@ -1007,14 +1067,38 @@ impl SyncWin {
             (TO_R, tr(de, "→ Links nach Rechts", "→ Left to right")),
             (TO_L, tr(de, "← Rechts nach Links", "← Right to left")),
             (DEL_R, tr(de, "× Rechts löschen", "× Delete on the right")),
+            (DEL_L, tr(de, "×← Links löschen", "×← Delete on the left")),
             (SKIP, tr(de, "≠ Nichts tun (ausschließen)", "≠ Do nothing (exclude)")),
         ];
         for (act, label) in items {
-            let ok = self.sel.iter().any(|&j| self.rows[j].choices(k.asym).contains(&act));
+            let ok = self.sel.iter().any(|&j| self.offers(j, act, k.asym));
             if ui.add_enabled(ok, egui::Button::new(label)).clicked() {
                 out.menu = Some(act);
                 ui.close();
             }
+        }
+        ui.separator();
+        let looks = [
+            (Look::Left, tr(de, "Linke Datei anzeigen", "View the left file")),
+            (Look::Right, tr(de, "Rechte Datei anzeigen", "View the right file")),
+            (Look::Both, tr(de, "Beide Dateien vergleichen", "Compare both files")),
+        ];
+        for (look, label) in looks {
+            let ok = self.sel.iter().any(|&j| look_ok(&self.rows[j], look));
+            if ui.add_enabled(ok, egui::Button::new(label)).clicked() {
+                out.look = Some(look);
+                ui.close();
+            }
+        }
+    }
+
+    /// Whether row `i` can take `act` from its menu: the box cycle, or a left deletion.
+    fn offers(&self, i: usize, act: u8, asym: bool) -> bool {
+        let x = &self.rows[i];
+        if act == DEL_L {
+            can_del_left(x)
+        } else {
+            x.choices(asym).contains(&act)
         }
     }
 
@@ -1028,8 +1112,28 @@ impl SyncWin {
         }
         if let Some(act) = out.menu {
             for i in self.sel.clone() {
-                if self.rows[i].choices(asym).contains(&act) {
+                if self.offers(i, act, asym) {
                     self.rows[i].act = act;
+                }
+            }
+        }
+        if let Some(k) = out.look {
+            self.look_at = self.sel.iter().copied().find(|&j| look_ok(&self.rows[j], k)).map(|j| (j, k));
+        }
+    }
+
+    /// Opens the file of row `i` in the viewer, or the two files in the comparison. The window of the
+    /// program comes to the front; this window waits behind it.
+    fn open_look(&self, app: &mut App, i: usize, k: Look) {
+        let l = at(&self.from.0, &self.rows[i].rel);
+        let r = at(&self.from.1, &self.rows[i].rel);
+        match k {
+            Look::Both => cmpdlg::open_pair(app, &l, &r),
+            Look::Left | Look::Right => {
+                let path = if k == Look::Left { l } else { r };
+                match viewer::Viewer::open(&app.set, vec![viewer::Src::File(path)], 0) {
+                    Ok(v) => app.dlg = Dlg::View(Box::new(v)),
+                    Err(e) => app.error(e),
                 }
             }
         }
@@ -1087,6 +1191,24 @@ impl SyncWin {
         if shut || cancel || (ok && !name.is_empty()) {
             self.naming = None;
         }
+    }
+
+    /// F3 shows the left file of the first selected row (else the right one), F4 compares the two files.
+    fn look_keys(&self, ctx: &egui::Context) -> Option<(usize, Look)> {
+        let f3 = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F3));
+        let f4 = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F4));
+        let want = if f4 {
+            Look::Both
+        } else if f3 {
+            Look::Left
+        } else {
+            return None;
+        };
+        let pick = |k: Look| self.sel.iter().copied().find(|&j| look_ok(&self.rows[j], k));
+        // F3 without a left file shows the right one
+        pick(want)
+            .map(|j| (j, want))
+            .or_else(|| (want == Look::Left).then(|| pick(Look::Right)).flatten().map(|j| (j, Look::Right)))
     }
 
     /// The folder changes of the main window: a picked folder, reset, swap, compare, and the start of the run.
@@ -1193,6 +1315,7 @@ enum Line {
 struct ListOut {
     clicks: Vec<Click>,
     menu: Option<u8>,
+    look: Option<Look>,
 }
 
 const COL_SIZE: f32 = 70.0;
@@ -1290,11 +1413,17 @@ impl form::Tool for SyncWin {
         let mut acts = Acts::default();
         let sets: Vec<String> = app.set.recs(SETS).into_iter().map(|mut x| x.swap_remove(0)).collect();
         let had_name = self.naming.is_some();
+        let keys = self.look_keys(ctx);
         let frame = MainFrame { de, fmt, hist: &hist, marked, sets: &sets };
         let closed = form::window(ctx, "sync", title, 660.0, |ui| self.main_ui(ui, &mut acts, &frame));
         self.apply_saved(app, &mut acts);
         self.naming_ui(app, ctx, enter, de, had_name);
         self.apply_folder_acts(app, &acts, &home);
+        if let Some((i, k)) = keys.or_else(|| self.look_at.take()) {
+            // a window of the program takes the front: true keeps this one behind it
+            self.open_look(app, i, k);
+            return true;
+        }
         // the main window's own close is ignored while the confirmation is in front
         let keep = !(closed && !had_run && !had_name) && !acts.close;
         self.show_run(app, ctx, enter);
@@ -1508,6 +1637,31 @@ mod tests {
             [row("copy.txt", TO_R), row("diff.txt", TO_R), row("dir", DEL_R), row("extra.txt", DEL_R), row("hold", EQ)]
         );
         assert!(!rows(&l, &r, &o).iter().any(|x| x.1 == TO_L));
+    }
+
+    #[test]
+    fn folder_filter_skips_other_folders() {
+        let (l, r) =
+            pair("dirfilter", &[("l/keep/a.txt", "a"), ("l/skip/b.txt", "b"), ("r/keep/", ""), ("r/skip/", "")]);
+        let o = Opts { sub: true, dirs: "keep".into(), ..opts() };
+        assert_eq!(rows(&l, &r, &o), [row("keep/a.txt", TO_R)], "the other folder is not walked");
+        let all = Opts { sub: true, dirs: "*.*".into(), ..opts() };
+        assert_eq!(rows(&l, &r, &all).len(), 2, "the default walks every folder");
+    }
+
+    #[test]
+    fn left_deletion_only_for_files_on_the_left() {
+        // the menu offers it for a file on the left; the box cycle never reaches it
+        let left_only = Row { rel: "x.txt".into(), dir: false, l: Some((1, 0)), r: None, act: TO_R };
+        let folder = Row { rel: "d".into(), dir: true, l: Some((0, 0)), r: None, act: TO_R };
+        let right_only = Row { rel: "y.txt".into(), dir: false, l: None, r: Some((1, 0)), act: DEL_R };
+        assert!(can_del_left(&left_only));
+        assert!(!can_del_left(&folder));
+        assert!(!can_del_left(&right_only));
+        assert!(!left_only.choices(false).contains(&DEL_L));
+        assert_eq!(sign(DEL_L), "×←");
+        let w = work(&[Row { act: DEL_L, ..left_only }]);
+        assert_eq!(w.del_l, 1);
     }
 
     #[test]
