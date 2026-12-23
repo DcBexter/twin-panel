@@ -1,5 +1,5 @@
 //! The windows for copying, moving, linking, unpacking and deleting, and the background transfers.
-use super::{conf, dialogs, egui, extra, form, fsops, mech, preselect, sys, tr, App, Dlg, Out, Path, PathBuf};
+use super::{conf, dialogs, egui, extra, form, fsops, mech, more, preselect, sys, tr, App, Dlg, Out, Path, PathBuf};
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, Mutex};
 
@@ -247,6 +247,20 @@ pub fn open_copy(app: &mut App, kind: Kind) {
     if blocked {
         return;
     }
+    // only an archive that can be written to gives files away
+    if let (Kind::Move, Some((zip, _))) = (kind, app.panels[a].zip.clone()) {
+        if server {
+            let text = tr(
+                app.de,
+                "Aus einem Archiv auf einen Server geht nur Kopieren (F5).",
+                "From an archive to a server, only copying (F5) works.",
+            );
+            return app.info("FTP", text);
+        }
+        if app.arc_closed(&zip) {
+            return;
+        }
+    }
     let from = app.panels[a].dir.clone();
     let single_dir = names.len() == 1 && app.panels[a].entries.iter().any(|e| e.name == names[0] && e.is_dir);
     let remote = app.panels[o].remote.clone();
@@ -387,6 +401,15 @@ impl CopyWin {
         let plan = fsops::Plan { over: self.over as u8, only: only_of(&self.only), paths: true, ..Default::default() };
         let title = tr(app.de, "Kopieren", "Copy");
         match fsops::Job::unpack_plan(title, zip, pre, Some(self.names.as_slice()), &dst, plan) {
+            Ok(j) if self.kind == Kind::Move => {
+                // what came out whole leaves the archive
+                app.job = Some(j);
+                let (zip, pre, names) = (zip.to_path_buf(), pre.to_string(), self.names.clone());
+                app.x.then = Some(Box::new(move |app: &mut App, whole| match whole {
+                    true => app.arc_remove(zip, &pre, &names),
+                    false => app.arc_half(),
+                }));
+            }
             Ok(j) => {
                 app.queue = queue;
                 app.start(j);
@@ -780,34 +803,37 @@ pub fn delete_of(d: &Dlg) -> Option<(&str, bool, &[PathBuf])> {
     }
 }
 
-/// The window that unpacks the archive under the cursor of the active panel.
+/// The window that unpacks the marked archives of the active panel.
 pub struct UnpackWin {
-    /// the archive, and the folder it lies in (the target is relative to it)
-    arc: PathBuf,
+    /// the archives, and the folder they lie in (the target is relative to it)
+    arcs: Vec<PathBuf>,
     base: PathBuf,
     to: String,
     only: String,
     enc: usize,
     paths: bool,
-    over: bool,
+    /// index into OVER_DE / OVER_EN
+    over: usize,
     each: bool,
     fresh: bool,
     pick: form::Pick,
 }
 
-/// Opens the unpack window for the archive `arc`; `other` is the folder the other panel shows.
-pub fn open_unpack(app: &mut App, arc: PathBuf, other: PathBuf) {
+/// Opens the unpack window for the archives `arcs`; `other` is the folder the other panel shows.
+pub fn open_unpack(app: &mut App, arcs: Vec<PathBuf>, other: PathBuf) {
     let to = other.display().to_string();
-    let base = arc.parent().map(Path::to_path_buf).unwrap_or_default();
+    let base = arcs.first().and_then(|a| a.parent()).map(Path::to_path_buf).unwrap_or_default();
+    // several archives side by side would mix their files
+    let each = arcs.len() > 1;
     app.tool(UnpackWin {
-        arc,
+        arcs,
         base,
         to,
         only: "*.*".into(),
         enc: 0,
         paths: true,
-        over: false,
-        each: false,
+        over: usize::from(!app.opts.ask_overwrite),
+        each,
         fresh: true,
         pick: form::Pick::default(),
     });
@@ -860,11 +886,11 @@ impl UnpackWin {
         fresh: bool,
         c: &mut UnpackClicks,
     ) {
-        let arc_name = self.arc.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        ui.label(format!(
-            "{} \"{arc_name}\"",
-            tr(de, "Entpacken spezifischer Dateien aus dem Archiv nach", "Unpack specific files from the archive to")
-        ));
+        let what = match self.arcs.as_slice() {
+            [one] => format!("\"{}\"", one.file_name().unwrap_or_default().to_string_lossy()),
+            all => format!("{} {}", all.len(), tr(de, "Archive", "archives")),
+        };
+        ui.label(format!("{what} {}", tr(de, "entpacken nach:", "unpack to:")));
         ui.horizontal(|ui| {
             let te = form::field(ui, "unpack.to", &mut self.to, to_hist, 440.0);
             if fresh {
@@ -882,7 +908,10 @@ impl UnpackWin {
             form::combo(ui, "unpack.enc", &mut self.enc, &labels, 300.0);
         });
         ui.checkbox(&mut self.paths, tr(de, "Ordner aus dem Archiv anlegen", "Create the folders of the archive"));
-        ui.checkbox(&mut self.over, tr(de, "Vorhandenes ersetzen", "Replace what exists"));
+        ui.horizontal(|ui| {
+            ui.label(tr(de, "Vorhandene Dateien:", "Files that exist:"));
+            form::combo(ui, "unpack.over", &mut self.over, if de { &OVER_DE } else { &OVER_EN }, 300.0);
+        });
         ui.checkbox(
             &mut self.each,
             tr(
@@ -892,37 +921,62 @@ impl UnpackWin {
             ),
         );
         ui.horizontal(|ui| {
-            c.ok |= ui.button(tr(de, "OK", "OK")).clicked();
-            c.pick |= ui.button(tr(de, "Verzeichnisbaum", "Directory tree")).clicked();
-            c.cancel |= ui.button(tr(de, "Abbrechen", "Cancel")).clicked();
+            c.ok |= more::push(ui, "OK");
+            c.pick |= more::push(ui, tr(de, "Verzeichnisbaum", "Directory tree"));
+            c.cancel |= more::push(ui, tr(de, "Abbrechen", "Cancel"));
         });
     }
 
-    /// Remembers the entries and starts the unpack of the archive, into the target folder (or its archive folder).
+    /// Remembers the entries and unpacks the archives one after the other, into the target folder (or one for each).
     fn unpack_now(&mut self, app: &mut App) {
         form::remember(&mut app.set, "unpack.to", &self.to);
         form::remember(&mut app.set, "unpack.only", &self.only);
         app.save_conf();
         let to = self.to.trim();
-        let mut dst = self.base.join(to.strip_suffix("*.*").unwrap_or(to));
-        if self.each {
-            dst = dst.join(self.arc.file_stem().unwrap_or_default());
-        }
-        let only = only_of(&self.only);
+        let dst = self.base.join(to.strip_suffix("*.*").unwrap_or(to));
         let plan = fsops::Plan {
-            over: if self.over { 1 } else { 2 },
-            only,
+            over: self.over as u8,
+            only: only_of(&self.only),
             paths: self.paths,
             cp: ENC[self.enc].1,
             ..Default::default()
         };
-        let (arc, title) = (self.arc.clone(), tr(app.de, "Entpacken", "Unpack"));
-        app.arc_then(arc.clone(), move |app: &mut App| {
-            match fsops::Job::unpack_plan(title, &arc, "", None, &dst, plan) {
-                Ok(j) => app.job = Some(j),
+        let mut arcs = std::mem::take(&mut self.arcs);
+        arcs.reverse();
+        app.unpack_next(arcs, dst, self.each, plan);
+    }
+}
+
+impl App {
+    /// Unpacks the last of `arcs` into `dst`, then the others.
+    fn unpack_next(&mut self, mut arcs: Vec<PathBuf>, dst: PathBuf, each: bool, plan: fsops::Plan) {
+        let Some(arc) = arcs.pop() else { return };
+        self.arc_then(arc.clone(), move |app: &mut App| {
+            let name = arc.file_name().unwrap_or_default().to_string_lossy();
+            let to = if each { dst.join(crate::arch::stem_of(&name)) } else { dst.clone() };
+            let title = tr(app.de, "Entpacken", "Unpack");
+            match fsops::Job::unpack_plan(title, &arc, "", None, &to, plan.clone()) {
+                Ok(j) => {
+                    app.job = Some(j);
+                    // the next one starts whatever became of this one: its errors are on the screen and stay
+                    app.x.then = Some(Box::new(move |app: &mut App, _| {
+                        let said = std::mem::replace(&mut app.dlg, Dlg::None);
+                        app.unpack_next(arcs, dst, each, plan);
+                        app.front(said);
+                    }));
+                }
                 Err(e) => app.error(e),
             }
         });
+    }
+
+    /// Shows a message now, or behind the window that is in front.
+    pub fn front(&mut self, d: Dlg) {
+        match self.dlg {
+            Dlg::None => self.dlg = d,
+            _ if matches!(d, Dlg::None) => {}
+            _ => self.x.back.push(d),
+        }
     }
 }
 

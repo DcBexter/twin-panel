@@ -5429,6 +5429,7 @@ dependencies = [
  "memchr",
  "nix",
  "pbkdf2",
+ "ppmd-rust",
  "sha1",
  "typed-path",
  "windows-sys 0.61.2",

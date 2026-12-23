@@ -264,7 +264,10 @@ impl<T: io::Seek> io::Seek for Guard<'_, T> {
 }
 
 /// Time and size of a file: what tells that it changed.
-fn stamp(p: &Path) -> Option<(std::time::SystemTime, u64)> {
+/// The time and the size of a file, to see that it was changed.
+pub type Stamp = Option<(std::time::SystemTime, u64)>;
+
+pub fn stamp(p: &Path) -> Stamp {
     let m = std::fs::metadata(p).ok()?;
     Some((m.modified().ok()?, m.len()))
 }
@@ -1217,12 +1220,8 @@ impl App {
             return false;
         }
         if self.panels[a].zip.is_some() {
-            let text = tr(
-                de,
-                "Aus einem Archiv bitte zuerst in einen Ordner entpacken.",
-                "Please unpack from an archive into a folder first.",
-            );
-            self.info("FTP", text);
+            let (t, all) = (t.to_string(), names.clone());
+            self.arc_carry(&names, move |app, tmp| app.ftp_upload(&t, secure, all, tmp, title));
             return true;
         }
         self.ftp_upload(t, secure, names, dir, title);
@@ -1470,6 +1469,7 @@ impl App {
             Ask::SelFromFile => self.selection_file_read(a, &dir, text, de),
             Ask::Net(connect) => self.net_address(connect, text, de),
             Ask::FtpMkDir => self.ftp_mkdir(a, text, de),
+            Ask::ArcNew(folder) => self.arc_new(folder, text),
             other => self.input_cmds(other, text),
         }
     }
@@ -1650,7 +1650,9 @@ impl App {
         let conf = self.pack_conf();
         let mut zips: Vec<PathBuf> = match &self.panels[s.a].zip {
             Some((z, _)) => vec![z.clone()],
-            None => s.names.iter().filter(|n| conf.kind(n).is_some()).map(|n| s.dir.join(n)).collect(),
+            None => {
+                s.names.iter().map(|n| s.dir.join(n)).filter(|p| p.is_file() && conf.kind_at(p).is_some()).collect()
+            }
         };
         if zips.is_empty() {
             return self.info(

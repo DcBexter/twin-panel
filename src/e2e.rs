@@ -991,7 +991,8 @@ fn archives() {
     assert!(matches!(&r.app.dlg, Dlg::View(v) if v.lines() == ["alpha"]));
     r.key(Key::Escape, NONE);
     assert!(r.calm());
-    r.key(Key::Enter, NONE); // a file in an archive is shown
+    r.key(Key::Enter, NONE); // a file in an archive: open, unpack all, or view
+    r.click(Role::Button, "Ansehen", 0);
     assert!(matches!(r.app.dlg, Dlg::View(..)));
     r.key(Key::Escape, NONE);
     assert!(r.calm());
@@ -1010,15 +1011,10 @@ fn archives() {
         r.key(Key::Escape, NONE);
         assert!(r.calm());
     }
-    for (key, m) in
-        [(Key::F7, NONE), (Key::F6, NONE), (Key::F6, SHIFT), (Key::F7, ALT), (Key::F4, SHIFT), (Key::L, CTRL)]
-    {
+    for (key, m) in [(Key::F7, ALT), (Key::L, CTRL)] {
         r.key(key, m);
         zip_note(&mut r);
     }
-    r.run(vec![Event::Paste(String::new())], NONE);
-    r.settle();
-    zip_note(&mut r);
 
     // copying out of the archive
     r.go(0, "out");
@@ -1062,6 +1058,7 @@ fn archives() {
     r.key(Key::F9, ALT);
     assert_eq!(r.input(), text(&r, "out2"));
     r.key(Key::Enter, NONE);
+    r.wait();
     assert_eq!((r.read("out2/a.txt"), r.read("out2/d/inner.txt")), ("alpha".into(), "inner".into()));
     r.key(Key::F6, ALT);
     assert!(crate::copydlg::unpack_open(&r.app.dlg));
@@ -3887,7 +3884,13 @@ fn packers_and_the_pack_window() {
     r.key(Key::A, CTRL);
     r.key(Key::F5, ALT);
     assert_eq!(draft(&r).target, at(&r, "zip", "src.zip"));
-    assert_eq!(r.labels(Role::RadioButton), ["ZIP", "RAR*", "TAR", "ARJ*", "7-ZIP", "GZ", "LHA*", "ACE*", "TGZ"]);
+    assert_eq!(
+        r.labels(Role::RadioButton),
+        [
+            "ZIP", "RAR*", "TAR", "ARJ*", "7-ZIP", "GZ", "LHA*", "ACE*", "TGZ", "TAR.XZ", "TAR.BZ2", "TAR.ZST", "XZ",
+            "BZ2", "ZST"
+        ]
+    );
     assert!(
         r.greyed("Vom markierten Ordner nur den Inhalt packen") && r.sees(Role::CheckBox, "Dateien danach löschen")
     );
@@ -3901,7 +3904,7 @@ fn packers_and_the_pack_window() {
     r.wait();
     assert!(r.calm() && r.has("src.tgz") && r.has("src/a.txt") && !r.has("src.tar"));
 
-    // Enter goes into it like into a ZIP file; it can be read, not changed
+    // Enter goes into it like into a ZIP file
     side(&mut r, 1);
     r.on("src.tgz");
     r.key(Key::Enter, NONE);
@@ -3912,8 +3915,6 @@ fn packers_and_the_pack_window() {
     r.key(Key::F3, NONE);
     assert!(matches!(&r.app.dlg, Dlg::View(v) if v.lines() == ["alpha"]));
     r.key(Key::Escape, NONE);
-    r.key(Key::F8, NONE);
-    assert_eq!(r.said().0, "ZIP");
     r.go(0, "out");
     r.key(Key::F5, NONE);
     r.key(Key::Enter, NONE);
@@ -3922,7 +3923,8 @@ fn packers_and_the_pack_window() {
     side(&mut r, 0);
     r.on("a.txt");
     r.key(Key::F5, NONE);
-    assert_eq!(r.said().0, "ZIP");
+    assert_eq!((draft(&r).kind, draft(&r).target.clone()), (8, at(&r, "tgz", "src.tgz")));
+    r.key(Key::Escape, NONE);
     side(&mut r, 1);
     r.key(Key::Backspace, NONE);
     assert!(r.app.panels[1].zip.is_none());

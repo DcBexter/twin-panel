@@ -208,6 +208,9 @@ impl PanelX {
 /// A server file open in an editor: the local copy, the server, the path there, the copy's time and size.
 pub type FtpEdit = (PathBuf, String, String, Option<(std::time::SystemTime, u64)>);
 
+/// What follows a job.
+pub type JobEnd = Box<dyn FnOnce(&mut App, bool)>;
+
 /// What the program remembers for these commands.
 #[derive(Default)]
 pub struct AppX {
@@ -222,10 +225,12 @@ pub struct AppX {
     pub ftp_look: Option<Instant>,
     pub watch: watch::Watch,
     pub side_back: Option<usize>,
-    /// pack and move: the archive and the files to delete once it is written
-    pub after: Option<(PathBuf, Vec<PathBuf>)>,
-    /// the packing runs still to do (the last one first), each with its folder inside the archive
-    pub packq: Vec<(pack::Req, String)>,
+    /// what follows the job in front; it is told whether all of it was done, without an error or a file left out
+    pub then: Option<JobEnd>,
+    /// the packing runs still to do (the last one first)
+    pub packq: Vec<pack::Req>,
+    /// a move from one archive into another: what goes from the first (its folder, the names) once all is packed
+    pub arc_gone: Option<(PathBuf, String, Vec<String>)>,
     /// how names beyond ASCII go into ZIP files, once asked
     pub pack_names: Option<u8>,
     /// windows waiting behind the one they opened (the pack window behind the settings), the last on top
@@ -741,6 +746,7 @@ pub const CONTEXT: &[(&str, &str, Cmd)] = &[
     ("Umbenennen", "Rename", Cmd::Rename),
     ("Löschen", "Delete", Cmd::Delete),
     ("Packen...", "Pack...", Cmd::Pack),
+    ("Entpacken...", "Unpack...", Cmd::Unpack),
     ("Ausschneiden", "Cut", C(X::Clip(0))),
     ("In die Zwischenablage kopieren", "Copy to clipboard", C(X::Clip(1))),
     ("Einfügen", "Paste", C(X::Clip(2))),
@@ -1225,14 +1231,11 @@ impl App {
         }
     }
 
-    /// The foreground job is done: pack-and-move deletes its sources once the archive is there,
-    /// and the next packing run that waits starts. A failure drops the runs that wait.
-    pub fn job_after(&mut self, ok: bool) {
-        match self.x.after.take() {
-            Some((zip, srcs)) if ok && zip.metadata().is_ok_and(|m| m.len() > 0) => {
-                self.job = Some(Job::delete(tr(self.de, "Löschen", "Delete"), srcs, self.opts.trash))
-            }
-            Some(_) => self.x.packq.clear(),
+    /// The foreground job is done: what waits for it runs, or the next packing run starts.
+    /// A failure drops the runs that wait.
+    pub fn job_after(&mut self, ok: bool, whole: bool) {
+        match self.x.then.take() {
+            Some(f) => f(self, whole),
             None if ok => self.pack_next(),
             None => self.x.packq.clear(),
         }
