@@ -885,15 +885,20 @@ fn view_modes(ini: &Ini, plan: &mut Plan) {
         let o: Vec<&str> = g("options").split('|').collect();
         let at = |k: usize| o.get(k).copied().unwrap_or_default();
         let view = at(0).parse::<i64>().unwrap_or(-1);
-        // ponytail: only "full" is certain; the numbers of the other list styles are not written down anywhere
-        if view >= 0 && view != 1 {
+        // 0 brief, 1 full, 2 tree; what the higher numbers stand for is not known
+        if view > 1 {
             let text = "Listenart des Ansichtsmodus";
             plan.lose(VIEWS, format!("{} „{title}“", tr(plan.de, text, "The list style of the view mode")));
         }
         let paint = |v: &str| colour(v).filter(|c| c != "0").unwrap_or_default();
         let rec = vec![
             if standard(&title) { "-".into() } else { title },
-            if view == 1 { "2" } else { "0" }.into(),
+            match view {
+                0 => "1",
+                1 => "2",
+                _ => "0",
+            }
+            .into(),
             at(1).parse::<i64>().map_or(0, |s| (s + 1).clamp(0, 5)).to_string(),
             u8::from(at(2) == "1").to_string(),
             further(at(3)),
@@ -965,8 +970,8 @@ fn searches(ini: &Ini, plan: &mut Plan) {
 }
 
 /// A saved search, and whether everything in it was understood. The flags:
-/// `archives|words case text-codes not - packed hex utf16 regex text-regex utf8|from|to|age|unit|size is|size|unit|
-/// attributes|duplicates content name size|?|levels`, where 1 is on and 2 means that it does not matter.
+/// `archives|words case text-codes not - packed hex utf16 regex text-regex ? utf8|from|to|age|unit|size is|size|unit|
+/// attributes|duplicates content name size|levels|?`, where 1 is on and 2 means that it does not matter.
 fn search(names: &str, text: &str, flags: &str) -> (find::Query, bool) {
     let parts: Vec<&str> = flags.split('|').map(str::trim).collect();
     let part = |n: usize| parts.get(n).copied().unwrap_or_default();
@@ -979,11 +984,11 @@ fn search(names: &str, text: &str, flags: &str) -> (find::Query, bool) {
     q.everything = q.pat != names;
     (q.words, q.case, q.not, q.hex) = (on(0), on(1), on(3), on(6));
     (q.regex, q.text_regex) = (on(8), on(9));
-    q.enc = [codes & 2 != 0, codes & 1 != 0, on(7), on(10), codes & 4 != 0, false];
+    q.enc = [codes & 2 != 0, codes & 1 != 0, on(7), on(11), codes & 4 != 0, false];
     if q.enc == [false; 6] {
         q.enc[0] = true;
     }
-    let mut good = !q.everything || !q.pat.contains(':');
+    let mut good = (!q.everything || !q.pat.contains(':')) && !on(10);
     // the time behind the day is left out
     let day = |n: usize| part(n).split_whitespace().next().unwrap_or_default();
     let (from, to) = (day(2), day(3));
@@ -1014,7 +1019,7 @@ fn search(names: &str, text: &str, flags: &str) -> (find::Query, bool) {
     if q.dup {
         (q.dup_content, q.dup_name, q.dup_size) = (same(1), same(2), same(3));
     }
-    q.depth = part(12).parse().unwrap_or(-1).max(-1);
+    q.depth = part(11).parse().unwrap_or(-1).max(-1);
     (q, good)
 }
 
@@ -1725,10 +1730,10 @@ mod tests {
              [Colors]\nForeColor=255\nCompareText=16711680\nColorFilter1=*.exe\nColorFilter1Color=65280\n\
              [CustomFields]\nTitles=Meine|\nHeaders1=Bytes\\nPlugin\\nDatum\nWidths1=200,30,-60,10,90\n\
              Contents1=[=tc.size.bytes]\\n[=audio.len]\\n[=tc.writedate.D.M.Y]\n\
-             [ViewModes]\n0_name=<default>\n0_options=-1|-1\n1_name=Rot\n1_options=1|2|1|1,-4|255|-1|-1|-1|-1|-1\n1_commands=cm_SrcThumbs\n\
+             [ViewModes]\n0_name=<default>\n0_options=0|-1\n1_name=Rot\n1_options=1|2|1|1,-4|255|-1|-1|-1|-1|-1\n1_commands=cm_SrcThumbs\n\
              [ViewModeSwitch]\nEnabled=1\n0_rules=+{three}||+*xyz\n0_mode=1\n1_rules=A\n1_mode=1\n\
              [Searches]\nBig one_SearchFor=*.iso\nBig one_SearchIn={one};{two}\nBig one_SearchText=\n\
-             Big one_SearchFlags=1|002002000020|||3|1|1|700|2|22122|0000||\n\
+             Big one_SearchFlags=1|002002000021|||3|1|1|700|2|22122|0000|2|\n\
              [rename]\nMine_name=[N]-[C]\nMine_ext=[E]\nMine_search=a\nMine_replace=b\nMine_params=2|5|10|3\n\
              [DirMenu]\nmenu1=&Eins\ncmd1=cd {one}\nmenu2=-Mehr\nmenu3=Tool\ncmd3=%COMMANDER_PATH%\\x.exe\nparam3=-a\nmenu4=--\n\
              [user]\nmenu1=Fehlt\ncmd1=cm_GibtEsNicht\n\
@@ -1761,14 +1766,15 @@ mod tests {
         assert_eq!(a.set.recs("types"), [["*.exe", "#00ff00"]]);
         assert_eq!(a.set.recs("cols"), [["Meine", "Bytes", "90", "1", "4", "Datum", "135", "0", "7"]]);
         assert_eq!(a.set.recs("modes")[1][..6], ["Rot", "2", "3", "1", "name,-date", "#ff0000"]);
-        assert_eq!(a.set.recs("modes")[0][0], "-");
+        assert_eq!(a.set.recs("modes")[0][..2], ["-", "1"]);
         assert_eq!(a.panels[1].sort, (2, true));
         assert_eq!(a.set.recs("rules"), [[three.as_str(), "1", three.as_str(), "", "*xyz", ""]]);
         let (name, q) = find::saved(&a.set).remove(0);
         assert_eq!((name.as_str(), q.pat.as_str(), q.dirs), ("Big one", "*.iso", format!("{one};{two}")));
         assert_eq!((q.archives, q.newer_on, q.newer, q.newer_unit), (true, true, 3, 2));
         assert_eq!((q.size_on, q.size_op, q.size, q.size_unit), (true, 1, 700, 2));
-        assert_eq!((q.attrs[..3].to_vec(), q.depth, q.text_on), (vec![None, None, Some(true)], -1, false));
+        assert_eq!((q.attrs[..3].to_vec(), q.depth, q.text_on), (vec![None, None, Some(true)], 2, false));
+        assert_eq!(q.enc, [true, false, false, true, false, false]);
         let rule = renamer::load(&a.set, "Mine").unwrap();
         assert_eq!((rule.name.as_str(), rule.find.as_str(), rule.case), ("[N]-[C]", "a", 2));
         assert_eq!((rule.start, rule.step, rule.digits), (5, 10, 3));
