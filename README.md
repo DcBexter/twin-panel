@@ -1,4 +1,4 @@
-<h1 align="center"><img src="packaging/icon.png" alt="" width="44" align="top"> Twin Panel</h1>
+<h1 align="center"><img src="packaging/logo.png" alt="Twin Panel" width="720"></h1>
 
 <p align="center">
 <a href="../../releases/latest"><img src="https://img.shields.io/github/v/release/DcBexter/twin-panel?label=Version" alt="Version"></a>

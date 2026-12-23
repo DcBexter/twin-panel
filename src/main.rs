@@ -4265,16 +4265,14 @@ fn setup(ctx: &egui::Context) {
     });
 }
 
-/// Window icon: two white panels on blue.
-fn app_icon() -> egui::IconData {
-    let mut rgba: Vec<u8> = Vec::with_capacity(32 * 32 * 4);
-    for y in 0..32 {
-        for x in 0..32 {
-            let panel = (4..28).contains(&y) && ((3..15).contains(&x) || (17..29).contains(&x));
-            rgba.extend(if panel { [255, 255, 255, 255] } else { [60, 110, 200, 255] });
-        }
-    }
-    egui::IconData { rgba, width: 32, height: 32 }
+/// The icon of the windows, decoded once: the viewer asks for it with every frame.
+fn app_icon() -> Arc<egui::IconData> {
+    static ICON: std::sync::LazyLock<Arc<egui::IconData>> = std::sync::LazyLock::new(|| {
+        let png = image::load_from_memory(include_bytes!("../packaging/icon.png")).unwrap_or_default().to_rgba8();
+        let (width, height) = png.dimensions();
+        Arc::new(egui::IconData { rgba: png.into_raw(), width, height })
+    });
+    ICON.clone()
 }
 
 fn main() -> eframe::Result {

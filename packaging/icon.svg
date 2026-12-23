@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <title>Twin Panel</title>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#1e2c48"/>
+      <stop offset="1" stop-color="#0f172a"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#bg)"/>
+  <rect x="6" y="6" width="500" height="500" rx="106" fill="none" stroke="#4a628c" stroke-opacity="0.26" stroke-width="4"/>
+  <!-- Top-left folder -->
+  <rect x="68" y="86" width="78" height="49" rx="16" fill="#e09822"/>
+  <rect x="68" y="109" width="178" height="121" rx="22" fill="#ffcc44"/>
+  <rect x="80" y="121" width="154" height="14" rx="7" fill="#ffe480"/>
+  <!-- Bottom-right folder -->
+  <rect x="266" y="280" width="78" height="49" rx="16" fill="#e09822"/>
+  <rect x="266" y="303" width="178" height="121" rx="22" fill="#ffcc44"/>
+  <rect x="278" y="315" width="154" height="14" rx="7" fill="#ffe480"/>
+  <!-- Cyan arrow -->
+  <rect x="278" y="134" width="110" height="40" rx="14" fill="#38ccff"/>
+  <polygon points="372,102 442,154 372,206" fill="#38ccff"/>
+  <!-- Emerald arrow -->
+  <rect x="124" y="338" width="110" height="40" rx="14" fill="#2ed490"/>
+  <polygon points="140,306 70,358 140,410" fill="#2ed490"/>
+</svg>

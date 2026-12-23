@@ -1,3 +1,3 @@
-## Neu in 0.4.1
+## Neu in 0.4.2
 
-Kleine Pflege-Version: Im Programmcode heißen einige Dinge jetzt so, wie sie benutzt werden. Beim Bedienen ändert sich nichts.
+Twin Panel hat ein neues Logo: zwei Ordner mit Pfeilen in beide Richtungen. Es erscheint im Fenster, in der Taskleiste, im Startmenü und auf dem Desktop. Unter Windows trägt es jetzt auch die Programmdatei ohne Installation.

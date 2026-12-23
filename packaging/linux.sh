@@ -11,6 +11,7 @@ chmod 755 "$root"
 
 install -Dm755 "$bin" "$root/usr/bin/twin-panel"
 install -Dm644 packaging/icon.png "$root/usr/share/icons/hicolor/256x256/apps/twin-panel.png"
+install -Dm644 packaging/icon.svg "$root/usr/share/icons/hicolor/scalable/apps/twin-panel.svg"
 install -Dm644 packaging/twin-panel.desktop "$root/usr/share/applications/twin-panel.desktop"
 install -Dm644 LICENSE "$root/usr/share/doc/twin-panel/copyright"
 install -Dm644 target/LIZENZEN.txt "$root/usr/share/doc/twin-panel/LIZENZEN.txt"
@@ -58,6 +59,7 @@ cp -a $root/usr %{buildroot}/
 /usr/bin/twin-panel
 /usr/share/applications/twin-panel.desktop
 /usr/share/icons/hicolor/256x256/apps/twin-panel.png
+/usr/share/icons/hicolor/scalable/apps/twin-panel.svg
 %license /usr/share/doc/twin-panel/copyright
 %doc /usr/share/doc/twin-panel/LIZENZEN.txt
 SPEC
