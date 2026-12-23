@@ -137,6 +137,18 @@ fn real(p: &Path) -> PathBuf {
     }
 }
 
+/// The rights of the archive that is there already; an error where it must not be written.
+fn writable(path: &Path, old: bool, conf: &Conf) -> io::Result<Option<fs::Metadata>> {
+    if old && !changes(path, conf) {
+        return Err(cannot("this archive can only be read"));
+    }
+    let md = if old { Some(fs::metadata(path)?) } else { None };
+    if md.as_ref().is_some_and(|m| m.permissions().readonly()) {
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied, "the archive is read-only"));
+    }
+    Ok(md)
+}
+
 /// Changes the archive `arc`, or makes it. `kind` is the format of a new one.
 pub fn change(
     (arc, kind): (&Path, Kind),
@@ -149,13 +161,7 @@ pub fn change(
     let path = real(arc);
     let old = fs::symlink_metadata(&path).is_ok();
     let kind = if old { conf.kind_at(&path).unwrap_or(kind) } else { kind };
-    if old && !changes(&path, conf) {
-        return Err(cannot("this archive can only be read"));
-    }
-    let md = if old { Some(fs::metadata(&path)?) } else { None };
-    if md.as_ref().is_some_and(|m| m.permissions().readonly()) {
-        return Err(io::Error::new(io::ErrorKind::PermissionDenied, "the archive is read-only"));
-    }
+    let md = writable(&path, old, conf)?;
     if old && kind.is_single() && c.clash != Clash::Replace {
         // its one file goes for the new one
         return match c.clash {
@@ -182,14 +188,7 @@ pub fn change(
         _ => Err(cannot("this format can only be read")),
     };
     pack::or_stopped(stop, done)?;
-    if let Some(md) = &md {
-        let _ = fs::set_permissions(&stage, md.permissions());
-    }
-    if how.newest {
-        if let Some(t) = w.newest(kind, &stage) {
-            let _ = fsops::set_mtime(&stage, t);
-        }
-    }
+    w.dress(kind, &stage, md);
     pack::stopped(stop)?;
     if pack::key(&path) != before {
         return Err(oe("the archive was changed by another program meanwhile; nothing was written"));
@@ -228,6 +227,39 @@ struct Work<'a> {
     note: &'a Mutex<String>,
 }
 
+/// Reads on behind the end of a TAR file: what follows it would be lost.
+fn tar_end(r: &mut dyn Read) -> io::Result<()> {
+    let mut rest = Rest(false);
+    io::copy(r, &mut rest)?;
+    match rest.0 {
+        true => Err(cannot("TAR: more data follows its end")),
+        false => Ok(()),
+    }
+}
+
+/// Writes the headers that waited for their entry, without what a new name of it (or of its link) replaces.
+fn tar_waiting(w: &mut dyn Write, wait: &[([u8; 512], Vec<u8>)], renamed: bool, relinked: bool) -> io::Result<()> {
+    for (head, body) in wait {
+        let body = match head[156] {
+            b'L' if renamed => continue,
+            b'K' if relinked => continue,
+            b'x' if renamed || relinked => {
+                let keep = |k: &[u8]| !(renamed && k == b"path" || relinked && k == b"linkpath");
+                pack::pax(body).into_iter().filter(|f| keep(f.0)).flat_map(|(k, v)| pax_line(k, v)).collect()
+            }
+            _ => body.clone(),
+        };
+        if !body.is_empty() {
+            let mut head = *head;
+            put_num(&mut head, 124..136, body.len() as u64);
+            w.write_all(&head)?;
+            w.write_all(&body)?;
+            w.write_all(&vec![0u8; (512 - body.len() % 512) % 512])?;
+        }
+    }
+    Ok(())
+}
+
 fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
@@ -235,6 +267,18 @@ fn now() -> u64 {
 impl Work<'_> {
     fn level(&self) -> u8 {
         self.how.level.unwrap_or(6).clamp(0, 9) as u8
+    }
+
+    /// Gives the new file the rights of the old one and, where asked, the time of its newest file.
+    fn dress(&self, kind: Kind, stage: &Path, md: Option<fs::Metadata>) {
+        if let Some(md) = &md {
+            let _ = fs::set_permissions(stage, md.permissions());
+        }
+        if self.how.newest {
+            if let Some(t) = self.newest(kind, stage) {
+                let _ = fsops::set_mtime(stage, t);
+            }
+        }
     }
 
     /// The time for the archive when it goes by its newest file.
@@ -252,26 +296,7 @@ impl Work<'_> {
         let mut w = zip::ZipWriter::new(BufWriter::new(file));
         let mut how = self.how.clone();
         if self.old {
-            let mut ar = zip::ZipArchive::new(BufReader::new(fs::File::open(self.path)?)).map_err(oe)?;
-            w.set_raw_comment(ar.comment().into()).map_err(oe)?;
-            let cp = fsops::zip_cp(self.arc);
-            let mut locked = false;
-            for i in 0..ar.len() {
-                pack::stopped(self.stop)?;
-                let f = ar.by_index_raw(i).map_err(oe)?;
-                locked |= f.encrypted();
-                let name = fsops::zname(&f, cp).ok_or_else(|| bad("ZIP"))?;
-                let dir = if f.is_dir() { "/" } else { "" };
-                match self.plan.fate(&clean_name(&name).unwrap_or(name)) {
-                    Fate::Keep => w.raw_copy_file(f).map_err(oe)?,
-                    Fate::Drop => {}
-                    Fate::Name(n) => w.raw_copy_file_rename(f, format!("{n}{dir}")).map_err(oe)?,
-                }
-            }
-            // new files in a locked archive are locked too
-            if locked && how.pass.is_empty() {
-                how.pass = pack::pass(self.arc).ok_or_else(pack::need_pass)?;
-            }
+            self.zip_old(&mut w, &mut how)?;
         }
         for d in &self.plan.dirs {
             fsops::zip_dir(&mut w, d, None, &how)?;
@@ -285,6 +310,31 @@ impl Work<'_> {
             }
         }
         w.finish().map_err(oe)?.flush()
+    }
+
+    /// The entries of the old ZIP file that stay, packed as they are.
+    fn zip_old(&self, w: &mut zip::ZipWriter<BufWriter<fs::File>>, how: &mut ZipOpt) -> io::Result<()> {
+        let mut ar = zip::ZipArchive::new(BufReader::new(fs::File::open(self.path)?)).map_err(oe)?;
+        w.set_raw_comment(ar.comment().into()).map_err(oe)?;
+        let cp = fsops::zip_cp(self.arc);
+        let mut locked = false;
+        for i in 0..ar.len() {
+            pack::stopped(self.stop)?;
+            let f = ar.by_index_raw(i).map_err(oe)?;
+            locked |= f.encrypted();
+            let name = fsops::zname(&f, cp).ok_or_else(|| bad("ZIP"))?;
+            let dir = if f.is_dir() { "/" } else { "" };
+            match self.plan.fate(&clean_name(&name).unwrap_or(name)) {
+                Fate::Keep => w.raw_copy_file(f).map_err(oe)?,
+                Fate::Drop => {}
+                Fate::Name(n) => w.raw_copy_file_rename(f, format!("{n}{dir}")).map_err(oe)?,
+            }
+        }
+        // new files in a locked archive are locked too
+        if locked && how.pass.is_empty() {
+            how.pass = pack::pass(self.arc).ok_or_else(pack::need_pass)?;
+        }
+        Ok(())
     }
 
     // ----- one packed file -----
@@ -336,10 +386,7 @@ impl Work<'_> {
         let mut long = pack::Long::default();
         while pack::fill(r, &mut h)? {
             if h.iter().all(|b| *b == 0) {
-                // what follows the end would be lost
-                let mut rest = Rest(false);
-                io::copy(r, &mut rest)?;
-                return if rest.0 { Err(cannot("TAR: more data follows its end")) } else { Ok(()) };
+                return tar_end(r);
             }
             if !pack::is_tar(&h) {
                 return Err(bad("TAR"));
@@ -351,26 +398,40 @@ impl Work<'_> {
                 wait.push((h, body));
                 continue;
             }
-            let pad = size.div_ceil(512) * 512;
-            if h[156] == b'S' {
-                return Err(cannot("TAR: a file with holes"));
-            }
-            let name = long.name.clone().unwrap_or_else(|| pack::tar_name(&h));
-            let fate = match h[156] {
-                b'g' => Fate::Keep,
-                _ => self.plan.fate(&clean_name(&name).unwrap_or(name)),
-            };
-            if fate == Fate::Drop {
-                pack::tar_skip(r, size)?;
-            } else {
-                self.tar_head(w, &h, if h[156] == b'g' { &[] } else { &wait }, &long, fate)?;
-                if io::copy(&mut (&mut *r).take(pad), w)? != pad {
-                    return Err(io::ErrorKind::UnexpectedEof.into());
-                }
-            }
+            self.tar_entry(r, w, &h, &wait, &long, size)?;
             if h[156] != b'g' {
                 wait.clear();
                 long = pack::Long::default();
+            }
+        }
+        Ok(())
+    }
+
+    /// One entry of the old TAR file, its header `h` read already: left out, or copied.
+    fn tar_entry(
+        &self,
+        r: &mut dyn Read,
+        w: &mut dyn Write,
+        h: &[u8; 512],
+        wait: &[([u8; 512], Vec<u8>)],
+        long: &pack::Long,
+        size: u64,
+    ) -> io::Result<()> {
+        let pad = size.div_ceil(512) * 512;
+        if h[156] == b'S' {
+            return Err(cannot("TAR: a file with holes"));
+        }
+        let name = long.name.clone().unwrap_or_else(|| pack::tar_name(h));
+        let fate = match h[156] {
+            b'g' => Fate::Keep,
+            _ => self.plan.fate(&clean_name(&name).unwrap_or(name)),
+        };
+        if fate == Fate::Drop {
+            pack::tar_skip(r, size)?;
+        } else {
+            self.tar_head(w, h, if h[156] == b'g' { &[] } else { wait }, long, fate)?;
+            if io::copy(&mut (&mut *r).take(pad), w)? != pad {
+                return Err(io::ErrorKind::UnexpectedEof.into());
             }
         }
         Ok(())
@@ -386,17 +447,7 @@ impl Work<'_> {
         long: &pack::Long,
         fate: Fate,
     ) -> io::Result<()> {
-        let mut link = None;
-        if h[156] == b'1' {
-            let of = long.link.clone().unwrap_or_else(|| pack::text(&h[157..257]));
-            match self.plan.fate(&clean_name(&of).unwrap_or_default()) {
-                Fate::Keep => {}
-                Fate::Name(n) => link = Some(n),
-                Fate::Drop => {
-                    return Err(cannot(format!("TAR: {} is a hard link and needs {of}", pack::tar_name(h))));
-                }
-            }
-        }
+        let link = self.new_link(h, long)?;
         let name = match fate {
             Fate::Name(n) => Some(if h[156] == b'5' { n + "/" } else { n }),
             _ => None,
@@ -405,24 +456,7 @@ impl Work<'_> {
             return Err(cannot("TAR: a file with holes"));
         }
         let mut h = *h;
-        for (head, body) in wait {
-            let body = match head[156] {
-                b'L' if name.is_some() => continue,
-                b'K' if link.is_some() => continue,
-                b'x' if name.is_some() || link.is_some() => {
-                    let keep = |k: &[u8]| !(name.is_some() && k == b"path" || link.is_some() && k == b"linkpath");
-                    pack::pax(body).into_iter().filter(|f| keep(f.0)).flat_map(|(k, v)| pax_line(k, v)).collect()
-                }
-                _ => body.clone(),
-            };
-            if !body.is_empty() {
-                let mut head = *head;
-                put_num(&mut head, 124..136, body.len() as u64);
-                w.write_all(&head)?;
-                w.write_all(&body)?;
-                w.write_all(&vec![0u8; (512 - body.len() % 512) % 512])?;
-            }
-        }
+        tar_waiting(w, wait, name.is_some(), link.is_some())?;
         // the way of plain POSIX keeps folders in a field of its own
         if name.is_some() && &h[257..263] == b"ustar\0" {
             h[345..500].fill(0);
@@ -439,6 +473,19 @@ impl Work<'_> {
         let sum = pack::tar_sum(&h);
         h[148..156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
         w.write_all(&h)
+    }
+
+    /// The new name of the file a hard link points to; none where it keeps its own, or for any other entry.
+    fn new_link(&self, h: &[u8; 512], long: &pack::Long) -> io::Result<Option<String>> {
+        if h[156] != b'1' {
+            return Ok(None);
+        }
+        let of = long.link.clone().unwrap_or_else(|| pack::text(&h[157..257]));
+        match self.plan.fate(&clean_name(&of).unwrap_or_default()) {
+            Fate::Keep => Ok(None),
+            Fate::Name(n) => Ok(Some(n)),
+            Fate::Drop => Err(cannot(format!("TAR: {} is a hard link and needs {of}", pack::tar_name(h)))),
+        }
     }
 
     // ----- 7z -----
