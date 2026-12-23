@@ -33,19 +33,13 @@ Kopieren, vergleichen, synchronisieren, packen, umbenennen und FTP, alles auch �
 ## Gut zu wissen
 
 - **Updates:** Gibt es eine neue Version, erscheint oben rechts ein blauer Knopf. Macht sie Probleme, führt **Hilfe → Andere Version installieren** zu jeder früheren zurück.
-- **Datenschutz:** Ins Internet geht das Programm nur für FTP-Verbindungen und um bei GitHub nach Updates zu suchen. Die Suche lässt sich unter **Hilfe → Über Twin Panel** abschalten. Alles, was es sich merkt, bleibt auf dem eigenen Rechner:
-
-  | Was | Windows | Linux |
-  |---|---|---|
-  | Einstellungen, zuletzt besuchte Ordner, eingegebene Befehle, FTP-Server mit Benutzernamen | `%APPDATA%\twin-panel.conf` | `~/.config/twin-panel.conf` |
-  | Passwörter für FTP und Netzwerk, nur auf Wunsch und verschlüsselt | in derselben Datei | im Schlüsselbund des Systems, mit Hauptpasswort in derselben Datei |
-  | Liste zum Rückgängigmachen von „Mehrere umbenennen“ | `%APPDATA%\renames-undo.txt` | `~/.config/renames-undo.txt` |
-  | Oft besuchte Ordner | `%LOCALAPPDATA%\TwinPanel\twin-panel.often` | `~/.local/share/twin-panel/twin-panel.often` |
-  | Vorschaubilder und die Pfade der Dateien dazu | `%LOCALAPPDATA%\TwinPanel` | `~/.cache/TwinPanel` |
-  | Kopien von Dateien, die man direkt aus Archiven oder von FTP-Servern öffnet | `%TEMP%` | `/tmp` |
-
-  Protokolle schreibt Twin Panel nur, wenn man sie einschaltet.
-- **Entfernen:** in Windows unter **Einstellungen → Apps**, in Ubuntu und Debian mit `sudo apt remove twin-panel`. Die Dateien aus der Tabelle bleiben dabei erhalten und lassen sich von Hand löschen.
+- **Datenschutz:** Alle Einstellungen und Listen bleiben auf dem eigenen Computer. Ins Internet geht das Programm nur für FTP-Verbindungen und um bei GitHub nach Updates zu suchen. Die Suche lässt sich unter **Hilfe → Über Twin Panel** abschalten.
+- **Entfernen:** in Windows unter **Einstellungen → Apps**, in Ubuntu und Debian mit `sudo apt remove twin-panel`, sonst die Programmdatei löschen. Die eigenen Daten bleiben erhalten:
+  - **Einstellungen, Verlauf und FTP-Verbindungen:** `%APPDATA%\twin-panel.conf`, unter Linux `~/.config/twin-panel.conf`. Passwörter stehen dort nur auf Wunsch und verschlüsselt, unter Linux im Schlüsselbund des Systems.
+  - **Rückgängig-Liste von „Mehrere umbenennen“:** `renames-undo.txt` im selben Ordner.
+  - **Oft besuchte Ordner:** `%LOCALAPPDATA%\TwinPanel`, unter Linux `~/.local/share/twin-panel`.
+  - **Vorschaubilder:** `%LOCALAPPDATA%\TwinPanel`, unter Linux `~/.cache/TwinPanel`.
+  - **Kopien von Dateien, die man direkt aus Archiven oder von FTP-Servern öffnet:** `%TEMP%`, unter Linux `/tmp`.
 
 ---
 
