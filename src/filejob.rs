@@ -459,8 +459,8 @@ pub(super) fn new_dir(src: &Path, dst: &Path) -> io::Result<()> {
     dir_mode(src, dst, true);
     #[cfg(windows)]
     if let Ok(md) = fs::metadata(src) {
-        // what is written into it takes after it. A drive that cannot: `end_dir` and each secret file say so
-        for (kind, bit) in [(0, PACKED), (1, SECRET)] {
+        // what is written into it takes after it. A drive that cannot: `end_dir` and each encrypted file say so
+        for (kind, bit) in [(0, PACKED), (1, ENCRYPTED)] {
             if attr(&md) & bit != 0 {
                 let _ = crate::sys::ntfs_flag(dst, kind, true);
             }
@@ -480,7 +480,7 @@ pub(super) fn end_dir(
     if new {
         dress(src, dst, plan.ntfs)?;
     }
-    if new && !plan.bare && secret(src, &fs::metadata(src)?) && !secret(dst, &fs::metadata(dst)?) {
+    if new && !plan.bare && encrypted(src, &fs::metadata(src)?) && !encrypted(dst, &fs::metadata(dst)?) {
         return Err(oe(BARE_DIR));
     }
     if let (true, Some(t)) = (conf.dir_dates, time) {
@@ -628,7 +628,7 @@ fn copy(o: &Order, ctl: &Ctl) -> io::Result<Made> {
 const HOLES: u32 = 0x200;
 #[cfg(windows)]
 const PACKED: u32 = 0x800;
-const SECRET: u32 = 0x4000;
+const ENCRYPTED: u32 = 0x4000;
 
 /// The attributes as Windows counts them; 0 elsewhere.
 fn attr(md: &fs::Metadata) -> u32 {
@@ -642,23 +642,23 @@ fn attr(md: &fs::Metadata) -> u32 {
 }
 
 /// Whether the system keeps the file or folder `p` encrypted (EFS).
-fn secret(p: &Path, md: &fs::Metadata) -> bool {
+fn encrypted(p: &Path, md: &fs::Metadata) -> bool {
     // a real one would make keys for whoever runs the tests: there the name decides, and no target can take it
     let played = cfg!(test) && p.extension().is_some_and(|e| e == "secret-in-tests");
-    played || attr(md) & SECRET != 0
+    played || attr(md) & ENCRYPTED != 0
 }
 
 /// The file the copy is written to first. What is encrypted at its source is so here before the first byte: a drive
 /// that cannot do that gets nothing. What is compressed or has holes stays so where the drive can.
 fn stage(o: &Order, dir: &Path, md: &fs::Metadata) -> io::Result<tempfile::NamedTempFile> {
-    let (mut own, mut hidden) = (attr(md), secret(&o.src, md));
+    let (mut own, mut encrypt) = (attr(md), encrypted(&o.src, md));
     if o.add == APPEND {
         let old = fs::metadata(&o.dst)?;
-        (own, hidden) = (attr(&old), hidden || secret(&o.dst, &old));
+        (own, encrypt) = (attr(&old), encrypt || encrypted(&o.dst, &old));
     }
     let mut new = tempfile::Builder::new();
     new.prefix(".twin-");
-    if hidden && !o.bare {
+    if encrypt && !o.bare {
         return locked(&new, dir);
     }
     let f = new.tempfile_in(dir)?;
@@ -678,13 +678,13 @@ fn locked(new: &tempfile::Builder, dir: &Path) -> io::Result<tempfile::NamedTemp
         let mut o = fs::File::options();
         o.read(true).write(true).create_new(true);
         #[cfg(windows)]
-        std::os::windows::fs::OpenOptionsExt::attributes(&mut o, if cfg!(test) { 0 } else { SECRET });
+        std::os::windows::fs::OpenOptionsExt::attributes(&mut o, if cfg!(test) { 0 } else { ENCRYPTED });
         o.open(p)
     });
     match f {
         // the errors around encrypted files, "not supported" and "wrong parameter"
         Err(e) if matches!(win_error(&e), Some(6000..=6023 | 50 | 87)) => Err(oe(BARE)),
-        Ok(f) if attr(&f.as_file().metadata()?) & SECRET == 0 => Err(oe(BARE)),
+        Ok(f) if attr(&f.as_file().metadata()?) & ENCRYPTED == 0 => Err(oe(BARE)),
         f => f,
     }
 }
@@ -701,7 +701,7 @@ fn fill(
 ) -> io::Result<(fs::File, u64)> {
     let whole = o.whole && o.add == 0;
     #[cfg(windows)]
-    if whole && attr(md) & (HOLES | SECRET) == 0 {
+    if whole && attr(md) & (HOLES | ENCRYPTED) == 0 {
         drop(w);
         system_copy(&o.src, stage, ctl)?;
         // the marks came along; they are set again at the end
@@ -912,7 +912,7 @@ fn resume(o: &Order, ctl: &Ctl) -> io::Result<Made> {
     let mut r = fs::File::open(&o.src)?;
     let mut w = fs::File::options().read(true).write(true).open(&o.dst)?;
     let (md, old) = (r.metadata()?, w.metadata()?);
-    if !o.bare && secret(&o.src, &md) && !secret(&o.dst, &old) {
+    if !o.bare && encrypted(&o.src, &md) && !encrypted(&o.dst, &old) {
         return Err(oe(BARE));
     }
     if !fs::symlink_metadata(&o.dst)?.is_file() || old.len() > md.len() {
@@ -1491,7 +1491,7 @@ mod tests {
     fn an_encrypted_file_is_never_left_open_unasked() {
         let t = tempfile::tempdir().unwrap();
         let p = |n: &str| t.path().join(n);
-        // see `secret`: these count as encrypted, and nothing here can store them so
+        // see `encrypted`: these count as encrypted, and nothing here can store them so
         std::fs::create_dir(p("s")).unwrap();
         for n in ["a", "b.secret-in-tests", "c.secret-in-tests", "d"] {
             write(p("s").join(n), n).unwrap();

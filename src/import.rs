@@ -1282,14 +1282,14 @@ fn servers(ftp: &Ini, plan: &mut Plan) {
     if let Some(v) = ftp.get("default", "pasvmode") {
         plan.set(FTP, "ftp.standardmaessig_den_passivmo", v);
     }
-    let mut pass = firewall(ftp, plan);
+    let mut had_password = firewall(ftp, plan);
     for name in ftp.list("connections") {
-        pass |= ftp.get(name, "password").is_some_and(|p| !p.is_empty());
+        had_password |= ftp.get(name, "password").is_some_and(|p| !p.is_empty());
         if let Some(e) = site(ftp, plan, name) {
             plan.put(FTP, Put::Site(Box::new(e)));
         }
     }
-    if pass {
+    if had_password {
         let text = "Passwörter der Server: bitte beim ersten Verbinden eingeben";
         plan.lose(FTP, tr(plan.de, text, "The servers' passwords: please enter them at the first connect").into());
     }

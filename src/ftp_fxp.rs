@@ -37,7 +37,7 @@ fn fitting(a: &mut Ftp, b: &mut Ftp, (from, to): (&str, &str)) -> io::Result<()>
     if a.security.is_some() != b.security.is_some() {
         return no("only one of the servers is reached encrypted");
     }
-    if a.kind(from)? || b.kind(to)? {
+    if a.set_kind(from)? || b.set_kind(to)? {
         return no("the file travels as text");
     }
     Ok(())

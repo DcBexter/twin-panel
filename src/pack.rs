@@ -1392,7 +1392,7 @@ pub struct Line {
     /// what it reads from its standard input: the password, or the names
     pub input: Vec<u8>,
     /// the password stands among the arguments, where other programs can see it
-    pub open: bool,
+    pub shows_pass: bool,
     /// the file with the names, for as long as the program needs it
     list: Option<tempfile::TempPath>,
 }
@@ -1604,8 +1604,8 @@ fn unpack_with(kind: Kind, conf: &Conf, arc: &Path, dir: &Path, pw: Option<&str>
         let args = [args, vec!["-sccUTF-8".to_string()]].concat();
         return Ok(Line { prog, args, input: seven_pass(pw), ..Default::default() });
     }
-    let open = pw.is_some() && !matches!(kind, Kind::Lha | Kind::Uc2);
-    Ok(Line { prog: conf.prog(i)?, args, open, ..Default::default() })
+    let shows_pass = pw.is_some() && !matches!(kind, Kind::Lha | Kind::Uc2);
+    Ok(Line { prog: conf.prog(i)?, args, shows_pass, ..Default::default() })
 }
 
 // ----- reading: the copy in the temp folder -----
@@ -1976,7 +1976,7 @@ pub fn unpack_shows(arc: &Path, conf: &Conf) -> bool {
         Some(Kind::Seven) | None => return false,
         Some(k) => k,
     };
-    unpack_line(kind, conf, arc, Path::new(""), Some("-")).is_ok_and(|l| l.open)
+    unpack_line(kind, conf, arc, Path::new(""), Some("-")).is_ok_and(|l| l.shows_pass)
 }
 
 /// The names of a packing run as its program takes them, seen from the folder `cwd`.
@@ -2133,10 +2133,10 @@ pub fn pack_line(req: &Req, conf: &Conf) -> io::Result<Line> {
     };
     let mut args: Vec<String> = sw.into_iter().flatten().collect();
     args.push(s(&req.arc));
-    let open = has_pw && talk.is_none() && !matches!(req.kind, Kind::Lha | Kind::Uc2);
+    let shows_pass = has_pw && talk.is_none() && !matches!(req.kind, Kind::Lha | Kind::Uc2);
     let input = if talk.is_some() { seven_pass(pw) } else { vec![] };
     let prog = talk.map_or_else(|| conf.prog(i), Ok)?;
-    let mut line = Line { prog, args, cwd: Some(cwd), input, open, list: None };
+    let mut line = Line { prog, args, cwd: Some(cwd), input, shows_pass, list: None };
     line.names(conf, req.kind, by_seven, names)?;
     Ok(line)
 }
@@ -2660,7 +2660,7 @@ mod tests {
                 assert_eq!(l.args.pop().unwrap(), format!("@{}", f.display()));
                 l.args.push(format!("[{}]", fs::read_to_string(f).unwrap().trim_end()));
             }
-            assert_eq!(l.open, l.args.iter().any(|a| a.contains("pw")), "{:?}", l.args);
+            assert_eq!(l.shows_pass, l.args.iter().any(|a| a.contains("pw")), "{:?}", l.args);
             format!("{} {}", l.prog.file_name().unwrap().to_string_lossy(), l.args.join(" "))
         };
         assert_eq!(line(&r(Kind::Rar, "x.rar"), &c), "rar.exe a -y -r -m5 -ppw -v10m -df x.rar a.txt");
@@ -2716,7 +2716,7 @@ mod tests {
         // unpacking: everything into one folder
         let un = |kind, c: &Conf, pw| {
             let l = unpack_line(kind, c, Path::new("x.arc"), Path::new("out"), pw).unwrap();
-            assert_eq!(l.open, l.args.iter().any(|a| a.contains("pw")), "{:?}", l.args);
+            assert_eq!(l.shows_pass, l.args.iter().any(|a| a.contains("pw")), "{:?}", l.args);
             format!("{} {}", l.prog.file_name().unwrap().to_string_lossy(), l.args.join(" "))
                 .replace(MAIN_SEPARATOR, "/")
         };
@@ -2744,9 +2744,9 @@ mod tests {
         // the console program of 7-Zip is told the password; so many names go in a list where the line would burst
         let c7 = Conf { progs: Conf::default().progs.map(|n| far(&n.replace("7zg", "7zz"))), ..c.clone() };
         let l = pack_line(&r(Kind::Seven, "x.7z"), &c7).unwrap();
-        assert!(!l.open && l.input == b"pw\npw\n" && l.args.contains(&"-p".into()), "{:?}", l.args);
+        assert!(!l.shows_pass && l.input == b"pw\npw\n" && l.args.contains(&"-p".into()), "{:?}", l.args);
         let l = unpack_line(Kind::Seven, &c7, Path::new("a"), Path::new("b"), Some("pw")).unwrap();
-        assert!(!l.open && l.input == b"pw\npw\n" && !l.args.iter().any(|a| a.starts_with("-p")), "{:?}", l.args);
+        assert!(!l.shows_pass && l.input == b"pw\npw\n" && !l.args.iter().any(|a| a.starts_with("-p")), "{:?}", l.args);
         assert!(pack_shows(Kind::Rar, 0, false, &c7) && pack_shows(Kind::Seven, 5, false, &c));
         assert!(!pack_shows(Kind::Seven, 5, false, &c7) && !pack_shows(Kind::Zip, 0, false, &c7));
         let many: Vec<PathBuf> = (0..60_000).map(|i| format!("C:/data/a long name {i}.txt").into()).collect();

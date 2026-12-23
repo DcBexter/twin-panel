@@ -224,9 +224,9 @@ fn target(e: &Entry) -> String {
 
 /// Takes the password of a connection that is gone out of the keyring, unless a copy of the connection still uses it.
 #[cfg(all(unix, not(target_os = "macos")))]
-fn ring_gone(app: &App, pass: &str) {
-    if pass.starts_with(keyring::PREFIX) && !app.ftps.iter().any(|e| e.pass == pass) {
-        keyring::forget(pass);
+fn ring_gone(app: &App, stored: &str) {
+    if stored.starts_with(keyring::PREFIX) && !app.ftps.iter().any(|e| e.pass == stored) {
+        keyring::forget(stored);
     }
 }
 
@@ -1227,7 +1227,7 @@ impl Details {
             e.protect = false;
         }
         #[cfg(all(unix, not(target_os = "macos")))]
-        let (sealed, to) = (e.pass.clone(), target(&e));
+        let (stored, to) = (e.pass.clone(), target(&e));
         let previous = match self.edit.as_ref().and_then(|n| find(&app.ftps, n)) {
             Some(i) => {
                 // a connection keeps its folder
@@ -1254,17 +1254,17 @@ impl Details {
             ));
         }
         #[cfg(all(unix, not(target_os = "macos")))]
-        self.keep_in_ring(app, &sealed, &to, &previous.map(|p| p.1.pass).unwrap_or_default());
+        self.keep_in_ring(app, &stored, &to, &previous.map(|p| p.1.pass).unwrap_or_default());
         Ok(())
     }
 
     /// Puts a new password into the keyring and takes the one it had before out of it.
     #[cfg(all(unix, not(target_os = "macos")))]
-    fn keep_in_ring(&mut self, app: &mut App, sealed: &str, to: &str, old: &str) {
+    fn keep_in_ring(&mut self, app: &mut App, stored: &str, to: &str, old: &str) {
         ring_gone(app, old);
         let de = app.de;
-        let new = sealed.starts_with(keyring::PREFIX) && sealed != old;
-        let Some(slot) = keyring::slot(sealed, to).filter(|_| new) else { return };
+        let new = stored.starts_with(keyring::PREFIX) && stored != old;
+        let Some(slot) = keyring::slot(stored, to).filter(|_| new) else { return };
         let (label, pass) = (format!("Twin Panel: {to}"), Zeroizing::new(std::mem::take(&mut self.pass)));
         app.spawn(tr(de, "Schlüsselbund", "Keyring"), move |_, _| match slot.store(&label, &pass) {
             Ok(()) => Out::Msg(String::new(), String::new(), false),

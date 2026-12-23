@@ -464,9 +464,9 @@ fn swap<'a>(v: &'a str, from: &'static str, to: &'static str) -> &'a str {
 }
 
 /// A place for one ready-made control inside `r`.
-pub fn cell(ui: &mut egui::Ui, r: Rect, salt: (usize, usize), on: bool) -> egui::Ui {
-    // the salt keeps a text field's cursor and focus from moving to the next page's field
-    let mut b = UiBuilder::new().id_salt(salt).max_rect(r).layout(egui::Layout::left_to_right(egui::Align::Center));
+pub fn cell(ui: &mut egui::Ui, r: Rect, id: (usize, usize), on: bool) -> egui::Ui {
+    // the id keeps a text field's cursor and focus from moving to the next page's field
+    let mut b = UiBuilder::new().id_salt(id).max_rect(r).layout(egui::Layout::left_to_right(egui::Align::Center));
     if !on {
         b = b.disabled();
     }
@@ -927,7 +927,7 @@ impl Win {
             // a setting that cannot work here is greyed and says why under the mouse
             let why = wired::limit(c.key, de);
             let on = why.is_none() && self.usable_in(row, n);
-            self.draw_kind(ui, cv, c, &Slot { r, salt: (self.page, j + n), on, de }, act);
+            self.draw_kind(ui, cv, c, &Slot { r, id: (self.page, j + n), on, de }, act);
             if let Some(t) = why {
                 more::hint(ctl(ui, r, ("limit", j + n), Sense::hover(), egui::Role::Label, t), t);
             }
@@ -971,21 +971,21 @@ impl Win {
 
     fn ctl_check(&mut self, ui: &mut egui::Ui, c: &Ctl, sl: &Slot) {
         let mut v = self.val(c.key) == "1";
-        if cell(ui, sl.r, sl.salt, sl.on).checkbox(&mut v, tr(sl.de, c.de, c.en)).changed() {
+        if cell(ui, sl.r, sl.id, sl.on).checkbox(&mut v, tr(sl.de, c.de, c.en)).changed() {
             self.put(c.key, if v { "1" } else { "0" }.into());
         }
     }
 
     fn ctl_radio(&mut self, ui: &mut egui::Ui, c: &Ctl, sl: &Slot) {
         let picked = self.set.get(c.key) == c.val;
-        if cell(ui, sl.r, sl.salt, sl.on).radio(picked, tr(sl.de, c.de, c.en)).clicked() {
+        if cell(ui, sl.r, sl.id, sl.on).radio(picked, tr(sl.de, c.de, c.en)).clicked() {
             self.set.set(c.key, c.val);
         }
     }
 
     fn ctl_button(&mut self, ui: &mut egui::Ui, cv: &Canvas, c: &Ctl, sl: &Slot, act: &mut Option<Act>) {
         let label = tr(sl.de, c.de, c.en);
-        let mut ui = cell(ui, sl.r, sl.salt, sl.on);
+        let mut ui = cell(ui, sl.r, sl.id, sl.on);
         if ui.add_sized(sl.r.size(), egui::Button::new(label)).clicked() && !self.push(c.key, sl.de) {
             let target = c.key.replacen("pick_", "", 1);
             match controls().find(|k| k.key == target && is_color(k)) {
@@ -1004,7 +1004,7 @@ impl Win {
         let mut s = swap(&self.val(c.key), from, to).to_string();
         let own = self.wired_items(c.key);
         let list: Vec<&str> = own.as_ref().map_or(to.split('|').collect(), |o| o.iter().map(String::as_str).collect());
-        let mut ui = cell(ui, sl.r, sl.salt, sl.on);
+        let mut ui = cell(ui, sl.r, sl.id, sl.on);
         let field = egui::TextEdit::singleline(&mut s).char_limit(2000).align(egui::Align2::LEFT_CENTER);
         let changed = ui.add_sized(vec2(sl.r.width() - 18.0, sl.r.height()), field).changed();
         let b = ui.add_sized(vec2(17.0, sl.r.height()), egui::Button::new(""));
@@ -1032,7 +1032,7 @@ impl Win {
         let cur = cur.min(items.len() - 1);
         // nothing picked yet (the key to redefine)
         let shown = if v.is_empty() { "" } else { items[cur].trim() };
-        let mut ui = cell(ui, sl.r, sl.salt, sl.on);
+        let mut ui = cell(ui, sl.r, sl.id, sl.on);
         ui.spacing_mut().interact_size.y = sl.r.height() - 2.0;
         let mut pick = None;
         let combo = egui::ComboBox::from_id_salt(c.key)
@@ -1061,7 +1061,7 @@ impl Win {
         cv.p.rect(r, 0.0, cv.white, Stroke::new(1.0, more::pal().edge), StrokeKind::Inside);
         let cur = self.val(c.key).parse::<usize>().ok();
         let mut b = UiBuilder::new()
-            .id_salt(sl.salt)
+            .id_salt(sl.id)
             .max_rect(r.shrink(2.0))
             .layout(egui::Layout::top_down_justified(egui::Align::Min));
         if !sl.on {
@@ -1089,7 +1089,7 @@ impl Win {
             .char_limit(2000)
             .align(egui::Align2::LEFT_CENTER)
             .hint_text(Win::wired_hint(c.key, sl.de));
-        if cell(ui, sl.r, sl.salt, sl.on).add_sized(sl.r.size(), field).changed() {
+        if cell(ui, sl.r, sl.id, sl.on).add_sized(sl.r.size(), field).changed() {
             self.put(c.key, s);
         }
     }
@@ -1106,7 +1106,7 @@ impl Win {
 
     fn ctl_label(&mut self, ui: &mut egui::Ui, c: &Ctl, sl: &Slot) {
         let (s, font) = self.label_text(c, sl.de);
-        let mut ui = cell(ui, sl.r, sl.salt, sl.on);
+        let mut ui = cell(ui, sl.r, sl.id, sl.on);
         ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
         ui.label(egui::RichText::new(s).font(font));
     }
@@ -1139,7 +1139,7 @@ impl Win {
         let r = sl.r;
         cv.p.rect(r, 0.0, cv.white, Stroke::new(1.0, more::pal().edge), StrokeKind::Inside);
         let mut s = self.set.get(c.key).to_string();
-        let mut b = UiBuilder::new().id_salt(sl.salt).max_rect(r.shrink(1.0));
+        let mut b = UiBuilder::new().id_salt(sl.id).max_rect(r.shrink(1.0));
         if !sl.on {
             b = b.disabled();
         }
@@ -1253,8 +1253,8 @@ fn width(ui: &egui::Ui, c: &Ctl, de: bool) -> Option<f32> {
 }
 
 /// A part of the window with a flow of its own.
-fn area(ui: &mut egui::Ui, r: Rect, salt: &str) -> egui::Ui {
-    ui.new_child(UiBuilder::new().id_salt(salt).max_rect(r).layout(egui::Layout::top_down(egui::Align::Min)))
+fn area(ui: &mut egui::Ui, r: Rect, name: &str) -> egui::Ui {
+    ui.new_child(UiBuilder::new().id_salt(name).max_rect(r).layout(egui::Layout::top_down(egui::Align::Min)))
 }
 
 /// What the window is drawn with: the painter and its colours.
@@ -1267,7 +1267,7 @@ struct Canvas<'a> {
 /// Where a control sits, its place in the page and whether it can be used.
 struct Slot {
     r: Rect,
-    salt: (usize, usize),
+    id: (usize, usize),
     on: bool,
     de: bool,
 }

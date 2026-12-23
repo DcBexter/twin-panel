@@ -504,7 +504,7 @@ fn pack_left(ui: &mut egui::Ui, d: &mut Draft, de: bool, packer: &pack::Conf) {
         let kind = pack_target(de, Path::new(""), d, packer).map_or(KINDS[d.kind].3, |t| t.kind);
         let program = d.sfx || kind == Kind::Seven && !d.more.is_empty();
         if pack::pack_shows(kind, pack_volume(de, d, false).unwrap_or(1), program, packer) {
-            pass_open(ui, de);
+            pass_warning(ui, de);
         }
     }
 }
@@ -525,7 +525,7 @@ fn pass_field(ui: &mut egui::Ui, de: bool, (arc, bad): (&Path, &str), text: &mut
 }
 
 /// Said before a password goes to a program that takes it in its command line only.
-fn pass_open(ui: &mut egui::Ui, de: bool) {
+fn pass_warning(ui: &mut egui::Ui, de: bool) {
     let text = tr(
         de,
         "Der Packer nimmt das Passwort nur in seiner Befehlszeile an. Solange er läuft, können andere Programme auf \
@@ -673,8 +673,8 @@ impl App {
 
     /// Asks for the password of `arc`; `bad` is what was wrong with the last one.
     fn pass_window(&mut self, arc: PathBuf, bad: String, f: Then) {
-        let open = pack::unpack_shows(&arc, &self.pack_conf());
-        self.dlg = Dlg::Pass { arc, text: String::new(), bad, open, then: Some(f) };
+        let shows_pass = pack::unpack_shows(&arc, &self.pack_conf());
+        self.dlg = Dlg::Pass { arc, text: String::new(), bad, shows_pass, then: Some(f) };
     }
 
     /// Runs `f` once `arc` can be listed: an archive of another format is converted first, a
@@ -1157,12 +1157,12 @@ impl App {
         let cancel_text = tr(de, "Abbrechen", "Cancel");
         let mut conf_page = None;
         match dlg {
-            Dlg::Pass { arc, text, bad, open, then } => {
+            Dlg::Pass { arc, text, bad, shows_pass, then } => {
                 let mut go = enter;
                 let r = more::modal(ctx, "arcpass").show(ctx, |ui| {
                     pass_field(ui, de, (arc, bad), text);
-                    if *open {
-                        pass_open(ui, de);
+                    if *shows_pass {
+                        pass_warning(ui, de);
                     }
                     more::buttons(ui, |ui| {
                         go |= more::push(ui, "OK");

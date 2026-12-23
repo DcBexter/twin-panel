@@ -914,7 +914,7 @@ pub struct SumWin {
     dir: PathBuf,
     names: Vec<String>,
     /// the checksum file of the names that are not made into files of their own
-    path: String,
+    file_name: String,
     /// an index into METHODS
     method: usize,
     each_file: bool,
@@ -938,13 +938,13 @@ pub fn open_sum(app: &mut App, names: Vec<String>, dir: PathBuf) {
         [one] => one.clone(),
         _ => dir.file_name().map(|n| n.text()).unwrap_or("checksums".into()),
     };
-    let path = format!("{stem}.{}", saved.extension());
+    let file_name = format!("{stem}.{}", saved.extension());
     let enabled = |key| app.set.free(key) == "1";
     let each_file = enabled("sum.files");
     app.tool(SumWin {
         dir,
         names,
-        path,
+        file_name,
         method,
         each_file,
         each_dir: !each_file && enabled("sum.dirs"),
@@ -955,12 +955,12 @@ pub fn open_sum(app: &mut App, names: Vec<String>, dir: PathBuf) {
 }
 
 impl SumWin {
-    /// Makes the checksum files: a ticked file or folder gets its own file named after it, the others share `path`.
+    /// Makes the checksum files: a ticked file or folder gets its own file named after it, the others share `file_name`.
     fn run(&mut self, app: &mut App) -> bool {
         let de = app.de;
         let title = tr(de, "Prüfsummen erzeugen", "Create checksums");
         let algo = METHODS[self.method];
-        let name = self.path.trim().to_string();
+        let name = self.file_name.trim().to_string();
         if name.is_empty() || !ok_step(&name) || name.contains(['/', '\\']) {
             app.error(tr(de, "Ungültiger Name", "Invalid name"));
             return true;
@@ -1104,7 +1104,7 @@ impl form::Tool for SumWin {
         });
         // the name follows the method: "a.sfv" becomes "a.md5"
         if self.method != before {
-            self.path = swap_sum_ext(&self.path, METHODS[before], METHODS[self.method]);
+            self.file_name = swap_sum_ext(&self.file_name, METHODS[before], METHODS[self.method]);
         }
         if closed || cancel {
             return false;
@@ -1120,10 +1120,10 @@ impl SumWin {
     /// The name of the checksum file, focused when the window opens.
     fn name_row(&mut self, ui: &mut egui::Ui, de: bool) {
         ui.label(tr(de, "Name der Prüfsummendatei:", "Name of the checksum file:"));
-        let te = ui.add(egui::TextEdit::singleline(&mut self.path).desired_width(f32::INFINITY));
+        let te = ui.add(egui::TextEdit::singleline(&mut self.file_name).desired_width(f32::INFINITY));
         if self.fresh {
             te.request_focus();
-            preselect(ui.ctx(), te.id, self.path.chars().count());
+            preselect(ui.ctx(), te.id, self.file_name.chars().count());
             self.fresh = false;
         }
     }
@@ -2218,12 +2218,12 @@ mod sum_tests {
         r.go(0, "d");
         r.mark(&["a.txt", "b.txt"]);
         r.menu("Dateien", "Erzeuge Prüfsummen...");
-        assert_eq!(form::state::<SumWin>(&mut r.app.dlg).unwrap().path, "d.sfv");
+        assert_eq!(form::state::<SumWin>(&mut r.app.dlg).unwrap().file_name, "d.sfv");
         assert!(r.sees(Role::RadioButton, "SHA256") && !r.greyed("SHA384") && !r.greyed("SHA256"));
         assert!(r.sees(Role::CheckBox, "Namen stets als UTF-8 schreiben"));
         // the name follows the method
         r.click(Role::RadioButton, "MD5", 0);
-        assert_eq!(form::state::<SumWin>(&mut r.app.dlg).unwrap().path, "d.md5");
+        assert_eq!(form::state::<SumWin>(&mut r.app.dlg).unwrap().file_name, "d.md5");
         r.click(Role::Button, "Abbrechen", 0);
         assert!(r.calm() && !r.has("d/d.md5"));
         r.menu("Dateien", "Erzeuge Prüfsummen...");
@@ -2239,7 +2239,7 @@ mod sum_tests {
         r.mark(&[]);
         r.on("b.txt");
         r.menu("Dateien", "Erzeuge Prüfsummen...");
-        assert_eq!(form::state::<SumWin>(&mut r.app.dlg).unwrap().path, "b.txt.md5");
+        assert_eq!(form::state::<SumWin>(&mut r.app.dlg).unwrap().file_name, "b.txt.md5");
         r.click(Role::RadioButton, "CRC32 (SFV)", 0);
         r.click(Role::CheckBox, "Eine Prüfsummendatei je Datei", 0);
         r.click(Role::CheckBox, "Wie unter Unix: Zeilenenden und / in Pfaden", 0);

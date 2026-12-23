@@ -756,13 +756,13 @@ pub fn hist_menu(ui: &mut egui::Ui, h: &HistRows, set: &conf::Settings, scroll: 
     });
     let icons = set.on("verlauf.symbole");
     let mut out = None;
-    let salt = egui::IdSalt::new("pic");
+    let spot = egui::IdSalt::new("pic");
     egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
         for (n, (label, dir)) in h.rows.iter().enumerate() {
             if n == h.split && n > 0 {
                 ui.separator();
             }
-            if hist_row(ui, label, &font, icons, salt, *scroll && n == h.focus) {
+            if hist_row(ui, label, &font, icons, spot, *scroll && n == h.focus) {
                 out = Some(dir.clone());
                 ui.close();
             }
@@ -778,17 +778,17 @@ fn hist_row(
     label: &str,
     font: &egui::FontId,
     icons: bool,
-    salt: egui::IdSalt,
+    spot: egui::IdSalt,
     to_focus: bool,
 ) -> bool {
     let label = egui::RichText::new(label).font(font.clone());
     let button = if icons {
-        egui::Button::new((egui::Atom::custom(salt, vec2(16.0, 16.0)), label))
+        egui::Button::new((egui::Atom::custom(spot, vec2(16.0, 16.0)), label))
     } else {
         egui::Button::new(label)
     };
     let r = button.atom_ui(ui);
-    if let Some(b) = r.rect(salt) {
+    if let Some(b) = r.rect(spot) {
         icon_at(ui.painter(), b, 23, 1.0);
     }
     if to_focus {
@@ -916,7 +916,7 @@ impl App {
     /// Side `i` shows another folder: one more visit for the list of often used ones.
     pub fn often_went(&mut self, i: usize) {
         let p = &self.panels[i];
-        if p.zip.is_none() && p.dir.is_absolute() && !self.x.pass {
+        if p.zip.is_none() && p.dir.is_absolute() && !self.x.plain_move {
             let max = self.set.num("verlauf.oft_max", 1, 10000);
             often_count(&mut self.x.often, &p.dir, max);
         }
