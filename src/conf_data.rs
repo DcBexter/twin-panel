@@ -595,7 +595,7 @@ pub const PAGES: &[Page] = &[
         label("", "Block zwischen zwei Laufwerken:", "Block between two drives:").sub(),
         field("kopieren.gross_anderes").wide(90).off().next(),
         label("", "KB", "KB").next(),
-        radio("kopieren.kopiermethode_nur_fuer", "2", "Der Explorer kopiert", "The Explorer copies").off(),
+        radio("kopieren.kopiermethode_nur_fuer", "2", "Das System kopiert", "The system copies").off(),
         head("Laufwerke", "Drives"),
         label("", "Gemeinsame Festplatte, etwa CD,EF:", "One disk in common, such as CD,EF:"),
         field("kopieren.selbe_platte").off().next(),

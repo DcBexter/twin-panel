@@ -11,6 +11,7 @@ use zip::write::SimpleFileOptions;
 
 #[path = "filejob.rs"]
 mod filejob;
+pub(crate) use filejob::BARE;
 pub use filejob::{case_only, same_data, say, Way, APPEND, RESUME};
 use filejob::{Found, Made, Order, Worker};
 
@@ -1160,6 +1161,8 @@ pub struct Plan {
     pub ntfs: bool,
     /// compare every copy with its source, on top of the settings
     pub verify: bool,
+    /// encrypted files may lie unencrypted at a target that cannot do better
+    pub bare: bool,
     /// unpacking: the folder names of the entries are kept; without, the files land in the target folder
     pub paths: bool,
     /// unpacking: the code page of the entry names; none = as the archive has them
@@ -1504,11 +1507,14 @@ pub struct Job {
     /// set while waiting for the person's answer about this file or folder
     pub ask: Option<PathBuf>,
     /// what is asked: 0 the file exists, 1 it is read-only, 2 hidden or a system file (overwriting);
-    /// 3 the folder is not empty, 4 read-only, 5 hidden or system (deleting); 6 not enough room; 7 a failure
+    /// 3 the folder is not empty, 4 read-only, 5 hidden or system (deleting); 6 not enough room; 7 a failure;
+    /// 8 the target cannot keep an encrypted file encrypted
     pub why: u8,
     pub conf: JobConf,
     /// "all" answers, one for each kind of question
-    all: [Option<bool>; 8],
+    all: [Option<bool>; 9],
+    /// the encrypted file that may lie unencrypted at the target
+    bare: Option<PathBuf>,
     once: Option<bool>,
     skipped: bool,
     pub errors: Vec<String>,
@@ -1710,13 +1716,48 @@ impl Job {
             if let Some(task) = self.tasks.pop_front() {
                 self.leave(task, &msg);
             }
-        } else if self.why == 7 {
-        } else {
+        } else if self.why == 8 {
+            self.answer_bare(yes, all);
+        } else if self.why != 7 {
             self.once = Some(yes);
             if all {
                 self.all[self.why as usize] = Some(yes);
             }
         }
+    }
+
+    /// The answer for an encrypted file the target can only store unencrypted: it is copied so, or left out.
+    fn answer_bare(&mut self, yes: bool, all: bool) {
+        self.plan.bare |= yes && all;
+        self.all[8] = all.then_some(yes);
+        match self.tasks.front() {
+            // a run of many knows nothing of this answer
+            Some(Task::Copy { src, .. }) if yes => (self.bare, self.alone) = (Some(src.clone()), true),
+            Some(Task::Copy { .. }) => {
+                let task = self.tasks.pop_front();
+                task.into_iter().for_each(|t| self.leave_bare(t));
+            }
+            _ => {}
+        }
+    }
+
+    /// An encrypted file stays where it is.
+    fn leave_bare(&mut self, task: Task) {
+        if let Task::Copy { src, .. } = &task {
+            let len = fs::metadata(src).map_or(0, |m| m.len());
+            self.work.ctl.bytes.fetch_add(len, Ordering::Relaxed);
+        }
+        self.settle(task, Ok(true), true);
+    }
+
+    /// The target can store this file only unencrypted. That is never done unasked.
+    fn ask_bare(&mut self, task: Task) {
+        if self.all[8] == Some(false) {
+            return self.leave_bare(task);
+        }
+        self.ask = Some(PathBuf::from(&self.current));
+        self.why = 8;
+        self.tasks.push_front(task);
     }
 
     /// The answer to "file exists" that holds from this file on: `over` as in `Plan::over`.
@@ -1944,6 +1985,7 @@ impl Job {
             }
             Ok(Made::Found(f)) => self.unfold(*f),
             Ok(Made::Ran(r)) => self.ran(*r),
+            Err(e) if e.to_string() == filejob::BARE => self.ask_bare(task),
             Err(e) => self.settle(task, Err(e), false),
         }
     }
@@ -2161,6 +2203,7 @@ impl Job {
             replace: !aside && fs::symlink_metadata(to).is_ok(),
             aside,
             add: std::mem::take(&mut self.add),
+            bare: self.plan.bare || self.bare.as_deref() == Some(src),
             ..Order::new((src, to), mv, len, &self.conf, &self.plan)
         }
     }
@@ -2214,7 +2257,7 @@ impl Job {
             None => return Ok(false),
             Some(false) => self.skipped = true,
             Some(true) if self.conf.shell_del && cfg!(windows) => {
-                self.work.start(task(false), move |_| crate::sys::shell_op(3, &p, None).map(|()| Made::Done))
+                self.work.start(task(false), move |_| crate::sys::shell_delete(&p).map(|()| Made::Done))
             }
             // file by file: that can be stopped, and what is protected in it is asked about
             Some(true) if dir => self.tasks.push_front(Task::List { items: vec![(p.clone(), p)], way: Way::Delete }),

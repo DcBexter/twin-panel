@@ -47,6 +47,14 @@ pub fn job_question(de: bool, why: u8) -> (&'static str, &'static str) {
             ),
             tr(de, "Kopieren", "Copy"),
         ),
+        8 => (
+            tr(
+                de,
+                "Die Datei ist verschlüsselt, das Ziel kann sie aber nur unverschlüsselt speichern. Trotzdem kopieren?",
+                "The file is encrypted, but the target can only store it unencrypted. Copy anyway?",
+            ),
+            tr(de, "Unverschlüsselt kopieren", "Copy unencrypted"),
+        ),
         _ => (tr(de, "Die Datei existiert bereits. Überschreiben?", "The file already exists. Overwrite?"), over),
     }
 }

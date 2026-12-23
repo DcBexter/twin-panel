@@ -716,7 +716,7 @@ impl Win {
             let w = wide[n].unwrap_or(share.clamp(80.0, if tall(c) { 2000.0 } else { 420.0 })).min(room);
             let (r, _) = ui.allocate_exact_size(vec2(w, self.height(ui, c, w, de)), Sense::hover());
             // a setting that cannot work here is greyed and says why under the mouse
-            let why = wired::limit(c.key, c.val, de);
+            let why = wired::limit(c.key, de);
             let on = why.is_none() && self.usable_in(row, n);
             self.draw_kind(ui, cv, c, &Slot { r, salt: (self.page, j + n), on, de }, act);
             if let Some(t) = why {

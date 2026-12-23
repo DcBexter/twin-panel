@@ -24,12 +24,15 @@ const FOLDER_THERE: &str = "a folder has this name already";
 const STREAMS: &str = "copied, but the original stays: its extra data streams do not fit on the target drive";
 const PIPE: &str = "a pipe, socket or device has no content to copy";
 const STOPPED: &str = "cancelled";
+/// This one is asked about, see `Job::bare`.
+pub(crate) const BARE: &str = "the target cannot store the file encrypted";
+const BARE_DIR: &str = "the original folder is encrypted, the new one is not: new files in it will not be encrypted";
 /// Added to an existing target: the whole new file, or only what it has beyond the target.
 pub const APPEND: u8 = 1;
 pub const RESUME: u8 = 2;
 
 /// What the job says here in German; the system's own messages come in the system's language.
-const DE: [(&str, &str); 8] = [
+const DE: [(&str, &str); 10] = [
     (ITSELF, "kann nicht in sich selbst kopiert oder bewegt werden"),
     (SAME, "Quelle und Ziel sind dieselbe Datei"),
     (DIFFERS, "die Kopie weicht vom Original ab"),
@@ -37,6 +40,8 @@ const DE: [(&str, &str); 8] = [
     (NOT_A_START, "die vorhandene Datei ist nicht der Anfang der neuen"),
     (FOLDER_THERE, "ein Ordner hat schon diesen Namen"),
     (STREAMS, "kopiert, aber das Original bleibt: Seine Zusatzdaten passen nicht auf das Ziellaufwerk"),
+    (BARE, "das Ziel kann die Datei nicht verschlüsselt speichern"),
+    (BARE_DIR, "der Ordner war verschlüsselt, der neue ist es nicht: Neue Dateien darin werden nicht verschlüsselt"),
     (PIPE, "eine Pipe, ein Socket oder Gerät hat keinen Inhalt zum Kopieren"),
 ];
 
@@ -451,6 +456,15 @@ fn plain(task: &Task, conf: &JobConf, plan: &Plan, ctl: &Ctl) -> Option<io::Resu
 pub(super) fn new_dir(src: &Path, dst: &Path) -> io::Result<()> {
     fs::create_dir_all(dst)?;
     dir_mode(src, dst, true);
+    #[cfg(windows)]
+    if let Ok(md) = fs::metadata(src) {
+        // what is written into it takes after it. A drive that cannot: `end_dir` and each secret file say so
+        for (kind, bit) in [(0, PACKED), (1, SECRET)] {
+            if attr(&md) & bit != 0 {
+                let _ = crate::sys::ntfs_flag(dst, kind, true);
+            }
+        }
+    }
     Ok(())
 }
 
@@ -464,6 +478,9 @@ pub(super) fn end_dir(
 ) -> io::Result<()> {
     if new {
         dress(src, dst, plan.ntfs)?;
+    }
+    if new && !plan.bare && secret(src, &fs::metadata(src)?) && !secret(dst, &fs::metadata(dst)?) {
+        return Err(oe(BARE_DIR));
     }
     if let (true, Some(t)) = (conf.dir_dates, time) {
         // a time that cannot be set is no reason to call the copy failed
@@ -488,17 +505,18 @@ pub(super) struct Order {
     pub verify: bool,
     /// the access rights travel along
     pub rights: bool,
-    /// the system's own copy in one go: the file manager's (true) or the plain one (false)
-    pub whole: Option<bool>,
+    /// the system's own routine moves the data
+    pub whole: bool,
     pub block: usize,
     /// the data goes to the disk before the copy counts as made
     pub sync: bool,
+    /// an encrypted file may lie unencrypted at the target
+    pub bare: bool,
 }
 
 impl Order {
     /// The copy of a file of `len` bytes to a place where nothing is yet.
     pub fn new((src, dst): (&Path, &Path), mv: bool, len: u64, conf: &JobConf, plan: &Plan) -> Order {
-        let shell = conf.method == 2 && cfg!(windows);
         let (block, sync) = conf.block(len, src, dst);
         Order {
             src: src.to_path_buf(),
@@ -509,9 +527,10 @@ impl Order {
             add: 0,
             verify: conf.verify || plan.verify,
             rights: plan.ntfs,
-            whole: (shell || (conf.method != 2 && conf.whole(src, dst))).then_some(shell),
+            whole: conf.method == 2 || conf.whole(src, dst),
             block,
             sync,
+            bare: plan.bare,
         }
     }
 }
@@ -579,8 +598,8 @@ fn copy(o: &Order, ctl: &Ctl) -> io::Result<Made> {
     let mut r = fs::File::open(&o.src)?;
     let md = r.metadata()?;
     let dir = o.dst.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
-    let (w, stage) = tempfile::Builder::new().prefix(".twin-").tempfile_in(dir)?.into_parts();
-    let (w, from) = fill(o, &mut r, w, &stage, md.len(), ctl)?;
+    let (w, stage) = stage(o, dir, &md)?.into_parts();
+    let (w, from) = fill(o, &mut r, w, &stage, &md, ctl)?;
     if o.sync || o.mv {
         w.sync_all()?;
     }
@@ -603,6 +622,72 @@ fn copy(o: &Order, ctl: &Ctl) -> io::Result<Made> {
     })
 }
 
+// what NTFS does with the data of a file: written with holes, compressed, encrypted (FILE_ATTRIBUTE_...)
+#[cfg(windows)]
+const HOLES: u32 = 0x200;
+#[cfg(windows)]
+const PACKED: u32 = 0x800;
+const SECRET: u32 = 0x4000;
+
+/// The attributes as Windows counts them; 0 elsewhere.
+fn attr(md: &fs::Metadata) -> u32 {
+    #[cfg(windows)]
+    return std::os::windows::fs::MetadataExt::file_attributes(md);
+    #[cfg(not(windows))]
+    {
+        let _ = md;
+        0
+    }
+}
+
+/// Whether the system keeps the file or folder `p` encrypted (EFS).
+fn secret(p: &Path, md: &fs::Metadata) -> bool {
+    // a real one would make keys for whoever runs the tests: there the name decides, and no target can take it
+    let played = cfg!(test) && p.extension().is_some_and(|e| e == "secret-in-tests");
+    played || attr(md) & SECRET != 0
+}
+
+/// The file the copy is written to first. What is encrypted at its source is so here before the first byte: a drive
+/// that cannot do that gets nothing. What is compressed or has holes stays so where the drive can.
+fn stage(o: &Order, dir: &Path, md: &fs::Metadata) -> io::Result<tempfile::NamedTempFile> {
+    let (mut own, mut hidden) = (attr(md), secret(&o.src, md));
+    if o.add == APPEND {
+        let old = fs::metadata(&o.dst)?;
+        (own, hidden) = (attr(&old), hidden || secret(&o.dst, &old));
+    }
+    let mut new = tempfile::Builder::new();
+    new.prefix(".twin-");
+    if hidden && !o.bare {
+        return locked(&new, dir);
+    }
+    let f = new.tempfile_in(dir)?;
+    #[cfg(windows)]
+    for (kind, bit) in [(0, PACKED), (2, HOLES)] {
+        if own & bit != 0 {
+            let _ = crate::sys::ntfs_file_flag(f.as_file(), kind, true);
+        }
+    }
+    let _ = own;
+    Ok(f)
+}
+
+/// A new file that is encrypted from the start.
+fn locked(new: &tempfile::Builder, dir: &Path) -> io::Result<tempfile::NamedTempFile> {
+    let f = new.make_in(dir, |p| {
+        let mut o = fs::File::options();
+        o.read(true).write(true).create_new(true);
+        #[cfg(windows)]
+        std::os::windows::fs::OpenOptionsExt::attributes(&mut o, if cfg!(test) { 0 } else { SECRET });
+        o.open(p)
+    });
+    match f {
+        // the errors around encrypted files, "not supported" and "wrong parameter"
+        Err(e) if matches!(win_error(&e), Some(6000..=6023 | 50 | 87)) => Err(oe(BARE)),
+        Ok(f) if attr(&f.as_file().metadata()?) & SECRET == 0 => Err(oe(BARE)),
+        f => f,
+    }
+}
+
 /// Puts the data into the prepared file `w`: the file, open for what comes after it, and the byte from which
 /// this copy wrote.
 fn fill(
@@ -610,19 +695,167 @@ fn fill(
     r: &mut fs::File,
     mut w: fs::File,
     stage: &Path,
-    len: u64,
+    md: &fs::Metadata,
     ctl: &Ctl,
 ) -> io::Result<(fs::File, u64)> {
-    if let (Some(shell), 0) = (o.whole, o.add) {
+    let whole = o.whole && o.add == 0;
+    #[cfg(windows)]
+    if whole && attr(md) & (HOLES | SECRET) == 0 {
         drop(w);
-        let w = whole(&o.src, stage, shell)?;
-        ctl.go()?;
-        ctl.bytes.fetch_add(len, Relaxed);
-        return Ok((w, 0));
+        system_copy(&o.src, stage, ctl)?;
+        // the marks came along; they are set again at the end
+        set_attrs(stage, [Some(false), None, Some(false), Some(false)])?;
+        return Ok((fs::File::options().read(true).write(true).open(stage)?, 0));
     }
-    let from = if o.add == APPEND { old_part(o, &mut w, ctl)? } else { 0 };
+    let _ = stage;
+    let mut from = 0;
+    if o.add == APPEND {
+        from = old_part(o, &mut w, ctl)?;
+    } else if with_holes(md) {
+        parts(r, &mut w, md.len(), &mut |r, w| pump(r, w, o.block, ctl), &mut |n| {
+            ctl.bytes.fetch_add(n, Relaxed);
+        })?;
+    } else if whole {
+        kernel(r, &mut w, ctl)?;
+    }
     pump(r, &mut w, o.block, ctl)?;
     Ok((w, from))
+}
+
+/// The system moves the data itself, piece by piece: on Linux it never comes here, and some drives only note that
+/// both files share it.
+fn kernel(r: &mut fs::File, w: &mut fs::File, ctl: &Ctl) -> io::Result<()> {
+    loop {
+        ctl.go()?;
+        let t = Instant::now();
+        // `io::copy` takes copy_file_range where both sides can, and reads and writes where not
+        match io::copy(&mut r.take(ctl.block(4 << 20) as u64), w)? {
+            0 => return Ok(()),
+            n => ctl.took(n as usize, t)?,
+        }
+    }
+}
+
+/// CopyFileExW: it tells how far it is after each piece, and that is where pause, cancel and speed limit take hold.
+#[cfg(windows)]
+fn system_copy(src: &Path, dst: &Path, ctl: &Ctl) -> io::Result<()> {
+    use std::ffi::c_void;
+    type Told<'a> = (&'a Ctl, u64, Instant);
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn CopyFileExW(
+            src: *const u16,
+            dst: *const u16,
+            tell: unsafe extern "system" fn(i64, i64, i64, i64, u32, u32, isize, isize, *mut c_void) -> u32,
+            told: *mut c_void,
+            cancel: *mut i32,
+            flags: u32,
+        ) -> i32;
+    }
+    /// 0 = go on, 1 = cancel. The first stream is the content of the file, that is what the window counts.
+    unsafe extern "system" fn tell(
+        _: i64,
+        _: i64,
+        _: i64,
+        done: i64,
+        stream: u32,
+        _: u32,
+        _: isize,
+        _: isize,
+        told: *mut c_void,
+    ) -> u32 {
+        // SAFETY: the pointer given to CopyFileExW below, which calls back only while it runs
+        let (ctl, seen, t) = unsafe { &mut *told.cast::<Told>() };
+        let new = if stream == 1 { (done as u64).saturating_sub(*seen) } else { 0 };
+        *seen += new;
+        let end = ctl.took(new as usize, *t);
+        *t = Instant::now();
+        end.is_err() as u32
+    }
+    let (s, d) = (wide(src), wide(dst));
+    let mut told: Told = (ctl, 0, Instant::now());
+    // SAFETY: both names end with a zero, and `told` outlives the call
+    let ok = unsafe { CopyFileExW(s.as_ptr(), d.as_ptr(), tell, (&raw mut told).cast(), std::ptr::null_mut(), 0) };
+    let e = io::Error::last_os_error();
+    ctl.go()?;
+    if ok != 0 {
+        Ok(())
+    } else {
+        Err(e)
+    }
+}
+
+// ---- files with holes ----
+
+/// Whether the file may hold less on the disk than it is long.
+fn with_holes(md: &fs::Metadata) -> bool {
+    #[cfg(unix)]
+    return std::os::unix::fs::MetadataExt::blocks(md) * 512 < md.len();
+    #[cfg(not(unix))]
+    return attr(md) & HOLES != 0;
+}
+
+/// Copies only the parts that hold data; between them the new file has holes as well (or zeros, where the drive has
+/// no holes). `skip` counts what is left out. Both files stand at the old end after it, for what was added since.
+fn parts(
+    r: &mut fs::File,
+    w: &mut fs::File,
+    len: u64,
+    copy: &mut dyn FnMut(&mut io::Take<&mut fs::File>, &mut fs::File) -> io::Result<u64>,
+    skip: &mut dyn FnMut(u64),
+) -> io::Result<()> {
+    use std::io::{Seek, SeekFrom::Start};
+    let mut at = 0;
+    while let Some((a, b)) = next_part(r, at, len) {
+        skip(a - at);
+        r.seek(Start(a))?;
+        w.seek(Start(a))?;
+        at = a + copy(&mut (&mut *r).take(b - a), w)?;
+        if at < b {
+            break; // it became shorter meanwhile
+        }
+    }
+    let end = r.metadata()?.len().min(len).max(at);
+    skip(end - at);
+    w.set_len(end)?;
+    r.seek(Start(end))?;
+    w.seek(Start(end))?;
+    Ok(())
+}
+
+/// The next part with data from `at` on (start, end), before `len`. A drive that does not tell: all of it.
+fn next_part(f: &fs::File, at: u64, len: u64) -> Option<(u64, u64)> {
+    if at >= len {
+        return None;
+    }
+    let (a, b) = data_from(f, at, len).unwrap_or(Some((at, len)))?;
+    let (a, b) = (a.max(at), b.min(len));
+    (a < b).then_some((a, b))
+}
+
+#[cfg(windows)]
+fn data_from(f: &fs::File, at: u64, len: u64) -> io::Result<Option<(u64, u64)>> {
+    crate::sys::allocated(f, at, len).map(|r| r.map(|(a, n)| (a, a + n)))
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn data_from(f: &fs::File, at: u64, len: u64) -> io::Result<Option<(u64, u64)>> {
+    use std::os::fd::AsRawFd;
+    let seek = |from: u64, what| {
+        // SAFETY: the file is open for the call; it only moves its place
+        let n = unsafe { libc::lseek(f.as_raw_fd(), from as libc::off_t, what) };
+        u64::try_from(n).map_err(|_| io::Error::last_os_error())
+    };
+    match seek(at, libc::SEEK_DATA) {
+        // nothing but a hole up to the end
+        Err(e) if e.raw_os_error() == Some(libc::ENXIO) => Ok(None),
+        a => a.map(|a| Some((a, seek(a, libc::SEEK_HOLE).unwrap_or(len)))),
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn data_from(_: &fs::File, _: u64, _: u64) -> io::Result<Option<(u64, u64)>> {
+    Err(oe("not known here"))
 }
 
 /// Appending: the existing target comes first. It is no part of what the window counts.
@@ -654,19 +887,6 @@ fn check(o: &Order, stage: &Path, md: &fs::Metadata, from: u64, ctl: &Ctl) -> io
     ctl.go()
 }
 
-/// The system's own copy of a file into the prepared one, open for what comes after it.
-/// ponytail: it goes in one piece; pause and cancel take hold after it, the speed limit does not
-fn whole(src: &Path, stage: &Path, shell: bool) -> io::Result<fs::File> {
-    if shell {
-        crate::sys::shell_op(2, src, Some(stage))?;
-    } else {
-        fs::copy(src, stage)?;
-    }
-    // the rights and marks came along; they are set again at the end
-    set_attrs(stage, [Some(false), None, Some(false), Some(false)])?;
-    fs::File::options().read(true).write(true).open(stage)
-}
-
 /// Copies all bytes from `r` to `w`; the number of them.
 fn pump(r: &mut impl Read, w: &mut impl Write, block: usize, ctl: &Ctl) -> io::Result<u64> {
     let (mut buf, mut all) = (vec![0; block.max(4096)], 0);
@@ -691,6 +911,9 @@ fn resume(o: &Order, ctl: &Ctl) -> io::Result<Made> {
     let mut r = fs::File::open(&o.src)?;
     let mut w = fs::File::options().read(true).write(true).open(&o.dst)?;
     let (md, old) = (r.metadata()?, w.metadata()?);
+    if !o.bare && secret(&o.src, &md) && !secret(&o.dst, &old) {
+        return Err(oe(BARE));
+    }
     if !fs::symlink_metadata(&o.dst)?.is_file() || old.len() > md.len() {
         return Err(oe(NOT_A_START));
     }
@@ -883,7 +1106,11 @@ fn extras(o: &Order, stage: &Path) -> bool {
     }
     #[cfg(not(windows))]
     {
-        copy_xattrs(from, stage, false);
+        copy_xattrs(from, stage, |n| n.starts_with(b"user."));
+        if o.replace && !o.rights {
+            // the access list goes on with the place, as the rights do
+            copy_xattrs(&o.dst, stage, |n| n == b"system.posix_acl_access");
+        }
         false
     }
 }
@@ -945,9 +1172,9 @@ fn streams(p: &Path) -> Vec<OsString> {
     out
 }
 
-/// The extended attributes of a file or folder: the user's own, or (`all`) access lists and the like as well.
+/// The extended attributes of a file or folder whose names `which` picks.
 #[cfg(target_os = "linux")]
-fn copy_xattrs(src: &Path, dst: &Path, all: bool) {
+fn copy_xattrs(src: &Path, dst: &Path, which: fn(&[u8]) -> bool) {
     use std::ffi::{c_char, c_int, c_void, CStr, CString};
     use std::os::unix::ffi::OsStrExt;
     extern "C" {
@@ -970,7 +1197,7 @@ fn copy_xattrs(src: &Path, dst: &Path, all: bool) {
         let n = listxattr(s.as_ptr(), list.as_mut_ptr().cast(), MAX);
         for name in list[..n.max(0) as usize].split_inclusive(|b| *b == 0) {
             let Ok(name) = CStr::from_bytes_with_nul(name) else { continue };
-            if !all && !name.to_bytes().starts_with(b"user.") {
+            if !which(name.to_bytes()) {
                 continue;
             }
             let v = getxattr(s.as_ptr(), name.as_ptr(), value.as_mut_ptr().cast(), MAX);
@@ -982,7 +1209,7 @@ fn copy_xattrs(src: &Path, dst: &Path, all: bool) {
 }
 
 #[cfg(all(unix, not(target_os = "linux")))]
-fn copy_xattrs(_: &Path, _: &Path, _: bool) {}
+fn copy_xattrs(_: &Path, _: &Path, _: fn(&[u8]) -> bool) {}
 
 /// A new folder is finished: its marks or rights, its extra data and (`rights`) its owner and access rules.
 pub(super) fn dress(src: &Path, dst: &Path, rights: bool) -> io::Result<()> {
@@ -1004,7 +1231,7 @@ pub(super) fn dress(src: &Path, dst: &Path, rights: bool) -> io::Result<()> {
     }
     #[cfg(unix)]
     {
-        copy_xattrs(src, dst, rights);
+        copy_xattrs(src, dst, if rights { |_| true } else { |n| n.starts_with(b"user.") });
         if rights {
             use std::os::unix::fs::MetadataExt;
             // only the superuser may give things away
@@ -1115,6 +1342,257 @@ mod tests {
         drop(j);
         assert_eq!(names(t.path()), ["dst", "src"]);
         assert_eq!(read(p("dst")).unwrap(), b"keep me");
+    }
+
+    /// The way of the page "Kopieren und Löschen" on which the system moves the data.
+    fn by_system(items: Vec<(PathBuf, PathBuf)>, mv: bool) -> Job {
+        let mut j = Job::copy("t", items, mv);
+        (j.conf.method, j.conf.ask_overwrite) = (2, false);
+        j
+    }
+
+    #[test]
+    fn the_systems_copy_stops_and_waits_within_a_file() {
+        let t = tempfile::tempdir().unwrap();
+        let p = |n: &str| t.path().join(n);
+        let data: Vec<u8> = (0..20 << 20).map(|i: u32| (i % 251) as u8).collect();
+        write(p("src"), &data).unwrap();
+        write(p("dst"), "keep me").unwrap();
+        // the first piece is through, and the speed limit holds the rest back for minutes
+        let mut j = by_system(vec![(p("src"), p("dst"))], false);
+        j.conf.rate = 16;
+        while j.work.ctl.bytes.load(Relaxed) == 0 {
+            j.step(TURN);
+        }
+        let at = j.work.ctl.bytes.load(Relaxed);
+        assert!(at < data.len() as u64, "it went in one piece");
+        // held, and the limit gone: it still does not move
+        (j.paused, j.conf.rate) = (true, 0);
+        j.step(TURN);
+        std::thread::sleep(TURN * 6);
+        assert_eq!(j.work.ctl.bytes.load(Relaxed), at, "it goes on in the pause");
+        let t0 = Instant::now();
+        drop(j);
+        assert!(t0.elapsed() < Duration::from_secs(1), "the cancel waited for the file");
+        assert_eq!((names(t.path()), read(p("dst")).unwrap()), (vec!["dst".into(), "src".into()], b"keep me".to_vec()));
+        // and on to the end, with the bytes counted once
+        let mut j = by_system(vec![(p("src"), p("dst"))], false);
+        assert_eq!(run(&mut j), None);
+        assert_eq!(j.work.ctl.bytes.load(Relaxed), data.len() as u64);
+        assert!(read(p("dst")).unwrap() == data);
+    }
+
+    #[test]
+    fn a_move_that_breaks_off_within_a_file_loses_nothing() {
+        let t = tempfile::tempdir().unwrap();
+        let p = |n: &str| t.path().join(n);
+        let data = vec![7u8; 12 << 20];
+        write(p("src"), &data).unwrap();
+        write(p("dst"), "keep me").unwrap();
+        let f = std::fs::File::options().read(true).write(true).open(p("src")).unwrap();
+        // the tail of the file cannot be read: another program has locked it, or here a disk that is full
+        #[cfg(windows)]
+        {
+            use std::os::windows::io::AsRawHandle;
+            #[link(name = "kernel32")]
+            extern "system" {
+                fn LockFile(f: isize, low: u32, high: u32, n: u32, n_high: u32) -> i32;
+            }
+            assert!(unsafe { LockFile(f.as_raw_handle() as isize, 9 << 20, 0, 1 << 20, 0) } != 0);
+        }
+        for whole in [false, true] {
+            let o =
+                Order { whole, ..Order::new((&p("src"), &p("dst")), true, 0, &JobConf::default(), &Plan::default()) };
+            let o = Order { replace: true, ..o };
+            let ctl = Ctl::default();
+            // `copy`, not `make`: within one drive that one would only rename
+            #[cfg(windows)]
+            assert!(copy(&o, &ctl).is_err(), "{whole}");
+            #[cfg(not(windows))]
+            {
+                ctl.stop.store(true, Relaxed);
+                assert!(copy(&o, &ctl).is_err(), "{whole}");
+            }
+            assert_eq!(names(t.path()), ["dst", "src"], "{whole}");
+            assert_eq!(read(p("dst")).unwrap(), b"keep me");
+        }
+        drop(f);
+        assert!(read(p("src")).unwrap() == data);
+    }
+
+    /// One test at a time on the memory drive: one of them fills it.
+    #[cfg(target_os = "linux")]
+    static SHM: Mutex<()> = Mutex::new(());
+
+    /// The shared memory of the build container is a small drive of its own.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_full_drive_loses_nothing() {
+        let _one = SHM.lock().unwrap_or_else(|e| e.into_inner());
+        let shm = Path::new("/dev/shm");
+        let room = vol_info(shm).1;
+        if room == 0 || room > 256 << 20 || same_dev(shm, &std::env::temp_dir()) {
+            return;
+        }
+        let (t, to) = (tempfile::tempdir().unwrap(), tempfile::tempdir_in(shm).unwrap());
+        let src = t.path().join("src");
+        write(&src, vec![7; room as usize + (1 << 20)]).unwrap();
+        for method in [0, 2] {
+            let mut j = Job::copy("t", vec![(src.clone(), to.path().join("dst"))], true);
+            j.conf.method = method;
+            assert_eq!(run(&mut j), Some(6));
+            j.answer(true, false);
+            assert_eq!(run(&mut j), Some(7), "{method}");
+            j.answer(false, false);
+            assert_eq!(run(&mut j), None);
+            assert!(names(to.path()).is_empty() && src.metadata().unwrap().len() > room, "{method}");
+        }
+    }
+
+    #[test]
+    fn holes_stay_holes() {
+        use std::io::{Seek, SeekFrom};
+        let t = tempfile::tempdir().unwrap();
+        let p = |n: &str| t.path().join(n);
+        const LEN: u64 = 64 << 20;
+        let mut f = std::fs::File::create_new(p("src")).unwrap();
+        #[cfg(windows)]
+        crate::sys::ntfs_flag(&p("src"), 2, true).unwrap();
+        for at in [5 << 20, 40 << 20] {
+            f.seek(SeekFrom::Start(at)).unwrap();
+            f.write_all(&[9; 100_000]).unwrap();
+        }
+        f.set_len(LEN).unwrap();
+        drop(f);
+        // how much of the file takes room on the drive
+        let used = |p: &Path| {
+            let f = std::fs::File::open(p).unwrap();
+            let (mut at, mut sum) = (0, 0);
+            while let Some((a, b)) = next_part(&f, at, LEN) {
+                (at, sum) = (b, sum + b - a);
+            }
+            sum
+        };
+        assert!(used(&p("src")) < 1 << 20, "no holes on this drive");
+        for method in [0, 2] {
+            let mut j = by_system(vec![(p("src"), p("dst"))], false);
+            (j.conf.method, j.conf.verify) = (method, true);
+            assert_eq!(run(&mut j), None);
+            assert!(j.errors.is_empty(), "{:?}", j.errors);
+            assert_eq!(j.work.ctl.bytes.load(Relaxed), LEN);
+            assert!(used(&p("dst")) < 1 << 20 && super::super::same_bytes(&p("src"), &p("dst")).unwrap(), "{method}");
+        }
+        // what was added after the look at its length comes along
+        let mut r = std::fs::File::open(p("src")).unwrap();
+        let mut w = std::fs::File::options().read(true).write(true).create_new(true).open(p("late")).unwrap();
+        parts(&mut r, &mut w, 41 << 20, &mut |r, w| io::copy(r, w), &mut |_| {}).unwrap();
+        io::copy(&mut r, &mut w).unwrap();
+        assert!(super::super::same_bytes(&p("src"), &p("late")).unwrap());
+    }
+
+    #[test]
+    fn an_encrypted_file_is_never_left_open_unasked() {
+        let t = tempfile::tempdir().unwrap();
+        let p = |n: &str| t.path().join(n);
+        // see `secret`: these count as encrypted, and nothing here can store them so
+        std::fs::create_dir(p("s")).unwrap();
+        for n in ["a", "b.secret-in-tests", "c.secret-in-tests", "d"] {
+            write(p("s").join(n), n).unwrap();
+        }
+        let open = |to: &str| names(&p(to)).iter().filter(|n| n.ends_with("-tests")).count();
+        let copy = |to: &str, mv| {
+            let mut j = by_system(vec![(p("s"), p(to))], mv);
+            assert_eq!(run(&mut j), Some(8));
+            assert!(j.current.ends_with(".secret-in-tests") && open(to) == 0, "{:?}", names(&p(to)));
+            j
+        };
+        // one of them, and not the other
+        let mut j = copy("one", false);
+        j.answer(true, false);
+        assert_eq!(run(&mut j), Some(8));
+        j.answer(false, false);
+        assert_eq!((run(&mut j), j.errors.len(), j.left_out), (None, 0, 1));
+        assert_eq!((names(&p("one")).len(), open("one")), (3, 1));
+        // a job that is given up leaves nothing
+        drop(copy("two", false));
+        assert_eq!(open("two"), 0);
+        // appending would lay it open as well
+        write(p("plain"), "x").unwrap();
+        for add in [APPEND, RESUME] {
+            let o = Order::new((&p("s/d"), &p("plain")), false, 1, &JobConf::default(), &Plan::default());
+            let o = Order { src: p("s/b.secret-in-tests"), add, replace: true, ..o };
+            assert!(make(&o, &Ctl::default()).is_err_and(|e| e.to_string() == BARE));
+            assert_eq!(read(p("plain")).unwrap(), b"x");
+        }
+        // "all of them"
+        let mut j = copy("three", false);
+        j.answer(true, true);
+        assert_eq!((run(&mut j), names(&p("three")).len()), (None, 4));
+        // a folder of that kind: told at its end, its files are there
+        std::fs::create_dir(p("d.secret-in-tests")).unwrap();
+        write(p("d.secret-in-tests/x"), "x").unwrap();
+        let mut j = by_system(vec![(p("d.secret-in-tests"), p("plain folder"))], false);
+        assert_eq!((run(&mut j), names(&p("plain folder"))), (Some(7), vec!["x".to_string()]));
+        assert!(say(true, &j.err_text).contains("verschlüsselt"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn compressed_files_and_folders_stay_so() {
+        use std::os::windows::fs::MetadataExt;
+        let t = tempfile::tempdir().unwrap();
+        let p = |n: &str| t.path().join(n);
+        std::fs::create_dir(p("s")).unwrap();
+        write(p("s/plain"), "x".repeat(100_000)).unwrap();
+        crate::sys::ntfs_flag(&p("s"), 0, true).unwrap();
+        write(p("s/small"), "x".repeat(100_000)).unwrap();
+        let packed = |p: &Path| std::fs::metadata(p).unwrap().file_attributes() & PACKED != 0;
+        assert!(packed(&p("s/small")) && !packed(&p("s/plain")));
+        for method in [0, 2] {
+            let to = p(&format!("to{method}"));
+            let mut j = by_system(vec![(p("s"), to.clone()), (p("s/small"), p(&format!("alone{method}")))], false);
+            j.conf.method = method;
+            assert_eq!(run(&mut j), None);
+            assert!(packed(&to) && packed(&to.join("small")) && packed(&p(&format!("alone{method}"))), "{method}");
+            assert_eq!(read(to.join("small")).unwrap().len(), 100_000);
+        }
+    }
+
+    /// An access list that gives one more user the right to read; made without any program for it.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn access_lists_go_along_or_stay_with_the_place() {
+        use std::ffi::CString;
+        let t = tempfile::tempdir().unwrap();
+        let p = |n: &str| t.path().join(n);
+        let c = |p: &Path| CString::new(p.to_str().unwrap()).unwrap();
+        let name = c"system.posix_acl_access";
+        let list: Vec<u8> =
+            [(1u16, 6u16, u32::MAX), (2, 4, 1234), (4, 4, u32::MAX), (16, 4, u32::MAX), (32, 0, u32::MAX)]
+                .iter()
+                .flat_map(|(tag, perm, id)| [&tag.to_le_bytes()[..], &perm.to_le_bytes(), &id.to_le_bytes()].concat())
+                .collect();
+        let list = [&2u32.to_le_bytes()[..], &list].concat();
+        let give = |p: &Path| unsafe {
+            libc::setxattr(c(p).as_ptr(), name.as_ptr(), list.as_ptr().cast(), list.len(), 0) == 0
+        };
+        let has = |p: &Path| unsafe { libc::getxattr(c(p).as_ptr(), name.as_ptr(), std::ptr::null_mut(), 0) > 0 };
+        write(p("src"), "s").unwrap();
+        write(p("old"), "o").unwrap();
+        if !give(&p("src")) {
+            return; // a drive without access lists
+        }
+        // plain copy: as ever, not along. With "access rights": along
+        for rights in [false, true] {
+            let plan = Plan { ntfs: rights, over: 1, ..Default::default() };
+            let mut j = Job::copy_plan("t", vec![(p("src"), p("new"))], false, plan);
+            assert_eq!((run(&mut j), has(&p("new"))), (None, rights));
+        }
+        // the place keeps its own when only the content is replaced
+        assert!(give(&p("old")));
+        write(p("bare"), "b").unwrap();
+        let mut j = by_system(vec![(p("bare"), p("old"))], false);
+        assert_eq!((run(&mut j), has(&p("old")), read(p("old")).unwrap()), (None, true, b"b".to_vec()));
     }
 
     #[test]
@@ -1322,9 +1800,10 @@ mod tests {
             add: 0,
             verify: true,
             rights: false,
-            whole: None,
+            whole: false,
             block: 4096,
             sync: false,
+            bare: false,
         };
         assert!(matches!(copy(&order, &Ctl::default()), Ok(Made::Done)));
         assert_eq!((names(t.path()), read(p("b")).unwrap()), (vec!["b".to_string()], b"123456".to_vec()));
@@ -1488,6 +1967,7 @@ mod tests {
             fn setxattr(p: *const c_char, n: *const c_char, v: *const c_void, size: usize, flags: c_int) -> c_int;
             fn getxattr(p: *const c_char, n: *const c_char, v: *mut c_void, size: usize) -> isize;
         }
+        let _one = SHM.lock().unwrap_or_else(|e| e.into_inner());
         let (Ok(a), b) = (tempfile::tempdir_in("/dev/shm"), tempfile::tempdir().unwrap()) else { return };
         if same_dev(a.path(), b.path()) {
             return;

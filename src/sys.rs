@@ -157,24 +157,17 @@ fn no() -> io::Error {
     io::Error::new(io::ErrorKind::Unsupported, "not available on this system")
 }
 
-/// The system's file manager moves (1), copies (2) or deletes for good (3): without questions and
-/// without windows of its own. Windows only.
-pub fn shell_op(func: u32, from: &Path, to: Option<&Path>) -> io::Result<()> {
+/// The system's file manager deletes for good: without questions and without windows of its own. Windows only.
+pub fn shell_delete(path: &Path) -> io::Result<()> {
     #[cfg(windows)]
     {
-        // a list of names ends with a second zero
-        let list = |p: &Path| {
-            // the shell reads only backslashes as separators
-            let mut w: Vec<u16> = wide(p).into_iter().map(|c| if c == 47 { 92 } else { c }).collect();
-            w.push(0);
-            w
-        };
-        let (f, t) = (list(from), to.map(list));
+        // the shell reads only backslashes as separators, and a list of names ends with a second zero
+        let list: Vec<u16> = wide(path).into_iter().map(|c| if c == 47 { 92 } else { c }).chain([0]).collect();
         let mut op = ShFileOp {
             hwnd: 0,
-            func,
-            from: f.as_ptr(),
-            to: t.as_ref().map_or(std::ptr::null(), |t| t.as_ptr()),
+            func: 3,
+            from: list.as_ptr(),
+            to: std::ptr::null(),
             // silent, yes to all, folders made without asking, no error windows
             flags: 0x4 | 0x10 | 0x200 | 0x400,
             aborted: 0,
@@ -190,7 +183,7 @@ pub fn shell_op(func: u32, from: &Path, to: Option<&Path>) -> io::Result<()> {
     }
     #[cfg(not(windows))]
     {
-        let _ = (func, from, to);
+        let _ = path;
         Err(no())
     }
 }
@@ -1129,7 +1122,6 @@ pub fn ntfs_flag(path: &Path, kind: u8, on: bool) -> io::Result<()> {
     #[cfg(windows)]
     {
         use std::os::windows::fs::OpenOptionsExt;
-        use std::os::windows::io::AsRawHandle;
         if kind == 1 {
             let w = wide(path);
             // SAFETY: the name ends with a zero
@@ -1144,33 +1136,63 @@ pub fn ntfs_flag(path: &Path, kind: u8, on: bool) -> io::Result<()> {
         }
         // read and write access, folders too
         let f = std::fs::File::options().read(true).write(true).custom_flags(0x0200_0000).open(path)?;
-        // FSCTL_SET_COMPRESSION takes the format (0 none, 1 default), FSCTL_SET_SPARSE a yes or no
-        let (code, input): (u32, Vec<u8>) =
-            if kind == 0 { (0x9C040, vec![on as u8, 0]) } else { (0x900C4, vec![on as u8]) };
-        let mut got = 0u32;
-        // SAFETY: the handle is open for the call, the input buffer has the length named
-        let ok = unsafe {
-            DeviceIoControl(
-                f.as_raw_handle() as isize,
-                code,
-                input.as_ptr(),
-                input.len() as u32,
-                std::ptr::null_mut(),
-                0,
-                &mut got,
-                std::ptr::null_mut(),
-            )
-        };
-        if ok != 0 {
-            Ok(())
-        } else {
-            Err(io::Error::last_os_error())
-        }
+        ntfs_file_flag(&f, kind, on)
     }
     #[cfg(not(windows))]
     {
         let _ = (path, kind, on);
         Err(no())
+    }
+}
+
+/// As `ntfs_flag`, for a file that is open with read and write access: 0 compressed, 2 sparse.
+#[cfg(windows)]
+pub fn ntfs_file_flag(f: &std::fs::File, kind: u8, on: bool) -> io::Result<()> {
+    // FSCTL_SET_COMPRESSION takes the format (0 none, 1 default), FSCTL_SET_SPARSE a yes or no
+    match kind {
+        0 => fsctl(f, 0x9C040, &[on as u8, 0], &mut []),
+        _ => fsctl(f, 0x900C4, &[on as u8], &mut []),
+    }
+    .map(drop)
+}
+
+/// The next piece of an open file from `at` on that takes room on the drive, before `len`: (start, length).
+#[cfg(windows)]
+pub fn allocated(f: &std::fs::File, at: u64, len: u64) -> io::Result<Option<(u64, u64)>> {
+    let ask: Vec<u8> = [at, len - at].iter().flat_map(|n| n.to_le_bytes()).collect();
+    let mut out = [0u8; 16];
+    // FSCTL_QUERY_ALLOCATED_RANGES; 234 = there are more than this one
+    match fsctl(f, 0x940CF, &ask, &mut out) {
+        Err(e) if e.raw_os_error() != Some(234) => return Err(e),
+        Ok(n) if n < 16 => return Ok(None),
+        _ => {}
+    }
+    let [a, n] = [0, 8].map(|i| u64::from_le_bytes(std::array::from_fn(|k| out[i + k])));
+    Ok(Some((a, n)))
+}
+
+/// Sends a control code to the driver of an open file; the number of bytes that came back.
+#[cfg(windows)]
+fn fsctl(f: &std::fs::File, code: u32, input: &[u8], out: &mut [u8]) -> io::Result<u32> {
+    use std::os::windows::io::AsRawHandle;
+    let mut got = 0u32;
+    // SAFETY: the handle is open for the call, both buffers have the lengths named
+    let ok = unsafe {
+        DeviceIoControl(
+            f.as_raw_handle() as isize,
+            code,
+            input.as_ptr(),
+            input.len() as u32,
+            out.as_mut_ptr().cast(),
+            out.len() as u32,
+            &mut got,
+            std::ptr::null_mut(),
+        )
+    };
+    if ok != 0 {
+        Ok(got)
+    } else {
+        Err(io::Error::last_os_error())
     }
 }
 
