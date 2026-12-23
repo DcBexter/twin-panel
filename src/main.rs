@@ -615,6 +615,8 @@ struct ListOpts {
     /// the saved searches, and the patterns of the colours by type: a filter, a colour or a rule can name a search
     saved: Vec<(String, find::Query)>,
     types: Vec<String>,
+    /// what those searches found in the text of files
+    looks: filter::Looks,
 }
 
 #[derive(Clone, Default)]
@@ -1087,6 +1089,9 @@ fn path_text(pan: &Panel) -> String {
         shown.push(sep);
     }
     shown += if pan.x.filter.is_empty() { "*.*" } else { &pan.x.filter };
+    if pan.x.looking {
+        shown += " …";
+    }
     shown
 }
 
@@ -4161,6 +4166,7 @@ impl eframe::App for App {
         self.keys(&ctx);
         self.work(&ctx);
         self.watch_frame(&ctx, ctx.input(|i| i.focused));
+        self.looks_frame(&ctx);
         self.update_frame(&ctx);
         self.import_frame();
         self.ftp_frame(&ctx);

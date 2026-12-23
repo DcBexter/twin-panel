@@ -1,7 +1,7 @@
 //! The search window, saved searches, and the selection types built from them.
 use super::{
-    conf, copydlg, egui, extra, form, fsops, hash, mech, more, ops, pack, place, preselect, props, sys, tools, tr,
-    vec2, viewer, App, Arc, AtomicU8, Dlg, Entry, HashMap, Key, Mutex, Ordering, Path, PathBuf,
+    conf, copydlg, egui, extra, filter, form, fsops, hash, mech, more, ops, pack, place, preselect, props, sys, tools,
+    tr, vec2, viewer, App, Arc, AtomicU8, Dlg, Entry, HashMap, Key, Mutex, Ordering, Path, PathBuf,
 };
 use crate::place::Place;
 use chrono::Datelike;
@@ -379,7 +379,7 @@ pub struct Job {
     /// the pattern asks for the start or end of a word or of the text
     edges: bool,
     /// a search that is stopped does not read a big file to its end
-    stop: tools::Stop,
+    pub stop: tools::Stop,
 }
 
 impl Job {
@@ -458,6 +458,21 @@ impl Job {
 
     /// The whole question for a file or folder on a drive.
     pub fn fits(&mut self, path: &Path, md: &fs::Metadata) -> bool {
+        self.outside(path, md) && self.inside(path, md)
+    }
+
+    /// The search as it was typed.
+    pub fn query(&self) -> &Query {
+        &self.q
+    }
+
+    /// What the text in the file says; true when no text is asked for.
+    pub fn inside(&mut self, path: &Path, md: &fs::Metadata) -> bool {
+        !self.has_text() || self.text_in(path, md) != self.q.not
+    }
+
+    /// Everything but the text in the file.
+    fn outside(&mut self, path: &Path, md: &fs::Metadata) -> bool {
         let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
         let mtime = md.modified().ok().map_or(0, |t| chrono::DateTime::<chrono::Local>::from(t).timestamp());
         if !self.light(&name, md.is_dir(), md.len(), mtime) {
@@ -472,11 +487,9 @@ impl Job {
         if !self.rules.is_empty() {
             let (rules, cx) = (&self.rules, &mut self.cx);
             let mut ok = |r: &props::Rule| r.ok(path, md, cx);
-            if !if self.q.any { rules.iter().any(&mut ok) } else { rules.iter().all(&mut ok) } {
-                return false;
-            }
+            return if self.q.any { rules.iter().any(&mut ok) } else { rules.iter().all(&mut ok) };
         }
-        !self.has_text() || self.text_in(path, md) != self.q.not
+        true
     }
 
     fn text_in(&mut self, path: &Path, md: &fs::Metadata) -> bool {
@@ -2296,9 +2309,21 @@ impl Filter {
         }
     }
 
-    /// A saved search that looks for text inside the files: too slow for every reading of a folder.
-    pub fn reads_files(&self) -> bool {
-        matches!(self, Filter::Saved(j) if j.has_text())
+    /// The same without a wait for the text in the file: `looks` reads it in the background. None = not known yet,
+    /// or never known, as in archives and on servers.
+    pub fn look(&mut self, e: &Entry, dir: Option<&Path>, looks: &filter::Looks) -> Option<bool> {
+        let Filter::Saved(j) = self else { return Some(self.ok(e, dir)) };
+        if !j.has_text() {
+            return Some(self.ok(e, dir));
+        }
+        if !j.light(extra::leaf(&e.name), e.is_dir, e.size, e.mtime) {
+            return Some(false);
+        }
+        let file = dir?.join(&e.name);
+        match fs::metadata(&file) {
+            Ok(md) if j.outside(&file, &md) => looks.ask(j.query(), file, &md),
+            _ => Some(false),
+        }
     }
 }
 

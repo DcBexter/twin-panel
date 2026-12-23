@@ -613,9 +613,9 @@ fn saved_searches_filter_and_colour() {
     assert_eq!((r.names(0), r.app.panels[0].x.filter.as_str()), (vec!["..", "sub", "big.txt"], ">Big"));
     r.app.filter_set(0, "<^sm.*t$");
     assert_eq!(r.names(0), ["..", "sub", "small.txt"]);
+    // text in files: the files come in once they were read
     r.app.filter_set(0, ">Text");
-    assert_eq!(r.said().0, "Filter");
-    r.key(Key::Escape, NONE);
+    until(&mut r, |r| r.names(0) == ["..", "sub", "big.txt", "small.txt"]);
     r.key(Key::F10, CTRL);
     assert_eq!(r.names(0).len(), 4);
 }
@@ -732,4 +732,47 @@ fn locked_tabs_close_after_a_question() {
     assert_eq!(r.app.tabs[0].len(), 3);
     r.key(Key::Enter, NONE);
     assert!(r.app.tabs[0].len() < 2);
+}
+
+/// Runs frames until `want` holds.
+fn until(r: &mut Rig, mut want: impl FnMut(&mut Rig) -> bool) {
+    let t = Instant::now();
+    while !want(r) {
+        assert!(t.elapsed() < Duration::from_secs(20), "it never came: {:?}", r.names(0));
+        std::thread::sleep(Duration::from_millis(10));
+        r.run(vec![], NONE);
+    }
+}
+
+#[test]
+fn text_in_files_filters_colours_and_picks_views() {
+    let files = [("in/a.txt", "needle"), ("in/b.txt", "hay"), ("in/c.txt", "more needles"), ("other/x.txt", "hay")];
+    let mut r = Rig::plain("panel-text", &files);
+    let q = crate::find::Query { text_on: true, text: "needle".into(), ..Default::default() };
+    r.app.set.set_recs("searches", &[q.rec("Needle")]);
+    r.app.set.set_recs("types", &[vec![">Needle".into(), "#ff0000".into()]]);
+    let rec = |f: &[&str]| f.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+    r.app.set.set_recs("modes", &[rec(&["-"]), rec(&["Brief", "1"])]);
+    r.app.set.set_recs("rules", &[rec(&["R", "1", "", ">Needle"])]);
+    r.set("farben.nach_typ", "1");
+    r.set(modes::AUTO, "1");
+    let red = |r: &Rig| {
+        let all = r.app.panels[0].entries.iter();
+        let red = all.filter(|e| more::row_colors(&r.app.opts, 0, e, false).1 == egui::Color32::RED);
+        red.map(|e| e.name.clone()).collect::<Vec<_>>()
+    };
+    r.go(0, "other");
+    r.app.went(0, Path::new(""));
+    r.app.panels[0].dir = r.p("in");
+    r.app.reload();
+    r.app.went(0, &r.p("other"));
+    until(&mut r, |r| red(r) == ["a.txt", "c.txt"] && r.app.panels[0].mode == 1);
+    r.app.filter_set(0, ">Needle");
+    assert_eq!(r.names(0), ["..", "a.txt", "c.txt"], "known by now");
+    // a file that changes is read again, the others are not
+    fsops::set_mtime(&r.p("in/a.txt"), std::time::UNIX_EPOCH + Duration::from_secs(1_600_000_000)).unwrap();
+    std::fs::write(r.p("in/b.txt"), "a needle now").unwrap();
+    r.app.reload();
+    assert!(r.app.panels[0].x.looking);
+    until(&mut r, |r| r.names(0) == ["..", "a.txt", "b.txt", "c.txt"] && !r.app.panels[0].x.looking);
 }

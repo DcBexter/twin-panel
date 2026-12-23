@@ -682,6 +682,31 @@ fn dir_fits(pat: &str, dir: &Path) -> bool {
     pat.is_empty() || mech::wild_one(pat, &d) || mech::wild_one(pat, &with)
 }
 
+/// Yes when one of the answers is, else open (None) when one is, else no.
+fn first_yes(answers: impl Iterator<Item = Option<bool>>) -> Option<bool> {
+    let mut open = false;
+    for a in answers {
+        match a {
+            Some(true) => return a,
+            None => open = true,
+            _ => {}
+        }
+    }
+    (!open).then_some(false)
+}
+
+/// Whether the folder of a panel is the one of a sub-rule and holds a file of its types; None = not known yet.
+fn rule_fits((dir, types): &(String, String), p: &Panel, lo: &super::ListOpts) -> Option<bool> {
+    if !dir_fits(dir, &p.dir) {
+        return Some(false);
+    }
+    if types.is_empty() {
+        return Some(true);
+    }
+    let Ok(mut f) = super::find::Filter::with(&lo.saved, types, false) else { return Some(false) };
+    first_yes(p.entries.iter().filter(|e| !e.is_dir).map(|e| f.look(e, Some(&p.dir), &lo.looks)))
+}
+
 impl App {
     /// The mouse moved the left edge of column `col` of side `a` by `by` steps; 0 = it let go. A column of the user's
     /// own takes the room from its left neighbour; the full list and the comments have their places in the settings.
@@ -792,20 +817,19 @@ impl App {
 
     /// Side `i` shows another folder: the first rule that fits puts its view mode on.
     pub fn mode_auto(&mut self, i: usize) {
+        self.panels[i].x.mode_open = false;
         let lo = self.panels[i].list.clone();
         let p = &self.panels[i];
         if !lo.views.auto || p.zip.is_some() || p.remote.is_some() {
             return;
         }
-        let any = |types: &str| {
-            let f = super::find::Filter::with(&lo.saved, types, false).ok().filter(|f| !f.reads_files());
-            f.is_some_and(|mut f| p.entries.iter().any(|e| !e.is_dir && f.ok(e, Some(&p.dir))))
-        };
-        let fits = |(dir, types): &(String, String)| dir_fits(dir, &p.dir) && (types.is_empty() || any(types));
         // estimated: of several sub-rules one that fits is enough
-        let hit = lo.views.rules.iter().find(|r| r.subs.iter().any(fits)).map(|r| r.mode);
-        if let Some(n) = hit.filter(|n| *n != p.x.vmode) {
-            self.mode_set(i, n);
+        let fits = |r: &Rule| first_yes(r.subs.iter().map(|s| rule_fits(s, p, &lo)));
+        match lo.views.rules.iter().map(|r| (r.mode, fits(r))).find(|r| r.1 != Some(false)) {
+            // the text of files decides, and it is still being read: `looks_frame` asks again
+            Some((_, None)) => self.panels[i].x.mode_open = true,
+            Some((n, _)) if n != p.x.vmode => self.mode_set(i, n),
+            _ => {}
         }
     }
 

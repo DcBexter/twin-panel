@@ -30,7 +30,7 @@ impl Watch {
 }
 
 /// A panel that is read from the disk itself: not a server, an archive or the folder tree.
-fn local(p: &Panel) -> bool {
+pub fn local(p: &Panel) -> bool {
     p.remote.is_none() && p.zip.is_none() && p.tree.is_none()
 }
 
@@ -68,7 +68,7 @@ fn picture(dir: &Path, deep: bool) -> u64 {
 impl App {
     /// Reads one side again; marks and cursor stay. The watcher can put new names below the others
     /// and leaves the counts of the status line and the free room of the head alone unless told otherwise.
-    fn reread(&mut self, i: usize, watcher: bool) {
+    pub fn reread(&mut self, i: usize, watcher: bool) {
         let on = |k: &str| self.set.on(k);
         let (at_end, foot, head) = (
             on("refresh.neue_dateien_am"),

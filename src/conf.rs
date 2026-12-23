@@ -349,6 +349,7 @@ pub fn list_opts(s: &Settings) -> ListOpts {
         views: modes::parse(s),
         saved: super::find::saved(s),
         types: more::type_colors(s).into_iter().map(|t| t.0).collect(),
+        looks: Default::default(),
     }
 }
 
@@ -1127,7 +1128,10 @@ impl App {
         super::lnx::set_terminal(self.set.get("viewer.terminal"));
         tools::HOUR_OFF.store(self.opts.hour_diff, Ordering::Relaxed);
         self.wired_changed();
-        let list = Arc::new(list_opts(&self.set));
+        let mut list = list_opts(&self.set);
+        // what was found in files stays known
+        list.looks = self.panels[0].list.looks.clone();
+        let list = Arc::new(list);
         for p in self.panels.iter_mut().chain(self.tabs.iter_mut().flatten()) {
             p.list = list.clone();
             let limit = self.opts.hist_max;

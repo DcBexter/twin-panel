@@ -187,6 +187,9 @@ pub struct PanelX {
     pub sort_kept: Option<(Order, Vec<Order>)>,
     /// the file filter to come back to
     pub filter_kept: Option<(String, bool)>,
+    /// the text of some files is still being read for the filter, and for the rules that pick a view mode
+    pub looking: bool,
+    pub mode_open: bool,
     /// the folder `quick`, `only` and `branch_of` belong to
     pub at: PathBuf,
     /// tab: 0 free, 1 locked, 2 locked but folder changes allowed
@@ -309,6 +312,8 @@ pub struct AppX {
     pub mode_runs: Option<(std::time::Instant, u8)>,
     /// the fonts in use: file, name, size of the list, main window and dialog fonts
     pub fonts: [Option<(String, String, f32)>; 7],
+    /// when answers about the text in files go into the lists again
+    pub look_next: Option<Instant>,
     /// switches set for this run alone, by their key: how they stand, and what the settings file keeps
     pub unsaved: HashMap<&'static str, (bool, bool)>,
     pub icon_lib: String,
@@ -2026,17 +2031,8 @@ impl App {
     /// The filter typed for the panel `a`: the quick filter, or the file pattern.
     /// Side `a` lists only the files that fit: wildcards, a regular expression or a saved search.
     pub fn filter_set(&mut self, a: usize, pat: &str) {
-        match find::Filter::new(&self.set, pat, self.de) {
-            Err(e) => return self.error(e),
-            Ok(f) if f.reads_files() => {
-                let text = tr(
-                    self.de,
-                    "Eine Suche nach Text in Dateien ist als Filter zu langsam. Bitte über die Dateisuche ausführen.",
-                    "A search for text in files is too slow for a filter. Please run it in the search window.",
-                );
-                return self.info(tr(self.de, "Filter", "Filter"), text);
-            }
-            Ok(_) => {}
+        if let Err(e) = find::Filter::new(&self.set, pat, self.de) {
+            return self.error(e);
         }
         let p = &mut self.panels[a];
         p.x.filter = if pat == "*.*" || pat == "*" { String::new() } else { pat.to_string() };
