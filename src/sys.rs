@@ -518,7 +518,8 @@ pub fn shortcut(target: &Path, link: &Path) -> io::Result<()> {
     }
 }
 
-/// Starts a file as another user; the system asks for the name and password.
+/// Starts a file as another user; the system asks for the name and password. (Linux: `runas::linux`)
+#[cfg(any(windows, target_os = "macos"))]
 pub fn open_as(path: &Path) -> io::Result<()> {
     #[cfg(windows)]
     return shell("runasuser", path);

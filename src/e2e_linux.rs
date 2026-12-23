@@ -292,3 +292,55 @@ fn a_locked_folder_offers_the_administrator() {
     r.wait();
     assert!(r.calm() && r.has("d/c.txt") && !r.has("d/b.txt"));
 }
+
+#[test]
+fn programs_start_as_the_administrator_and_as_another_user() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut r = desk("other-rights", &[("t.txt", "x"), ("a=b/tool", "\x7fELF")]);
+    for (name, text) in [("tool", "\x7fELF..libc.so.6"), ("window", "\x7fELF..libgtk-3.so.0"), ("a=b/tool", "\x7fELF")]
+    {
+        write(&r, name, text);
+        std::fs::set_permissions(r.p(name), std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    r.app.reload();
+    r.settle();
+    let to = format!("--chdir={}", r.base.display());
+    let path = |r: &Rig, n: &str| r.p(n).display().to_string();
+    // a tool runs in a terminal, and each word stays a word of its own
+    r.app.run_line("*./tool \"a b;$(x)\" -y");
+    let s = started().remove(0);
+    let from = s.iter().position(|w| w == "pkexec").unwrap();
+    assert_eq!(s[0], path(&r, "xdg/term/xterm"));
+    assert!(!s[from - 2].contains("tool"));
+    assert_eq!(
+        s[from..],
+        ["pkexec", "/usr/bin/env", &to, &r.base.join("./tool").display().to_string(), "a b;$(x)", "-y"]
+    );
+    // `env` would run the word behind such a path
+    r.app.run_line("*./a=b/tool rm");
+    assert!(started().is_empty() && r.said().1.contains("\"=\""));
+    r.app.run_line("*./gone");
+    assert!(started().is_empty() && r.said().1.contains("./gone"));
+    // another user: only one that exists; the program of the type opens a text
+    r.on("t.txt");
+    r.app.command("cm_OpenAsUser");
+    r.settle();
+    assert_eq!(r.input(), "root");
+    r.fill(0, "--no such user");
+    r.key(Key::Enter, NONE);
+    assert!(started().is_empty() && r.said().1.contains("--no such user"));
+    r.on("tool");
+    r.app.command("cm_OpenAsUser");
+    r.settle();
+    r.fill(0, "daemon");
+    r.key(Key::Enter, NONE);
+    let s = started().remove(0);
+    let from = s.iter().position(|w| w == "pkexec").unwrap();
+    assert_eq!(s[from..], ["pkexec", "--user", "daemon", "/usr/bin/env", &to, &path(&r, "tool")]);
+    // the name is offered the next time
+    r.app.command("cm_OpenAsUser");
+    r.settle();
+    assert_eq!(r.input(), "daemon");
+    r.key(Key::Escape, NONE);
+    assert!(r.calm());
+}

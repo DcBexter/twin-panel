@@ -8,6 +8,7 @@ use std::ffi::{OsStr, OsString};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Mutex;
 
 /// Terminal programs, the desktop's own choice first, with the words that come before a command line.
 const TERMINALS: [(&str, &[&str]); 21] = [
@@ -62,20 +63,39 @@ fn executable(p: &Path) -> bool {
     std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
 }
 
+/// What a thread has to tell the person once the window looks: what went wrong with a program started before.
+static LATE: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+pub fn tell(text: &str) {
+    LATE.lock().unwrap_or_else(|e| e.into_inner()).push(text.to_string());
+}
+
+/// The oldest thing that was told and not shown yet.
+pub fn told() -> Option<String> {
+    let mut late = LATE.lock().unwrap_or_else(|e| e.into_inner());
+    (!late.is_empty()).then(|| late.remove(0))
+}
+
 /// Starts a program that lives on without this one. Its end is waited for in a thread, so that no dead process stays.
 pub fn start(c: &mut Command) -> io::Result<()> {
+    start_then(c, |_| ())
+}
+
+/// The same; `then` gets the exit code in that thread.
+pub fn start_then(c: &mut Command, then: impl FnOnce(Option<i32>) + Send + 'static) -> io::Result<()> {
     #[cfg(test)]
     {
         let words = std::iter::once(c.get_program()).chain(c.get_args());
         let words = words.map(|w| w.to_string_lossy().into_owned()).collect();
         STARTED.with(|s| s.borrow_mut().push(words));
+        drop(then);
         Ok(())
     }
     #[cfg(not(test))]
     {
         use std::os::unix::process::CommandExt;
         let mut child = c.process_group(0).stdin(std::process::Stdio::null()).spawn()?;
-        std::thread::spawn(move || child.wait());
+        std::thread::spawn(move || then(child.wait().ok().and_then(|s| s.code())));
         Ok(())
     }
 }

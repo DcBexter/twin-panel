@@ -153,6 +153,9 @@ pub enum Q {
     BarPar,
     /// the text behind the command in `AppX::ask_word`
     Text,
+    /// the user who opens the file in `AppX::as_user`
+    #[cfg(all(unix, not(target_os = "macos")))]
+    AsUser,
 }
 
 /// A column to sort by, and whether downwards.
@@ -161,6 +164,8 @@ pub type Order = (u8, bool);
 /// What a panel remembers for these commands.
 #[derive(Clone, Default)]
 pub struct PanelX {
+    /// when the list was read from the disk
+    pub read_at: Option<std::time::SystemTime>,
     /// only files fitting this pattern are listed
     pub filter: String,
     /// only programs are listed
@@ -339,6 +344,8 @@ pub struct AppX {
     pub chain_n: u16,
     /// the command whose text is being asked for
     pub ask_word: String,
+    #[cfg(all(unix, not(target_os = "macos")))]
+    pub as_user: Option<PathBuf>,
     /// the window fills the screen when it opens
     pub maxed: bool,
     /// from the settings file: the order each panel had, and the name its cursor stood on
@@ -1988,6 +1995,14 @@ impl App {
                     self.command(&format!("{word} {text}"));
                 }
             }
+            #[cfg(all(unix, not(target_os = "macos")))]
+            Q::AsUser => {
+                let Some(path) = self.x.as_user.take().filter(|_| !text.is_empty()) else { return };
+                match crate::runas::linux::open_as(&path, text, self.de) {
+                    Ok(()) => crate::form::remember(&mut self.set, "asuser", text),
+                    Err(e) => self.error(e),
+                }
+            }
             Q::BarPar => {
                 if let Some(b) = self.x.bar_wait.take() {
                     self.bar_go(&b, text);
@@ -2530,6 +2545,19 @@ impl App {
         copydlg::open_copy(self, copydlg::Kind::Link);
     }
 
+    /// The person names the user; the login window asks for the administrator's password.
+    #[cfg(all(unix, not(target_os = "macos")))]
+    fn open_as(&mut self) {
+        let Some(path) = self.file_at().filter(|p| p.is_file()) else { return };
+        let label = tr(self.de, "Öffnen als Benutzer (vorhanden: {}):", "Open as the user (there are: {}):");
+        let label = label.replace("{}", &crate::runas::linux::people().join(", "));
+        let last = crate::form::history(&self.set, "asuser").into_iter().next();
+        self.x.as_user = Some(path);
+        let title = tr(self.de, "Als anderer Benutzer öffnen", "Open as another user");
+        self.input(Ask::X(Q::AsUser), title, label, last.unwrap_or_else(|| "root".into()));
+    }
+
+    #[cfg(not(all(unix, not(target_os = "macos"))))]
     fn open_as(&mut self) {
         if let Some(Err(e)) = self.file_at().map(|p| sys::open_as(&p)) {
             self.error(e);

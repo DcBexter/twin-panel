@@ -87,8 +87,13 @@ impl App {
         }
     }
 
-    /// Once a frame: what other programs asked for.
+    /// Once a frame: what other programs asked for, and what became of those started here.
     pub fn bus_frame(&mut self, ctx: &egui::Context) {
+        if matches!(self.dlg, super::Dlg::None) {
+            if let Some(text) = super::lnx::told() {
+                self.error(text);
+            }
+        }
         let Some((uris, props)) = self.x.bus.as_ref().and_then(|rx| rx.try_recv().ok()) else { return };
         ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
         // where a program may not raise itself (Wayland) the taskbar shows that something waits
