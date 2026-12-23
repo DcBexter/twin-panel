@@ -1680,13 +1680,7 @@ impl App {
         let has = |c: char| t.mods.contains(c);
         match t.up {
             "SELECTFILES" => {
-                let shift = has('S') && self.x.mods.shift;
-                let what = match (has('B') || shift, has('D')) {
-                    (true, _) => 3,
-                    (_, true) => 2,
-                    _ => 1,
-                };
-                self.on_side(t.a, |app| app.mark_of(t.arg, !has('U'), what));
+                self.select_files(t);
                 Ok(())
             }
             "SAVESELECTION" | "SAVEDETAILS" => {
@@ -1735,15 +1729,7 @@ impl App {
             }
             // the set of columns by its title or its number
             "OPENCUSTOMVIEW" => {
-                let sides = if has('B') { vec![0, 1] } else { vec![t.a] };
-                for a in sides {
-                    let sets = &self.panels[a].list.views.sets;
-                    let k = sets
-                        .iter()
-                        .position(|s| s.0.eq_ignore_ascii_case(t.arg))
-                        .or_else(|| t.arg.parse::<usize>().ok().map(|n| n.wrapping_sub(1)));
-                    self.cols_set(a, k.unwrap_or(usize::MAX));
-                }
+                self.open_custom_view(t);
                 Ok(())
             }
             // one file or folder a line; the panel lists them
@@ -1754,19 +1740,49 @@ impl App {
             "OPENBARMENU" => self.bar_menu(t.arg),
             // what is left: SAVETABS, with 2 for both sides, with L or R for one side first
             _ => {
-                let first = match t.up.as_bytes()[t.up.len() - 1] {
-                    b'L' => 0,
-                    b'R' => 1,
-                    _ => t.a,
-                };
-                let text = self.tabs_text(first, t.up.contains('2'));
-                let bytes = if text.is_ascii() { text.into_bytes() } else { sys::utf16(&text) };
-                // the ending is what the start of the program knows such a file by
-                let named = t.file.extension().is_some();
-                self.write_asked(&if named { t.file.into() } else { t.file.with_extension("tab") }, bytes);
+                self.save_tabs(t);
                 Ok(())
             }
         }
+    }
+
+    /// SELECTFILES: marks, or with U unmarks, the files, folders or both that match.
+    fn select_files(&mut self, t: &TextCmd) {
+        let has = |c: char| t.mods.contains(c);
+        let shift = has('S') && self.x.mods.shift;
+        let what = match (has('B') || shift, has('D')) {
+            (true, _) => 3,
+            (_, true) => 2,
+            _ => 1,
+        };
+        self.on_side(t.a, |app| app.mark_of(t.arg, !has('U'), what));
+    }
+
+    /// OPENCUSTOMVIEW: the set of columns named, for one side or with B for both.
+    fn open_custom_view(&mut self, t: &TextCmd) {
+        let sides = if t.mods.contains('B') { vec![0, 1] } else { vec![t.a] };
+        for a in sides {
+            let sets = &self.panels[a].list.views.sets;
+            let k = sets
+                .iter()
+                .position(|s| s.0.eq_ignore_ascii_case(t.arg))
+                .or_else(|| t.arg.parse::<usize>().ok().map(|n| n.wrapping_sub(1)));
+            self.cols_set(a, k.unwrap_or(usize::MAX));
+        }
+    }
+
+    /// SAVETABS: the tabs of the panels, written to a file.
+    fn save_tabs(&mut self, t: &TextCmd) {
+        let first = match t.up.as_bytes()[t.up.len() - 1] {
+            b'L' => 0,
+            b'R' => 1,
+            _ => t.a,
+        };
+        let text = self.tabs_text(first, t.up.contains('2'));
+        let bytes = if text.is_ascii() { text.into_bytes() } else { sys::utf16(&text) };
+        // the ending is what the start of the program knows such a file by
+        let named = t.file.extension().is_some();
+        self.write_asked(&if named { t.file.into() } else { t.file.with_extension("tab") }, bytes);
     }
 
     /// Writes a list for the user; a file that is there is only replaced after a question.
@@ -1782,11 +1798,9 @@ impl App {
         self.dlg = Dlg::Confirm {
             title: tr(self.de, "Speichern", "Save").into(),
             text: format!("{}\n{ask}", file.display()),
-            yes: Some(Box::new(move |app: &mut App| {
-                match replace_file(&file, &bytes) {
-                    Ok(()) => app.reload_keep(),
-                    Err(e) => app.error(e),
-                };
+            yes: Some(Box::new(move |app: &mut App| match replace_file(&file, &bytes) {
+                Ok(()) => app.reload_keep(),
+                Err(e) => app.error(e),
             })),
         };
     }
