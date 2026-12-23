@@ -50,6 +50,59 @@ pub fn job_question(de: bool, why: u8) -> (&'static str, &'static str) {
     }
 }
 
+/// The buttons of a waiting job: the answers to the question, or retry, skip and cancel after a failure.
+pub fn job_ask_ui(ui: &mut egui::Ui, de: bool, job: &mut crate::fsops::Job) {
+    let Some(path) = job.ask.clone() else {
+        return;
+    };
+    if job.why == 7 {
+        ui.label(format!("{}\n{}", job.err_text, path.display()));
+        ui.horizontal_wrapped(|ui| {
+            let choices = [
+                (tr(de, "Wiederholen", "Retry"), 0),
+                (tr(de, "Überspringen", "Skip"), 1),
+                (tr(de, "Alle Fehler überspringen", "Skip all errors"), 2),
+                (tr(de, "Abbrechen", "Cancel"), 3),
+            ];
+            for (label, choice) in choices {
+                if ui.button(label).clicked() {
+                    job.answer_error(choice);
+                }
+            }
+        });
+        return;
+    }
+    let (ask, yes) = job_question(de, job.why);
+    ui.label(format!("{ask}\n{}", path.display()));
+    ui.horizontal_wrapped(|ui| {
+        let choices = [
+            (yes, true, false),
+            (tr(de, "Alle", "All"), true, true),
+            (tr(de, "Überspringen", "Skip"), false, false),
+            (tr(de, "Alle überspringen", "Skip all"), false, true),
+        ];
+        for (label, overwrite, all) in choices {
+            if ui.button(label).clicked() {
+                job.answer(overwrite, all);
+            }
+        }
+        if job.why == 0 {
+            // rules for the files that come after this one; the rule applies to this file too
+            let rules = [
+                (tr(de, "Nur ältere", "Older only"), 3),
+                (tr(de, "Nur größere", "Larger only"), 6),
+                (tr(de, "Nur kleinere", "Smaller only"), 7),
+                (tr(de, "Kopie umbenennen", "Rename copy"), 4),
+            ];
+            for (label, over) in rules {
+                if ui.button(label).clicked() {
+                    job.answer_rule(over);
+                }
+            }
+        }
+    });
+}
+
 /// The action a question runs on Yes.
 type Yes = Option<Box<dyn FnOnce(&mut App)>>;
 /// The action a choice runs with the option picked.

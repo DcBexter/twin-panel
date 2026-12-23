@@ -3218,23 +3218,9 @@ impl App {
             if let Some(s) = ops::job_scope(de, job) {
                 ui.label(s);
             }
-            if let Some(path) = job.ask.clone() {
+            if job.ask.is_some() {
                 ui.separator();
-                let (ask, yes) = dialogs::job_question(de, job.why);
-                ui.label(format!("{ask}\n{}", path.display()));
-                ui.horizontal(|ui| {
-                    let choices = [
-                        (yes, true, false),
-                        (tr(de, "Alle", "All"), true, true),
-                        (tr(de, "Überspringen", "Skip"), false, false),
-                        (tr(de, "Alle überspringen", "Skip all"), false, true),
-                    ];
-                    for (label, overwrite, all) in choices {
-                        if ui.button(label).clicked() {
-                            job.answer(overwrite, all);
-                        }
-                    }
-                });
+                dialogs::job_ask_ui(ui, de, job);
             }
             cancel = ui.button(cancel_text).clicked();
         });

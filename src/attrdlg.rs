@@ -33,9 +33,16 @@ fn cursor_stem(app: &App) -> String {
     }
 }
 
-/// True for one step of a path: a name that Windows accepts, not "." or "..".
+/// True for one step of a path: a name the system accepts, not "." or "..". Windows refuses more characters than Linux.
 fn ok_step(s: &str) -> bool {
-    s != "." && s != ".." && !s.contains(|c: char| c.is_control() || ":*?\"<>|".contains(c))
+    if s == "." || s == ".." {
+        return false;
+    }
+    if cfg!(windows) {
+        !s.contains(|c: char| c.is_control() || ":*?\"<>|".contains(c))
+    } else {
+        !s.contains('\0')
+    }
 }
 
 /// The folder steps of each name in "a\b|c/d": None when a name is empty or has a step that is not allowed.

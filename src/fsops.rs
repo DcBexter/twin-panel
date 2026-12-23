@@ -1171,11 +1171,11 @@ pub struct Job {
     /// set while waiting for the person's answer about this file or folder
     pub ask: Option<PathBuf>,
     /// what is asked: 0 the file exists, 1 it is read-only, 2 hidden or a system file (overwriting);
-    /// 3 the folder is not empty, 4 read-only, 5 hidden or system (deleting)
+    /// 3 the folder is not empty, 4 read-only, 5 hidden or system (deleting); 6 not enough room; 7 a failure
     pub why: u8,
     pub conf: JobConf,
     /// "all" answers, one for each kind of question
-    all: [Option<bool>; 7],
+    all: [Option<bool>; 8],
     once: Option<bool>,
     skipped: bool,
     pub errors: Vec<String>,
@@ -1205,6 +1205,10 @@ pub struct Job {
     /// the speed limit: bytes that may still be read, and when the last count was made
     credit: f64,
     clock: Option<Instant>,
+    /// the failure a copy or delete waits on (question 7); the person chooses retry, skip or cancel
+    pub err_text: String,
+    /// the person chose "skip all" for failures: they are only listed from now on
+    err_skip: bool,
     /// a synchronisation run: (ask before overwriting, verify); None for the other jobs
     pub sync: Option<(bool, bool)>,
 }
@@ -1637,9 +1641,11 @@ impl Job {
                 }
             }
             Err(e) => {
+                // the half-written target goes with the dropped copy; the source is never touched
                 let c = self.copy.take().unwrap();
                 crate::wire::log(0, 1, &copy_line(&c.src, &c.dst, c.mv));
-                self.errors.push(format!("{}: {e}", c.src.display()));
+                let task = Task::Copy { src: c.src.clone(), dst: c.dst.clone(), mv: c.mv };
+                self.fail(task, e);
             }
         }
     }
@@ -1663,6 +1669,7 @@ impl Job {
             Ok(false) => self.tasks.push_front(task),
             // a copy that only began is logged with its last block
             Ok(true) if self.copy.is_some() => {}
+            Err(e) if matches!(task, Task::Copy { .. } | Task::Delete { .. }) => self.fail(task, e),
             res => {
                 if let (Ok(true), false, Some(t)) = (&res, skipped, &self.thumbs) {
                     match &task {
@@ -1681,6 +1688,49 @@ impl Job {
                 }
             }
         }
+    }
+
+    /// A copy or delete that failed waits for the person: it stays first in the queue until retry, skip, or cancel.
+    fn fail(&mut self, task: Task, e: io::Error) {
+        if self.err_skip {
+            self.errors.push(format!("{}: {e}", self.current));
+            return;
+        }
+        self.ask = Some(PathBuf::from(&self.current));
+        self.why = 7;
+        self.err_text = e.to_string();
+        self.tasks.push_front(task);
+    }
+
+    /// The answer to a failed copy or delete: 0 retry, 1 skip, 2 skip all failures, 3 cancel the rest.
+    /// Cancelling keeps what is done; the half-written copy is already gone.
+    pub fn answer_error(&mut self, choice: u8) {
+        self.ask = None;
+        if choice == 0 {
+            return;
+        }
+        let msg = std::mem::take(&mut self.err_text);
+        self.errors.push(format!("{}: {msg}", self.current));
+        if let Some(task) = self.tasks.pop_front() {
+            let (kind, line) = task.line();
+            if !line.is_empty() {
+                crate::wire::log(kind, 1, &line);
+            }
+        }
+        match choice {
+            2 => self.err_skip = true,
+            3 => {
+                self.tasks.clear();
+                self.errors.push("cancelled".into());
+            }
+            _ => {}
+        }
+    }
+
+    /// The answer to "file exists" that holds for every file after this one: `over` as in `Plan::over`.
+    pub fn answer_rule(&mut self, over: u8) {
+        self.ask = None;
+        self.plan.over = over;
     }
 
     /// false = waiting for an answer, run the task again later.
@@ -2164,6 +2214,37 @@ mod tests {
             assert_eq!(raw.windows(6).any(|w| w == b"__.txt"), mode == 1 || mode == 2, "mode {mode}");
         }
         fs::remove_dir_all(&base).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod fail_tests {
+    use super::*;
+
+    /// A missing source fails the copy: the job asks (question 7), then retry, skip or cancel is answered.
+    #[test]
+    fn failed_copy_asks_then_skips_or_cancels() {
+        let t = tempfile::tempdir().unwrap();
+        let src = t.path().join("gone.txt");
+        fs::write(&src, "x").unwrap();
+        let items = vec![(src.clone(), t.path().join("to.txt"))];
+        let mut job = Job::copy("test", items.clone(), false);
+        // the source vanishes after the job was queued
+        fs::remove_file(&src).unwrap();
+        assert!(!job.step(Duration::from_secs(5)));
+        assert_eq!(job.why, 7);
+        assert!(job.ask.is_some() && job.tasks.len() == 1);
+        job.answer_error(1);
+        assert!(job.step(Duration::from_secs(5)));
+        assert_eq!(job.errors.len(), 1);
+
+        fs::write(&src, "x").unwrap();
+        let mut job = Job::copy("test", items, false);
+        fs::remove_file(&src).unwrap();
+        job.step(Duration::from_secs(5));
+        job.answer_error(3);
+        assert!(job.step(Duration::from_secs(5)));
+        assert_eq!(job.errors.last().map(String::as_str), Some("cancelled"));
     }
 }
 

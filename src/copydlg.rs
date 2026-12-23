@@ -181,6 +181,47 @@ pub struct CopyWin {
     pick: form::Pick,
 }
 
+/// The mask in a target whose last name has wildcards ("*.bak", "new?.*"): the folder part and the mask.
+fn target_mask(t: &str) -> Option<(&str, &str)> {
+    let i = t.rfind(['/', '\\']).map_or(0, |i| i + 1);
+    t[i..].contains(['*', '?']).then(|| t.split_at(i))
+}
+
+/// The new name of a copy under a mask: `*` takes the rest of the part it stands in, `?` one character,
+/// other letters stand as they are. A mask without a dot keeps the name's extension.
+/// ponytail: `**` is not special; it works like `*`
+pub fn apply_mask(mask: &str, name: &str) -> String {
+    let (ms, mx) = mask.rsplit_once('.').map_or((mask, None), |(s, x)| (s, Some(x)));
+    let (ns, nx) = name.rsplit_once('.').filter(|(s, _)| !s.is_empty()).map_or((name, ""), |(s, x)| (s, x));
+    let mut out = fill_part(ms, ns);
+    match mx {
+        Some(x) => {
+            out.push('.');
+            out.push_str(&fill_part(x, nx));
+        }
+        None if !nx.is_empty() => {
+            out.push('.');
+            out.push_str(nx);
+        }
+        None => {}
+    }
+    out
+}
+
+/// One part of a mask filled from the same part of the name.
+fn fill_part(pat: &str, src: &str) -> String {
+    let mut out = String::new();
+    let mut rest = src.chars();
+    for c in pat.chars() {
+        match c {
+            '*' => out.extend(rest.by_ref()),
+            '?' => out.extend(rest.next()),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
 impl CopyWin {
     pub fn heading(&self, de: bool) -> String {
         let one = self.names.len() == 1;
@@ -311,6 +352,11 @@ impl CopyWin {
     fn go(&mut self, app: &mut App, queue: bool) -> bool {
         let text = self.target.trim().to_string();
         let t = text.strip_suffix("*.*").unwrap_or(&text).to_string();
+        // a mask in the last name ("*.bak") renames each copy; its folder part is the target
+        let (t, mask) = match target_mask(&t) {
+            Some((base, m)) => (base.to_string(), Some(m.to_string())),
+            None => (t, None),
+        };
         form::remember(&mut app.set, HIST_TO, &text);
         if !self.only.trim().is_empty() {
             form::remember(&mut app.set, HIST_TYPE, self.only.trim());
@@ -331,8 +377,9 @@ impl CopyWin {
             || t.ends_with(['/', '\\'])
             || dst.is_dir()
             || self.names.len() > 1
+            || mask.is_some()
             || (self.all && !self.marked.is_empty());
-        let items = self.items_for(into, &dst);
+        let items = self.items_for(into, &dst, mask.as_deref());
         if self.kind == Kind::Link {
             self.create_shortcuts(app, items);
             return false;
@@ -363,17 +410,19 @@ impl CopyWin {
     }
 
     /// The (source, target) pairs of the copy: one per name and folder, or the one target when the copy goes under a new name.
-    fn items_for(&self, into: bool, dst: &Path) -> Vec<(PathBuf, PathBuf)> {
+    fn items_for(&self, into: bool, dst: &Path, mask: Option<&str>) -> Vec<(PathBuf, PathBuf)> {
         if !into {
             return vec![(self.from.join(&self.names[0]), dst.to_path_buf())];
         }
-        let relative = self.relative && self.branch;
+        let relative = self.relative && self.branch && mask.is_none();
         let folders: Vec<PathBuf> =
             if self.all && !self.marked.is_empty() { self.marked.clone() } else { vec![dst.to_path_buf()] };
         let mut items = Vec::new();
         for f in &folders {
             for n in &self.names {
-                let to = f.join(if relative { n.as_str() } else { extra::leaf(n) });
+                let leaf = extra::leaf(n);
+                let name = mask.map_or_else(|| leaf.to_string(), |m| apply_mask(m, leaf));
+                let to = f.join(if relative { n.as_str() } else { name.as_str() });
                 items.push((self.from.join(n), to));
             }
         }
@@ -741,6 +790,22 @@ pub fn quick(app: &mut App, t: Box<dyn form::Tool>) {
 }
 
 /// The copy window in front, if it is one (the tests look at it).
+#[cfg(test)]
+mod mask_tests {
+    use super::*;
+
+    #[test]
+    fn masks_rename_copies() {
+        assert_eq!(apply_mask("*.bak", "a.txt"), "a.bak");
+        assert_eq!(apply_mask("new_?.*", "abc.txt"), "new_a.txt");
+        assert_eq!(apply_mask("*", "keep.me"), "keep.me");
+        assert_eq!(apply_mask("*.bak", "noext"), "noext.bak");
+        assert_eq!(apply_mask("pre*", "a.txt"), "prea.txt");
+        assert_eq!(target_mask("dir\\*.bak"), Some(("dir\\", "*.bak")));
+        assert_eq!(target_mask("dir\\plain"), None);
+    }
+}
+
 #[cfg(test)]
 pub fn copy_of(d: &Dlg) -> Option<&CopyWin> {
     match d {
@@ -1125,24 +1190,7 @@ fn transfer_question(ui: &mut egui::Ui, de: bool, q: &mut Queues) {
     let Some(job) = q.bg.first_mut() else {
         return;
     };
-    let Some(path) = job.ask.clone() else {
-        return;
-    };
-    let (ask, yes) = dialogs::job_question(de, job.why);
-    ui.label(format!("{ask}\n{}", path.display()));
-    ui.horizontal_wrapped(|ui| {
-        let choices = [
-            (yes, true, false),
-            (tr(de, "Alle", "All"), true, true),
-            (tr(de, "Überspringen", "Skip"), false, false),
-            (tr(de, "Alle überspringen", "Skip all"), false, true),
-        ];
-        for (label, overwrite, all) in choices {
-            if ui.button(label).clicked() {
-                job.answer(overwrite, all);
-            }
-        }
-    });
+    dialogs::job_ask_ui(ui, de, job);
 }
 
 /// The buttons for moving, pausing and cancelling the selected transfer.
