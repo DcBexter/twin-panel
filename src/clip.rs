@@ -21,6 +21,14 @@ pub struct State {
     drop: Option<(Vec<PathBuf>, Instant)>,
 }
 
+#[cfg(test)]
+impl State {
+    /// Takes the files of another program that wait for the mouse; left there they would ask a moment later.
+    pub fn take_waiting(&mut self) -> Option<Vec<PathBuf>> {
+        self.drop.take().map(|d| d.0)
+    }
+}
+
 /// A path as a file:// address.
 #[cfg(any(test, all(unix, not(target_os = "macos"))))]
 pub fn uri(p: &Path) -> String {
@@ -35,11 +43,29 @@ pub fn uri(p: &Path) -> String {
     })
 }
 
-/// The path a file:// address names; None for other addresses.
+/// The name of this computer.
+fn host() -> String {
+    #[cfg(windows)]
+    return std::env::var("COMPUTERNAME").unwrap_or_default();
+    #[cfg(not(windows))]
+    {
+        let name = std::fs::read_to_string("/proc/sys/kernel/hostname").ok();
+        name.or_else(|| super::sys::output(&mut std::process::Command::new("hostname")).ok())
+            .unwrap_or_default()
+            .trim()
+            .to_string()
+    }
+}
+
+/// The path a file:// address names; None for other addresses and for files of another computer.
 pub fn from_uri(s: &str) -> Option<PathBuf> {
     let rest = s.trim().strip_prefix("file://")?;
     // the name of this computer may stand in front
-    let b = &rest.as_bytes()[rest.find('/')?..];
+    let (at, b) = rest.split_at(rest.find('/')?);
+    if !at.is_empty() && !at.eq_ignore_ascii_case("localhost") && !at.eq_ignore_ascii_case(&host()) {
+        return None;
+    }
+    let b = b.as_bytes();
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;
     while i < b.len() {
@@ -55,6 +81,10 @@ pub fn from_uri(s: &str) -> Option<PathBuf> {
             }
         }
     }
+    // no file has such a name
+    if out.contains(&0) {
+        return None;
+    }
     #[cfg(unix)]
     return Some(std::os::unix::ffi::OsStringExt::from_vec(out)).map(|s: std::ffi::OsString| s.into());
     // "/C:/folder" on Windows
@@ -64,8 +94,14 @@ pub fn from_uri(s: &str) -> Option<PathBuf> {
 
 /// The paths of a list of addresses, as "text/uri-list" and the file managers write it.
 #[cfg(any(test, all(unix, not(target_os = "macos"))))]
-fn from_list(text: &str) -> Vec<PathBuf> {
+pub fn from_list(text: &str) -> Vec<PathBuf> {
     text.lines().filter_map(from_uri).collect()
+}
+
+/// The paths as such a list.
+#[cfg(any(test, all(unix, not(target_os = "macos"))))]
+pub fn to_list(paths: &[PathBuf]) -> Vec<u8> {
+    paths.iter().flat_map(|p| format!("{}\r\n", uri(p)).into_bytes()).collect()
 }
 
 #[cfg(test)]
@@ -295,13 +331,13 @@ mod real {
 #[cfg(all(unix, not(target_os = "macos")))]
 #[cfg_attr(test, allow(dead_code))]
 pub mod real {
-    use super::{from_list, uri, Files};
+    use super::{from_list, to_list, uri, Files};
     use std::io::Read;
     use std::time::{Duration, Instant};
     use wl_clipboard_rs::{copy, paste};
 
     const GNOME: &str = "x-special/gnome-copied-files";
-    const LIST: &str = "text/uri-list";
+    pub const LIST: &str = "text/uri-list";
     const KDE: &str = "application/x-kde-cutselection";
     const TEXT: [&str; 3] = ["text/plain;charset=utf-8", "text/plain", "UTF8_STRING"];
     /// How long another program may take to answer.
@@ -312,11 +348,7 @@ pub mod real {
         let uris: Vec<String> = f.paths.iter().map(|p| uri(p)).collect();
         let text = f.paths.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join("\n");
         let gnome = format!("{}\n{}", if f.cut { "cut" } else { "copy" }, uris.join("\n"));
-        let mut v = vec![
-            (GNOME, gnome.into_bytes()),
-            (LIST, uris.iter().flat_map(|u| format!("{u}\r\n").into_bytes()).collect()),
-            (KDE, vec![b'0' + f.cut as u8]),
-        ];
+        let mut v = vec![(GNOME, gnome.into_bytes()), (LIST, to_list(&f.paths)), (KDE, vec![b'0' + f.cut as u8])];
         v.extend(TEXT.map(|t| (t, text.clone().into_bytes())));
         v
     }
@@ -408,7 +440,7 @@ pub mod real {
         rx.recv_timeout(WAIT).unwrap_or(Ok(None))
     }
 
-    mod x11 {
+    pub mod x11 {
         use super::{Duration, Instant, WAIT};
         use std::sync::mpsc::{channel, Receiver};
         use std::sync::{Arc, Mutex};
@@ -419,10 +451,10 @@ pub mod real {
         use x11rb::wrapper::ConnectionExt as _;
         use x11rb::{COPY_DEPTH_FROM_PARENT, CURRENT_TIME, NONE};
 
-        type Res<T> = Result<T, Box<dyn std::error::Error>>;
+        pub type Res<T> = Result<T, Box<dyn std::error::Error>>;
 
         /// A connection of its own with a window nobody sees.
-        fn open() -> Res<(RustConnection, Window)> {
+        pub fn open() -> Res<(RustConnection, Window)> {
             let (c, screen) = x11rb::connect(None)?;
             let (win, root) = (c.generate_id()?, c.setup().roots[screen].root);
             let events = CreateWindowAux::new().event_mask(EventMask::PROPERTY_CHANGE);
@@ -430,7 +462,7 @@ pub mod real {
             Ok((c, win))
         }
 
-        fn atom(c: &RustConnection, name: &str) -> Res<Atom> {
+        pub fn atom(c: &RustConnection, name: &str) -> Res<Atom> {
             Ok(c.intern_atom(false, name.as_bytes())?.reply()?.atom)
         }
 
@@ -495,9 +527,9 @@ pub mod real {
             Ok(())
         }
 
-        struct Names {
-            targets: Atom,
-            multiple: Atom,
+        pub struct Names {
+            pub targets: Atom,
+            pub multiple: Atom,
         }
 
         /// Lays one form into a property of the program that asks; false = there is no such form.
@@ -528,8 +560,8 @@ pub mod real {
             Ok(!pairs.is_empty())
         }
 
-        /// Answers a program that asks for the clipboard.
-        fn serve(c: &RustConnection, n: &Names, forms: &[(Atom, Vec<u8>)], r: &SelectionRequestEvent) -> Res<()> {
+        /// Answers a program that asks for what this one offers.
+        pub fn serve(c: &RustConnection, n: &Names, forms: &[(Atom, Vec<u8>)], r: &SelectionRequestEvent) -> Res<()> {
             // old programs name no property and expect the name of the target
             let mut prop = if r.property == NONE { r.target } else { r.property };
             let done = if r.target == n.multiple {
@@ -667,7 +699,14 @@ pub mod real {
         assert_eq!(v[0].1, b"cut\nfile:///a%20b\nfile:///c%25");
         assert_eq!(parse(Some(v[0].1.clone()), || None, || false), Some(f.clone()));
         assert_eq!(
-            parse(None, || Some(b"# note\r\nfile:///a%20b\r\nhttp://x/\r\nfile://host/c%25\r\n".to_vec()), || true),
+            parse(
+                None,
+                || Some(
+                    b"# note\r\nfile:///a%20b\r\nhttp://x/\r\nfile://localhost/c%25\r\nfile://no.such.host/x\r\n"
+                        .to_vec()
+                ),
+                || true
+            ),
             Some(f)
         );
         assert_eq!(parse(None, || None, || true), None);
@@ -694,7 +733,7 @@ impl App {
             self.paste_files();
         }
         if !dropped.is_empty() {
-            self.x.clip.drop = Some((dropped, Instant::now()));
+            self.dropped(dropped);
         }
         let Some((_, at)) = &self.x.clip.drop else { return };
         // while files hang on the mouse the window is not told where it is: wait for its first move afterwards
@@ -708,6 +747,14 @@ impl App {
             let over = |r: Option<egui::Rect>| pos.zip(r).is_some_and(|(q, r)| r.contains(q));
             let side = if over(self.x.rects[1 - self.active]) { 1 - self.active } else { self.active };
             copydlg::open_dropped(self, files, side);
+        }
+    }
+
+    /// Files were dropped on the window: by another program, or those that left it just now came back.
+    pub fn dropped(&mut self, files: Vec<PathBuf>) {
+        match self.x.out.as_mut().filter(|o| o.is(&files)) {
+            Some(o) => o.back = true,
+            None => self.x.clip.drop = Some((files, Instant::now())),
         }
     }
 
@@ -766,7 +813,11 @@ mod tests {
             assert_eq!(from_uri("file://localhost/x%zz%2"), Some("/x%zz%2".into()));
         }
         assert_eq!((from_uri("http://x/y"), from_uri("file://")), (None, None));
+        // files of another computer, and names that end early for the system
+        assert_eq!((from_uri("file://no.such.host/x"), from_uri("file:///a%00b")), (None, None));
+        assert!(from_uri(&format!("file://{}/x", host())).is_some());
         assert_eq!(from_list("# x\r\nfile:///c:/a\r\n\r\n").len(), 1);
+        assert_eq!(to_list(&["/a b".into(), "/c".into()]), b"file:///a%20b\r\nfile:///c\r\n");
     }
 
     #[test]

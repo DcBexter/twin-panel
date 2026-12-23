@@ -49,7 +49,7 @@ Shift+arrows, Shift+Page up/down, Shift+Home/End  select up to there
 Shift+click  select up to the clicked row      Drag with the right button  select rows (when it selects)
 
 MOUSE
-Drag files  onto folders, tabs, drives, parts of the path line or buttons: copy
+Drag files  onto folders, tabs, drives, parts of the path line, buttons or other programs: copy
 With Shift: move      with Ctrl+Shift: shortcut      with the right button: asks what to do
 Drag a tab or a button  to another place, tabs also to the other panel
 Right click on a button  change, copy, delete      on a drive: ways to open it

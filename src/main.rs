@@ -58,6 +58,7 @@ mod more;
 mod net;
 mod newnames;
 mod ops;
+mod osdrag;
 mod overask;
 mod pack;
 mod panes;
@@ -89,6 +90,10 @@ mod views;
 mod watch;
 mod wire;
 mod wired;
+#[cfg(all(unix, not(target_os = "macos")))]
+mod wldrag;
+#[cfg(all(unix, not(target_os = "macos")))]
+mod xdnd;
 
 use crate::raw::{At, Raw};
 use eframe::egui::{
@@ -4147,6 +4152,15 @@ impl eframe::App for App {
         if self.x.first {
             self.save_conf();
         }
+        // its thread reads from the connection of the window, which goes next
+        self.x.osdrag = None;
+    }
+
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        let files = self.x.osdrag.as_ref().map(|s| s.input(ctx, raw)).unwrap_or_default();
+        if !files.is_empty() {
+            self.dropped(files);
+        }
     }
 
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
@@ -4170,6 +4184,7 @@ impl eframe::App for App {
         self.clip_frame(&ctx);
         #[cfg(all(unix, not(target_os = "macos")))]
         self.bus_frame(&ctx);
+        self.drag_escape(&ctx);
         self.keys(&ctx);
         self.work(&ctx);
         self.watch_frame(&ctx, ctx.input(|i| i.focused));
@@ -4321,16 +4336,17 @@ fn main() -> eframe::Result {
         (viewport, options) = picture_mode(viewport, options);
     }
     options.viewport = viewport;
-    let done = eframe::run_native(
-        "Twin Panel",
+    let done = run_window(
         options,
         Box::new(move |cc| {
             setup(&cc.egui_ctx);
             let mut app = App::new(shot);
-            #[cfg(all(unix, not(target_os = "macos")))]
             if app.shot.is_none() {
+                #[cfg(all(unix, not(target_os = "macos")))]
                 bus::serve(&mut app, &cc.egui_ctx);
+                #[cfg(all(unix, not(target_os = "macos")))]
                 tray::window(cc);
+                app.x.osdrag = osdrag::Sys::new(cc);
             }
             apply_args(&mut app, &args, page, search);
             startargs::apply(&mut app, &start);
@@ -4344,6 +4360,14 @@ fn main() -> eframe::Result {
     arcwin::cleanup();
     pack::cleanup();
     done
+}
+
+fn run_window(options: eframe::NativeOptions, app: eframe::AppCreator<'_>) -> eframe::Result {
+    #[cfg(all(unix, not(target_os = "macos")))]
+    if wldrag::must_be_first() {
+        return wldrag::run_first("Twin Panel", options, app);
+    }
+    eframe::run_native("Twin Panel", options, app)
 }
 
 /// The window comes back at the size and place it had when the settings were saved (a place is not known everywhere).

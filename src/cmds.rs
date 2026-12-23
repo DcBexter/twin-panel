@@ -357,6 +357,9 @@ pub struct AppX {
     /// per side: the first row shown, and the rows as `views::rows_take` gives them
     pub rows: [(usize, Vec<(Rect, f32)>); 2],
     pub drag: Option<super::dnd::Drag>,
+    /// how files leave the window, and those that left it last
+    pub osdrag: Option<super::osdrag::Sys>,
+    pub out: Option<super::osdrag::Out>,
     pub comp: ops::Comp,
     pub sizes: [Option<ops::Sizes>; 2],
     /// where the search program's tool was found, once it was looked for

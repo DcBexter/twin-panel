@@ -100,6 +100,72 @@ fn name_at(r: &Rig, name: &str) -> Pos2 {
 }
 
 #[test]
+fn files_leave_the_window_and_come_back() {
+    let files = [("a.txt", "1"), ("b.txt", "2"), ("one/x.txt", "x"), ("two/", "")];
+    let mut r = Rig::new("panel-out", &files);
+    let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    r.app.x.osdrag = Some(osdrag::Sys::Fake(seen.clone()));
+    r.set("diverses.drag_drop_kopieren", "0");
+    let left = PointerButton::Primary;
+    let outside = pos2(-40.0, 300.0);
+    // one row, then two marked ones: the files are handed over once, and nothing happens to them here
+    let from = name_at(&r, "a.txt");
+    drag(&mut r, left, from, outside, NONE);
+    r.app.panels[0].entries.iter_mut().filter(|e| !e.is_dir).for_each(|e| e.selected = true);
+    drag(&mut r, left, from, outside, SHIFT);
+    assert_eq!(*seen.borrow(), [vec![r.p("a.txt")], vec![r.p("a.txt"), r.p("b.txt")]]);
+    assert!(r.app.x.drag.is_none() && r.calm() && r.has("a.txt") && r.has("b.txt"));
+
+    // dropped on this window again: the folder under the mouse gets them once, as if they had not left
+    let press = |pos, pressed| vec![Event::PointerButton { pos, button: left, pressed, modifiers: NONE }];
+    let to = name_at(&r, "two");
+    r.run(vec![Event::PointerMoved(from)], NONE);
+    r.run(press(from, true), NONE);
+    for q in [from + vec2(12.0, 3.0), outside, outside, to] {
+        r.run(vec![Event::PointerMoved(q)], NONE);
+    }
+    let (gone, back) = (r.app.x.out.as_ref().unwrap().paths.clone(), r.p("two"));
+    r.app.dropped(gone);
+    assert!(r.app.x.clip.take_waiting().is_none());
+    r.run(vec![], NONE);
+    assert!(r.calm(), "nothing is copied while the button is down");
+    r.run(press(to, false), NONE);
+    r.settle();
+    assert!(back.join("a.txt").is_file() && back.join("b.txt").is_file() && r.has("a.txt"));
+    // a program that says it moved them deletes nothing here
+    r.app.x.out.as_ref().unwrap().flight.done.store(true, std::sync::atomic::Ordering::Relaxed);
+    r.settle();
+    assert!(r.has("a.txt") && r.has("b.txt"));
+    // other files are another program's
+    r.app.dropped(vec![r.p("one/x.txt")]);
+    assert_eq!(r.app.x.clip.take_waiting(), Some(vec![r.p("one/x.txt")]));
+
+    // Escape ends a drag for good: neither outside nor over the other panel anything happens
+    let n = seen.borrow().len();
+    let from = name_at(&r, "a.txt");
+    let other = name_at(&r, "one");
+    for _ in 0..24 {
+        r.run(vec![], NONE);
+    }
+    r.run(vec![Event::PointerMoved(from)], NONE);
+    r.run(press(from, true), NONE);
+    r.run(vec![Event::PointerMoved(from + vec2(12.0, 3.0))], NONE);
+    assert!(matches!(r.app.x.drag, Some(dnd::Drag::Files { .. })));
+    r.key(Key::Escape, NONE);
+    for q in [outside, outside, other] {
+        r.run(vec![Event::PointerMoved(q)], NONE);
+    }
+    r.run(press(other, false), NONE);
+    r.settle();
+    assert!(r.calm() && r.app.x.drag.is_none() && !r.has("one/a.txt"));
+    // files in an archive stay inside
+    r.app.panels[0].zip = Some((r.p("x.zip"), String::new()));
+    let from = name_at(&r, "b.txt");
+    drag(&mut r, left, from, outside, NONE);
+    assert_eq!(seen.borrow().len(), n);
+}
+
+#[test]
 fn files_drop_on_folder_rows_path_parts_tabs_and_buttons() {
     use PointerButton::{Primary, Secondary};
     let mut r = Rig::new("panel-drop", &[("a.txt", "1"), ("b.txt", "2"), ("c.txt", "3"), ("sub/", ""), ("to/x/", "")]);

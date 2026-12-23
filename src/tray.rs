@@ -34,7 +34,7 @@ static WINDOW: AtomicU32 = AtomicU32::new(0);
 
 /// The program's window, told once it is there.
 pub fn window(cc: &eframe::CreationContext) {
-    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
     let id = match cc.window_handle().map(|h| h.as_raw()) {
         Ok(RawWindowHandle::Xlib(w)) => w.window as u32,
         Ok(RawWindowHandle::Xcb(w)) => w.window.get(),
