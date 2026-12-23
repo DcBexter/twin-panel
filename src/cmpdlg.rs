@@ -950,7 +950,7 @@ impl Cmp {
         app.with_places(&places.clone().map(|p| p.0), move |app: &mut App| {
             let side = [0, 1].map(|i| !places[i].0.is_dir());
             let get = move |desk: &mut crate::place::Desk| {
-                let dir = tempfile::Builder::new().prefix("twin-panel-").tempdir()?;
+                let dir = crate::ftptemp::private_dir("twin-panel-", None)?;
                 let mut src: [PathBuf; 2] = Default::default();
                 for (i, (p, rel)) in places.iter().enumerate() {
                     src[i] = match p {

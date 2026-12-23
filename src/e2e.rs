@@ -2789,9 +2789,6 @@ fn ftp_server_in_a_panel() {
     r.click(Role::Button, "Überschreiben", 0);
     r.wait();
     assert_eq!(on_server("/pub/up.txt"), file("second"));
-    r.key(Key::F6, NONE); // only copying goes to a server
-    assert_eq!(r.said().0, "FTP");
-    assert!(r.has("local/up.txt"));
 
     // on the server: new folder, rename, delete
     r.key(Key::Tab, NONE);
@@ -3908,7 +3905,7 @@ fn ftp_page_settings() {
     r.key(Key::F4, NONE);
     r.wait();
     assert!(r.calm());
-    let copy = r.app.x.ftp_edits[0].0.clone();
+    let copy = r.app.x.ftp_edits[0].kept.local.clone();
     assert_eq!(std::fs::read_to_string(&copy).unwrap(), "from the server");
     std::fs::write(&copy, "edited").unwrap();
     until(&mut r, |r| !matches!(r.app.dlg, Dlg::None));
@@ -3933,7 +3930,8 @@ fn ftp_page_settings() {
             && said.1.ends_with(&copy.display().to_string()),
         "{said:?}"
     );
-    assert!(r.app.x.ftp_edits.is_empty());
+    // what never got to the server stays
+    assert!(r.app.x.ftp_edits.is_empty() && copy.exists());
 
     // what happens on a server reaches the log file of the page "Protokoll" under its own tick box
     r.app.set.set("log.erzeuge_eine_logdatei", "1");

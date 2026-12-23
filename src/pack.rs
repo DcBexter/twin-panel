@@ -1617,7 +1617,7 @@ pub fn prepare(arc: &Path, conf: &Conf, stop: &AtomicBool, note: &Mutex<String>)
     let base = conf.temp.clone().unwrap_or_else(std::env::temp_dir);
     fs::create_dir_all(&base)?;
     // a folder of its own that nobody else can look into: what was locked lies open in it
-    let dir = tempfile::Builder::new().prefix("twin-panel-arc-").tempdir_in(base)?.keep();
+    let dir = crate::ftptemp::private_dir("twin-panel-arc-", Some(base.as_ref()))?.keep();
     temp_dir(&dir);
     let (zip, tmp) = (dir.join("copy.zip"), dir.join("files"));
     let k = key(arc);

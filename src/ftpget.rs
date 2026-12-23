@@ -44,7 +44,7 @@ pub fn is_web(url: &str) -> bool {
 }
 
 /// Everything of a line but the password in its address: that is never kept.
-fn clean(line: &str) -> String {
+pub fn clean(line: &str) -> String {
     let Some((scheme, rest)) = line.split_once("://") else { return line.to_string() };
     let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
     let Some((login, _)) = rest[..end].rsplit_once('@') else { return line.to_string() };

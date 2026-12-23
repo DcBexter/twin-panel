@@ -668,8 +668,8 @@ impl App {
                 "FTP",
                 tr(
                     de,
-                    "Das andere Fenster zeigt einen FTP-Server. Dorthin geht nur Kopieren (F5).",
-                    "The other panel shows an FTP server. Only copying (F5) goes there.",
+                    "Das andere Fenster zeigt einen FTP-Server. Dorthin geht nur Kopieren und Verschieben (F5, F6).",
+                    "The other panel shows an FTP server. Only copying and moving (F5, F6) go there.",
                 ),
             );
         }

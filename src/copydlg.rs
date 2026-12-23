@@ -456,12 +456,13 @@ impl CopyWin {
         let text = self.target.trim().to_string();
         let t = text.strip_suffix("*.*").unwrap_or(&text).to_string();
         let (t, mask) = self.split_mask(t);
-        form::remember(&mut app.set, HIST_TO, &text);
+        form::remember(&mut app.set, HIST_TO, &super::ftpget::clean(&text));
         if !self.only.trim().is_empty() {
             form::remember(&mut app.set, HIST_TYPE, self.only.trim());
         }
-        // a copy to or from a server goes through the FTP code
-        if self.kind == Kind::Copy && !self.outside && app.ftp_copy(&t, self.over, &only_of(&self.only)) {
+        // to or from a server it goes through the FTP code
+        let mv = self.kind == Kind::Move;
+        if self.kind != Kind::Link && !self.outside && app.ftp_copy(&t, self.over, &only_of(&self.only), mv) {
             app.save_conf();
             return false;
         }
@@ -483,7 +484,6 @@ impl CopyWin {
             app.info(tr(app.de, "Kopieren", "Copy"), &text);
             return true;
         }
-        let mv = self.kind == Kind::Move;
         let plan = fsops::Plan {
             over: self.over as u8,
             only: only_of(&self.only),

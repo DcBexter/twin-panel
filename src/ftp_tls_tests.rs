@@ -128,9 +128,8 @@ fn ftps_verifies_certificate_and_encrypts_login_download_and_upload() {
     server.join().unwrap();
 }
 
-/// A server that begins with TLS at once and takes one login per connection; `ask` = it wants a client certificate
-/// from that authority. Returns its port, its certificate's SHA-256, and what each connection came to.
-fn implicit_server(ask: Option<RootCertStore>) -> (u16, String, std::sync::mpsc::Receiver<bool>) {
+/// What a server needs for TLS, and its certificate's SHA-256; `ask` = it wants a client certificate from that authority.
+fn server_side(ask: Option<RootCertStore>) -> (Arc<ServerConfig>, String) {
     let cert = rcgen::generate_simple_self_signed(vec!["127.0.0.1".into()]).unwrap();
     let print = <sha2::Sha256 as sha2::Digest>::digest(cert.cert.der()).iter().map(|b| format!("{b:02x}")).collect();
     let make = ServerConfig::builder_with_provider(transport::crypto()).with_safe_default_protocol_versions().unwrap();
@@ -143,7 +142,13 @@ fn implicit_server(ask: Option<RootCertStore>) -> (u16, String, std::sync::mpsc:
         None => make.with_no_client_auth(),
     };
     let key = PrivatePkcs8KeyDer::from(cert.signing_key.serialize_der()).into();
-    let config = Arc::new(make.with_single_cert(vec![cert.cert.der().clone()], key).unwrap());
+    (Arc::new(make.with_single_cert(vec![cert.cert.der().clone()], key).unwrap()), print)
+}
+
+/// A server that begins with TLS at once and takes one login per connection. Returns its port, its certificate's
+/// SHA-256, and what each connection came to.
+fn implicit_server(ask: Option<RootCertStore>) -> (u16, String, std::sync::mpsc::Receiver<bool>) {
+    let (config, print) = server_side(ask);
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     let (tx, rx) = std::sync::mpsc::channel();
@@ -206,4 +211,59 @@ fn a_client_certificate_is_shown_to_a_server_that_asks() {
     // a file without a certificate is an error that names it, before anything is sent
     trust.cert = dir.path().join("none.pem").display().to_string();
     assert!(open_with(port, trust).err().unwrap().to_string().contains("none.pem"));
+}
+
+/// A server that begins with TLS at once and plays its part in a direct transfer without moving any data; `knows` = the
+/// one of CPSV and SSCN it can do. Returns the open connection to it, and what it was told.
+fn playing_server(knows: &'static str) -> (Ftp, Arc<Mutex<Vec<String>>>) {
+    let (config, print) = server_side(None);
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let told = Arc::new(Mutex::new(Vec::new()));
+    let list = told.clone();
+    std::thread::spawn(move || {
+        let mut io = BufReader::new(StreamOwned::new(ServerConnection::new(config).unwrap(), accept(&listener)));
+        io.get_mut().write_all(b"220 hello\r\n").unwrap();
+        let mut line = String::new();
+        while io.read_line(&mut line).is_ok_and(|n| n > 0) {
+            let answer = match line.split_whitespace().next().unwrap_or("") {
+                "USER" => "331 pass",
+                "CPSV" | "SSCN" if !line.starts_with(knows) => "500 unknown",
+                "PASV" | "CPSV" => "227 (10,9,8,7,1,2)",
+                "RETR" | "STOR" => "150 go\r\n226 done",
+                _ => "200 ok",
+            };
+            list.lock().unwrap().push(line.trim_end().to_string());
+            io.get_mut().write_all(format!("{answer}\r\n").as_bytes()).unwrap();
+            line.clear();
+        }
+    });
+    let ftp = open_with(port, Trust { pin: Some(print), ..Default::default() }).unwrap();
+    told.lock().unwrap().clear();
+    (ftp, told)
+}
+
+#[test]
+fn servers_talk_to_each_other_only_encrypted() {
+    let go = AtomicBool::new(false);
+    let lines = |t: &Arc<Mutex<Vec<String>>>| std::mem::take(&mut *t.lock().unwrap()).join("|");
+    // the port comes from the server, the address does not
+    let come = "PORT 127,0,0,1,1,2";
+    for (one, two, said_a, said_b) in [
+        ("CPSV", "-", "CPSV|RETR /a.bin".to_string(), format!("{come}|STOR /b.bin")),
+        ("-", "SSCN", "CPSV|PASV|RETR /a.bin".into(), format!("SSCN ON|{come}|STOR /b.bin|SSCN OFF")),
+        ("SSCN", "-", "CPSV|SSCN ON|PASV|RETR /a.bin|SSCN OFF".into(), format!("SSCN ON|{come}|STOR /b.bin")),
+    ] {
+        let ((mut a, told_a), (mut b, told_b)) = (playing_server(one), playing_server(two));
+        direct(&mut a, &mut b, ("/a.bin", "/b.bin"), &go).unwrap();
+        assert_eq!((lines(&told_a), lines(&told_b)), (said_a, said_b));
+    }
+    // nobody can play the client, or one of them is reached without TLS: no file moves
+    let ((mut a, told_a), (mut b, told_b)) = (playing_server("-"), playing_server("-"));
+    assert!(direct(&mut a, &mut b, ("/a.bin", "/b.bin"), &go).is_err());
+    let (port, _fs) = fake_server(&[]);
+    let mut plain = Ftp::open("127.0.0.1", port, "me", "x", Conf::default()).unwrap();
+    assert!(direct(&mut a, &mut plain, ("/a.bin", "/b.bin"), &go).is_err());
+    let said = lines(&told_a) + &lines(&told_b);
+    assert!(!said.contains("PORT") && !said.contains("RETR") && !said.contains("STOR"), "{said}");
 }

@@ -135,7 +135,8 @@ impl Place {
     /// server that is connected ("ftp://host/folder"). None = there is no such place.
     pub fn parse(app: &App, text: &str) -> Option<Place> {
         let text = text.trim();
-        for link in app.links() {
+        // with two logins to one server the active panel's comes first
+        for link in app.panels[app.active].link.clone().into_iter().chain(app.links()) {
             // "ftp://host2" is another server than "ftp://host"
             let Some(path) = text.strip_prefix(&address(&link.end)).filter(|p| p.is_empty() || p.starts_with('/'))
             else {
@@ -296,6 +297,24 @@ pub struct Haul {
     pub conf: fsops::JobConf,
 }
 
+/// Gives the hauls connections of their own, one for each they had, for work beside the window's. They are to be closed
+/// after it.
+pub fn apart(hauls: &mut [Haul]) -> Vec<Arc<Link>> {
+    let mut own: Vec<(Arc<Link>, Arc<Link>)> = Vec::new();
+    for p in hauls.iter_mut().flat_map(|h| [&mut h.from, &mut h.to]) {
+        let Place::Ftp(link, _) = p else { continue };
+        let new = match own.iter().find(|o| Arc::ptr_eq(&o.0, link)) {
+            Some(o) => o.1.clone(),
+            None => {
+                own.push((link.clone(), link.second()));
+                own[own.len() - 1].1.clone()
+            }
+        };
+        *link = new;
+    }
+    own.into_iter().map(|o| o.1).collect()
+}
+
 impl Haul {
     /// Does the work; the errors, one for each file that did not get through.
     pub fn run(&self, desk: &mut Desk) -> Vec<String> {
@@ -319,9 +338,7 @@ impl Haul {
     }
 
     fn carry(&self, files: &[Piece], desk: &mut Desk, errors: &mut Vec<String>) -> io::Result<()> {
-        let mut b = tempfile::Builder::new();
-        b.prefix("twin-panel-");
-        let tmp = desk.conf.temp.as_ref().map_or_else(|| b.tempdir(), |t| b.tempdir_in(t))?;
+        let tmp = crate::ftptemp::private_dir("twin-panel-", desk.conf.temp.as_deref())?;
         let names: Vec<&str> = files.iter().filter(|p| !p.dir).map(|p| p.rel.as_str()).collect();
         let root = self.from.local(&names, tmp.path(), desk)?;
         if !self.from.is_dir() {

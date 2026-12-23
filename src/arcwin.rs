@@ -1,6 +1,6 @@
 //! Working inside archives: opening and editing files in them, archives in archives, renaming, new
 //! folders, moving, and copying from one archive to another or to a server.
-use super::{egui, extra, fsops, pack, tools, tr, watch, App, Dlg, Job, Out, Path, PathBuf};
+use super::{egui, extra, fsops, ftptemp, pack, tools, tr, watch, App, Dlg, Job, Out, Path, PathBuf};
 use crate::arcedit::{self, Change, Clash};
 use crate::fsops::ZipOpt;
 use std::cell::{Cell, RefCell};
@@ -111,7 +111,7 @@ pub fn cleanup() {
 fn edit_dir(conf: &pack::Conf) -> io::Result<PathBuf> {
     let at = conf.temp.clone().unwrap_or_else(std::env::temp_dir);
     std::fs::create_dir_all(&at)?;
-    tempfile::Builder::new().prefix("twin-panel-edit-").tempdir_in(at).map(|d| d.keep())
+    ftptemp::private_dir("twin-panel-edit-", Some(&at)).map(|d| d.keep())
 }
 
 /// What a change that failed says.

@@ -3,9 +3,10 @@
 #[cfg(all(unix, not(target_os = "macos")))]
 use super::trashwin;
 use super::{
-    arcedit, bars, cmd_id, conf_path, copydlg, drive_index, drive_name, egui, find, fsops, ftpcopy, ftplink, mech,
-    more, ops, pack, params, picks, sys, thumbs, tools, tr, watch, wired, App, Arc, Ask, Busy, Cmd, Dlg, Duration,
-    Entry, HashMap, Instant, Job, Key, Out, Panel, Path, PathBuf, Rect, Tree, CMDS_DE, CMDS_EN, KEYS_DE, KEYS_EN,
+    arcedit, bars, cmd_id, conf_path, copydlg, drive_index, drive_name, egui, find, fsops, ftpcopy, ftpget, ftplink,
+    ftptemp, mech, more, ops, pack, params, picks, places, sys, thumbs, tools, tr, watch, wired, App, Arc, Ask, Busy,
+    Cmd, Dlg, Duration, Entry, HashMap, Instant, Job, Key, Out, Panel, Path, PathBuf, Rect, Tree, CMDS_DE, CMDS_EN,
+    KEYS_DE, KEYS_EN,
 };
 use std::collections::HashSet;
 use std::sync::atomic::Ordering::Relaxed;
@@ -200,6 +201,8 @@ pub struct PanelX {
     pub base: PathBuf,
     /// own tab title
     pub title: String,
+    /// the server folder a restored tab stands for; it is connected when the tab comes to the front
+    pub far: Option<String>,
     /// the view mode put on last (see `modes`)
     pub vmode: usize,
     /// the set of columns shown while the list style is 4
@@ -247,7 +250,14 @@ impl PanelX {
 }
 
 /// A server file open in an editor: the local copy, the connection, the path there, the copy's time and size.
-pub type FtpEdit = (PathBuf, Arc<ftplink::Link>, String, Option<(std::time::SystemTime, u64)>);
+pub struct FtpEdit {
+    pub kept: ftptemp::Kept,
+    pub link: Arc<ftplink::Link>,
+    /// the path there
+    pub remote: String,
+    /// the copy when it was last looked at
+    pub seen: crate::extra::Stamp,
+}
 
 /// What follows a job.
 pub type JobEnd = Box<dyn FnOnce(&mut App, bool)>;
@@ -264,9 +274,8 @@ pub struct AppX {
     pub ftp_bg: Vec<Busy>,
     /// Independent checksum workers keep their result until no dialog is active.
     pub checks_bg: Vec<Busy>,
-    /// server files open in an editor: the copy here, the server, the path there, the copy's time and size
+    /// server files open in an editor
     pub ftp_edits: Vec<FtpEdit>,
-    pub ftp_n: usize,
     pub ftp_look: Option<Instant>,
     /// when the work in `busy` began, if it is work on a server
     pub ftp_since: Option<Instant>,
@@ -1529,7 +1538,8 @@ impl App {
             s += &format!("[{sec}]\r\n");
             for k in 0..self.tabs[i].len().max(1) {
                 let p = self.tab_panel(i, k);
-                s += &format!("{k}_path={}\r\n", with_sep(p.dir.display().to_string()));
+                let far = p.far().unwrap_or_else(|| with_sep(p.dir.display().to_string()));
+                s += &format!("{k}_path={far}\r\n");
                 if !p.x.title.is_empty() {
                     s += &format!("{k}_caption={}\r\n", p.x.title.replace(['\r', '\n'], " "));
                 }
@@ -1564,6 +1574,7 @@ impl App {
         }
         self.reload();
         self.save_conf();
+        self.open_far(a);
         Ok(())
     }
 
@@ -1590,7 +1601,12 @@ impl App {
             got[side].1 = v.parse().unwrap_or(0);
         } else if k.ends_with("_path") {
             // only folders that exist, and no endless list
-            if Path::new(v).is_dir() && got[side].0.len() < 100 {
+            let room = got[side].0.len() < 100;
+            if places::is_address(v) && room {
+                let mut p = self.tab_for(side, self.panels[side].dir.clone());
+                p.x.far = Some(ftpget::clean(v));
+                got[side].0.push(p);
+            } else if Path::new(v).is_dir() && room {
                 let p = self.tab_for(side, v.into());
                 got[side].0.push(p);
             }
@@ -1743,7 +1759,7 @@ impl App {
                 Ok(())
             }
             "LOADSEARCH" => {
-                if !self.in_zip() {
+                if self.panels[self.active].remote.is_some() || !self.in_zip() {
                     let f = find::Find::load(self, t.arg);
                     self.tool(f);
                 }
@@ -2747,7 +2763,11 @@ impl App {
     /// Title of a tab: its own, or the folder; a star marks a locked one.
     pub fn tab_name(&self, i: usize, k: usize) -> String {
         let p = self.tab_panel(i, k);
-        let name = if p.x.title.is_empty() { p.dir.display().to_string() } else { p.x.title.clone() };
+        let name = match p.x.title.as_str() {
+            "" if p.zip.is_none() => p.spot().display().to_string(),
+            "" => p.dir.display().to_string(),
+            t => t.to_string(),
+        };
         if p.x.lock != 0 {
             format!("*{name}")
         } else {
@@ -2769,7 +2789,7 @@ impl App {
                 self.tab_add(o, p, k == 1);
             }
             3 | 4 => self.move_tab(a, k == 3),
-            5 => self.close_duplicate_tabs(a, dir),
+            5 => self.close_duplicate_tabs(a),
             6 => return self.rename_tab(a, de),
             7 | 8 => {
                 let l = k - 6;
@@ -2802,19 +2822,19 @@ impl App {
     }
 
     /// Closes the tabs that show a folder which an earlier tab shows already; the open tab stays.
-    fn close_duplicate_tabs(&mut self, a: usize, dir: PathBuf) {
-        let mut seen = vec![dir];
+    fn close_duplicate_tabs(&mut self, a: usize) {
+        let mut seen = vec![self.panels[a].spot()];
         let mut k = 0;
         while k < self.tabs[a].len() {
             if k == self.tab[a] {
                 k += 1;
-            } else if seen.contains(&self.tabs[a][k].dir) {
+            } else if seen.contains(&self.tabs[a][k].spot()) {
                 self.tabs[a].remove(k);
                 if k < self.tab[a] {
                     self.tab[a] -= 1;
                 }
             } else {
-                seen.push(self.tabs[a][k].dir.clone());
+                seen.push(self.tabs[a][k].spot());
                 k += 1;
             }
         }
