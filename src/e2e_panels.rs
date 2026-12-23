@@ -31,3 +31,17 @@ fn names_of_the_panels_fill_a_typed_line() {
     r.key(Key::ArrowDown, NONE);
     assert_eq!(r.app.fill("x %N y").unwrap(), "x \"a.txt\" y");
 }
+
+#[test]
+fn a_typed_folder_opens_with_or_without_cd() {
+    let mut r = Rig::new("panel-cd", &[("sub/", ""), ("a.txt", "1")]);
+    let sub = r.p("sub");
+    r.app.run_line("cd sub");
+    r.settle();
+    assert_eq!(r.app.panels[0].dir, sub);
+    r.app.run_line("cd..");
+    r.settle();
+    r.app.run_line(&sub.display().to_string());
+    r.settle();
+    assert_eq!(r.app.panels[0].dir, sub, "a typed absolute folder is opened");
+}

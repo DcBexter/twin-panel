@@ -669,6 +669,16 @@ fn hist_row(
     r.response.clicked()
 }
 
+/// A typed folder: variables and a leading ~ (the home folder) are expanded; a relative one is taken from `dir`.
+fn typed_path(dir: &Path, text: &str) -> PathBuf {
+    let t = wire::expand(text.trim().trim_matches('"'));
+    let p = match t.strip_prefix('~') {
+        Some(rest) => fsops::home().unwrap_or_default().join(rest.trim_start_matches(['/', '\\'])),
+        None => PathBuf::from(t),
+    };
+    dir.join(p)
+}
+
 impl App {
     /// A line as the command line runs it: a command of the program, "cd", or a program to start.
     pub fn run_line(&mut self, line: &str) {
@@ -681,7 +691,12 @@ impl App {
             return self.parent();
         }
         if let Some(arg) = line.strip_prefix("cd ") {
-            return self.goto(a, dir.join(arg.trim().trim_matches('"')), None, None);
+            return self.goto(a, typed_path(&dir, arg), None, None);
+        }
+        // a typed absolute folder (or one with ~ or %VAR%) is opened, as if "cd" stood before it
+        let typed = typed_path(&dir, line);
+        if (line.starts_with(['~', '%']) || Path::new(line.trim_matches('"')).is_absolute()) && typed.is_dir() {
+            return self.goto(a, typed, None, None);
         }
         if let Err(e) = runas::start(&dir, line, self.de) {
             self.error(e);
