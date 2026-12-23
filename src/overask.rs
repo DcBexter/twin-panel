@@ -268,7 +268,7 @@ fn add_on(ui: &mut egui::Ui, de: bool, p: &mut Pair, got: &mut Option<Click>) {
 
 /// Whether a job is under way, in front or in the background.
 pub fn working(app: &App) -> bool {
-    app.job.is_some() || !app.bg.is_empty()
+    app.job.is_some() || !app.bg.is_empty() || app.x.checks_bg.iter().any(|b| b.chain.is_some())
 }
 
 /// The program is to end while jobs are under way: that needs a yes, for it ends them as well.
@@ -303,6 +303,7 @@ pub fn leave(app: &mut App, ctx: &egui::Context) {
     if end {
         app.job = None;
         app.bg.clear();
+        app.x.checks_bg.drain(..).for_each(|b| b.stop.store(true, std::sync::atomic::Ordering::Relaxed));
         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
     }
 }

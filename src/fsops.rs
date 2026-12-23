@@ -1562,6 +1562,8 @@ pub struct Job {
     pub paused: bool,
     /// in the background: runs beside the queue, not in it
     pub beside: bool,
+    /// in the background: what follows it
+    pub chain: Option<Box<crate::extra::Chain>>,
     /// the failure question 7 is about
     pub err_text: String,
     /// the two files an overwrite question is about

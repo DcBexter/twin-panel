@@ -231,8 +231,7 @@ impl App {
             });
         });
         if background {
-            self.x.checks_bg.push(self.busy.take().unwrap());
-            self.bg_open = true;
+            self.go_behind(true, 0);
         }
         true
     }

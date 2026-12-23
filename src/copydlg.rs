@@ -549,15 +549,20 @@ impl CopyWin {
         let paths = !self.branch || self.relative;
         let plan = fsops::Plan { over: self.over as u8, only: only_of(&self.only), paths, ..Default::default() };
         let title = tr(app.de, "Kopieren", "Copy");
+        let was = extra::stamp(zip);
         match fsops::Job::unpack_plan(title, zip, pre, Some(self.names.as_slice()), &dst, plan) {
             Ok(j) if self.kind == Kind::Move => {
                 // what came out whole leaves the archive
                 app.job = Some(j);
-                let (zip, pre, names) = (zip.to_path_buf(), pre.to_string(), self.names.clone());
+                let gone = (zip.to_path_buf(), pre.to_string(), self.names.clone(), was);
                 app.x.then = Some(Box::new(move |app: &mut App, whole| match whole {
-                    true => app.arc_remove(zip, &pre, &names),
+                    true => app.arc_leave(gone),
                     false => app.arc_half(),
                 }));
+                app.x.free = true;
+                if queue {
+                    app.go_behind(false, app.bg.len());
+                }
             }
             Ok(j) => {
                 app.queue = queue;
@@ -960,7 +965,7 @@ pub fn preset(app: &mut App, s: &[(char, String)]) {
         sw_on(s, 'D', &mut w.paths);
         sw_on(s, 'S', &mut w.each);
         if start {
-            return w.unpack_now(app);
+            return w.unpack_now(app, false);
         }
     }
     // a message the start brought up stays in front, the window waits behind it
@@ -1067,8 +1072,9 @@ impl form::Tool for UnpackWin {
         if closed || c.cancel {
             return false;
         }
-        if (c.ok || (enter && !pick_open)) && !self.pick.is_open() {
-            self.unpack_now(app);
+        c.queue |= ctx.input(|i| i.key_pressed(egui::Key::F2));
+        if (c.ok || c.queue || (enter && !pick_open)) && !self.pick.is_open() {
+            self.unpack_now(app, c.queue);
             return false;
         }
         true
@@ -1079,6 +1085,7 @@ impl form::Tool for UnpackWin {
 #[derive(Default)]
 struct UnpackClicks {
     ok: bool,
+    queue: bool,
     cancel: bool,
     pick: bool,
 }
@@ -1130,13 +1137,15 @@ impl UnpackWin {
         );
         more::buttons(ui, |ui| {
             c.ok |= more::push(ui, "OK");
+            c.queue |= more::push(ui, tr(de, "F2 Einreihen", "F2 Queue"));
             c.pick |= more::push(ui, tr(de, "Verzeichnisbaum", "Directory tree"));
             c.cancel |= more::push(ui, tr(de, "Abbrechen", "Cancel"));
         });
     }
 
     /// Remembers the entries and unpacks the archives one after the other, into the target folder (or one for each).
-    fn unpack_now(&mut self, app: &mut App) {
+    /// `queue`: they wait for their turn in the background.
+    fn unpack_now(&mut self, app: &mut App, queue: bool) {
         form::remember(&mut app.set, "unpack.to", &self.to);
         form::remember(&mut app.set, "unpack.only", &self.only);
         app.save_conf();
@@ -1151,7 +1160,12 @@ impl UnpackWin {
         };
         let mut arcs = std::mem::take(&mut self.arcs);
         arcs.reverse();
-        app.unpack_next(arcs, dst, self.each, plan);
+        let each = self.each;
+        if !queue {
+            return app.unpack_next(arcs, dst, each, plan);
+        }
+        let what = arcs.last().map(|a| a.display().to_string()).unwrap_or_default();
+        app.line_up(tr(app.de, "Entpacken", "Unpack"), what, move |app| app.unpack_next(arcs, dst, each, plan));
     }
 }
 
@@ -1159,6 +1173,7 @@ impl App {
     /// Unpacks the last of `arcs` into `dst`, then the others.
     fn unpack_next(&mut self, mut arcs: Vec<PathBuf>, dst: PathBuf, each: bool, plan: fsops::Plan) {
         let Some(arc) = arcs.pop() else { return };
+        self.x.free = true;
         self.arc_then(arc.clone(), move |app: &mut App| {
             let name = arc.file_name().unwrap_or_default().to_string_lossy();
             let to = if each { dst.join(crate::arch::stem_of(&name)) } else { dst.clone() };
@@ -1419,7 +1434,8 @@ fn transfer_controls(ui: &mut egui::Ui, de: bool, q: &mut Queues, pick: &mut Pic
             pick.move_to = Some(1);
         }
         let label = if *q.pause { tr(de, "Fortsetzen", "Resume") } else { tr(de, "Pause", "Pause") };
-        if ui.add_enabled(queue_controls, egui::Button::new(label)).clicked() {
+        let pausable = queue_controls || q.checks.iter().any(extra::queued);
+        if ui.add_enabled(pausable, egui::Button::new(label)).clicked() {
             *q.pause ^= true;
         }
         if pick.sel < q.bg.len() && more::push(ui, tr(de, "Abbrechen", "Cancel")) {

@@ -221,14 +221,15 @@ fn walk_folder(
     Ok(())
 }
 
-/// Runs the hauls behind the wait window, then the sides are compared again.
-fn run_hauls(app: &mut App, title: &'static str, hauls: Vec<Haul>) {
+/// Runs the hauls behind the wait window, then the sides are compared again; or behind the panels.
+// ponytail: there it begins at once, beside the queue; `App::line_up` is the way into it
+fn run_hauls(app: &mut App, title: &'static str, hauls: Vec<Haul>, behind: bool) {
     app.at_desk(
         title,
         move |desk| hauls.iter().flat_map(|h| h.run(desk)).collect::<Vec<String>>(),
-        |app, errors| {
+        move |app, errors| {
             app.reload();
-            if let Some(w) = app.window::<SyncWin>() {
+            if let Some(w) = app.window::<SyncWin>().filter(|_| !behind) {
                 w.again = true;
             }
             if !errors.is_empty() {
@@ -236,6 +237,14 @@ fn run_hauls(app: &mut App, title: &'static str, hauls: Vec<Haul>) {
             }
         },
     );
+    if behind {
+        app.x.free = true;
+        app.go_behind(true, 0);
+        let de = app.de;
+        if let Some(w) = app.window::<SyncWin>() {
+            w.behind(de);
+        }
+    }
 }
 
 /// The action of a file that is on both sides.
@@ -509,12 +518,16 @@ impl Run {
         let to_r = self.goal(app, self.cp_r, &self.to_r, &self.r)?;
         let to_l = self.goal(app, self.cp_l, &self.to_l, &self.l)?;
         let (Place::Dir(l), Place::Dir(r), Place::Dir(tl), Place::Dir(tr_)) = (&self.l, &self.r, &to_l, &to_r) else {
-            if behind {
-                let text = tr(de, "Im Hintergrund geht das nur zwischen Ordnern.", "In the background only folders.");
+            if behind && [&self.l, &self.r, &to_l, &to_r].iter().any(|p| matches!(p, Place::Ftp(..))) {
+                let text = tr(
+                    de,
+                    "Im Hintergrund geht das nur zwischen Ordnern und Archiven.",
+                    "In the background only folders and archives.",
+                );
                 return Err(text.into());
             }
-            self.haul(app, to_l, to_r);
-            return Ok(Next::Close);
+            let asks = self.haul(app, to_l, to_r, behind);
+            return Ok(if behind && !asks { Next::Behind } else { Next::Close });
         };
         let Some(job) = self.build(app, [l, r], [tl, tr_]) else { return Ok(Next::Close) };
         app.queue = behind;
@@ -611,8 +624,8 @@ impl Run {
     }
 
     /// The work where a side is an archive or on the server: after one question for everything that
-    /// is replaced it runs behind the wait window, then the sides are compared again.
-    fn haul(&self, app: &mut App, to_l: Place, to_r: Place) {
+    /// is replaced it runs behind the wait window, then the sides are compared again. True = that question is open.
+    fn haul(&self, app: &mut App, to_l: Place, to_r: Place, behind: bool) -> bool {
         let de = app.de;
         let conf = fsops::JobConf {
             verify: self.verify,
@@ -629,8 +642,10 @@ impl Run {
         self.haul_way(false, to_l, conf, app.opts.trash, &mut hauls, &mut old);
         hauls.retain(|h| !h.files.is_empty() || !h.del.is_empty());
         let title = tr(de, "Ordner abgleichen", "Match folders");
-        let go = move |app: &mut App| run_hauls(app, title, hauls);
+        let go = move |app: &mut App| run_hauls(app, title, hauls, behind);
+        let asks = self.ask && !old.is_empty();
         app.ask_replace(if self.ask { old } else { Vec::new() }, Box::new(go));
+        asks
     }
 
     /// The copies of the rows with `act`: from the folder `from` into `to`.
@@ -1630,6 +1645,12 @@ impl SyncWin {
         }
     }
 
+    /// The run goes on behind the panels: what the list shows is no longer true.
+    fn behind(&mut self, de: bool) {
+        self.forget();
+        self.err = tr(de, "Der Abgleich läuft im Hintergrund.", "The run goes on in the background.").into();
+    }
+
     /// Shows the window "Synchronisieren" while it is open, and takes its result.
     fn show_run(&mut self, app: &mut App, ctx: &egui::Context, enter: bool) {
         if let Some(run) = self.run.as_mut() {
@@ -1638,9 +1659,7 @@ impl SyncWin {
                 Next::Close => self.run = None,
                 Next::Behind => {
                     self.run = None;
-                    self.forget();
-                    self.err =
-                        tr(app.de, "Der Abgleich läuft im Hintergrund.", "The run goes on in the background.").into();
+                    self.behind(app.de);
                 }
                 Next::Started => {
                     self.run = None;

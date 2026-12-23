@@ -498,3 +498,166 @@ fn a_branch_view_in_an_archive() {
         }
     }
 }
+
+/// Frames until the work behind the panels is done, or has something to say.
+fn behind(r: &mut Rig) {
+    let t = Instant::now();
+    while matches!(r.app.dlg, Dlg::None) && !(r.app.bg.is_empty() && r.app.x.checks_bg.is_empty() && r.calm()) {
+        assert!(t.elapsed() < Duration::from_secs(20), "the work behind did not finish");
+        std::thread::sleep(Duration::from_millis(5));
+        r.run(vec![], NONE);
+    }
+    r.settle();
+}
+
+/// The pack window for the marked names: into the folder `to`, one archive for each; then `button`.
+fn pack_each(r: &mut Rig, key: egui::Modifiers, button: &str) {
+    r.key(Key::F5, key);
+    r.click(Role::CheckBox, "Für jede markierte Datei ein eigenes Archiv", 0);
+    push(r, button);
+}
+
+#[test]
+fn packing_in_several_runs_behind_the_panels() {
+    let mut r = rig("arcbehind", &[("a.txt", "alpha"), ("b.txt", "beta"), ("c.txt", "c"), ("out/", "")], &[]);
+    r.app.opts.trash = false;
+    r.go(1, "out");
+    side(&mut r, 0);
+    // moved into archives of their own: they wait in the queue, and the panels are free meanwhile
+    r.app.bg_pause = true;
+    r.mark(&["a.txt", "b.txt"]);
+    pack_each(&mut r, ALT | SHIFT, "F2 Einreihen");
+    assert!(r.calm() && r.app.bg.len() == 1 && r.app.bg_open);
+    r.run(vec![], NONE);
+    assert!(r.app.bg.len() == 1 && !r.has("out/a.zip"));
+    r.mark(&["c.txt"]);
+    r.app.bg_pause = false;
+    behind(&mut r);
+    assert!(r.has("out/a.zip") && r.has("out/b.zip") && !r.has("a.txt") && !r.has("b.txt"));
+    assert_eq!(r.app.panels[0].targets(), ["c.txt"], "the marks stay");
+    assert!(r.app.x.behind.is_none() && !r.app.x.free);
+
+    // a run that waits for its archive goes behind with the button, and is cancelled there: nothing is lost
+    std::fs::write(r.p("a.txt"), "alpha").unwrap();
+    r.app.reload();
+    let stop = Default::default();
+    let busy = arcedit::hold(&r.p("out/a.zip"), &stop).unwrap();
+    std::fs::remove_file(r.p("out/a.zip")).unwrap();
+    std::fs::remove_file(r.p("out/b.zip")).unwrap();
+    r.mark(&["a.txt", "c.txt"]);
+    pack_each(&mut r, ALT | SHIFT, "OK");
+    r.click(Role::Button, "Hintergrund", 0);
+    assert!(r.calm() && r.app.x.checks_bg.len() == 1 && overask::working(&r.app));
+    r.click(Role::Button, "Abbrechen", 0);
+    behind(&mut r);
+    drop(busy);
+    assert!(r.has("a.txt") && r.has("c.txt") && !r.has("out/a.zip") && !r.has("out/c.zip"));
+
+    // a file that changes while it is packed is not deleted, and the runs after it do not begin
+    let busy = arcedit::hold(&r.p("out/a.zip"), &stop).unwrap();
+    pack_each(&mut r, ALT | SHIFT, "OK");
+    r.click(Role::Button, "Hintergrund", 0);
+    std::thread::sleep(Duration::from_millis(300));
+    std::fs::write(r.p("a.txt"), "newer text").unwrap();
+    drop(busy);
+    behind(&mut r);
+    assert!(r.said().1.contains("nicht gelöscht"));
+    assert!(r.read("a.txt") == "newer text" && r.has("c.txt") && !r.has("out/c.zip"));
+    assert!(r.app.x.packq.is_empty());
+
+    // paused in the queue, the run that has begun ends, and the next one waits
+    std::fs::remove_file(r.p("out/a.zip")).unwrap();
+    let busy = arcedit::hold(&r.p("out/a.zip"), &stop).unwrap();
+    pack_each(&mut r, ALT, "F2 Einreihen");
+    while r.app.x.checks_bg.is_empty() {
+        r.run(vec![], NONE);
+    }
+    r.settle();
+    r.click(Role::Button, "Pause", 0);
+    drop(busy);
+    let t = Instant::now();
+    while !r.has("out/a.zip") || t.elapsed() < Duration::from_millis(300) {
+        assert!(t.elapsed() < Duration::from_secs(20));
+        r.run(vec![], NONE);
+    }
+    assert!(r.app.x.checks_bg.len() == 1 && !r.has("out/c.zip"));
+    r.click(Role::Button, "Fortsetzen", 0);
+    behind(&mut r);
+    assert!(r.calm() && r.has("out/c.zip"));
+
+    // a question of the work behind comes to the front, and its answer sends it back
+    std::fs::remove_file(r.p("out/c.zip")).unwrap();
+    pack_each(&mut r, ALT, "F2 Einreihen");
+    behind(&mut r);
+    assert!(matches!(&r.app.dlg, Dlg::Choice { title, .. } if title.contains("a.txt")));
+    assert_eq!(r.app.x.behind, Some(false));
+    r.click(Role::Button, "Ersetzen", 0);
+    behind(&mut r);
+    assert!(r.calm() && r.has("out/c.zip") && r.has("a.txt"));
+    side(&mut r, 1);
+    r.on("a.zip");
+    r.key(Key::Enter, NONE);
+    r.wait();
+    assert_eq!(peek(&r, "a.txt"), "newer text");
+}
+
+#[test]
+fn several_archives_unpacked_and_tested_behind_the_panels() {
+    let files = [("a.txt", "alpha"), ("b.txt", "beta"), ("out/a.txt", "old"), ("in/", "")];
+    let mut r = rig("arcqueue", &files, &[("in/1.7z", &["a.txt"]), ("in/2.7z", &["b.txt"]), ("in/3.zip", &["b.txt"])]);
+    r.go(1, "out");
+    side(&mut r, 0);
+    r.go(0, "in");
+    r.mark(&["1.7z", "2.7z", "3.zip"]);
+    let open = |r: &mut Rig| {
+        r.menu("Dateien", "Entpacken...");
+        r.click(Role::CheckBox, "Je Archiv einen Ordner mit dessen Namen anlegen", 0);
+    };
+    r.app.bg_pause = true;
+    open(&mut r);
+    r.key(Key::F2, NONE);
+    assert!(r.calm() && r.app.bg.len() == 1);
+    r.app.bg_pause = false;
+    // the file that is there is asked about in the window of the transfers; its answer lets the others follow
+    r.queue_asks();
+    r.click(Role::Button, "Überspringen", 0);
+    r.queue_asks();
+    assert_eq!((r.read("out/a.txt"), r.read("out/b.txt")), ("old".into(), "beta".into()));
+    // given up here: what waits behind it goes as well
+    r.click(Role::Button, "Abbrechen", 0);
+    assert!(r.app.bg.is_empty() && r.app.x.checks_bg.is_empty() && r.calm());
+
+    // all of them tested
+    r.app.test_arcs(["3.zip", "2.7z", "1.7z"].map(|n| r.p("in").join(n)).to_vec(), String::new());
+    r.app.go_behind(true, 0);
+    behind(&mut r);
+    let (title, text) = r.said();
+    assert_eq!((title.as_str(), text.lines().count()), ("Archiv testen", 3), "{text}");
+    assert!(r.app.x.behind.is_none());
+}
+
+/// A move out of an archive: it is left alone when it was changed since its files were read.
+#[test]
+fn an_archive_changed_meanwhile_keeps_what_was_moved_out() {
+    let mut r =
+        rig("arcleave", &[("a.txt", "alpha"), ("b.txt", "beta"), ("out/", "")], &[("x.zip", &["a.txt", "b.txt"])]);
+    r.go(1, "out");
+    enter(&mut r, 0, "x.zip");
+    let gone = |r: &Rig, was| (r.p("x.zip"), String::new(), vec!["a.txt".to_string()], was);
+    let old = extra::stamp(&r.p("b.txt"));
+    r.app.arc_leave(gone(&r, old));
+    r.settle();
+    assert!(r.said().1.contains("inzwischen geändert"));
+    assert_eq!(r.names(0), ["..", "a.txt", "b.txt"]);
+    // the question of a run was closed: what waited for it does not come up with the next work
+    r.app.x.arc_gone = Some(gone(&r, extra::stamp(&r.p("x.zip"))));
+    r.run(vec![], NONE);
+    assert!(r.app.x.arc_gone.is_none());
+    // unchanged, the move goes through in the queue as well
+    r.mark(&["a.txt"]);
+    r.key(Key::F6, NONE);
+    r.key(Key::F2, NONE);
+    assert!(r.app.job.is_none() && r.app.bg_open);
+    behind(&mut r);
+    assert_eq!((r.names(0), r.read("out/a.txt")), (vec!["..", "b.txt"], "alpha".into()));
+}

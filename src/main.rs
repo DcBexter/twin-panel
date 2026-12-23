@@ -895,6 +895,8 @@ enum Ask {
 /// A long-running tool in its own thread; the window shows `note` and offers to stop it.
 struct Busy {
     can_background: bool,
+    /// what follows it, once it runs behind the panels
+    chain: Option<Box<extra::Chain>>,
     title: String,
     note: Arc<Mutex<String>>,
     stop: tools::Stop,
@@ -2455,13 +2457,18 @@ impl App {
             if let Some(name) = self.land.take() {
                 self.panels[self.active].resort(Some(&name));
             }
-            if !job.errors.is_empty() {
-                self.show_job_errors(&job.errors, job.denied);
-            }
-            let ok = job.errors.is_empty();
-            self.job_after(ok, ok && job.left_out == 0);
+            self.job_end(job);
         }
         ctx.request_repaint_after(Duration::from_millis(if slow { 40 } else { 0 }));
+    }
+
+    /// What went wrong in a job that is done is told, and what follows it runs.
+    fn job_end(&mut self, job: Job) {
+        let ok = job.errors.is_empty();
+        if !ok {
+            self.show_job_errors(&job.errors, job.denied);
+        }
+        self.job_after(ok, ok && job.left_out == 0);
     }
 
     /// The errors of a run (at most twelve, the rest is counted).
@@ -3579,7 +3586,7 @@ impl App {
         let Some(job) = &mut self.job else {
             return;
         };
-        let free = !bound && job.sync.is_none();
+        let free = (!bound || self.x.free) && job.sync.is_none();
         more::modal(ctx, "job").show(ctx, |ui| {
             ui.set_width(640.0);
             more::head(ui, job.title.as_str());
@@ -3600,12 +3607,8 @@ impl App {
         match act {
             Some(JobAct::Cancel) => self.job_cancel(),
             Some(act) => {
-                if let Some(mut job) = self.job.take() {
-                    (job.beside, job.paused) = (act == JobAct::Beside, false);
-                    self.land = None;
-                    self.bg.push(job);
-                    self.bg_open = true;
-                }
+                self.land = None;
+                self.go_behind(act == JobAct::Beside, self.bg.len());
             }
             None => {}
         }

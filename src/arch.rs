@@ -56,7 +56,7 @@ pub struct Draft {
     pub hide: bool,
     pub old_crypt: bool,
     /// a move out of another archive: what leaves that one afterwards
-    pub gone: Option<(PathBuf, String, Vec<String>)>,
+    pub gone: Gone,
     pub level: u8,
     /// megabytes per part
     pub size: String,
@@ -476,8 +476,16 @@ fn pack_right(ui: &mut egui::Ui, d: &mut Draft, de: bool, picked: &mut Option<us
 }
 
 /// The button row of the pack window: OK, the tree, cancel and help.
-fn pack_buttons(ui: &mut egui::Ui, d: &mut Draft, de: bool, go: &mut bool, tree: &mut bool, keep: &mut bool) {
+fn pack_buttons(
+    ui: &mut egui::Ui,
+    d: &mut Draft,
+    de: bool,
+    (go, queue): (&mut bool, &mut bool),
+    tree: &mut bool,
+    keep: &mut bool,
+) {
     *go |= more::push(ui, "OK");
+    *queue |= more::push(ui, tr(de, "F2 Einreihen", "F2 Queue"));
     *tree = more::push(ui, tr(de, "Verzeichnisbaum", "Tree"));
     *keep &= !more::push(ui, tr(de, "Abbrechen", "Cancel"));
     if more::push(ui, tr(de, "Hilfe", "Help")) {
@@ -543,11 +551,21 @@ fn pack_target(de: bool, dir: &Path, d: &Draft, conf: &pack::Conf) -> Result<Tar
     Ok(Target { arc, name, slot, kind })
 }
 
+/// The archives of the runs `q` (the last one first), for the list of the background work.
+fn arc_text(q: &[pack::Req]) -> String {
+    let first = q.last().map(|r| r.arc.display().to_string()).unwrap_or_default();
+    if q.len() > 1 {
+        format!("{first}  (+{})", q.len() - 1)
+    } else {
+        first
+    }
+}
+
 /// What leaves the archive the files came from once the runs `q` are done.
 fn leaving(de: bool, mut gone: Gone, q: &[pack::Req]) -> Result<Gone, String> {
     let same =
         |p: &Path, z: &Path| std::fs::canonicalize(p).is_ok_and(|p| std::fs::canonicalize(z).is_ok_and(|z| p == z));
-    if let Some((from, _, names)) = &mut gone {
+    if let Some((from, _, names, _)) = &mut gone {
         if q.iter().any(|r| same(&r.arc, from)) {
             fail(de, "Quelle und Ziel sind dasselbe Archiv.", "Source and target are the same archive.")?;
         }
@@ -557,8 +575,8 @@ fn leaving(de: bool, mut gone: Gone, q: &[pack::Req]) -> Result<Gone, String> {
     Ok(gone)
 }
 
-/// Entries that leave an archive: the archive, the folder in it, their names.
-type Gone = Option<(PathBuf, String, Vec<String>)>;
+/// Entries that leave an archive: the archive, the folder in it, their names; and its state when they were read.
+pub type Gone = Option<(PathBuf, String, Vec<String>, extra::Stamp)>;
 
 impl App {
     pub fn pack_conf(&self) -> pack::Conf {
@@ -635,13 +653,13 @@ impl App {
             return;
         }
         // out of an archive: by way of the temp folder
-        let gone = (arc, pre, names.clone());
+        let gone = (arc.clone(), pre, names.clone(), extra::stamp(&arc));
         let list = names.clone();
         self.arc_carry(&names, move |app, tmp| app.pack_from(tmp, list, false, mv.then_some(gone)));
     }
 
     /// The pack window for the names in the folder `dir`. `gone`: what leaves the archive they came from afterwards.
-    fn pack_from(&mut self, dir: PathBuf, names: Vec<String>, mv: bool, gone: Option<(PathBuf, String, Vec<String>)>) {
+    fn pack_from(&mut self, dir: PathBuf, names: Vec<String>, mv: bool, gone: Gone) {
         let o = 1 - self.active;
         let (path, inside) = match self.panels[o].zip.clone() {
             Some((zip, pre)) => (zip.clone(), Some((zip, pre))),
@@ -684,7 +702,8 @@ impl App {
     }
 
     /// OK in the pack window: the packing runs it asks for. An error text keeps the window open.
-    pub fn pack_go(&mut self, d: &Draft) -> Result<(), String> {
+    /// `queue`: they wait for their turn in the background.
+    pub fn pack_go(&mut self, d: &Draft, queue: bool) -> Result<(), String> {
         let de = self.de;
         let conf = self.pack_conf();
         let Target { arc, name, slot, kind } = pack_target(de, &self.panels[self.active].dir, d, &conf)?;
@@ -737,19 +756,25 @@ impl App {
         let mut q = if d.separate { separate_reqs(&req, &arc, &name, slot, srcs) } else { vec![req(arc, srcs)] };
         q.reverse();
         let gone = leaving(de, d.gone.clone(), &q)?;
-        self.x.packq = q;
-        self.x.arc_gone = gone;
-        self.x.pack_names = None;
-        self.pack_next();
+        let what = arc_text(&q);
+        let go = move |app: &mut App| {
+            (app.x.packq, app.x.arc_gone, app.x.pack_names) = (q, gone, None);
+            app.pack_next()
+        };
+        match queue {
+            true => self.line_up(tr(de, "Packen", "Pack"), what, go),
+            false => go(self),
+        }
         Ok(())
     }
 
     /// Starts the next packing run that waits; each run comes back here when it is done.
     pub fn pack_next(&mut self) {
+        self.x.free |= !self.x.packq.is_empty();
         let Some(mut req) = self.x.packq.pop() else {
             // the last one is done: a move out of another archive ends there
-            if let Some((arc, pre, names)) = self.x.arc_gone.take() {
-                self.arc_remove(arc, &pre, &names);
+            if let Some(gone) = self.x.arc_gone.take() {
+                self.arc_leave(gone);
             }
             return;
         };
@@ -814,6 +839,7 @@ impl App {
         let (trash, seen) = (self.opts.trash, self.arc_seen(&req.arc));
         let t0 = std::time::Instant::now();
         self.spawn(title, move |stop, note| {
+            let before = if req.mv { pack::seen(&req.srcs) } else { vec![] };
             let res = pack::pack(&req, &conf, stop, note).and_then(|()| {
                 if own {
                     arcwin::write_up((&req.arc, seen), &conf, &req.how, stop, note)
@@ -821,7 +847,7 @@ impl App {
                     Ok(())
                 }
             });
-            Out::Then(Box::new(move |app: &mut App| app.pack_done((req, conf, own), res, trash, t0)))
+            Out::Then(Box::new(move |app: &mut App| app.pack_done((req, conf, own), (res, before), trash, t0)))
         });
     }
 
@@ -829,13 +855,24 @@ impl App {
     fn pack_done(
         &mut self,
         (req, conf, own): (pack::Req, pack::Conf, bool),
-        res: io::Result<()>,
+        (res, before): (io::Result<()>, Vec<pack::Seen>),
         trash: bool,
         t0: std::time::Instant,
     ) {
         // a packer of the table leaves the files where they are, as the own way does
         let stay = own || matches!(req.kind, Kind::Row(_));
         match res {
+            // what was changed or added since is not in the archive, or not as it is now
+            Ok(()) if req.mv && stay && pack::seen(&req.srcs) != before => {
+                self.x.packq.clear();
+                self.reload();
+                let text = tr(
+                    self.de,
+                    "Gepackt, aber nicht gelöscht: Die Dateien haben sich während des Packens geändert.",
+                    "Packed, but not deleted: the files changed while they were packed.",
+                );
+                self.error(format!("{text}\n{}", req.arc.display()))
+            }
             Ok(()) if req.mv && stay => self.job = Some(Job::delete(tr(self.de, "Löschen", "Delete"), req.srcs, trash)),
             Ok(()) => {
                 self.reload();
@@ -913,6 +950,7 @@ impl App {
             return self.info(title, text.trim_end());
         };
         let conf = self.pack_conf();
+        self.x.free = true;
         self.spawn(title, move |stop, note| {
             pack::say(note, z.display());
             let name = arcwin::shown(&z);
@@ -958,6 +996,7 @@ impl App {
             d.kind = k; // a prefix typed by hand picks the packer too
         }
         let (mut go, mut picked, mut tree, mut conf) = (enter, None, false, false);
+        let mut queue = ctx.input(|i| i.key_pressed(egui::Key::F2));
         let packer = self.pack_conf();
         let r = more::modal(ctx, "pack").show(ctx, |ui| {
             ui.set_width(575.0);
@@ -969,7 +1008,7 @@ impl App {
             if !d.note.is_empty() {
                 ui.label(d.note.as_str());
             }
-            more::buttons(ui, |ui| pack_buttons(ui, d, de, &mut go, &mut tree, keep));
+            more::buttons(ui, |ui| pack_buttons(ui, d, de, (&mut go, &mut queue), &mut tree, keep));
         });
         *keep &= !r.should_close();
         if let Some(n) = picked {
@@ -982,8 +1021,8 @@ impl App {
         if conf {
             return Some(conf_page_of(d.kind));
         }
-        if go && *keep {
-            match self.pack_go(d) {
+        if (go || queue) && *keep {
+            match self.pack_go(d, queue) {
                 Ok(()) => *keep = false,
                 Err(e) => d.note = e,
             }

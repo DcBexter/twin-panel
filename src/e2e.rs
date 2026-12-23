@@ -321,8 +321,10 @@ impl Rig {
     pub fn queue_asks(&mut self) {
         for _ in 0..400 {
             if self.app.bg.first().is_some_and(|j| j.ask.is_some()) {
-                return;
+                return self.settle();
             }
+            // what comes before it may be no copy: that takes its time beside the frames
+            std::thread::sleep(Duration::from_millis(5));
             self.run(vec![], NONE);
         }
         panic!("the queue did not ask");

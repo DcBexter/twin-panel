@@ -410,6 +410,19 @@ impl App {
         self.arc_change(arc, Change { remove, ..Default::default() }, None, |_| {});
     }
 
+    /// The end of a move out of an archive. Changed since the names were read, it keeps them: they may be newer now.
+    pub fn arc_leave(&mut self, (arc, pre, names, was): (PathBuf, String, Vec<String>, extra::Stamp)) {
+        if extra::stamp(&arc) == was {
+            return self.arc_remove(arc, &pre, &names);
+        }
+        let text = tr(
+            self.de,
+            "Das Archiv wurde inzwischen geändert. Darin bleibt alles, wie es ist.",
+            "The archive was changed meanwhile. All of it stays as it is.",
+        );
+        self.front(Dlg::Info { title: tr(self.de, "Archiv", "Archive").into(), text: text.into() });
+    }
+
     /// Copies the marked names of the archive in front into the temp folder; then `then` runs with that folder.
     pub fn arc_carry(&mut self, names: &[String], then: impl FnOnce(&mut App, PathBuf) + 'static) {
         let Some((arc, pre)) = self.panels[self.active].zip.clone() else { return };

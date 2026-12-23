@@ -1914,6 +1914,18 @@ pub fn items(srcs: &[PathBuf], paths: bool, recurse: bool, nobase: bool, short: 
     out
 }
 
+/// A file or folder with the time and size it had.
+pub type Seen = (PathBuf, crate::extra::Stamp);
+
+/// All that `srcs` hold now: whether they are still the same before they are deleted.
+pub fn seen(srcs: &[PathBuf]) -> Vec<Seen> {
+    let stamp = |p: &Path, dir| if dir { None } else { crate::extra::stamp(p) };
+    let mut v: Vec<Seen> =
+        items(srcs, true, true, false, false).into_iter().map(|(p, _, d)| (p.clone(), stamp(&p, d))).collect();
+    v.sort();
+    v
+}
+
 /// Whether the own code does the packing; else a packer program.
 pub fn own_way(req: &Req, conf: &Conf) -> bool {
     own_kind(req.kind, req.volume == 0 && !req.sfx, conf)
@@ -2114,7 +2126,9 @@ pub fn pack(req: &Req, conf: &Conf, stop: &AtomicBool, note: &Mutex<String>) -> 
             .max(),
         false => None,
     };
-    run_line(&pack_line(req, conf)?, stop)?;
+    let line = pack_line(req, conf)?;
+    let _hold = crate::arcedit::hold(&req.arc, stop)?;
+    run_line(&line, stop)?;
     forget(&req.arc);
     if let Some(t) = newest {
         // an archive in parts, or one that unpacks itself, got another name: it keeps its time

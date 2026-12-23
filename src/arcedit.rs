@@ -153,6 +153,34 @@ fn writable(path: &Path, old: bool, conf: &Conf) -> io::Result<Option<fs::Metada
     Ok(md)
 }
 
+/// The archives something is written to at this moment.
+static HELD: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+/// An archive nobody else in this program writes to until this goes.
+pub struct Hold(PathBuf);
+
+impl Drop for Hold {
+    fn drop(&mut self) {
+        HELD.lock().unwrap_or_else(|e| e.into_inner()).retain(|p| *p != self.0);
+    }
+}
+
+/// Waits until `arc` is free: of two changes at once the first one's work would be lost.
+pub fn hold(arc: &Path, stop: &AtomicBool) -> io::Result<Hold> {
+    let (dir, name) = (arc.parent().unwrap_or(Path::new("")), arc.file_name().unwrap_or_default());
+    let at = PathBuf::from(fold(&fs::canonicalize(dir).unwrap_or(dir.into()).join(name).to_string_lossy()));
+    loop {
+        let mut held = HELD.lock().unwrap_or_else(|e| e.into_inner());
+        if !held.contains(&at) {
+            held.push(at.clone());
+            return Ok(Hold(at));
+        }
+        drop(held);
+        pack::stopped(stop)?;
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
 /// Changes the archive `arc`, or makes it. `kind` is the format of a new one.
 pub fn change(
     (arc, kind): (&Path, Kind),
@@ -163,6 +191,7 @@ pub fn change(
     note: &Mutex<String>,
 ) -> io::Result<()> {
     let path = real(arc);
+    let _hold = hold(&path, stop)?;
     let old = fs::symlink_metadata(&path).is_ok();
     let kind = if old { conf.kind_at(&path).unwrap_or(kind) } else { kind };
     let md = writable(&path, old, conf)?;
@@ -732,6 +761,24 @@ mod tests {
         v.iter().map(|x| x.to_string()).collect()
     }
 
+    /// Work behind the panels and in front of them can meet at one archive: nobody's files get lost.
+    #[test]
+    fn changes_at_once_come_one_after_the_other() {
+        let t = Try::new();
+        let arc = t.p("x.zip");
+        let all = ["one.txt", "two.txt", "more.txt", "sub/in.txt"];
+        std::thread::scope(|s| {
+            for name in all {
+                let (t, arc) = (&t, &arc);
+                s.spawn(move || {
+                    let add = vec![(t.p(name), name.to_string(), false)];
+                    t.go(arc, Kind::Zip, &Change { add, ..Default::default() }, &ZipOpt::default()).unwrap();
+                });
+            }
+        });
+        assert_eq!(t.list_names(&arc), ["more.txt", "one.txt", "sub", "sub/in.txt", "two.txt"]);
+    }
+
     #[test]
     fn archives_of_every_own_format_are_changed() {
         let t = Try::new();
@@ -810,22 +857,29 @@ mod tests {
             let c = Change { add: t.add(&["one.txt"]), ..Default::default() };
             // the list of names is made first, and once
             names(&arc, &t.conf, &AtomicBool::new(false), &Mutex::default()).unwrap();
-            let (stop, note, seen) = (AtomicBool::new(false), Mutex::new(String::new()), Mutex::new(false));
-            let got = std::thread::scope(|s| {
-                s.spawn(|| {
-                    let t = std::time::Instant::now();
-                    while t.elapsed() < Duration::from_secs(20) {
-                        let n = note.lock().unwrap().clone();
-                        if n.split_once(" %").is_some_and(|(p, _)| p.parse::<u64>().is_ok_and(|p| p < 100)) {
-                            *seen.lock().unwrap() = n.contains(name);
-                            break;
+            // on a busy computer the change can be over before the other thread looks: then once more
+            let run = || {
+                let (stop, note, seen) = (AtomicBool::new(false), Mutex::new(String::new()), Mutex::new(false));
+                let got = std::thread::scope(|s| {
+                    s.spawn(|| {
+                        while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                            let n = note.lock().unwrap().clone();
+                            if n.split_once(" %").is_some_and(|(p, _)| p.parse::<u64>().is_ok_and(|p| p < 100)) {
+                                *seen.lock().unwrap() = n.contains(name);
+                                stop.store(true, std::sync::atomic::Ordering::Relaxed);
+                            }
                         }
-                    }
+                    });
+                    let got = change((&arc, kind), &t.conf, &c, &how, &stop, &note);
                     stop.store(true, std::sync::atomic::Ordering::Relaxed);
+                    got
                 });
-                change((&arc, kind), &t.conf, &c, &how, &stop, &note)
-            });
-            assert!(got.is_err() && *seen.lock().unwrap(), "{name}: {}", note.lock().unwrap());
+                if got.is_ok() {
+                    fs::write(&arc, &before).unwrap();
+                }
+                got.is_err() && seen.into_inner().unwrap()
+            };
+            assert!((0..20).any(|_| run()), "{name}");
             assert!(fs::read(&arc).unwrap() == before, "{name}");
             t.go(&arc, kind, &c, &how).unwrap();
             assert_eq!(t.list_names(&arc), ["big.bin", "one.txt"], "{name}");

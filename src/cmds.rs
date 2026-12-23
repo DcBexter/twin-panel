@@ -273,7 +273,11 @@ pub struct AppX {
     /// the packing runs still to do (the last one first)
     pub packq: Vec<pack::Req>,
     /// a move from one archive into another: what goes from the first (its folder, the names) once all is packed
-    pub arc_gone: Option<(PathBuf, String, Vec<String>)>,
+    pub arc_gone: super::arch::Gone,
+    /// what follows the work in front needs nothing of the panels: it can go on behind them
+    pub free: bool,
+    /// the step in front belongs to work behind the panels, beside the queue (true) or in it; there it goes back to
+    pub behind: Option<bool>,
     /// the question whether to quit although jobs are running is open
     pub quit: bool,
     /// how names beyond ASCII go into ZIP files, once asked

@@ -340,7 +340,7 @@ impl App {
         std::thread::spawn(move || {
             let _ = tx.send(f(&s, &n));
         });
-        self.x.ftp_bg.push(Busy { can_background: false, title: title.into(), note, stop, rx });
+        self.x.ftp_bg.push(Busy { can_background: false, chain: None, title: title.into(), note, stop, rx });
         self.bg_open = true;
     }
 

@@ -545,7 +545,7 @@ impl App {
             d.level = z.min(9);
         }
         if sw(s, 'G').is_some() {
-            match self.pack_go(&d) {
+            match self.pack_go(&d, false) {
                 Ok(()) => return,
                 Err(e) => d.note = e,
             }
