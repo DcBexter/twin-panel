@@ -10,6 +10,7 @@ Ctrl+\  root folder
 Ctrl+Left / Ctrl+Right  show the folder under the cursor in the other panel
 Alt+Left / Alt+Right  back / forward
 Alt+Down  visited folders      Alt+Shift+Down  all visited folders
+In these lists: type to search      Del  remove      Ctrl+Enter  in a new tab
 Alt+F1 / Alt+F2  choose drive left / right
 Alt+F11 / Alt+F12  path line left / right
 Ctrl+D  directory menu      Alt+F10  tree to change folder
@@ -44,6 +45,16 @@ Shift+Num +  /  Shift+Num *  the same with folders      Shift+Num -  files only
 Ctrl+A, Ctrl+Num +  select all      Ctrl+Shift+Num +  the folders too
 Ctrl+Num -  select nothing      Ctrl+Shift+Num -  unselect files only
 Alt+Num +  /  Alt+Num -  select / unselect files with the same ending
+Shift+arrows, Shift+Page up/down, Shift+Home/End  select up to there
+Shift+click  select up to the clicked row      Drag with the right button  select rows (when it selects)
+
+MOUSE
+Drag files  onto folders, tabs, drives, parts of the path line or buttons: copy
+With Shift: move      with Ctrl+Shift: shortcut      with the right button: asks what to do
+Drag a tab or a button  to another place, tabs also to the other panel
+Right click on a button  change, copy, delete      on a drive: ways to open it
+Drag the edge of a column  wider or narrower      Drag the edge of the tree  wider tree
+Ctrl+click on a column head  adds a second order
 
 VIEW
 Ctrl+F1 / Ctrl+F2  brief / full
@@ -54,7 +65,7 @@ Ctrl+F8  tree      Ctrl+Shift+F8  tree beside the panels: one, two, none
 Ctrl+Q  quick view      Ctrl+Shift+Q  quick view in a window of its own
 Ctrl+B  branch view      Ctrl+Shift+B  branch view of the selected folders
 Ctrl+F10 / Ctrl+F11 / Ctrl+F12  all files / programs only / own filter
-Ctrl+S  quick filter      Ctrl+Shift+S  last quick filter
+Ctrl+S  quick filter: typing shortens the list, * and ? work      Esc  show everything      Ctrl+Shift+S  last quick filter
 
 TABS
 Ctrl+T  new tab      Ctrl+Shift+T  new tab in the background
@@ -71,7 +82,7 @@ Ctrl+Shift+M  choose the transfer mode
 
 COMMAND LINE
 Letters  write into the command line
-Enter  run      Esc  clear
+Enter  run      Esc  clear      Down / Up, Tab  take a name from the list of suggestions
 Ctrl+Enter  append the name under the cursor      Ctrl+Shift+Enter  with its path
 Ctrl+P  append the panel's path
 Ctrl+E  previous command      Ctrl+Y  clear

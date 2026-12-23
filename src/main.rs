@@ -2658,11 +2658,10 @@ impl App {
         more::list_font(true);
         let (mut hit, name_rect) = self.list_body(ui, &pass, &geo, &mut todo);
         more::list_font(false);
-        // Shift+click marks the rows from the cursor to the clicked row
-        if let Some((row, _, _)) = hit.as_mut().filter(|_| ui.input(|inp| inp.modifiers.shift)) {
-            let (from, to) = (self.panels[i].cursor, *row);
-            self.mark_span(i, from, to);
-            *row = to;
+        // Shift+click marks the rows from the cursor to the clicked row, and does nothing else
+        if let Some((row, mark, open)) = hit.as_mut().filter(|_| ui.input(|inp| inp.modifiers.shift)) {
+            self.mark_span(i, self.panels[i].cursor, *row);
+            (*mark, *open) = (false, false);
         }
         self.x.rows[i] = (self.panels[i].top, views::rows_take());
         self.x.rects[i] = Some(geo.list);
