@@ -212,7 +212,8 @@ pub(super) fn list(items: &[(PathBuf, PathBuf)], way: Way, only: &str, ctl: &Ctl
         }
     }
     let mut found = l.found;
-    if items.len() > 1 && way != Way::Delete {
+    // on Windows one folder cannot hold two names that the target would take for one
+    if way != Way::Delete && (items.len() > 1 || !cfg!(windows)) {
         found.twice = twice(&found.tasks);
     }
     // the first target tells the drive
@@ -236,13 +237,10 @@ fn twice(tasks: &[Task]) -> HashSet<OsString> {
     targets.map(|d| key(d)).filter(|k| !seen.insert(k.clone())).collect()
 }
 
-/// A path as the system tells it from others: on Windows without upper and lower case.
+/// A path without upper and lower case: many drives do not tell them apart, on Linux as well. Where one does,
+/// the worst is a question too many.
 pub(super) fn key(p: &Path) -> OsString {
-    if cfg!(windows) {
-        p.to_string_lossy().to_lowercase().into()
-    } else {
-        p.as_os_str().to_owned()
-    }
+    p.to_string_lossy().to_lowercase().into()
 }
 
 /// Whether both names lead to one file or folder, whatever they are called.

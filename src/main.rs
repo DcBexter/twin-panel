@@ -27,6 +27,7 @@ mod mech;
 mod menus;
 mod modes;
 mod more;
+mod newnames;
 mod ops;
 mod overask;
 mod pack;
@@ -1293,7 +1294,6 @@ impl App {
 
     fn toggle(&mut self, count_dir: bool) {
         let p = &mut self.panels[self.active];
-        let dir = p.dir.clone();
         let in_zip = p.zip.is_some() || p.remote.is_some();
         let cursor = p.cursor;
         let Some(e) = p.entries.get_mut(cursor).filter(|e| e.name != "..") else {
@@ -1301,9 +1301,8 @@ impl App {
         };
         e.selected ^= true;
         if count_dir && e.selected && e.is_dir && !e.sized && !in_zip {
-            // ponytail: counted on the spot; a huge folder pauses the window
-            e.size = fsops::count(&dir.join(&e.name)).2;
-            e.sized = true;
+            let name = e.name.clone();
+            self.count_one(&name);
         }
     }
 
@@ -1728,6 +1727,7 @@ impl App {
                 tr(de, "Pfad:", "Path:").into(),
                 dir.display().to_string(),
             ),
+            Cmd::Exit if overask::working(self) => self.x.quit = true,
             Cmd::Exit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             Cmd::About => self.tool(update::About::default()),
             Cmd::Keys => self.info(tr(de, "Tastatur", "Keyboard"), tr(de, KEYS_DE, KEYS_EN)),
@@ -1881,26 +1881,34 @@ impl App {
         }
     }
 
-    /// Counts the files, folders and bytes of the marked names, on the spot.
+    /// Counts the files, folders and bytes of the marked names in the background, and what they take on the drive.
     fn calc_space(&mut self, names: &[String], dir: &Path) {
         if names.is_empty() || self.in_zip() {
             return;
         }
-        // ponytail: counted on the spot; a huge tree pauses the window
-        let (mut f, mut d, mut b) = (0, 0, 0);
-        for n in names {
-            let c = fsops::count(&dir.join(n));
-            (f, d, b) = (f + c.0, d + c.1, b + c.2);
-        }
-        let de = self.de;
-        let text = format!(
-            "{f} {}, {d} {}\n{} Bytes ({})",
-            tr(de, "Dateien", "files"),
-            tr(de, "Verzeichnisse", "folders"),
-            mech::thousands(b, &self.opts.fmt),
-            mech::size_k(b, &self.opts.fmt)
-        );
-        self.info(tr(de, "Speicherbedarf", "Occupied space"), text);
+        let (de, fmt) = (self.de, self.opts.fmt);
+        let title = tr(de, "Speicherbedarf", "Occupied space");
+        let paths: Vec<PathBuf> = names.iter().map(|n| dir.join(n)).collect();
+        self.spawn(title, move |stop, note| {
+            let mut all = (0, 0, 0);
+            for p in &paths {
+                extra::say(note, p.display());
+                let Some(c) = fsops::count_until(p, stop) else {
+                    return Out::Msg(title.into(), String::new(), false);
+                };
+                all = (all.0 + c.0, all.1 + c.1, all.2 + c.2);
+            }
+            let text = format!(
+                "{} {}, {} {}\n{} Bytes ({})",
+                all.0,
+                tr(de, "Dateien", "files"),
+                all.1,
+                tr(de, "Verzeichnisse", "folders"),
+                mech::thousands(all.2, &fmt),
+                mech::size_k(all.2, &fmt)
+            );
+            Out::Msg(title.into(), text, false)
+        });
     }
 
     /// Renames the cursor's name in place, when there is exactly one name and it is not inside an archive.
@@ -4098,6 +4106,7 @@ impl eframe::App for App {
         more::style(&ctx, &self.opts.m, true);
         self.dialogs(&ctx, had);
         self.transfers_ui(&ctx);
+        overask::leave(self, &ctx);
         self.sep_quick(&ctx);
         more::style(&ctx, &self.opts.m, false);
         // a command may queue further ones

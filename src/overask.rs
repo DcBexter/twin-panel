@@ -1,5 +1,5 @@
 //! The questions of a running job: a target that exists (with both files side by side), a failure, and the rest.
-use super::{attrdlg, dialogs, egui, fsops, mech, more, thumbs, tr, Path, PathBuf};
+use super::{attrdlg, dialogs, egui, fsops, mech, more, thumbs, tr, App, Dlg, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{mpsc, Arc};
 use std::time::SystemTime;
@@ -246,4 +246,45 @@ fn more_answers(ui: &mut egui::Ui, de: bool, p: &mut Pair, got: &mut Option<Clic
         }
         p.compare(ui, de);
     });
+}
+
+/// Whether a job is under way, in front or in the background.
+pub fn working(app: &App) -> bool {
+    app.job.is_some() || !app.bg.is_empty()
+}
+
+/// The program is to end while jobs are under way: that needs a yes, for it ends them as well.
+pub fn leave(app: &mut App, ctx: &egui::Context) {
+    if ctx.input(|i| i.viewport().close_requested()) && working(app) {
+        ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        app.x.quit = true;
+    }
+    if !app.x.quit {
+        return;
+    }
+    let de = app.de;
+    if !working(app) && !matches!(app.dlg, Dlg::None) {
+        app.x.quit = false; // the jobs ended meanwhile, and one has something to say
+        return;
+    }
+    let (mut end, mut stay) = (!working(app), false);
+    let shown = more::modal(ctx, "quit").show(ctx, |ui| {
+        ui.set_max_width(420.0);
+        ui.strong(tr(de, "Programm beenden", "Quit the program"));
+        ui.label(tr(
+            de,
+            "Es laufen noch Dateivorgänge. Wirklich abbrechen und beenden? Was fertig kopiert ist, bleibt.",
+            "File operations are still running. Really cancel them and quit? What is copied already stays.",
+        ));
+        ui.horizontal(|ui| {
+            end |= more::push(ui, tr(de, "Beenden", "Quit"));
+            stay = more::push(ui, tr(de, "Weiterarbeiten", "Keep working"));
+        });
+    });
+    app.x.quit = !(end || stay || shown.should_close());
+    if end {
+        app.job = None;
+        app.bg.clear();
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+    }
 }

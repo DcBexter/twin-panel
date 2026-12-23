@@ -226,6 +226,8 @@ pub struct AppX {
     pub after: Option<(PathBuf, Vec<PathBuf>)>,
     /// the packing runs still to do (the last one first), each with its folder inside the archive
     pub packq: Vec<(pack::Req, String)>,
+    /// the question whether to quit although jobs are running is open
+    pub quit: bool,
     /// how names beyond ASCII go into ZIP files, once asked
     pub pack_names: Option<u8>,
     /// windows waiting behind the one they opened (the pack window behind the settings), the last on top
@@ -1059,8 +1061,10 @@ fn count_dirs(
         if let Ok(mut t) = note.lock() {
             t.clone_from(&n);
         }
-        let size = fsops::count(&dir.join(&n)).2;
-        sizes.push((n, size));
+        // half a folder is no size
+        if let Some(c) = fsops::count_until(&dir.join(&n), stop) {
+            sizes.push((n, c.2));
+        }
     }
     sizes
 }
@@ -1079,6 +1083,31 @@ fn apply_sizes(app: &mut App, a: usize, dir: &Path, sizes: Vec<(String, u64)>) {
 }
 
 impl App {
+    /// Counts the folder that was just marked. A small one is done at once, for a big one the wait window comes.
+    pub fn count_one(&mut self, name: &str) {
+        let (a, dir, n) = (self.active, self.panels[self.active].dir.clone(), name.to_string());
+        let (tx, rx) = std::sync::mpsc::channel();
+        let halt = tools::Stop::default();
+        let (path, stop) = (dir.join(name), halt.clone());
+        std::thread::spawn(move || {
+            let _ = tx.send(fsops::count_until(&path, &stop));
+        });
+        if let Ok(c) = rx.recv_timeout(Duration::from_millis(60)) {
+            return apply_sizes(self, a, &dir, c.map(|c| (n, c.2)).into_iter().collect());
+        }
+        self.spawn(tr(self.de, "Speicherbedarf", "Occupied space"), move |stop, note| {
+            crate::extra::say(note, &n);
+            let count = loop {
+                match rx.recv_timeout(Duration::from_millis(50)) {
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => halt.store(stop.load(Relaxed), Relaxed),
+                    got => break got.ok().flatten(),
+                }
+            };
+            let sizes = count.map(|c| (n, c.2)).into_iter().collect();
+            Out::Then(Box::new(move |app: &mut App| apply_sizes(app, a, &dir, sizes)))
+        });
+    }
+
     /// Queues a command for a side: 0 the active one, 1 left, 2 right, 3 the other one.
     pub fn fire(&mut self, side: u8, cmd: Cmd) {
         let to = match side {

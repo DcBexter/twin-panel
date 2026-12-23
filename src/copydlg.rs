@@ -627,7 +627,11 @@ impl CopyWin {
     fn type_rows(&mut self, ui: &mut egui::Ui, view: &CopyView, c: &mut CopyClicks) {
         let de = view.de;
         ui.horizontal(|ui| {
-            ui.label(tr(de, "Nur Dateien dieses Typs:", "Only files of this type:"));
+            ui.label(tr(de, "Nur Dateien dieses Typs:", "Only files of this type:")).on_hover_text(tr(
+                de,
+                "Zum Beispiel: *.txt *.doc\nOhne bestimmte Dateien und Ordner: *.* | *.bak temp\\\nOhne leere Ordner: *.* | **\\",
+                "For example: *.txt *.doc\nWithout some files and folders: *.* | *.bak temp\\\nWithout empty folders: *.* | **\\",
+            ));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| ui.label(view.count_text.as_str()));
         });
         ui.horizontal(|ui| {
