@@ -63,8 +63,8 @@ pub fn writable(arc: &Path, conf: &pack::Conf) -> bool {
     arcedit::changes(arc, conf) && outer(arc).is_none_or(|(o, _)| writable(&o, conf))
 }
 
-/// Puts a changed archive back into the one it came out of, and so on up; then makes it ready to be
-/// listed if a panel shows it (`seen`).
+/// After a change: makes the archive ready to be listed if a panel shows it (`seen`), and puts it back
+/// into the one it came out of, and so on up.
 pub fn write_up(
     (arc, seen): (&Path, bool),
     conf: &pack::Conf,
@@ -72,6 +72,10 @@ pub fn write_up(
     stop: &tools::Stop,
     note: &Mutex<String>,
 ) -> io::Result<()> {
+    if seen {
+        // the change is done: what goes wrong here shows when the panel reads the archive
+        let _ = pack::prepare(arc, conf, stop, note);
+    }
     let mut at = arc.to_path_buf();
     while let Some((o, name)) = outer(&at) {
         let known = NEST.lock().ok().and_then(|v| v.iter().find(|n| n.copy == at).map(|n| n.mark));
@@ -90,10 +94,6 @@ pub fn write_up(
             v.iter_mut().filter(|n| n.copy == at).for_each(|n| n.mark = mark);
         }
         at = o;
-    }
-    if seen {
-        // the change is done: what goes wrong here shows when the panel reads the archive
-        let _ = pack::prepare(arc, conf, stop, note);
     }
     Ok(())
 }
