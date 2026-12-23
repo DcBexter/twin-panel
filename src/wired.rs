@@ -2,7 +2,7 @@
 //! the history list with the often used folders, and dragging files with the mouse.
 use super::{
     arch, cmds, conf, conf_data, conf_path, confx, egui, fsops, icon_at, marks, mech, more, picks, places, runas,
-    thumbs, tr, vec2, viewer, wire, App, Arc, Dlg, Key, Path, PathBuf, MENUS,
+    thumbs, tr, vec2, viewer, wire, App, Arc, Cmd, Dlg, Key, Path, PathBuf, MENUS,
 };
 use conf::Win;
 use conf_data::Ctl;
@@ -49,7 +49,14 @@ pub enum MenuItem {
     /// title, key text, command line
     Cmd(String, String, String),
     Sub(String, Vec<MenuItem>),
+    /// the start menu (0) or the folder favourites (1) as a submenu; without a title their entries stand here
+    List(String, usize),
 }
+
+/// The start menu and the folder favourites as menu entries.
+pub type Lists = [Vec<MenuItem>; 2];
+/// What the menu files call them.
+const LISTS: [&str; 3] = ["STARTMENU", "FAVOURITES", "FAVORITES"];
 
 /// Takes a MENUITEM line (`l`, and its upper case form `up`) into `top`: a separator or a command.
 fn push_menu_item(top: &mut Vec<MenuItem>, l: &str, up: &str) {
@@ -78,6 +85,7 @@ fn quoted(s: &str) -> Option<(&str, &str)> {
 }
 
 /// Reads a menu file: `POPUP "title"` … `END_POPUP` around `MENUITEM "title", command` and `MENUITEM SEPARATOR`.
+/// `STARTMENU "title"` and `FAVOURITES "title"` stand for the user's own lists.
 /// A title can carry "\t" and the text of a key; "&" marks are dropped, lines of other kinds are skipped.
 pub fn parse_menu(text: &str) -> Vec<MenuItem> {
     fn fold(stack: &mut Vec<(String, Vec<MenuItem>)>) {
@@ -98,6 +106,9 @@ pub fn parse_menu(text: &str) -> Vec<MenuItem> {
             }
         } else if up.starts_with("MENUITEM") {
             push_menu_item(&mut stack.last_mut().unwrap().1, l, &up);
+        } else if let Some(k) = LISTS.iter().position(|n| up.starts_with(n)) {
+            let title = quoted(&l[LISTS[k].len()..]).map_or(String::new(), |q| parse_menu_title(q.0).0);
+            stack.last_mut().unwrap().1.push(MenuItem::List(title, k.min(1)));
         }
     }
     while stack.len() > 1 {
@@ -121,6 +132,9 @@ pub fn menu_text(de: bool) -> String {
     let mut out = String::new();
     for (d, e, items) in MENUS {
         out += &format!("POPUP \"{}\"\n", tr(de, d, e));
+        if items.iter().any(|i| i.3 == Some(Cmd::EditStart)) {
+            out += "  STARTMENU\n  MENUITEM SEPARATOR\n";
+        }
         for (d, e, key, cmd) in items.iter() {
             if *d == "-" {
                 out += "  MENUITEM SEPARATOR\n";
@@ -134,7 +148,7 @@ pub fn menu_text(de: bool) -> String {
     out
 }
 
-pub fn menu_rows(ui: &mut egui::Ui, items: &[MenuItem], run: &mut Option<String>) {
+pub fn menu_rows(ui: &mut egui::Ui, items: &[MenuItem], lists: &Lists, run: &mut Option<String>) {
     for it in items {
         match it {
             MenuItem::Sep => drop(ui.separator()),
@@ -144,13 +158,30 @@ pub fn menu_rows(ui: &mut egui::Ui, items: &[MenuItem], run: &mut Option<String>
                     ui.close();
                 }
             }
-            MenuItem::Sub(t, sub) => drop(ui.menu_button(t.as_str(), |ui| menu_rows(ui, sub, run))),
+            MenuItem::Sub(t, sub) => drop(ui.menu_button(t.as_str(), |ui| menu_rows(ui, sub, lists, run))),
+            MenuItem::List(t, k) if t.is_empty() => list_rows(ui, lists, *k, run),
+            MenuItem::List(t, k) => drop(ui.menu_button(t.as_str(), |ui| list_rows(ui, lists, *k, run))),
         }
     }
 }
 
+/// The entries of a list of the user's own; what was picked is told as NUL, the list and the place in it.
+fn list_rows(ui: &mut egui::Ui, lists: &Lists, k: usize, run: &mut Option<String>) {
+    let mut place = None;
+    menu_rows(ui, &lists[k], &Default::default(), &mut place);
+    if let Some(n) = place {
+        *run = Some(format!("\0{k}{n}"));
+    }
+}
+
 /// The menu bar from a menu file. Returns its first button; `run` gets the command line of a picked entry.
-pub fn menu_bar(ui: &mut egui::Ui, items: &[MenuItem], run: &mut Option<String>) -> Option<egui::Id> {
+pub fn menu_bar(
+    ui: &mut egui::Ui,
+    items: &[MenuItem],
+    lists: &Lists,
+    de: bool,
+    run: &mut Option<String>,
+) -> Option<egui::Id> {
     let mut first = None;
     for it in items {
         let resp = match it {
@@ -162,7 +193,12 @@ pub fn menu_bar(ui: &mut egui::Ui, items: &[MenuItem], run: &mut Option<String>)
                 }
                 resp
             }
-            MenuItem::Sub(t, sub) => ui.menu_button(t.as_str(), |ui| menu_rows(ui, sub, run)).response,
+            MenuItem::Sub(t, sub) => ui.menu_button(t.as_str(), |ui| menu_rows(ui, sub, lists, run)).response,
+            MenuItem::List(t, k) => {
+                let own = [tr(de, "Starter", "Start"), tr(de, "Favoriten", "Favourites")][*k];
+                let title = if t.is_empty() { own } else { t };
+                ui.menu_button(title, |ui| list_rows(ui, lists, *k, run)).response
+            }
         };
         first = first.or(Some(resp.id));
         ui.ctx().accesskit_node_builder(resp.id, |n| n.set_role(egui::Role::MenuItem));
@@ -721,6 +757,16 @@ impl App {
         Some(marks::with_args(&a.1, rest).unwrap_or_else(|| format!("{} {rest}", a.1).trim().to_string()))
     }
 
+    /// A picked entry of the user's own menu: a line, or an entry of the start menu or the favourites.
+    pub fn menu_run(&mut self, line: &str) {
+        let Some(place) = line.strip_prefix('\0') else { return self.run_typed(line) };
+        let hot = place.starts_with('1');
+        let list = if hot { &self.hot } else { &self.starts };
+        if let Some(f) = place.get(1..).and_then(|n| list.get(n.parse::<usize>().ok()?)).cloned() {
+            self.fav_run(&f, hot);
+        }
+    }
+
     /// A key the settings give another command. False = not one of them.
     pub fn own_key(&mut self, name: Option<&str>, key: Key, m: egui::Modifiers) -> bool {
         if self.x.keys.is_empty() {
@@ -917,10 +963,16 @@ mod tests {
             MenuItem::Cmd("Packen...".into(), "Alt+F5".into(), "cm_PackFiles".into()),
             MenuItem::Sep,
             sub,
+            MenuItem::List(String::new(), 0),
             MenuItem::Cmd("oben".into(), String::new(), "cd ..".into()),
         ];
         // the popup left open is closed at the end of the file
         assert_eq!(m, [MenuItem::Sub("Datei".into(), file)]);
+        let own = parse_menu("STARTMENU \"&Start\"\nPOPUP \"x\"\nfavorites\n");
+        assert_eq!(
+            own,
+            [MenuItem::List("Start".into(), 0), MenuItem::Sub("x".into(), vec![MenuItem::List("".into(), 1)])]
+        );
         assert!(parse_menu("END_POPUP\nMENUITEM \"x\"\nPOPUP ohne\n").is_empty());
         // the built-in menu survives the way through a file
         let own = parse_menu(&menu_text(true));

@@ -594,7 +594,7 @@ fn nothing_is_greyed_out() {
         dead.map(|(_, n)| words(n).to_string()).collect()
     };
     assert_eq!(off(&r), Vec::<String>::new()); // the button bar
-    let menus = ["Dateien", "Markieren", "Befehle", "Netz", "Ansicht", "Konfigurieren", "Starter", "Hilfe"];
+    let menus = ["Dateien", "Markieren", "Befehle", "Netz", "Ansicht", "Tabs", "Konfigurieren", "Starter", "Hilfe"];
     for title in menus {
         r.click(Role::MenuItem, title, 0);
         assert!(r.popup(), "{title}");
@@ -2418,7 +2418,7 @@ fn folder_tabs() {
     assert_eq!(tabs(&r), (2, 0));
     r.key(Key::Tab, CTRL | SHIFT);
     assert_eq!(tabs(&r), (2, 1));
-    r.menu("Ansicht", "Neuer Ordner-Tab");
+    r.menu("Tabs", "Neuer Ordner-Tab");
     assert_eq!(tabs(&r), (3, 2));
     r.go(0, "two");
     assert_eq!(r.labels(Role::Tab), [home.as_str(), "one", "two"]);

@@ -289,8 +289,16 @@ const MENUS: &[(&str, &str, &[Item])] = &[
             ("Vorschaubilder", "Thumbnails", "Strg+Umschalt+F1", Some(Cmd::Mode(3))),
             ("Schnellansicht", "Quick view", "Strg+Q", Some(Cmd::Quick)),
             ("Vertikale Anordnung", "Vertical arrangement", "", Some(Cmd::Vertical)),
-            ("Neuer Ordner-Tab", "New folder tab", "Strg+T", Some(Cmd::NewTab)),
+            ("Verzeichnisbaum daneben", "Tree beside the lists", "Strg+Umschalt+F8", Some(Cmd::X(cmds::X::Sep(3)))),
             SEP,
+            ("Eigene Spalten...", "Columns of your own...", "Umschalt+F1", Some(Cmd::X(cmds::X::View(0)))),
+            ("Ansichtsmodus...", "View mode...", "", Some(Cmd::X(cmds::X::VMode(100)))),
+            SEP,
+            ("Alle Dateien", "All files", "Strg+F10", Some(Cmd::X(cmds::X::Filter(0)))),
+            ("Nur Programme", "Only programs", "Strg+F11", Some(Cmd::X(cmds::X::Filter(1)))),
+            ("Eigener Filter...", "Filter of your own...", "Strg+F12", Some(Cmd::X(cmds::X::Filter(3)))),
+            ("Nur Markiertes", "Only what is marked", "", Some(Cmd::X(cmds::X::Filter(4)))),
+            ("Schnellfilter...", "Quick filter...", "Strg+S", Some(Cmd::X(cmds::X::Filter(5)))),
             ("Verstecktes zeigen", "Show what is hidden", "", Some(Cmd::Hidden)),
             SEP,
             ("Nach Namen", "By name", "Strg+F3", Some(Cmd::Sort(0))),
@@ -302,6 +310,30 @@ const MENUS: &[(&str, &str, &[Item])] = &[
             ("Absteigend sortiert", "Reversed order", "", Some(Cmd::Reverse)),
             SEP,
             ("Quelle neu einlesen", "Reread source", "Strg+R", Some(Cmd::Reread)),
+        ],
+    ),
+    (
+        "Tabs",
+        "Tabs",
+        &[
+            ("Neuer Ordner-Tab", "New folder tab", "Strg+T", Some(Cmd::NewTab)),
+            ("Tab umbenennen...", "Rename tab...", "", Some(Cmd::X(cmds::X::TabDo(6)))),
+            ("Tab sperren", "Lock tab", "", Some(Cmd::X(cmds::X::TabDo(7)))),
+            ("Liste aller Tabs...", "List of all tabs...", "Strg+Umschalt+A", Some(Cmd::X(cmds::X::TabList))),
+            SEP,
+            ("Tab schließen", "Close tab", "Strg+W", Some(Cmd::CloseTab)),
+            ("Alle anderen Tabs schließen", "Close all other tabs", "Strg+Umschalt+W", Some(Cmd::CloseTabs)),
+            ("Doppelte Tabs schließen", "Close duplicate tabs", "", Some(Cmd::X(cmds::X::TabDo(5)))),
+            SEP,
+            ("Tabs laden...", "Load tabs...", "", Some(Cmd::X(cmds::X::Text("OPENTABS")))),
+            ("Tabs anhängen...", "Append tabs...", "", Some(Cmd::X(cmds::X::Text("APPENDTABS")))),
+            ("Tabs speichern...", "Save tabs...", "", Some(Cmd::X(cmds::X::Text("SAVETABS")))),
+            (
+                "Tabs beider Seiten speichern...",
+                "Save tabs of both sides...",
+                "",
+                Some(Cmd::X(cmds::X::Text("SAVETABS2"))),
+            ),
         ],
     ),
     (
@@ -2268,9 +2300,10 @@ impl App {
             // a menu file of the user's own takes the place of the built-in menu
             if let Some(own) = self.x.own_menu.clone() {
                 let mut run = None;
-                self.x.menu = wired::menu_bar(ui, &own, &mut run);
+                let lists = [favs::menu(&self.starts, None), favs::menu(&self.hot, None)];
+                self.x.menu = wired::menu_bar(ui, &own, &lists, self.de, &mut run);
                 if let Some(line) = run {
-                    self.run_typed(&line);
+                    self.menu_run(&line);
                 }
                 return;
             }
@@ -2306,7 +2339,7 @@ impl App {
         // the start menu lists the person's own entries first
         if items.iter().any(|it| it.3 == Some(Cmd::EditStart)) && !self.starts.is_empty() {
             let mut run = None;
-            wired::menu_rows(ui, &favs::menu(&self.starts, None), &mut run);
+            wired::menu_rows(ui, &favs::menu(&self.starts, None), &Default::default(), &mut run);
             self.todo.extend(run.and_then(|n| n.parse().ok()).map(Cmd::Start));
             ui.separator();
         }

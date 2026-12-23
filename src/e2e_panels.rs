@@ -394,3 +394,49 @@ fn typed_places_and_names_completed_by_the_keyboard() {
     r.text("+");
     assert!(r.calm() && r.marked(0).is_empty());
 }
+
+#[test]
+fn tab_files_and_the_lists_in_a_menu_of_ones_own() {
+    let mut r = Rig::plain("panel-menus", &[("one/", ""), ("two/", ""), ("a.txt", "1")]);
+    // saved from the menu, by a name without an ending
+    r.go(0, "one");
+    r.app.run_typed(&format!("cm_OpenNewTab,cd {}", r.p("two").display()));
+    r.settle();
+    r.menu("Tabs", "Tabs speichern...");
+    r.fill(0, &r.p("work").display().to_string());
+    r.key(Key::Enter, NONE);
+    r.menu("Tabs", "Tab schließen");
+    r.settle();
+    assert!(r.p("work.tab").is_file(), "{:?}", r.info());
+    assert!(r.app.tabs[0].len() < 2);
+    // the same name again asks first
+    r.app.run_typed(&format!("SAVETABS {}", r.p("work.tab").display()));
+    r.settle();
+    assert!(matches!(r.app.dlg, Dlg::Confirm { .. }));
+    r.key(Key::Escape, NONE);
+    r.menu("Tabs", "Tabs laden...");
+    r.fill(0, &r.p("work").display().to_string());
+    r.key(Key::Enter, NONE);
+    assert_eq!((r.app.tabs[0].len(), r.dir(0)), (2, r.p("two")));
+    // a file as Total Commander writes it, with a lock and a name
+    let text = format!(
+        "[activetabs]\r\n0_path={0}\r\n0_caption=Eins\r\n0_options=1|0|0|0|0|1|0\r\n1_path={0}\r\nactivetab=1\r\n",
+        r.p("one").display()
+    );
+    std::fs::write(r.p("tc.tab"), text).unwrap();
+    r.app.run_typed(&format!("OPENTABS {}", r.p("tc.tab").display()));
+    r.settle();
+    assert_eq!(
+        (r.app.tabs[0].len(), r.app.tab[0], r.app.tabs[0][0].x.title.as_str(), r.app.tabs[0][0].x.lock),
+        (2, 1, "Eins", 1)
+    );
+    // the start menu and the favourites have a place in a menu file
+    r.app.starts = vec![favs::fav("Nach oben", "cd ..", "")];
+    r.app.hot = vec![favs::fav("Zwei", &format!("cd {}", r.p("two").display()), "")];
+    std::fs::write(r.p("my.mnu"), "STARTMENU \"Meins\"\nPOPUP \"Orte\"\n FAVOURITES\nEND_POPUP\n").unwrap();
+    r.set("sprache.menuedatei", &r.p("my.mnu").display().to_string());
+    r.menu("Orte", "Zwei");
+    assert_eq!(r.dir(0), r.p("two"));
+    r.menu("Meins", "Nach oben");
+    assert_eq!(r.dir(0), r.p(""));
+}

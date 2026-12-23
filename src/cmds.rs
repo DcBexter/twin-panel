@@ -98,6 +98,8 @@ pub enum X {
     Help,
     /// what may stand behind commands, and the marks for the panels' names
     HelpCmds,
+    /// a command with text by its name; the text is asked for
+    Text(&'static str),
     Browser,
     SearchAlone,
     QuickOff,
@@ -790,6 +792,8 @@ pub const TAB_MENU: &[(&str, &str, Cmd)] = &[
     ("Alle anderen Tabs schließen", "Close all other tabs", Cmd::CloseTabs),
     ("Doppelte Tabs schließen", "Close duplicate tabs", C(X::TabDo(5))),
     ("Liste aller Tabs", "List of all tabs", C(X::TabList)),
+    ("Tabs laden...", "Load tabs...", C(X::Text("OPENTABS"))),
+    ("Tabs speichern...", "Save tabs...", C(X::Text("SAVETABS"))),
 ];
 
 fn row(name: String, side: u8, cmd: Cmd, state: u8) -> Row {
@@ -834,7 +838,10 @@ pub fn table() -> &'static [Row] {
 
 /// The name a command for the active side goes by.
 pub fn name_of(cmd: Cmd) -> Option<&'static str> {
-    table().iter().find(|r| r.side == 0 && r.cmd == cmd).map(|r| r.name.as_str())
+    match cmd {
+        C(X::Text(word)) => Some(word),
+        _ => table().iter().find(|r| r.side == 0 && r.cmd == cmd).map(|r| r.name.as_str()),
+    }
 }
 
 fn find(name: &str) -> Option<&'static Row> {
@@ -925,6 +932,7 @@ pub fn remote_ok(c: Cmd) -> bool {
             | X::FtpDo(_)
             | X::Help
             | X::HelpCmds
+            | X::Text(_)
             | X::Browser
             | X::QuickOff
             | X::SepQuick
@@ -1368,6 +1376,7 @@ impl App {
             X::WatchOff => !self.x.watch_off,
             X::FtpDo(0) => self.set.free("ftp_hidden") == "1",
             X::Sep(n @ 0..=2) => self.sep() == n,
+            X::Sep(3) => self.sep() > 0,
             X::Sep(4) => self.sep() == 1,
             X::Sep(5) => self.sep() == 2,
             X::Filter(0) => px.filter.is_empty() && !px.execs,
@@ -1409,20 +1418,11 @@ impl App {
         s
     }
 
-    /// Writes a tab file. One that is there is replaced; a file of another kind only after a question.
-    pub fn tabs_write(&mut self, file: &Path, text: String) -> io::Result<()> {
-        let bytes = if text.is_ascii() { text.into_bytes() } else { sys::utf16(&text) };
-        let old = fsops::read_head(file, None, 4096).map(|b| list_text(&b).to_lowercase());
-        if old.is_ok_and(|t| !t.contains("activetabs]")) {
-            self.write_asked(file, bytes);
-            return Ok(());
-        }
-        replace_file(file, &bytes)
-    }
-
     /// Tabs from a file, of this program or another one: they replace the open ones or are added. The tabs of the
     /// active side go to side `a`.
     pub fn tabs_open(&mut self, file: &Path, a: usize, append: bool) -> io::Result<()> {
+        let short = !file.exists() && file.extension().is_none();
+        let file = &if short { file.with_extension("tab") } else { file.into() };
         let text = list_text(&fsops::read_head(file, None, 1 << 20)?);
         let got = self.read_tab_file(&text, a);
         if got.iter().all(|g| g.0.is_empty()) {
@@ -1661,7 +1661,11 @@ impl App {
                     _ => t.a,
                 };
                 let text = self.tabs_text(first, t.up.contains('2'));
-                self.tabs_write(t.file, text)
+                let bytes = if text.is_ascii() { text.into_bytes() } else { sys::utf16(&text) };
+                // the ending is what the start of the program knows such a file by
+                let named = t.file.extension().is_some();
+                self.write_asked(&if named { t.file.into() } else { t.file.with_extension("tab") }, bytes);
+                Ok(())
             }
         }
     }
@@ -1968,6 +1972,7 @@ impl App {
             X::Context(k) => self.context(k),
             X::SyncCd => self.x.sync_cd = !self.x.sync_cd,
             X::Help => self.show_help(de),
+            X::Text(word) => self.run_typed(word),
             X::HelpCmds => self.info(tr(de, "Befehle und Platzhalter", "Commands and marks"), tr(de, CMDS_DE, CMDS_EN)),
             X::Browser => picks::pick_command(self, |app, n| app.cmdline = n.to_string()),
             X::SearchAlone => self.search_alone(&h),
