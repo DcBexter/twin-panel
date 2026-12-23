@@ -5,7 +5,10 @@ use super::{conf, ctl, egui, pos2, props, tr, App, HashMap, Panel, Path, PathBuf
 use crate::form;
 use chrono::TimeZone;
 use std::collections::HashSet;
+use std::fmt::Write as _;
 use std::rc::Rc;
+use std::sync::Mutex;
+use std::time::UNIX_EPOCH;
 use std::{fs, io};
 
 /// The options of the tool as the window keeps them, and as the saved settings hold them.
@@ -37,6 +40,8 @@ pub struct Rule {
     pub regex: bool,
     /// "Subst.": with RegEx only the matched part is replaced, else the whole name
     pub subst: bool,
+    /// the second and later files that get one name get a counter: `name-2.ext`
+    pub number_dupes: bool,
 }
 
 impl Default for Rule {
@@ -56,6 +61,7 @@ impl Default for Rule {
             in_ext: true,
             regex: false,
             subst: false,
+            number_dupes: false,
         }
     }
 }
@@ -214,16 +220,53 @@ fn folder(dir: &Path, grand: bool) -> String {
     d.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
 }
 
-fn src_date(mtime: i64, fmt: &str) -> String {
-    chrono::Local.timestamp_opt(mtime, 0).single().map(|d| d.format(fmt).to_string()).unwrap_or_default()
+/// The time stamp in `fmt` (chrono's strftime codes); None when the format is invalid.
+/// An unreadable time stamp gives an empty text.
+fn date_text(mtime: i64, fmt: &str) -> Option<String> {
+    let mut s = String::new();
+    if let Some(d) = chrono::Local.timestamp_opt(mtime, 0).single() {
+        write!(s, "{}", d.format(fmt)).ok()?;
+    }
+    Some(s)
+}
+
+/// `%NAME%` in a mask becomes the value of that environment variable. An unknown name stays as typed.
+// ponytail: the value goes into the mask before the brackets are read, so a value with "[" is read as a placeholder
+fn env_vars(mask: &str) -> String {
+    let mut out = String::new();
+    let mut rest = mask;
+    while let Some(i) = rest.find('%') {
+        let after = &rest[i + 1..];
+        let name = after.find('%').map(|j| (j, &after[..j]));
+        match name {
+            Some((j, n)) if !n.is_empty() && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') => {
+                out.push_str(&rest[..i]);
+                match std::env::var(n) {
+                    Ok(v) => out.push_str(&v),
+                    Err(_) => out.push_str(&rest[i..i + j + 2]),
+                }
+                rest = &after[j + 1..];
+            }
+            _ => {
+                out.push_str(&rest[..=i]);
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 /// What a placeholder `[t]` gives (without the brackets); None = not a placeholder.
 fn token(t: &str, src: &Src, rule: &Rule, base: &str, ext: &str) -> Option<String> {
     match t {
-        "d" => return Some(src_date(src.mtime, "%d.%m.%Y")),
-        "t" => return Some(src_date(src.mtime, "%H.%M.%S")),
+        "d" => return date_text(src.mtime, "%d.%m.%Y"),
+        "t" => return date_text(src.mtime, "%H.%M.%S"),
         _ => {}
+    }
+    // [T:fmt] is any strftime text, e.g. [T:%Y%m%d_%H%M]; an invalid format stays as typed
+    if let Some(f) = t.strip_prefix("T:") {
+        return date_text(src.mtime, f);
     }
     if !t.is_empty() && t.chars().all(|c| "YMDhms".contains(c)) {
         let f = fields(src.mtime);
@@ -303,6 +346,36 @@ fn expand(mask: &str, src: &Src, rule: &Rule, base: &str, ext: &str) -> String {
     out
 }
 
+/// The replacement of a regular expression match: `$1` groups as usual, and `\U`, `\L` switch
+/// the text that follows to upper or lower case, `\E` ends the switch.
+fn expand_case(c: &regex::Captures, tpl: &str) -> String {
+    let mut out = String::new();
+    let (mut mode, mut from, mut i) = (Mode::Keep, 0, 0);
+    let b = tpl.as_bytes();
+    while i < b.len() {
+        if b[i] == b'\\' && matches!(b.get(i + 1), Some(b'U' | b'L' | b'E')) {
+            push_expanded(&mut out, c, &tpl[from..i], mode);
+            mode = match b[i + 1] {
+                b'U' => Mode::Upper,
+                b'L' => Mode::Lower,
+                _ => Mode::Keep,
+            };
+            i += 2;
+            from = i;
+        } else {
+            i += 1;
+        }
+    }
+    push_expanded(&mut out, c, &tpl[from..], mode);
+    out
+}
+
+fn push_expanded(out: &mut String, c: &regex::Captures, piece: &str, mode: Mode) {
+    let mut s = String::new();
+    c.expand(piece, &mut s);
+    push(out, &s, mode, &mut false);
+}
+
 /// Search and replace on one part of the new name. Plain terms are one alternation, so a
 /// replacement never meets the next term (`a|b` with `b|a` swaps them).
 fn search(s: &str, rule: &Rule) -> String {
@@ -318,15 +391,11 @@ fn search(s: &str, rule: &Rule) -> String {
         if !rule.subst {
             // the whole part becomes the replacement of the first match
             return match re.captures(s) {
-                Some(c) => {
-                    let mut o = String::new();
-                    c.expand(&rule.replace, &mut o);
-                    o
-                }
+                Some(c) => expand_case(&c, &rule.replace),
                 None => s.into(),
             };
         }
-        return re.replacen(s, limit, rule.replace.as_str()).into_owned();
+        return re.replacen(s, limit, |c: &regex::Captures| expand_case(c, &rule.replace)).into_owned();
     }
     let terms: Vec<(usize, &str)> = rule.find.split('|').enumerate().filter(|(_, t)| !t.is_empty()).collect();
     if terms.is_empty() {
@@ -405,8 +474,8 @@ fn case(s: &str, mode: usize) -> String {
 /// The new name of one file: masks, then search and replace, then the case entry.
 pub fn new_name(rule: &Rule, src: &Src) -> String {
     let (base, ext) = split_ext(src.name);
-    let nm = expand(&rule.name, src, rule, base, ext);
-    let ex = expand(&rule.ext, src, rule, base, ext);
+    let nm = expand(&env_vars(&rule.name), src, rule, base, ext);
+    let ex = expand(&env_vars(&rule.ext), src, rule, base, ext);
     // with [E] the search sees "name.ext" as one text, so a term may span the dot
     let s = if rule.in_ext {
         search(&if ex.is_empty() { nm } else { format!("{nm}.{ex}") }, rule)
@@ -433,22 +502,80 @@ pub fn rule_error(rule: &Rule, de: bool) -> Option<String> {
     })
 }
 
-/// True for names Windows cannot hold: empty, separators or forbidden characters, a trailing dot
-/// or space, a device name (CON, COM1 ...).
+/// The characters that separate folders in a new name: `/` everywhere, `\` too on Windows only.
+fn separators() -> &'static [char] {
+    if cfg!(windows) {
+        &['/', '\\']
+    } else {
+        &['/']
+    }
+}
+
+/// True for names the file system cannot hold. A new name may go into subfolders with a separator,
+/// so every part is checked on its own: no empty part, no `.` or `..` (which would leave the folder).
 pub fn bad_name(n: &str) -> bool {
-    let stem = n.split('.').next().unwrap_or("").to_ascii_uppercase();
+    n.is_empty() || n.split(separators()).any(bad_part)
+}
+
+/// One part of a name. Windows refuses more characters, a trailing dot or space and device names
+/// (CON, COM1 ...); Linux only takes the separator and NUL out.
+fn bad_part(p: &str) -> bool {
+    if p.is_empty() || p == "." || p == ".." || p.contains('\0') {
+        return true;
+    }
+    if !cfg!(windows) {
+        return false;
+    }
+    let stem = p.split('.').next().unwrap_or("").to_ascii_uppercase();
     let b = stem.as_bytes();
     let device = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
         || (b.len() == 4
             && (stem.starts_with("COM") || stem.starts_with("LPT"))
             && b[3].is_ascii_digit()
             && b[3] != b'0');
-    n.is_empty()
-        || n == "."
-        || n == ".."
-        || n.ends_with(['.', ' '])
-        || device
-        || n.contains(|c: char| c.is_control() || "/\\:*?\"<>|".contains(c))
+    p.ends_with(['.', ' ']) || device || p.contains(|c: char| c.is_control() || ":*?\"<>|".contains(c))
+}
+
+/// The key that tells two file names apart: the full path, without case on Windows only.
+fn target_key(dir: &Path, n: &str) -> String {
+    let full: PathBuf = dir.join(n).components().collect();
+    let s = full.to_string_lossy();
+    if cfg!(windows) {
+        s.to_lowercase()
+    } else {
+        s.into_owned()
+    }
+}
+
+/// The second, third ... file that gets a name already given to an earlier one gets a counter:
+/// `name-2.ext`. Names taken by a file of the list or outside it are skipped.
+fn number_dupes(items: &[Item], news: &mut [String]) {
+    let mut count: HashMap<String, usize> = HashMap::new();
+    for (it, n) in items.iter().zip(news.iter()) {
+        *count.entry(target_key(&it.dir, n)).or_default() += 1;
+    }
+    let mut taken: HashSet<String> = items.iter().map(|it| target_key(&it.dir, &it.name)).collect();
+    taken.extend(count.keys().cloned());
+    let mut seen: HashSet<String> = HashSet::new();
+    for (it, n) in items.iter().zip(news.iter_mut()) {
+        let k = target_key(&it.dir, n);
+        if count[&k] < 2 || seen.insert(k) {
+            continue;
+        }
+        let (base, ext) = split_ext(n);
+        let (base, ext) = (base.to_string(), ext.to_string());
+        let mut no = 2;
+        loop {
+            let cand = if ext.is_empty() { format!("{base}-{no}") } else { format!("{base}-{no}.{ext}") };
+            let ck = target_key(&it.dir, &cand);
+            if !taken.contains(&ck) && !it.dir.join(&cand).exists() {
+                taken.insert(ck);
+                *n = cand;
+                break;
+            }
+            no += 1;
+        }
+    }
 }
 
 /// One file of the list: the folder it is in, its name now, size and time.
@@ -504,20 +631,35 @@ pub struct Row {
 
 /// The new names of the list with their clashes: two files with one name, a name that is taken
 /// by a file outside the list, an invalid name, a file whose folder is renamed in the same run.
-pub fn plan(items: &[Item], rule: &Rule, de: bool) -> Vec<Row> {
-    let news: Vec<String> = items
+/// `manual` replaces the masks: line i is the new name of file i, an empty line keeps the name.
+pub fn plan(items: &[Item], rule: &Rule, manual: Option<&[String]>, de: bool) -> Vec<Row> {
+    let mut news: Vec<String> = items
         .iter()
         .enumerate()
-        .map(|(i, it)| new_name(rule, &Src { dir: &it.dir, name: &it.name, mtime: it.mtime, index: i }))
+        .map(|(i, it)| match manual {
+            Some(m) => {
+                let s = m.get(i).map_or("", |s| s.trim());
+                if s.is_empty() {
+                    it.name.clone()
+                } else {
+                    s.to_string()
+                }
+            }
+            None => new_name(rule, &Src { dir: &it.dir, name: &it.name, mtime: it.mtime, index: i }),
+        })
         .collect();
-    // names are compared as Windows does: without upper and lower case
-    let key = |dir: &Path, n: &str| (dir.to_path_buf(), n.to_lowercase());
-    let mut count: HashMap<(PathBuf, String), usize> = HashMap::new();
+    if rule.number_dupes {
+        number_dupes(items, &mut news);
+    }
+    let key = target_key;
+    let mut count: HashMap<String, usize> = HashMap::new();
     for (it, n) in items.iter().zip(&news) {
         *count.entry(key(&it.dir, n)).or_default() += 1;
     }
-    let olds: HashSet<(PathBuf, String)> = items.iter().map(|it| key(&it.dir, &it.name)).collect();
     let changed: Vec<bool> = items.iter().zip(&news).map(|(it, n)| *n != it.name).collect();
+    // only a file whose name changes leaves its name in this run
+    let olds: HashSet<String> =
+        items.iter().zip(&changed).filter(|(_, c)| **c).map(|(it, _)| key(&it.dir, &it.name)).collect();
     // the folders renamed in this run, by their old path, with their index in the list
     let renamed: HashMap<PathBuf, usize> =
         items.iter().enumerate().filter(|(j, o)| changed[*j] && o.is_dir).map(|(j, o)| (o.path(), j)).collect();
@@ -645,8 +787,10 @@ fn put(ctx: &egui::Context, id: egui::Id, text: &mut String, s: &str) {
 
 /// Saved settings: one record per name in `Settings::recs("renames")`.
 fn to_rec(name: &str, r: &Rule) -> Vec<String> {
-    let flags: String =
-        [r.match_case, r.once, r.in_ext, r.regex, r.subst].iter().map(|&b| if b { '1' } else { '0' }).collect();
+    let flags: String = [r.match_case, r.once, r.in_ext, r.regex, r.subst, r.number_dupes]
+        .iter()
+        .map(|&b| if b { '1' } else { '0' })
+        .collect();
     let digits = if r.letters { "a".to_string() } else { r.digits.to_string() };
     let f = [
         name.to_string(),
@@ -668,7 +812,8 @@ fn from_rec(v: &[String]) -> Option<Rule> {
         return None;
     };
     let f: Vec<bool> = flags.chars().map(|c| c == '1').collect();
-    if f.len() != 5 {
+    // records of older versions have five flags; the sixth (numbering) is then off
+    if !(5..=6).contains(&f.len()) {
         return None;
     }
     let case: usize = case.parse().ok().filter(|c| *c <= 5)?;
@@ -689,6 +834,7 @@ fn from_rec(v: &[String]) -> Option<Rule> {
         in_ext: f[2],
         regex: f[3],
         subst: f[4],
+        number_dupes: f.get(5).copied().unwrap_or(false),
     })
 }
 
@@ -717,6 +863,138 @@ pub fn forget(set: &mut conf::Settings, name: &str) {
     let mut recs = set.recs("renames");
     recs.retain(|x| x.first().map(String::as_str) != Some(name));
     set.set_recs("renames", &recs);
+}
+
+/// One renamed file as the undo keeps it: where it was, where it is, and how the new file looked
+/// after the run, so an undo can see whether it was changed since.
+#[derive(Clone, PartialEq, Debug)]
+struct Undo {
+    old: PathBuf,
+    new: PathBuf,
+    size: u64,
+    mtime: i64,
+}
+
+const UNDO_FILE: &str = "renames-undo.txt";
+const UNDO_HEAD: &str = "twin-panel-undo 1";
+/// The last run when there is no settings folder (the picture mode keeps the person's files out).
+static LAST: Mutex<Vec<Undo>> = Mutex::new(Vec::new());
+
+fn mtime_secs(md: &fs::Metadata) -> i64 {
+    md.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs() as i64)
+}
+
+/// The undo of the files a run has just moved. A file that cannot be read now gets a size that never matches.
+fn undo_record(pairs: &[(PathBuf, PathBuf)]) -> Vec<Undo> {
+    pairs
+        .iter()
+        .map(|(old, new)| {
+            let (size, mtime) = fs::metadata(new).map_or((u64::MAX, 0), |m| (m.len(), mtime_secs(&m)));
+            Undo { old: old.clone(), new: new.clone(), size, mtime }
+        })
+        .collect()
+}
+
+/// The text of the undo file: one line per file, tab-separated. None when a path holds a tab or a line break.
+fn undo_text(recs: &[Undo]) -> Option<String> {
+    let mut s = format!("{UNDO_HEAD}\n");
+    for r in recs {
+        let (o, n) = (r.old.to_str()?, r.new.to_str()?);
+        if [o, n].iter().any(|p| p.contains(['\t', '\n', '\r'])) {
+            return None;
+        }
+        let _ = writeln!(s, "{}\t{}\t{o}\t{n}", r.size, r.mtime);
+    }
+    Some(s)
+}
+
+fn undo_parse(text: &str) -> Option<Vec<Undo>> {
+    let mut lines = text.lines();
+    if lines.next()? != UNDO_HEAD {
+        return None;
+    }
+    lines
+        .map(|l| {
+            let mut f = l.splitn(4, '\t');
+            let size = f.next()?.parse().ok()?;
+            let mtime = f.next()?.parse().ok()?;
+            Some(Undo { size, mtime, old: f.next()?.into(), new: f.next()?.into() })
+        })
+        .collect()
+}
+
+/// The last run, from the undo file beside the settings (`dir`) or from memory when there is none.
+fn last_run(dir: Option<&Path>) -> Vec<Undo> {
+    match dir {
+        Some(d) => fs::read_to_string(d.join(UNDO_FILE)).ok().and_then(|t| undo_parse(&t)).unwrap_or_default(),
+        None => LAST.lock().map_or_else(|e| e.into_inner().clone(), |g| g.clone()),
+    }
+}
+
+/// Keeps `recs` as the last run. The file is replaced in one step; when it cannot be written it is
+/// removed, so an old run is never taken back by mistake.
+fn keep_run(dir: Option<&Path>, recs: Vec<Undo>) {
+    match dir {
+        Some(d) => {
+            let path = d.join(UNDO_FILE);
+            let written = undo_text(&recs).is_some_and(|t| {
+                let tmp = d.join(format!("{UNDO_FILE}.tmp"));
+                fs::write(&tmp, t).and_then(|()| fs::rename(&tmp, &path)).is_ok()
+            });
+            if !written {
+                let _ = fs::remove_file(&path);
+            }
+        }
+        None => *LAST.lock().unwrap_or_else(|e| e.into_inner()) = recs,
+    }
+}
+
+/// Each file must still be the one the run left: same size and time stamp.
+fn check_undo(recs: &[Undo], de: bool) -> Result<(), String> {
+    if recs.is_empty() {
+        return Err(tr(de, "Nichts zum Zurücknehmen.", "Nothing to take back.").into());
+    }
+    let changed: Vec<String> = recs
+        .iter()
+        .filter(|r| !fs::metadata(&r.new).is_ok_and(|m| m.len() == r.size && mtime_secs(&m) == r.mtime))
+        .map(|r| base_name(&r.new))
+        .collect();
+    if changed.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "{}: {}",
+        tr(de, "Seit der Umbenennung geändert, nicht zurückgenommen", "Changed since the rename, not taken back"),
+        changed.join(", ")
+    ))
+}
+
+/// The text of a file of names. A file over 1 MiB is no list of names and is not read.
+fn read_names(path: &str, de: bool) -> Result<String, String> {
+    let p = Path::new(path.trim());
+    let md = fs::metadata(p).map_err(|e| format!("{}: {e}", p.display()))?;
+    if md.len() > 1 << 20 {
+        return Err(tr(de, "Datei zu groß für eine Namenliste", "File too big for a name list").into());
+    }
+    fs::read_to_string(p).map_err(|e| format!("{}: {e}", p.display()))
+}
+
+/// The folder of the settings file, where the undo file goes. None in the picture mode.
+fn settings_dir(app: &App) -> Option<PathBuf> {
+    if app.shot.is_some() {
+        return None;
+    }
+    super::conf_path()?.parent().map(Path::to_path_buf)
+}
+
+/// Creates the folders that the new names of `pairs` need.
+fn make_dirs(pairs: &[(PathBuf, PathBuf)], de: bool) -> Result<(), String> {
+    for (_, to) in pairs {
+        if let Some(p) = to.parent().filter(|p| !p.exists()) {
+            fs::create_dir_all(p).map_err(|e| format!("{}: {e}", tr(de, "Ordner anlegen", "Cannot create folder")))?;
+        }
+    }
+    Ok(())
 }
 
 const CASES: [&str; 6] = [
@@ -753,8 +1031,8 @@ enum Act {
     Close,
 }
 
-/// The rule, the items and the language the new names were worked out for, with the names.
-type RowCache = (Rule, Vec<Item>, bool, Rc<Vec<Row>>);
+/// The rule, the items, the list of names and the language the new names were worked out for, with the names.
+type RowCache = (Rule, Vec<Item>, Option<Vec<String>>, bool, Rc<Vec<Row>>);
 
 /// The window of the tool.
 pub struct Renamer {
@@ -772,9 +1050,12 @@ pub struct Renamer {
     ids: [egui::Id; 2],
     /// the new names for the rule, items and language they were worked out for
     cache: Option<RowCache>,
-    /// the last run: (old path, new path) of each file it renamed
-    // ponytail: undo lives as long as the window, a log of runs on disk would undo after a restart
-    undo: Vec<(PathBuf, PathBuf)>,
+    /// new names typed or loaded as a list, one per file in list order (None = the masks decide)
+    manual: Option<Vec<String>>,
+    /// the window for the list: its text and the file name it was loaded from
+    list_win: Option<(String, String)>,
+    /// whether the last run can be taken back (the undo file or the memory has one)
+    can_undo: bool,
     /// the lines of the last run: old -> new, and the error that stopped it
     result: Vec<String>,
     /// the status line: text, shown red when true
@@ -800,6 +1081,7 @@ pub fn open(app: &mut App, items: Vec<Item>, arg: &str) {
     let name = arg.trim_start_matches('=');
     let auto = (arg.len() - name.len()).min(2) as u8;
     let mut w = Renamer::new(items);
+    w.can_undo = !last_run(settings_dir(app).as_deref()).is_empty();
     if !name.is_empty() {
         match load(&app.set, name) {
             Some(r) => (w.rule, w.load, w.auto) = (r, Some(name.into()), auto),
@@ -827,7 +1109,9 @@ impl Renamer {
             save: None,
             ids: [egui::Id::NULL; 2],
             cache: None,
-            undo: Vec::new(),
+            manual: None,
+            list_win: None,
+            can_undo: false,
             result: Vec::new(),
             status: None,
             auto: 0,
@@ -837,11 +1121,13 @@ impl Renamer {
     /// The new names of the list, worked out again only when the masks or the list changed.
     fn rows(&mut self, de: bool) -> Rc<Vec<Row>> {
         // the messages of a row are in the language they were worked out in
-        if !matches!(&self.cache, Some((r, i, l, _)) if *r == self.rule && *i == self.items && *l == de) {
-            let rows = Rc::new(plan(&self.items, &self.rule, de));
-            self.cache = Some((self.rule.clone(), self.items.clone(), de, rows));
+        let fresh = matches!(&self.cache, Some((r, i, m, l, _))
+            if *r == self.rule && *i == self.items && *m == self.manual && *l == de);
+        if !fresh {
+            let rows = Rc::new(plan(&self.items, &self.rule, self.manual.as_deref(), de));
+            self.cache = Some((self.rule.clone(), self.items.clone(), self.manual.clone(), de, rows));
         }
-        self.cache.as_ref().map_or_else(|| Rc::new(Vec::new()), |c| Rc::clone(&c.3))
+        self.cache.as_ref().map_or_else(|| Rc::new(Vec::new()), |c| Rc::clone(&c.4))
     }
 
     /// Runs the renames of the list. Returns the message when it failed.
@@ -866,7 +1152,7 @@ impl Renamer {
         form::remember(&mut app.set, "renames.replace", &self.rule.replace);
         app.save_conf();
         let lines: Vec<String> = pairs.iter().map(|(a, b)| format!("{} -> {}", base_name(a), base_name(b))).collect();
-        let res = move_all(&pairs, de);
+        let res = make_dirs(&pairs, de).and_then(|()| move_all(&pairs, de));
         app.reload();
         match res {
             Ok(()) => {
@@ -876,7 +1162,8 @@ impl Renamer {
                     }
                 }
                 self.status = Some((format!("{n} {}", tr(de, "Namen umbenannt.", "names renamed.")), false));
-                self.undo = pairs;
+                keep_run(settings_dir(app).as_deref(), undo_record(&pairs));
+                self.can_undo = true;
                 self.result = lines;
                 None
             }
@@ -888,21 +1175,24 @@ impl Renamer {
         }
     }
 
-    /// Takes back the last run: the files get their old names again.
+    /// Takes back the last run: the files get their old names again. The run is read from the undo
+    /// file, so it works after the window was closed; nothing moves when a file changed since.
     fn undo(&mut self, app: &mut App) -> Option<String> {
         let de = app.de;
-        let back: Vec<(PathBuf, PathBuf)> =
-            self.undo.iter().rev().map(|(old, new)| (new.clone(), old.clone())).collect();
-        let res = move_all(&back, de);
+        let dir = settings_dir(app);
+        let recs = last_run(dir.as_deref());
+        let back: Vec<(PathBuf, PathBuf)> = recs.iter().rev().map(|r| (r.new.clone(), r.old.clone())).collect();
+        let res = check_undo(&recs, de).and_then(|()| move_all(&back, de));
         app.reload();
         match res {
             Ok(()) => {
-                for (old, new) in &self.undo {
-                    if let Some(it) = self.items.iter_mut().find(|it| it.path() == *new) {
-                        it.name = base_name(old);
+                for r in &recs {
+                    if let Some(it) = self.items.iter_mut().find(|it| it.path() == r.new) {
+                        it.name = base_name(&r.old);
                     }
                 }
-                self.undo.clear();
+                keep_run(dir.as_deref(), Vec::new());
+                self.can_undo = false;
                 self.status =
                     Some((tr(de, "Letzte Umbenennung zurückgenommen.", "Last rename taken back.").into(), false));
                 None
@@ -1061,6 +1351,16 @@ impl Renamer {
         let de = app.de;
         let mut act = Act::None;
         ui.horizontal(|ui| {
+            ui.checkbox(&mut self.rule.number_dupes, tr(de, "Doppelte nummerieren", "Number duplicates"))
+                .on_hover_text(tr(
+                    de,
+                    "Gleiche neue Namen bekommen -2, -3 ... vor der Erweiterung",
+                    "Equal new names get -2, -3 ... before the extension",
+                ));
+            if ui.button(tr(de, "Namenliste", "Name list")).clicked() {
+                self.list_win = Some((self.manual.as_ref().map_or_else(String::new, |m| m.join("\n")), String::new()));
+            }
+            ui.add_space(12.0);
             if ui
                 .button("⟲")
                 .on_hover_text(tr(de, "Liste neu laden: alte Reihenfolge", "Reload the list: original order"))
@@ -1219,7 +1519,7 @@ impl Renamer {
         if ui.button(tr(de, "Resultatliste", "Result list")).clicked() {
             act = Act::Results;
         }
-        if ui.add_enabled(!self.undo.is_empty(), egui::Button::new(tr(de, "Rückgängig", "Undo"))).clicked() {
+        if ui.add_enabled(self.can_undo, egui::Button::new(tr(de, "Rückgängig", "Undo"))).clicked() {
             act = Act::Undo;
         }
         if ui.add_enabled(start_ok, egui::Button::new("Start!")).clicked() {
@@ -1231,12 +1531,54 @@ impl Renamer {
         act
     }
 
-    /// The small windows over the tool: the part chooser and the name for saved settings.
-    /// The small windows over the tool: the part chooser and the name for saved settings.
+    /// The small windows over the tool: the part chooser, the name list and the name for saved settings.
     fn sub(&mut self, ctx: &egui::Context, app: &mut App) {
         let de = app.de;
         self.part_window(ctx, de);
+        self.list_window(ctx, de);
         self.save_window(ctx, app, de);
+    }
+
+    /// The name list: one new name per line in the order of the list, loaded from a file or typed.
+    fn list_window(&mut self, ctx: &egui::Context, de: bool) {
+        let Some((mut text, mut path)) = self.list_win.take() else {
+            return;
+        };
+        let (mut ok, mut quit, mut load, mut unlist) = (false, false, false, false);
+        let closed = form::window(ctx, "renamer.list", tr(de, "Namenliste", "Name list"), 440.0, |ui| {
+            ui.label(tr(
+                de,
+                "Ein neuer Name pro Zeile, in der Reihenfolge der Liste. Eine leere Zeile lässt den Namen.",
+                "One new name per line, in the order of the list. An empty line keeps the name.",
+            ));
+            ui.add(egui::TextEdit::multiline(&mut text).desired_rows(12).desired_width(420.0));
+            ui.horizontal(|ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut path)
+                        .hint_text(tr(de, "Textdatei mit Namen", "Text file with names"))
+                        .desired_width(300.0),
+                );
+                load = ui.button(tr(de, "Laden", "Load")).clicked();
+            });
+            ui.horizontal(|ui| {
+                ok = ui.button(tr(de, "Übernehmen", "Apply")).clicked();
+                unlist = ui.button(tr(de, "Liste lösen", "Drop the list")).clicked();
+                quit = ui.button(tr(de, "Abbrechen", "Cancel")).clicked();
+            });
+        });
+        if load {
+            match read_names(&path, de) {
+                Ok(t) => text = t,
+                Err(e) => self.status = Some((e, true)),
+            }
+        }
+        if ok {
+            self.manual = Some(text.lines().map(str::to_string).collect());
+        } else if unlist {
+            self.manual = None;
+        } else if !(quit || closed) {
+            self.list_win = Some((text, path));
+        }
     }
 
     /// The part chooser: from and to of the name or the extension, inserted as [N#-#] or [E#-#].
@@ -1454,8 +1796,8 @@ fn group(ui: &mut egui::Ui, w: f32, title: &str, body: impl FnOnce(&mut egui::Ui
 fn help(de: bool) -> &'static str {
     tr(
         de,
-        "[N] Name, [E] Erweiterung, [A] Name mit Erweiterung\n[N2-5] Zeichen 2 bis 5, [N2,5] 5 Zeichen ab Zeichen 2, [N2-] ab Zeichen 2, [N-5-] die letzten 5\n[C] Zähler, [C10+5:3] Zähler ab 10, Schritt 5, 3 Stellen, [C:a] Buchstaben\n[Y] [M] [D] [h] [m] [s] Jahr, Monat, Tag, Stunde, Minute, Sekunde; [YMD] [hms] Kombinationen\n[d] Datum als Text, [t] Uhrzeit als Text\n[P] Ordner, [G] Ordner darüber\n[U] [L] [F] [n] ab hier groß, klein, Wortanfänge groß, wie geschrieben\n[[] und []] eckige Klammern\n[=intern.Größe] Eigenschaft der Datei",
-        "[N] name, [E] extension, [A] name with extension\n[N2-5] characters 2 to 5, [N2,5] 5 characters from 2, [N2-] from 2 to the end, [N-5-] the last 5\n[C] counter, [C10+5:3] counter from 10, step 5, 3 digits, [C:a] letters\n[Y] [M] [D] [h] [m] [s] year, month, day, hour, minute, second; [YMD] [hms] combinations\n[d] date as text, [t] time as text\n[P] folder, [G] folder above it\n[U] [L] [F] [n] from here upper, lower, word starts upper, as typed\n[[] and []] square brackets\n[=intern.Size] a property of the file",
+        "[N] Name, [E] Erweiterung, [A] Name mit Erweiterung\n[N2-5] Zeichen 2 bis 5, [N2,5] 5 Zeichen ab Zeichen 2, [N2-] ab Zeichen 2, [N-5-] die letzten 5\n[C] Zähler, [C10+5:3] Zähler ab 10, Schritt 5, 3 Stellen, [C:a] Buchstaben\n[Y] [M] [D] [h] [m] [s] Jahr, Monat, Tag, Stunde, Minute, Sekunde; [YMD] [hms] Kombinationen\n[d] Datum als Text, [t] Uhrzeit als Text, [T:%Y%m%d] beliebiges Datumsformat\n[P] Ordner, [G] Ordner darüber\n[U] [L] [F] [n] ab hier groß, klein, Wortanfänge groß, wie geschrieben\n[[] und []] eckige Klammern\n[=intern.Größe] Eigenschaft der Datei\n%VAR% Umgebungsvariable\nNeuer Name mit / (oder \\ unter Windows) legt Unterordner an",
+        "[N] name, [E] extension, [A] name with extension\n[N2-5] characters 2 to 5, [N2,5] 5 characters from 2, [N2-] from 2 to the end, [N-5-] the last 5\n[C] counter, [C10+5:3] counter from 10, step 5, 3 digits, [C:a] letters\n[Y] [M] [D] [h] [m] [s] year, month, day, hour, minute, second; [YMD] [hms] combinations\n[d] date as text, [t] time as text, [T:%Y%m%d] any date format\n[P] folder, [G] folder above it\n[U] [L] [F] [n] from here upper, lower, word starts upper, as typed\n[[] and []] square brackets\n[=intern.Size] a property of the file\n%VAR% environment variable\nA new name with / (or \\ on Windows) makes subfolders",
     )
 }
 
@@ -1626,6 +1968,7 @@ mod tests {
             in_ext: false,
             regex: true,
             subst: true,
+            number_dupes: true,
         };
         store(&mut set, "mine", &r);
         assert_eq!(load(&set, "mine"), Some(Rule { replace: "x| y".into(), ..r.clone() }), "tabs become spaces");
@@ -1645,14 +1988,94 @@ mod tests {
     #[test]
     fn names_that_cannot_be_used() {
         assert!(bad_name(""));
-        assert!(bad_name("a:b"));
-        assert!(bad_name("x."));
-        assert!(bad_name("x "));
-        assert!(bad_name("CON.txt"));
-        assert!(bad_name("lpt3"));
-        assert!(!bad_name("COM0"));
-        assert!(!bad_name("CONSOLE.txt"));
+        assert!(bad_name("/abs"), "a leading separator would leave the folder");
+        assert!(bad_name("a/../b"), "a dot part would leave the folder");
+        assert!(bad_name("a//b"));
+        assert!(!bad_name("sub/a-b.txt"), "a subfolder is a valid new name");
         assert!(!bad_name("a-b.txt"));
+        if cfg!(windows) {
+            assert!(bad_name("a:b"));
+            assert!(bad_name("x."));
+            assert!(bad_name("x "));
+            assert!(bad_name("CON.txt"));
+            assert!(bad_name("lpt3"));
+            assert!(!bad_name("sub\\a"), "a backslash is a separator on Windows too");
+            assert!(bad_name("sub\\..\\a"), "and a dot part is refused");
+            assert!(!bad_name("COM0"));
+            assert!(!bad_name("CONSOLE.txt"));
+        } else {
+            assert!(!bad_name("a:b"), "Linux takes colons");
+            assert!(!bad_name("x "));
+            assert!(!bad_name("CON.txt"));
+            assert!(!bad_name("a\\b"), "a backslash is an ordinary character on Linux");
+            assert!(bad_name("a\0b"));
+        }
+    }
+
+    #[test]
+    fn env_values_and_dated_text() {
+        std::env::set_var("TWIN_RENAME_TEST", "xy");
+        assert_eq!(ren(&mask("%TWIN_RENAME_TEST%-[N]", "[E]"), "a.txt"), "xy-a.txt");
+        assert_eq!(ren(&mask("%TWIN_NO_SUCH_VAR_X%", ""), "a.txt"), "%TWIN_NO_SUCH_VAR_X%", "unknown stays as typed");
+        assert_eq!(ren(&mask("50%%-[N]", "[E]"), "a.txt"), "50%%-a.txt");
+        assert_eq!(ren(&mask("[T:%Y%m%d_%H%M]", ""), "a.txt"), "20240305_1407");
+        assert_eq!(ren(&mask("[T:%Q]", ""), "a.txt"), "[T:%Q]", "an invalid format stays as typed");
+    }
+
+    #[test]
+    fn regex_case_switches() {
+        let rx = |find: &str, replace: &str| Rule {
+            find: find.into(),
+            replace: replace.into(),
+            regex: true,
+            subst: true,
+            ..Rule::default()
+        };
+        assert_eq!(ren(&rx(r"(\w+)", r"\U$1\E!"), "abc.txt"), "ABC!.TXT!", "every match, the extension too");
+        assert_eq!(ren(&rx(r"(\w)(\w+)", r"\U$1\L$2"), "hELLO.txt"), "Hello.Txt", "every word matches");
+        assert_eq!(ren(&rx(r"(\w+)", r"\L$1"), "ABC.txt"), "abc.txt");
+    }
+
+    #[test]
+    fn numbering_and_lists() {
+        let base = std::env::temp_dir().join(format!("twin-renamer-num-{}", std::process::id()));
+        let b = base.to_str().unwrap().to_string();
+        let list = vec![it(&b, "a.txt", 0), it(&b, "b.txt", 1), it(&b, "c.txt", 2)];
+        let numbered = Rule { name: "x".into(), number_dupes: true, ..Rule::default() };
+        let names: Vec<String> = plan(&list, &numbered, None, true).into_iter().map(|r| r.new).collect();
+        assert_eq!(names, ["x.txt", "x-2.txt", "x-3.txt"]);
+        // a name a file outside the list already has is skipped
+        fs::create_dir_all(&base).unwrap();
+        fs::write(base.join("x-2.txt"), "t").unwrap();
+        let names: Vec<String> = plan(&list[..2], &numbered, None, true).into_iter().map(|r| r.new).collect();
+        assert_eq!(names, ["x.txt", "x-3.txt"]);
+        let _ = fs::remove_dir_all(&base);
+        // a list gives the names in its order; an empty line keeps the name
+        let lines = vec!["one.txt".to_string(), String::new(), " three.txt ".to_string()];
+        let rows = plan(&list, &Rule::default(), Some(&lines), true);
+        assert_eq!(rows.iter().map(|r| r.new.as_str()).collect::<Vec<_>>(), ["one.txt", "b.txt", "three.txt"]);
+    }
+
+    #[test]
+    fn undo_file_round_trip_and_changed_check() {
+        let d = std::env::temp_dir().join(format!("twin-renamer-undo-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        fs::write(d.join("new.txt"), "abc").unwrap();
+        let pairs = vec![(d.join("old.txt"), d.join("new.txt"))];
+        let recs = undo_record(&pairs);
+        let text = undo_text(&recs).unwrap();
+        assert_eq!(undo_parse(&text), Some(recs.clone()));
+        keep_run(Some(&d), recs.clone());
+        assert_eq!(last_run(Some(&d)), recs);
+        assert!(check_undo(&recs, true).is_ok());
+        // a file changed after the run is not taken back
+        fs::write(d.join("new.txt"), "abcdef").unwrap();
+        assert!(check_undo(&recs, true).is_err());
+        keep_run(Some(&d), Vec::new());
+        assert!(last_run(Some(&d)).is_empty(), "an empty run removes the file");
+        assert!(undo_parse("other header\n").is_none());
+        let _ = fs::remove_dir_all(&d);
     }
 
     fn it(dir: &str, name: &str, ord: usize) -> Item {
@@ -1670,35 +2093,35 @@ mod tests {
         let list = vec![it(&b, "a.txt", 0), it(&b, "b.txt", 1)];
         // a swap of two names is no clash: each name leaves in the same run
         let swap = vec![it(&b, "b.txt", 0), it(&b, "a.txt", 1)];
-        let p = plan(&swap, &rule("[N]"), true);
+        let p = plan(&swap, &rule("[N]"), None, true);
         assert!(p.iter().all(|r| r.bad.is_none()), "{p:?}");
         // two files, one name
-        let p = plan(&list, &rule("z"), true);
+        let p = plan(&list, &rule("z"), None, true);
         assert!(p.iter().all(|r| r.bad == Some("doppelt")), "{p:?}");
         // a name taken by a file outside the list
-        let p = plan(&list[..1], &rule("taken"), true);
+        let p = plan(&list[..1], &rule("taken"), None, true);
         assert_eq!(p[0].bad, Some("Name schon vergeben"));
         // a case-only change of a file is no clash
-        let p = plan(&[it(&b, "taken.txt", 0)], &rule("TAKEN"), true);
+        let p = plan(&[it(&b, "taken.txt", 0)], &rule("TAKEN"), None, true);
         assert!(p[0].bad.is_none());
         // the same name in another folder is fine
         let sub = base.join("sub").to_str().unwrap().to_string();
         let other = vec![it(&b, "a.txt", 0), it(&sub, "b.txt", 1)];
-        let p = plan(&other, &rule("same"), true);
+        let p = plan(&other, &rule("same"), None, true);
         assert!(p.iter().all(|r| r.bad.is_none()), "{p:?}");
         // invalid names
-        let p = plan(&list, &rule("x:y"), true);
+        let p = plan(&list, &rule("x:y"), None, true);
         assert!(p.iter().all(|r| r.bad == Some("ungültiger Name")));
         // a folder renamed together with a file inside it
         let mut tree = vec![it(&b, "sub", 0), it(&sub, "in.txt", 1)];
         tree[0].is_dir = true;
-        let p = plan(&tree, &rule("[N]2"), true);
+        let p = plan(&tree, &rule("[N]2"), None, true);
         assert_eq!(p[1].bad, Some("Ordner wird auch umbenannt"));
         // two levels down: the renamed folder is an ancestor of the file's folder
         let deep = base.join("sub").join("deep").to_str().unwrap().to_string();
         let mut tree = vec![it(&b, "sub", 0), it(&deep, "d.txt", 1)];
         tree[0].is_dir = true;
-        let p = plan(&tree, &rule("[N]2"), true);
+        let p = plan(&tree, &rule("[N]2"), None, true);
         assert_eq!(p[1].bad, Some("Ordner wird auch umbenannt"), "{p:?}");
         let _ = fs::remove_dir_all(&base);
     }
