@@ -21,6 +21,14 @@ pub struct State {
     drop: Option<(Vec<PathBuf>, Instant)>,
 }
 
+#[cfg(test)]
+impl State {
+    /// Files of another program that wait for the mouse.
+    pub fn waits(&self) -> Option<&Vec<PathBuf>> {
+        self.drop.as_ref().map(|d| &d.0)
+    }
+}
+
 /// A path as a file:// address.
 #[cfg(any(test, all(unix, not(target_os = "macos"))))]
 pub fn uri(p: &Path) -> String {
@@ -576,7 +584,7 @@ impl App {
             self.paste_files();
         }
         if !dropped.is_empty() {
-            self.x.clip.drop = Some((dropped, Instant::now()));
+            self.dropped(dropped);
         }
         let Some((_, at)) = &self.x.clip.drop else { return };
         // while files hang on the mouse the window is not told where it is: wait for its first move afterwards
@@ -590,6 +598,14 @@ impl App {
             let over = |r: Option<egui::Rect>| pos.zip(r).is_some_and(|(q, r)| r.contains(q));
             let side = if over(self.x.rects[1 - self.active]) { 1 - self.active } else { self.active };
             copydlg::open_dropped(self, files, side);
+        }
+    }
+
+    /// Files were dropped on the window: by another program, or those that left it just now came back.
+    pub fn dropped(&mut self, files: Vec<PathBuf>) {
+        match self.x.out.as_mut().filter(|o| o.is(&files)) {
+            Some(o) => o.back = true,
+            None => self.x.clip.drop = Some((files, Instant::now())),
         }
     }
 

@@ -1,0 +1,98 @@
+//! Drags that cross the edge of the window: the window system carries the files to other programs.
+//!
+//! What the other program does with the files is its own affair: nothing here ever deletes a source. A program that
+//! says "moved" may have moved the files itself, or may only have picked the word.
+use super::{egui, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::Arc;
+
+/// A drag on its way, as the window and the thread that leads it see it.
+#[derive(Default)]
+pub struct Flight {
+    /// the program under the mouse takes the files
+    pub over: AtomicBool,
+    /// Escape was pressed
+    pub cancel: AtomicBool,
+    /// dropped on this window again, to be moved: under Wayland only the compositor knows the keys then
+    pub shift: AtomicBool,
+    /// it is over; the panels read their folders again and switch this off
+    pub done: AtomicBool,
+}
+
+/// How this window system drags.
+pub enum Sys {
+    #[cfg(windows)]
+    Shell,
+    /// the drags of the tests: what was handed over
+    #[cfg(test)]
+    Fake(std::rc::Rc<std::cell::RefCell<Vec<Vec<PathBuf>>>>),
+}
+
+impl Sys {
+    /// None = files do not leave the window here.
+    // ponytail: macOS needs a drag session of AppKit; there files only move inside the window
+    pub fn new(cc: &eframe::CreationContext<'_>) -> Option<Sys> {
+        #[cfg(windows)]
+        {
+            let _ = cc;
+            Some(Sys::Shell)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = cc;
+            None
+        }
+    }
+
+    /// Hands the files to the window system while the left button is held; under Windows this returns when they are
+    /// dropped. None = it does not take them.
+    pub fn start(&self, paths: &[PathBuf], ctx: &egui::Context) -> Option<Arc<Flight>> {
+        let _ = (paths, ctx);
+        match self {
+            #[cfg(windows)]
+            Sys::Shell => {
+                super::sys::drag_files(paths).ok()?;
+                let f = Flight::default();
+                f.done.store(true, Relaxed);
+                Some(Arc::new(f))
+            }
+            #[cfg(test)]
+            Sys::Fake(seen) => {
+                seen.borrow_mut().push(paths.to_vec());
+                Some(Arc::new(Flight::default()))
+            }
+            #[cfg(not(windows))]
+            #[allow(unreachable_patterns)]
+            _ => None,
+        }
+    }
+
+    /// Escape was pressed; most window systems see to that themselves.
+    pub fn cancel(&self, f: &Flight) {
+        f.cancel.store(true, Relaxed);
+    }
+
+    /// Before each frame: what a drag did over the window that the window library does not tell. Returns the files
+    /// that were let go over it.
+    pub fn input(&self, ctx: &egui::Context, raw: &mut egui::RawInput) -> Vec<PathBuf> {
+        let _ = (ctx, &raw);
+        Vec::new()
+    }
+}
+
+/// Files of a panel that left the window.
+pub struct Out {
+    pub side: usize,
+    pub paths: Vec<PathBuf>,
+    pub flight: Arc<Flight>,
+    /// they were dropped on this window again
+    pub back: bool,
+}
+
+impl Out {
+    /// Whether these dropped files are the ones that left; the window library follows links in their paths.
+    pub fn is(&self, files: &[PathBuf]) -> bool {
+        let real = |p: &PathBuf| p.canonicalize().unwrap_or_else(|_| p.clone());
+        self.paths.len() == files.len() && self.paths.iter().zip(files).all(|(a, b)| a == b || real(a) == real(b))
+    }
+}

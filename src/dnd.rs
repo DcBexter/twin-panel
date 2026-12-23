@@ -1,16 +1,22 @@
-//! Dragging with the mouse: files onto folders, tabs, drives, path parts, buttons and the other panel, marking with
-//! a rubber band or the right button, and folder tabs and toolbar buttons to another place.
+//! Dragging with the mouse: files onto folders, tabs, drives, path parts, buttons, the other panel and other programs,
+//! marking with a rubber band or the right button, and folder tabs and toolbar buttons to another place.
 use super::{
     copydlg, egui, more, pos2, text, tr, vec2, App, Ask, Cmd, Dlg, Key, Panel, Path, PathBuf, Rect, Stroke, StrokeKind,
 };
 use crate::cmds::X;
+use crate::osdrag::Out;
 use egui::{Align2, Pos2};
 use std::cell::RefCell;
+use std::sync::atomic::Ordering::Relaxed;
 
 /// What hangs on the mouse.
 pub enum Drag {
     /// the marked files of a side; with the right button the drop asks what to do
     Files { side: usize, right: bool },
+    /// files of a side beyond the edge of the window; the window system leads them once it has `started`
+    Out { side: usize, started: bool },
+    /// Escape ended a drag: nothing begins again before the button is up
+    Off,
     /// a rubber band over a side's list: where it began, and what was marked before
     Band(usize, Pos2, Vec<bool>),
     /// the right button marks the rows it passes: the first row, and what was marked before
@@ -72,7 +78,6 @@ struct Mouse {
     left: bool,
     right: bool,
     moving: bool,
-    esc: bool,
     m: egui::Modifiers,
 }
 
@@ -86,7 +91,6 @@ fn mouse(ctx: &egui::Context) -> Mouse {
             right: i.pointer.secondary_down(),
             // a long press alone moves nothing
             moving: i.pointer.is_decidedly_dragging() && origin.zip(pos).is_some_and(|(a, b)| a.distance(b) > 6.0),
-            esc: i.key_pressed(Key::Escape),
             m: i.modifiers,
         }
     })
@@ -102,19 +106,47 @@ fn action(m: egui::Modifiers) -> Cmd {
 }
 
 impl App {
+    /// Before the keys: Escape ends what the mouse drags and does nothing else then.
+    pub fn drag_escape(&mut self, ctx: &egui::Context) {
+        let Some(drag) = &self.x.drag else { return };
+        let mine = |e: &egui::Event| matches!(e, egui::Event::Key { key: Key::Escape, .. });
+        if !ctx.input(|i| i.key_pressed(Key::Escape)) {
+            return;
+        }
+        ctx.input_mut(|i| i.events.retain(|e| !mine(e)));
+        match (drag, &self.x.osdrag, &self.x.out) {
+            (Drag::Out { started: true, .. }, Some(s), Some(o)) => s.cancel(&o.flight),
+            _ => self.x.drag = Some(Drag::Off),
+        }
+    }
+
     /// Once a frame, after the window is drawn: starts, shows and ends what the mouse drags.
     /// ponytail: the rubber band does not scroll the list; the right button and files at the edge do
     pub fn drag_frame(&mut self, ctx: &egui::Context) {
         let zones = ZONES.take();
         let m = mouse(ctx);
         let free = self.idle(ctx) && self.rename.is_none();
+        self.out_frame(&m, free, &zones, ctx);
         let Some(drag) = self.x.drag.take() else {
             if m.moving && free && !super::views::bar_held() {
                 self.drag_start(&m, &zones);
             }
             return;
         };
-        let (Some(q), false, true) = (m.pos, m.esc, free) else { return };
+        match drag {
+            Drag::Out { side, started } => return self.drag_outside(side, started, &m, &zones, ctx),
+            Drag::Off => {
+                self.x.drag = (m.left || m.right).then_some(Drag::Off);
+                return;
+            }
+            Drag::Files { side, right: false } if m.left && free && self.leaves(side, m.pos, ctx) => {
+                // this frame takes the label off the window before the window system takes over
+                self.x.drag = Some(Drag::Out { side, started: false });
+                return ctx.request_repaint();
+            }
+            _ => {}
+        }
+        let (Some(q), true) = (m.pos, free) else { return };
         match drag {
             Drag::Files { side, right } => self.drag_files(side, right, q, &m, &zones, ctx),
             Drag::Band(side, from, base) if m.left => self.drag_band(side, from, base, q, ctx),
@@ -202,6 +234,62 @@ impl App {
             self.drop_ask(side, to, ctx.clone());
         } else {
             self.drop_files(side, to, action(m.m), ctx);
+        }
+    }
+
+    /// Whether files of `side` at `at` are beyond the edge and can go on to other programs.
+    // ponytail: files in archives and on servers stay inside. Other programs read what is dropped on them when they
+    // like and never say when they are done, so files unpacked for them could not be cleared away safely.
+    fn leaves(&self, side: usize, at: Option<Pos2>, ctx: &egui::Context) -> bool {
+        let p = &self.panels[side];
+        self.x.osdrag.is_some()
+            && p.zip.is_none()
+            && p.remote.is_none()
+            && !at.is_some_and(|q| ctx.content_rect().contains(q))
+    }
+
+    /// The files a drag from `side` carries.
+    fn carried(&self, side: usize) -> Vec<PathBuf> {
+        let p = &self.panels[side];
+        p.targets().iter().map(|t| p.dir.join(t)).collect()
+    }
+
+    /// The left button holds files that crossed the edge: other programs may take them, or this window again.
+    fn drag_outside(&mut self, side: usize, started: bool, m: &Mouse, zones: &[(Rect, Zone)], ctx: &egui::Context) {
+        if !m.left {
+            return;
+        }
+        if !started {
+            let paths = self.carried(side);
+            let flight = self.x.osdrag.as_ref().and_then(|s| s.start(&paths, ctx));
+            self.x.out = flight.map(|flight| Out { side, paths, flight, back: false });
+        }
+        // it stays until the button is up, so that no other drag begins under it
+        self.x.drag = Some(Drag::Out { side, started: true });
+        let Some(o) = &self.x.out else { return };
+        match m.pos.filter(|q| ctx.content_rect().contains(*q)) {
+            Some(q) => self.drag_hover(side, self.drop_at(side, q, zones).as_ref(), action(m.m), q, ctx),
+            None if o.flight.over.load(Relaxed) => ctx.set_cursor_icon(egui::CursorIcon::Grabbing),
+            None => ctx.set_cursor_icon(egui::CursorIcon::NoDrop),
+        }
+    }
+
+    /// Files that left the window: when another program had them the panels look again, and when they were let go
+    /// over this window they are dropped as if they had never left.
+    fn out_frame(&mut self, m: &Mouse, free: bool, zones: &[(Rect, Zone)], ctx: &egui::Context) {
+        let Some(o) = &mut self.x.out else { return };
+        let (side, done) = (o.side, o.flight.done.swap(false, Relaxed));
+        let back = !m.left && std::mem::take(&mut o.back);
+        let mut keys = m.m;
+        keys.shift |= o.flight.shift.load(Relaxed);
+        if done && free {
+            self.reload_keep();
+        }
+        let same = || self.x.out.as_ref().is_some_and(|o| o.paths == self.carried(side));
+        let to = m.pos.filter(|_| back && free && same()).and_then(|q| self.drop_at(side, q, zones));
+        if let Some(to) = to {
+            self.active = side;
+            self.drop_files(side, to, action(keys), ctx);
         }
     }
 
@@ -330,7 +418,7 @@ impl App {
         if pan.zip.is_some() || pan.remote.is_some() {
             return;
         }
-        let paths: Vec<PathBuf> = pan.targets().iter().map(|t| pan.dir.join(t)).collect();
+        let paths = self.carried(side);
         let Some(b) = self.bars[k].get(n).filter(|b| !b.gap()).cloned() else {
             if let Some(p) = paths.first() {
                 self.bars[k].insert(n, super::bars::Btn::for_path(p));

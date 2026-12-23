@@ -1766,6 +1766,144 @@ unsafe fn popup_verb(cm: *mut std::ffi::c_void, menu: isize, hwnd: isize) -> *co
     }
 }
 
+// ----- files dragged to other programs -----
+
+#[cfg(windows)]
+#[link(name = "shell32")]
+extern "system" {
+    fn SHCreateDataObject(
+        folder: *const std::ffi::c_void,
+        count: u32,
+        items: *const *mut std::ffi::c_void,
+        inner: *mut std::ffi::c_void,
+        iid: *const Guid,
+        out: *mut *mut std::ffi::c_void,
+    ) -> i32;
+    fn SHDoDragDrop(
+        hwnd: isize,
+        data: *mut std::ffi::c_void,
+        source: *mut std::ffi::c_void,
+        allowed: u32,
+        done: *mut u32,
+    ) -> i32;
+}
+
+#[cfg(windows)]
+#[link(name = "user32")]
+extern "system" {
+    fn RegisterClipboardFormatW(name: *const u16) -> u32;
+    fn ScreenToClient(hwnd: isize, at: *mut [i32; 2]) -> i32;
+    fn PostMessageW(hwnd: isize, msg: u32, wp: usize, lp: isize) -> i32;
+}
+
+#[cfg(windows)]
+#[link(name = "kernel32")]
+extern "system" {
+    fn GlobalAlloc(flags: u32, len: usize) -> *mut std::ffi::c_void;
+    fn GlobalFree(mem: *mut std::ffi::c_void) -> *mut std::ffi::c_void;
+}
+
+/// FORMATETC
+#[cfg(windows)]
+#[repr(C)]
+struct Format {
+    kind: u16,
+    device: *const std::ffi::c_void,
+    aspect: u32,
+    index: i32,
+    medium: u32,
+}
+
+/// STGMEDIUM
+#[cfg(windows)]
+#[repr(C)]
+struct Medium {
+    medium: u32,
+    mem: *mut std::ffi::c_void,
+    owner: *mut std::ffi::c_void,
+}
+
+/// IDataObject::SetData (slot 7).
+#[cfg(windows)]
+type SetData = unsafe extern "system" fn(*mut std::ffi::c_void, *const Format, *const Medium, i32) -> i32;
+
+/// The files as the shell itself offers them to other programs. Without a key held they are to be copied, as
+/// inside the window; the shell alone would move them within a drive.
+///
+/// # Safety
+/// The caller releases the object.
+#[cfg(windows)]
+unsafe fn data_object(paths: &[PathBuf]) -> io::Result<*mut std::ffi::c_void> {
+    use std::ptr::{null, null_mut};
+    const DATA_ID: Guid = Guid(0x0000_010E, 0, 0, [0xC0, 0, 0, 0, 0, 0, 0, 0x46]);
+    let ids = item_ids(paths)?;
+    let mut data = null_mut();
+    // the desktop, from which the ids count: an empty list
+    let desktop = 0u16;
+    let hr = SHCreateDataObject(
+        (&raw const desktop).cast(),
+        ids.len() as u32,
+        ids.as_ptr(),
+        null_mut(),
+        &DATA_ID,
+        &mut data,
+    );
+    free_ids(&ids);
+    if hr < 0 || data.is_null() {
+        return Err(io::Error::from_raw_os_error(hr));
+    }
+    let kind = RegisterClipboardFormatW(wide(Path::new("Preferred DropEffect")).as_ptr()) as u16;
+    // GPTR: memory that needs no lock
+    let mem = GlobalAlloc(0x40, 4);
+    if !mem.is_null() {
+        mem.cast::<u32>().write(COPY);
+        let (format, medium) = (
+            Format { kind, device: null(), aspect: 1, index: -1, medium: 1 },
+            Medium { medium: 1, mem, owner: null_mut() },
+        );
+        // the object owns the memory once it took it
+        if slot::<SetData>(data, 7)(data, &format, &medium, 1) < 0 {
+            GlobalFree(mem);
+        }
+    }
+    Ok(data)
+}
+
+/// DROPEFFECT_COPY; 2 is a move and 4 a link
+#[cfg(windows)]
+const COPY: u32 = 1;
+
+/// Drags the files with the left mouse button, which is held, until they are dropped anywhere or Escape is pressed.
+/// Shift moves, Ctrl copies, both link, as everywhere; the program that takes the files does the work.
+/// What it says it did is not listened to: programs answer "moved" that have not touched the files.
+#[cfg(windows)]
+pub fn drag_files(paths: &[PathBuf]) -> io::Result<()> {
+    // SAFETY: the object lives until its release; a null source stands for the one of the shell; OLE was started for
+    // this thread by the window library, and without it the call just fails; the messages go to the own window
+    unsafe {
+        let hwnd = GetActiveWindow();
+        if hwnd == 0 {
+            return Err(no());
+        }
+        let data = data_object(paths)?;
+        let mut done = 0;
+        let hr = SHDoDragDrop(hwnd, data, std::ptr::null_mut(), COPY | 2 | 4, &mut done);
+        slot::<Release>(data, 2)(data);
+        // the drag kept the mouse to itself: the window hears where it is now and that the button is up
+        let mut at = [0i32; 2];
+        GetCursorPos(&mut at);
+        ScreenToClient(hwnd, &mut at);
+        let at = (at[1] as u16 as u32) << 16 | at[0] as u16 as u32;
+        // WM_MOUSEMOVE, WM_LBUTTONUP
+        PostMessageW(hwnd, 0x200, 0, at as isize);
+        PostMessageW(hwnd, 0x202, 0, at as isize);
+        if hr < 0 {
+            return Err(io::Error::from_raw_os_error(hr));
+        }
+    }
+    Ok(())
+}
+
 /// Registry value of a file type as its bytes, whatever its kind (same rules as `reg_value`).
 #[cfg(windows)]
 fn reg_raw(user: bool, path: &str, name: &str) -> Option<Vec<u8>> {
@@ -1886,6 +2024,84 @@ mod tests {
             "{:?}",
             kinds.iter().map(|k| (&k.0, &k.1)).collect::<Vec<_>>()
         );
+    }
+
+    /// The files the shell's object carries are asked for as any program does, and a folder of the Explorer says what
+    /// it would do with them, all without a mouse.
+    #[cfg(windows)]
+    #[test]
+    fn dragged_files_are_offered_and_copied_by_default() {
+        use std::ffi::c_void;
+        use std::ptr::{null, null_mut};
+        type Get = unsafe extern "system" fn(*mut c_void, *const Format, *mut Medium) -> i32;
+        type Enter = unsafe extern "system" fn(*mut c_void, *mut c_void, u32, i64, *mut u32) -> i32;
+        type View = unsafe extern "system" fn(*mut c_void, isize, *const Guid, *mut *mut c_void) -> i32;
+        type Bind =
+            unsafe extern "system" fn(*mut c_void, *const c_void, *mut c_void, *const Guid, *mut *mut c_void) -> i32;
+        #[link(name = "shell32")]
+        extern "system" {
+            fn DragQueryFileW(drop: *mut c_void, n: u32, name: *mut u16, len: u32) -> u32;
+        }
+        #[link(name = "ole32")]
+        extern "system" {
+            fn OleInitialize(reserved: *mut c_void) -> i32;
+            fn ReleaseStgMedium(m: *mut Medium);
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        // the shell knows no \\?\ in front
+        let root = PathBuf::from(root.to_str().unwrap().trim_start_matches(r"\\?\"));
+        let paths = [root.join("a b.txt"), root.join("sub").join("ü.txt")];
+        let target = root.join("target");
+        std::fs::create_dir_all(root.join("sub")).unwrap();
+        std::fs::create_dir_all(&target).unwrap();
+        paths.iter().for_each(|p| std::fs::write(p, "x").unwrap());
+        let folder_id = Guid(0x0002_14E6, 0, 0, [0xC0, 0, 0, 0, 0, 0, 0, 0x46]);
+        let target_id = Guid(0x0000_0122, 0, 0, [0xC0, 0, 0, 0, 0, 0, 0, 0x46]);
+        // SAFETY: every object is released once; the tables are those of IDataObject (3 GetData), IShellFolder
+        // (5 BindToObject, 8 CreateViewObject) and IDropTarget (3 DragEnter, 5 DragLeave)
+        unsafe {
+            assert!(OleInitialize(null_mut()) >= 0);
+            let data = data_object(&paths).unwrap();
+            let format = Format { kind: 15, device: null(), aspect: 1, index: -1, medium: 1 };
+            let mut m = Medium { medium: 0, mem: null_mut(), owner: null_mut() };
+            assert!(slot::<Get>(data, 3)(data, &format, &mut m) >= 0);
+            let name = |n| {
+                let mut b = [0u16; 512];
+                let len = DragQueryFileW(m.mem, n, b.as_mut_ptr(), 512) as usize;
+                PathBuf::from(String::from_utf16(&b[..len]).unwrap())
+            };
+            assert_eq!(DragQueryFileW(m.mem, u32::MAX, null_mut(), 0), 2);
+            assert_eq!([name(0), name(1)], paths);
+            ReleaseStgMedium(&mut m);
+
+            let ids = item_ids(std::slice::from_ref(&target)).unwrap();
+            let (mut parent, mut last, mut folder, mut drop) = (null_mut(), null(), null_mut(), null_mut());
+            assert!(SHBindToParent(ids[0], &folder_id, &mut parent, &mut last) >= 0);
+            assert!(slot::<Bind>(parent, 5)(parent, last, null_mut(), &folder_id, &mut folder) >= 0);
+            assert!(slot::<View>(folder, 8)(folder, 0, &target_id, &mut drop) >= 0);
+            // the left button alone, and with Shift, Ctrl, and both
+            for (keys, want) in [(1, COPY), (1 | 4, 2), (1 | 8, COPY), (1 | 4 | 8, 4)] {
+                let mut effect = COPY | 2 | 4;
+                assert!(slot::<Enter>(drop, 3)(drop, data, keys, 0, &mut effect) >= 0);
+                assert_eq!(effect, want, "keys {keys}");
+                slot::<unsafe extern "system" fn(*mut c_void) -> i32>(drop, 5)(drop);
+            }
+            [drop, folder, parent, data].into_iter().for_each(|o| {
+                slot::<Release>(o, 2)(o);
+            });
+            free_ids(&ids);
+        }
+        // without a window in front nothing is dragged
+        assert!(drag_files(&paths).is_err());
+        assert!(data_missing());
+    }
+
+    /// A file that is gone makes no object.
+    #[cfg(windows)]
+    fn data_missing() -> bool {
+        // SAFETY: there is no object to release
+        unsafe { data_object(&[std::env::temp_dir().join("twin-panel-no-such-file")]).is_err() }
     }
 
     #[test]

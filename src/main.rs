@@ -56,6 +56,7 @@ mod more;
 mod net;
 mod newnames;
 mod ops;
+mod osdrag;
 mod overask;
 mod pack;
 mod panes;
@@ -4116,6 +4117,15 @@ impl eframe::App for App {
         if self.x.first {
             self.save_conf();
         }
+        // its thread reads from the connection of the window, which goes next
+        self.x.osdrag = None;
+    }
+
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        let files = self.x.osdrag.as_ref().map(|s| s.input(ctx, raw)).unwrap_or_default();
+        if !files.is_empty() {
+            self.dropped(files);
+        }
     }
 
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
@@ -4138,6 +4148,7 @@ impl eframe::App for App {
         self.clip_frame(&ctx);
         #[cfg(all(unix, not(target_os = "macos")))]
         self.bus_frame(&ctx);
+        self.drag_escape(&ctx);
         self.keys(&ctx);
         self.work(&ctx);
         self.watch_frame(&ctx, ctx.input(|i| i.focused));
@@ -4286,9 +4297,10 @@ fn main() -> eframe::Result {
         Box::new(move |cc| {
             setup(&cc.egui_ctx);
             let mut app = App::new(shot);
-            #[cfg(all(unix, not(target_os = "macos")))]
             if app.shot.is_none() {
+                #[cfg(all(unix, not(target_os = "macos")))]
                 bus::serve(&mut app, &cc.egui_ctx);
+                app.x.osdrag = osdrag::Sys::new(cc);
             }
             apply_args(&mut app, &args, page, search);
             startargs::apply(&mut app, &start);
