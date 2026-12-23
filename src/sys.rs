@@ -382,6 +382,18 @@ fn shell(verb: &str, file: impl AsRef<std::ffi::OsStr>) -> io::Result<()> {
     }
 }
 
+/// The way `verb` a file type offers ("print", "edit"); a verb the system does not have for it is an error.
+/// ponytail: only Windows names such ways, elsewhere the file just opens
+pub fn open_verb(p: &Path, verb: &str) -> io::Result<()> {
+    #[cfg(windows)]
+    return shell(verb, p);
+    #[cfg(not(windows))]
+    {
+        let _ = verb;
+        open::that_detached(p)
+    }
+}
+
 /// A program that runs unseen.
 pub fn quiet(c: &mut Command) -> &mut Command {
     #[cfg(windows)]

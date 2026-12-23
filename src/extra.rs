@@ -358,7 +358,14 @@ impl App {
         if self.vertical {
             put_line(out, "vertical", "1".into());
         }
-        for (k, v) in self.set.lines() {
+        // a switch set for this run alone is written as it was before
+        let mut set = self.set.clone();
+        for (k, (temp, kept)) in self.x.unsaved.iter().filter(|u| *u.0 != "hidden") {
+            if set.on(k) == *temp {
+                set.set(k, if *kept { "1" } else { "0" });
+            }
+        }
+        for (k, v) in set.lines() {
             put_line(out, &format!("set.{k}"), v);
         }
         for (k, v) in self.set.free_lines() {

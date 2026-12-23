@@ -9,6 +9,9 @@ use super::{
 };
 use std::cmp::Ordering;
 
+/// The switch that lets the rules pick a view mode for every folder.
+pub const AUTO: &str = "automodus.bei_verzeichniswechsel_autom";
+
 /// What a column of the user's own can show.
 pub const FIELDS: &[(&str, &str)] = &[
     ("Größe", "Size"),
@@ -226,7 +229,7 @@ pub fn parse(s: &conf::Settings) -> Views {
                 .collect(),
         })
         .collect();
-    Views { sets, modes, rules, auto: s.on("automodus.bei_verzeichniswechsel_autom") }
+    Views { sets, modes, rules, auto: s.on(AUTO) }
 }
 
 /// The pictures a tab can carry: nothing, then the pictures of the button bar.
@@ -879,10 +882,10 @@ impl App {
     }
 
     /// Switches the automatic view mode on or off; switching it on applies the rules to side `a` now.
-    fn vmode_auto_toggle(&mut self, a: usize) {
-        let key = "automodus.bei_verzeichniswechsel_autom";
-        let on = !self.set.on(key);
-        self.set.set(key, if on { "1" } else { "0" });
+    pub fn vmode_auto_toggle(&mut self, a: usize) {
+        self.x.unsaved.remove(AUTO);
+        let on = !self.set.on(AUTO);
+        self.set.set(AUTO, if on { "1" } else { "0" });
         self.opts_changed();
         self.save_conf();
         if on {

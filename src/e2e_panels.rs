@@ -645,3 +645,91 @@ fn drives_show_their_size_and_have_a_menu() {
     r.settle();
     assert_eq!((r.dir(1), r.dir(0)), (drive.clone(), r.p("")));
 }
+
+/// What the settings file would hold for the switch `k` now.
+fn kept(r: &Rig, k: &str) -> bool {
+    r.app.conf_extra().lines().any(|l| l == format!("set.{k}=1"))
+}
+
+#[test]
+fn a_switch_with_four_on_top_is_not_kept() {
+    let mut r = Rig::new("panel-unsaved", &[("a.txt", "1")]);
+    let run = |r: &mut Rig, line: &str| {
+        r.app.run_typed(line);
+        r.settle();
+    };
+    let k = modes::AUTO;
+    let on = |r: &Rig| (r.app.set.on(k), kept(r, k));
+    let line = |n: u8| format!("cm_SwitchAutoViewModeSwitch {n}").replace("cm_Switch", "cm_Toggle");
+    assert_eq!(on(&r), (false, false));
+    run(&mut r, &line(5));
+    assert_eq!(on(&r), (true, false), "on, but only for this run");
+    run(&mut r, &line(4));
+    assert_eq!(on(&r), (false, false));
+    run(&mut r, &line(5));
+    run(&mut r, &line(1));
+    assert_eq!(on(&r), (true, false), "it was on already");
+    run(&mut r, &line(2));
+    run(&mut r, &line(1));
+    assert_eq!(on(&r), (true, true), "switched without the 4 it is kept");
+    run(&mut r, &line(6));
+    assert_eq!(on(&r), (false, true));
+}
+
+#[test]
+fn numbers_behind_more_commands() {
+    let files = [("in/a.md", "1"), ("in/b.txt", "22"), ("tpl/x.txt", "Hello"), ("out/b.txt", "1"), ("out/a.md", "1")];
+    let mut r = Rig::new("panel-more", &files);
+    let run = |r: &mut Rig, line: &str| {
+        r.app.run_typed(line);
+        r.settle();
+        r.wait();
+    };
+    r.go(0, "in");
+    r.go(1, "out");
+    // columns of a list: the name is 1, the size 2
+    r.mark(&["b.txt"]);
+    run(&mut r, "cm_CopyFpFileDetailsToClip 3");
+    assert_eq!(r.copied.last().unwrap(), &format!("{}b.txt\t2", cmds::with_sep(r.app.panels[0].shown())));
+    run(&mut r, "cm_CopyFileDetailsToClip 1");
+    assert!(r.copied.last().unwrap().starts_with("Name\tGröße\tDatum\tAttribute\r\nb.txt\t2\t"));
+    // another size is a difference on both sides; what is there on both is none for 1
+    for (n, left) in [("", vec!["b.txt"]), (" 1", vec![]), (" 2", vec!["b.txt"])] {
+        for p in ["in/b.txt", "out/b.txt", "in/a.md", "out/a.md"] {
+            fsops::set_mtime(&r.p(p), std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_600_000_000)).unwrap();
+        }
+        r.app.reload();
+        run(&mut r, &format!("cm_CompareDirsWithSubdirs{n}"));
+        assert_eq!((r.marked(0), r.marked(1)), (left.clone(), left), "{n:?}");
+        r.app.dlg = Dlg::None;
+    }
+    // names with placeholders, made from a template of the same ending; one that is there stays as it is
+    let tpl = r.p("tpl").display().to_string();
+    run(&mut r, &format!("cm_Edit /N=<<1-2>n[C].txt>L0T=\"{tpl}\""));
+    assert_eq!((r.read("in/n1.txt"), r.read("in/n2.txt")), ("Hello".into(), "Hello".into()));
+    run(&mut r, &format!("cm_Edit /N=\"b.txt|c.log\"L0T=\"{tpl}\""));
+    assert_eq!((r.read("in/b.txt"), r.read("in/c.log")), ("22".into(), "".into()));
+}
+
+#[test]
+fn locked_tabs_close_after_a_question() {
+    let mut r = Rig::new("panel-locked", &[("a/x", "1"), ("b/x", "1")]);
+    let run = |r: &mut Rig, line: &str| {
+        r.app.run_typed(line);
+        r.settle();
+    };
+    for d in ["a", "b"] {
+        run(&mut r, "cm_OpenNewTab");
+        r.go(0, d);
+    }
+    run(&mut r, "cm_ToggleLockCurrentTab");
+    r.app.tab_switch(0, 0);
+    run(&mut r, "cm_SrcTabsList 1");
+    let dir = r.p("a").display().to_string();
+    assert!(r.nodes.iter().any(|n| n.1.label().is_some_and(|l| l.eq_ignore_ascii_case(&dir))), "folders, not titles");
+    r.key(Key::Escape, NONE);
+    run(&mut r, "cm_CloseAllTabs 3");
+    assert_eq!(r.app.tabs[0].len(), 3);
+    r.key(Key::Enter, NONE);
+    assert!(r.app.tabs[0].len() < 2);
+}

@@ -66,6 +66,10 @@ pub fn val(s: &conf::Settings, k: &str) -> String {
     v.to_string()
 }
 
+/// A and S the letters of Windows or DOS, V their own widths, T1 to T7 the view, C1251 a code page, N no pictures.
+/// ponytail: F (the whole screen) and P (a plugin) are read and do nothing; the window opens as it was left
+pub const PRESET: &str = "ASVFTCNP";
+
 /// Files the system's player gets instead, and pictures only another program can show.
 pub const MEDIA: [&str; 14] =
     ["avi", "wav", "mp3", "mp4", "mkv", "mov", "wmv", "mpg", "mpeg", "ogg", "flac", "m4a", "mid", "webm"];
@@ -662,6 +666,28 @@ impl Viewer {
             _ if b.contains(&0) => 2,
             _ if !b.is_ascii() && utf8_head(b) => 7,
             _ => 1,
+        }
+    }
+
+    /// The letters a command or the start line may put behind a file's viewer; see `PRESET`.
+    pub fn preset(&mut self, how: &[(char, String)]) {
+        for (k, v) in how {
+            match k {
+                'A' => (self.font, self.cp) = (0, None),
+                'S' => (self.font, self.cp) = (1, None),
+                'V' => self.font = 2,
+                'C' => self.cp = v.parse().ok(),
+                _ => {}
+            }
+        }
+        let last = |k| how.iter().rev().find(|h| h.0 == k);
+        let m = match last('N') {
+            Some(_) => self.auto(false),
+            None => self.mode,
+        };
+        let asked = last('T').and_then(|t| t.1.parse().ok());
+        if !asked.is_some_and(|m| self.set_mode(m)) {
+            self.set_mode(m);
         }
     }
 

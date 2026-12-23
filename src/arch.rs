@@ -58,6 +58,9 @@ pub struct Draft {
     /// a move out of another archive: what leaves that one afterwards
     pub gone: Option<(PathBuf, String, Vec<String>)>,
     pub level: u8,
+    /// from a command: what becomes of files the archive already has, and switches for 7-Zip itself
+    pub clash: Clash,
+    pub more: Vec<String>,
     /// megabytes per part
     pub size: String,
     pub pass: [String; 2],
@@ -653,6 +656,8 @@ impl App {
             old_crypt: self.set.on("zip.altverschl"),
             gone,
             level: self.opts.zip_level.clamp(0, 9) as u8,
+            clash: Clash::Ask,
+            more: vec![],
             size: "100".into(),
             pass: Default::default(),
             fresh: true,
@@ -706,10 +711,11 @@ impl App {
             recurse: d.recurse,
             nobase: d.separate && d.nobase,
             how: how.clone(),
-            clash: Clash::Ask,
+            clash: d.clash,
             volume,
             sfx: d.sfx,
             mv: d.mv,
+            more: d.more.clone(),
         };
         let mut q = if d.separate { separate_reqs(&req, &arc, &name, slot, srcs) } else { vec![req(arc, srcs)] };
         q.reverse();

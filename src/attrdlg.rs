@@ -71,7 +71,7 @@ struct Seen {
 }
 
 /// The names a text for new ones stands for (see newnames.rs), or None when it is none.
-fn new_names(app: &App, text: &str, clip: &str) -> Option<Vec<String>> {
+pub fn new_names(app: &App, text: &str, clip: &str) -> Option<Vec<String>> {
     let p = &app.panels[app.active];
     let cur = p.cur().filter(|e| e.name != "..");
     let now = chrono::Local::now();
@@ -194,15 +194,17 @@ impl form::Tool for FolderWin {
 
 /// "Welche Datei bearbeiten:": the file is made if it is not there, then the editor opens it.
 pub struct FileWin {
+    /// the new file opens in the editor
+    edit: bool,
     text: String,
     fresh: bool,
     pick: form::Pick,
     seen: Seen,
 }
 
-pub fn open_file(app: &mut App) {
+pub fn open_file(app: &mut App, edit: bool) {
     let text = String::new();
-    app.tool(FileWin { text, fresh: true, pick: form::Pick::default(), seen: Default::default() });
+    app.tool(FileWin { edit, text, fresh: true, pick: form::Pick::default(), seen: Default::default() });
 }
 
 impl FileWin {
@@ -227,7 +229,10 @@ impl FileWin {
         app.reload();
         app.panels[a].resort(names.last().map(String::as_str));
         // several new files are only made: that many editors are no help
-        let edit = |_| if let [one] = &names[..] { fsops::edit(&dir.join(one), &app.opts.editor) } else { Ok(()) };
+        let edit = |_| match &names[..] {
+            [one] if self.edit => fsops::edit(&dir.join(one), &app.opts.editor),
+            _ => Ok(()),
+        };
         if let Err(e) = made.and_then(edit) {
             app.error(e);
             return true;

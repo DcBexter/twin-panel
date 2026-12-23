@@ -1112,6 +1112,8 @@ impl App {
         s.set(LANG, "1");
         s.set(HIDDEN, "0");
         self.set = s;
+        // what the window showed is what is kept from now on
+        self.x.unsaved.clear();
         self.opts_changed();
         self.reload_keep();
         self.save_conf();

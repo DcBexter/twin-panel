@@ -1,7 +1,7 @@
 //! Arguments the program takes when it starts: what the panels show, how, in which copy, and other settings files.
 //! The switches are those people know from Total Commander, with `/` or `--` in front, in any letter case.
 //! A copy that runs already gets them over a small file beside the settings.
-use super::{cmds, cmpdlg, conf_path, egui, syncdlg, wire, App, Cmd, Dlg, Path, PathBuf};
+use super::{cmds, cmpdlg, conf_path, egui, syncdlg, viewer, wire, App, Cmd, Dlg, Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
@@ -197,9 +197,8 @@ fn alone(app: &mut App, s: &Start) {
     match kind {
         'L' => {
             let Some(p) = file(0) else { return };
-            // "T3" somewhere behind the L: the kind of view
-            let mode = how.split_once(['T', 't']).and_then(|(_, t)| t.get(..1)?.parse().ok());
-            app.view_file(p, mode);
+            let how = super::params::switches(&format!("/{}", how.to_uppercase()), viewer::PRESET);
+            app.view_file(p, &how.unwrap_or_default());
             app.x.alone = true;
         }
         'C' => {

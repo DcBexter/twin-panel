@@ -1238,7 +1238,7 @@ impl App {
             let s = format!(
                 "lang={}\nhidden={}\nleft={}\nright={}\n",
                 if self.de { "de" } else { "en" },
-                self.hidden as u8,
+                self.x.unsaved.get("hidden").map_or(self.hidden, |u| u.1) as u8,
                 self.kept_dir(0).display(),
                 self.kept_dir(1).display()
             ) + &self.conf_extra();
@@ -1949,11 +1949,7 @@ impl App {
                 let zip = self.panels[a].zip.clone();
                 self.goto(o, dir, zip, None);
             }
-            Cmd::Hidden => {
-                self.hidden ^= true;
-                self.reload();
-                self.save_conf();
-            }
+            Cmd::Hidden => self.toggle_hidden(),
             Cmd::CopyNames => ctx.copy_text(names.join("\n")),
             Cmd::CopyPaths => {
                 ctx.copy_text(names.iter().map(|n| dir.join(n).display().to_string()).collect::<Vec<_>>().join("\n"))
@@ -2061,7 +2057,7 @@ impl App {
         if self.panels[self.active].zip.is_some() {
             self.arc_ask_new(false);
         } else if !self.in_zip() {
-            attrdlg::open_file(self);
+            attrdlg::open_file(self, true);
         }
     }
 
@@ -2103,6 +2099,20 @@ impl App {
             let f = find::Find::new(self);
             self.tool(f);
         }
+    }
+
+    /// The search window with `dir` as the place to look in.
+    fn search_in(&mut self, dir: String) {
+        let mut f = find::Find::new(self);
+        f.q.dirs = dir;
+        self.tool(f);
+    }
+
+    fn toggle_hidden(&mut self) {
+        self.x.unsaved.remove("hidden");
+        self.hidden ^= true;
+        self.reload();
+        self.save_conf();
     }
 
     fn select_group(&mut self, on: bool) {
