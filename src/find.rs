@@ -685,12 +685,30 @@ impl Walk {
         let text = sys::output(&mut c).and_then(|_| fs::read(&out));
         let _ = fs::remove_file(&out);
         let Ok(text) = text else { return false };
+        let text = String::from_utf8_lossy(&text).into_owned();
+        self.each_line(root, text.lines().map(|l| l.trim_start_matches('\u{feff}').trim()));
+        true
+    }
+
+    /// The index search of Linux: plocate or locate lists the names below `root` that still exist
+    /// (`-e`); each of them is then asked here like a file the walk found.
+    fn locate(&mut self, prog: &Path, root: &Path) -> bool {
+        let mut c = std::process::Command::new(prog);
+        c.args(["-0", "-e", "-r"]).arg(locate_pattern(root));
+        *self.sh.at.lock().unwrap() = root.display().to_string();
+        let Ok(text) = sys::output(&mut c) else { return false };
+        self.each_line(root, text.split('\0').filter(|l| !l.is_empty()));
+        true
+    }
+
+    /// Asks each listed path (below `root`, within the depth) the question of the search.
+    fn each_line<'a>(&mut self, root: &Path, lines: impl Iterator<Item = &'a str>) {
         let depth = self.job.q.depth;
-        for line in String::from_utf8_lossy(&text).lines() {
+        for line in lines {
             if self.stopped() {
                 break;
             }
-            let p = Path::new(line.trim_start_matches('\u{feff}').trim());
+            let p = Path::new(line);
             let level = p.strip_prefix(root).map_or(0, |r| r.components().count());
             if level == 0 || (depth >= 0 && level as i32 > depth + 1) {
                 continue;
@@ -699,16 +717,18 @@ impl Walk {
                 self.one(p, &md);
             }
         }
-        true
     }
 
     fn go(&mut self, roots: Vec<PathBuf>, flat: bool) {
         let es = if self.job.q.everything { ops::es_exe() } else { None };
+        let loc = if self.job.q.everything && es.is_none() { locate_exe() } else { None };
         for r in roots {
             let Ok(md) = fs::metadata(&r) else { continue };
             if flat || !md.is_dir() {
                 self.one(&r, &md);
-            } else if !es.as_ref().is_some_and(|es| self.everything(es, &r)) {
+            } else if !es.as_ref().is_some_and(|es| self.everything(es, &r))
+                && !loc.as_ref().is_some_and(|p| self.locate(p, &r))
+            {
                 self.tree(&r);
             }
         }
@@ -959,7 +979,7 @@ impl Find {
         Find {
             q: Query { dirs: p.dir.display().to_string(), ..Default::default() },
             marked: p.entries.iter().filter(|e| e.selected).map(|e| p.dir.join(&e.name)).collect(),
-            es: ops::es_exe().is_some(),
+            es: ops::es_exe().is_some() || locate_exe().is_some(),
             fresh: true,
             ..Default::default()
         }
@@ -1198,7 +1218,8 @@ impl Find {
             ui.add_enabled(!self.marked.is_empty(), marked);
         });
         ui.horizontal(|ui| {
-            ui.add_enabled(self.es, egui::Checkbox::new(&mut q.everything, "'Everything'"));
+            let index = if cfg!(windows) { "'Everything'" } else { "plocate" };
+            ui.add_enabled(self.es, egui::Checkbox::new(&mut q.everything, index));
             ui.checkbox(&mut q.archives, tr(de, "Auch in Archiven", "In archives too"));
         });
         ui.horizontal(|ui| {
@@ -1531,6 +1552,25 @@ impl Find {
             }
         });
     }
+}
+
+/// The index search program of Linux (plocate, or locate), where one is installed.
+fn locate_exe() -> Option<PathBuf> {
+    if cfg!(windows) {
+        return None;
+    }
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    for name in ["plocate", "locate"] {
+        if let Some(p) = std::env::split_paths(&path).map(|d| d.join(name)).find(|p| p.is_file()) {
+            return Some(p);
+        }
+    }
+    None
+}
+
+/// The regular expression of the names below `root`: the root's path, then a slash.
+fn locate_pattern(root: &Path) -> String {
+    format!("^{}/", regex::escape(root.to_string_lossy().trim_end_matches('/')))
 }
 
 /// The menu of a hit: the actions on the chosen hits.
@@ -2246,6 +2286,14 @@ mod tests {
         assert_eq!(found(&rule(false, &[(name, 0, "c.t")]), &root), ["sub/c.txt"]);
         assert!(found(&rule(false, &[(name, 0, "c.t"), (name, 0, "b.d")]), &root).is_empty());
         assert_eq!(found(&rule(true, &[(name, 0, "c.t"), (name, 0, "b.d")]), &root), ["b.doc", "sub/c.txt"]);
+    }
+
+    #[test]
+    fn index_search_pattern_and_program() {
+        assert_eq!(locate_pattern(Path::new("/home/u/")), "^/home/u/");
+        assert_eq!(locate_pattern(Path::new("/")), "^/", "the root itself gives the root slash");
+        assert_eq!(locate_pattern(Path::new("/a.b[1]")), r"^/a\.b\[1\]/", "special characters are literal");
+        assert!(!cfg!(windows) || locate_exe().is_none(), "no index program on Windows");
     }
 
     #[test]
