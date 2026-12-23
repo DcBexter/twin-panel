@@ -4,7 +4,7 @@
 //! Small letters give the short names of DOS. Behind a mark, `:~start,length` takes a part of its text.
 use super::{cmds, extra, mech, sys, tr, App, Path};
 use crate::raw::{At, Raw};
-use std::{fs, io};
+use std::io;
 
 /// How the marks after it are read; `X x Q` change it on the way, the others count wherever they stand.
 struct Marks<'a> {
@@ -227,9 +227,7 @@ impl Marks<'_> {
 
     /// Writes the marked names into a file for the program that is started; its path.
     /// `kind`: L with folder, F names, D names in the letters of DOS. `set`: A the system's, U UTF-8, W UTF-16.
-    /// ponytail: the files stay in the temp folder, the program reads them after we return
     fn name_list(&self, kind: char, set: char) -> io::Result<String> {
-        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         let mut text = String::new();
         let (a, o) = (self.side(false), self.side(true));
         let sides = if self.both { vec![(a, self.names(a)), (o, self.marked(o))] } else { vec![(a, self.names(a))] };
@@ -249,10 +247,7 @@ impl Marks<'_> {
             }
             _ => text.into_bytes(),
         };
-        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!("twin-panel-{}-{n}.lst", std::process::id()));
-        fs::write(&path, data)?;
-        Ok(path.text())
+        crate::ftptemp::hand_out("names.lst", &data).map(|p| p.text())
     }
 }
 

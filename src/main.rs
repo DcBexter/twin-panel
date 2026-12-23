@@ -4327,7 +4327,7 @@ fn main() -> eframe::Result {
         return Ok(()); // "only a copy that runs already", and there is none
     }
     if shot.is_none() {
-        ftptemp::sweep(&std::env::temp_dir());
+        ftptemp::sweep(&std::env::temp_dir(), ftptemp::DAY);
     }
     viewport = saved_position(viewport, &conf);
     let mut options = eframe::NativeOptions::default();

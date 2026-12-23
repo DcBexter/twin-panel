@@ -9,6 +9,8 @@ use std::fs::{self, File};
 use std::io::{self, Read, Seek, Write};
 
 const PREFIX: &str = "twin-panel-ftp-";
+const LISTS: &str = "twin-panel-list-";
+pub const DAY: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
 /// What `state` says while the copy is still on its way: no editor has seen it.
 const NEW: &str = "new";
 /// More than any state is long.
@@ -21,6 +23,14 @@ pub fn private_dir(prefix: &str, at: Option<&Path>) -> io::Result<tempfile::Temp
     #[cfg(unix)]
     b.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700));
     at.map_or_else(|| b.tempdir(), |t| b.tempdir_in(t))
+}
+
+/// A file for another program to read, where only this user can look. It stays, as nobody says when the program is
+/// done with it; a start of this program takes it away after a day.
+pub fn hand_out(name: &str, data: &[u8]) -> io::Result<PathBuf> {
+    let file = private_dir(LISTS, None)?.keep().join(name);
+    fs::write(&file, data)?;
+    Ok(file)
 }
 
 /// One copy. It is cleaned up when this is dropped.
@@ -91,9 +101,17 @@ fn clear(dir: &Path, mut state: File) {
     let _ = fs::remove_dir(dir);
 }
 
-/// The start of the program: what a crashed one left in the temp folder `at` goes by the same rule.
-pub fn sweep(at: &Path) {
+/// The start of the program: what a crashed one left in the temp folder `at` goes by the same rule, and so do the files
+/// that were handed out `age` ago.
+pub fn sweep(at: &Path, age: std::time::Duration) {
     for e in fs::read_dir(at).into_iter().flatten().flatten() {
+        let old = |t: std::time::SystemTime| t.elapsed().is_ok_and(|t| t >= age);
+        if e.file_name().to_string_lossy().starts_with(LISTS)
+            && own_dir(&e.path())
+            && e.metadata().and_then(|m| m.modified()).is_ok_and(old)
+        {
+            let _ = fs::remove_dir_all(e.path());
+        }
         let ours = e.file_name().to_string_lossy().starts_with(PREFIX) && own_dir(&e.path());
         // without a state it is of an older version, and nobody knows whether it holds changes
         let state = ours.then(|| File::options().read(true).write(true).open(e.path().join("state")).ok()).flatten();
@@ -185,11 +203,28 @@ mod tests {
         fs::write(used.join("state"), "new\nx.txt").unwrap();
         let lock = File::options().write(true).open(used.join("state")).unwrap();
         lock.lock().unwrap();
-        sweep(at.path());
+        sweep(at.path(), DAY);
         assert_eq!((same.exists(), changed.exists(), half.exists()), (false, true, false));
         assert!(old.join("1/x.txt").exists() && used.exists());
         drop(lock);
-        sweep(at.path());
+        sweep(at.path(), DAY);
         assert!(!used.exists());
+    }
+
+    #[test]
+    fn a_list_for_another_program_is_private_and_goes_after_a_day() {
+        let file = hand_out("names.txt", b"a\r\n").unwrap();
+        assert_eq!(fs::read(&file).unwrap(), b"a\r\n");
+        let dir = file.parent().unwrap();
+        #[cfg(unix)]
+        assert_eq!(std::os::unix::fs::PermissionsExt::mode(&fs::metadata(dir).unwrap().permissions()) & 0o777, 0o700);
+        // in a temp folder of its own, so that no other test loses its lists
+        let t = tempfile::tempdir().unwrap();
+        let there = t.path().join(dir.file_name().unwrap());
+        fs::rename(dir, &there).unwrap();
+        sweep(t.path(), DAY);
+        assert!(there.join("names.txt").exists());
+        sweep(t.path(), std::time::Duration::ZERO);
+        assert!(!there.exists());
     }
 }

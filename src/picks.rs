@@ -306,9 +306,7 @@ impl TreeWin {
                 format!("{}{}\r\n", "    ".repeat(*depth), name)
             })
             .collect();
-        let file = std::env::temp_dir().join("twin-panel-verzeichnisbaum.txt");
-        fs::write(&file, text)?;
-        fsops::print(&file)
+        fsops::print(&crate::ftptemp::hand_out("verzeichnisbaum.txt", text.as_bytes())?)
     }
 }
 

@@ -308,15 +308,13 @@ fn by_program(prog: &str, params: &str, path: &Path, size: u32) -> Option<Dynami
 
 /// The same with the parameters one by one; `marks` stand for the PNG file, the size and the file.
 fn by_words(prog: &str, words: Vec<String>, marks: [&str; 3], path: &Path, size: u32) -> Option<DynamicImage> {
-    let id: String = format!("{:?}", std::thread::current().id()).chars().filter(char::is_ascii_digit).collect();
-    let out = std::env::temp_dir().join(format!("twin-panel-thumb-{}-{id}.png", std::process::id()));
+    let dir = crate::ftptemp::private_dir("twin-panel-thumb-", None).ok()?;
+    let out = dir.path().join("out.png");
     let (file, to, s) = (path.text(), out.text(), size.to_string());
     // the file comes last: its name may hold a mark itself
     let args: Vec<String> =
         words.into_iter().map(|a| a.replace(marks[0], &to).replace(marks[1], &s).replace(marks[2], &file)).collect();
-    let im = run(prog, &args).then(|| image::open(&out).ok()).flatten();
-    let _ = fs::remove_file(&out);
-    im
+    run(prog, &args).then(|| image::open(&out).ok()).flatten()
 }
 
 /// The preview a camera puts into its picture files: the biggest JPEG picture found inside the file.

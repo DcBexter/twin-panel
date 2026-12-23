@@ -2625,15 +2625,7 @@ impl App {
 
     fn print_listing(&mut self, h: &Here, k: u8) {
         let text = self.listing_text(h, k);
-        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos());
-        let f = std::env::temp_dir().join(format!("twin-panel-list-{}-{nanos}.txt", std::process::id()));
-        // a new file only: nothing that is already there is written over
-        let made = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&f)
-            .and_then(|mut o| io::Write::write_all(&mut o, text.as_bytes()));
-        if let Err(e) = made.and_then(|_| fsops::print(&f)) {
+        if let Err(e) = ftptemp::hand_out("list.txt", text.as_bytes()).and_then(|f| fsops::print(&f)) {
             self.error(e);
         }
     }

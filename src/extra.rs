@@ -28,15 +28,7 @@ fn print_chosen(app: &mut App, n: usize, file: Option<PathBuf>, list: &str) {
         };
         Ok(f)
     } else {
-        // ponytail: the list stays in the temp folder; the printing program still needs it after we return
-        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos());
-        let p = std::env::temp_dir().join(format!("twin-panel-list-{}-{nanos}.txt", std::process::id()));
-        std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&p)
-            .and_then(|mut f| f.write_all(list.as_bytes()))
-            .map(|_| p)
+        crate::ftptemp::hand_out("list.txt", list.as_bytes())
     };
     if let Err(e) = made.and_then(|f| fsops::print(&f)) {
         app.error(e);
