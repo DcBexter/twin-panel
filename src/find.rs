@@ -1698,7 +1698,7 @@ fn with_files(app: &mut App, hits: Vec<Hit>, then: impl FnOnce(&mut App, Vec<Pat
     }
     let places: Vec<Place> = packed.iter().map(|p| Place::Arc(p.0.clone(), String::new())).collect();
     let unpack = move |desk: &mut place::Desk| -> io::Result<_> {
-        let dir = tempfile::Builder::new().prefix("twin-panel-").tempdir()?;
+        let dir = crate::ftptemp::private_dir("twin-panel-", None)?;
         for (n, (zip, names)) in packed.iter().enumerate() {
             // two archives can have the same name
             let to = dir.path().join((n + 1).to_string()).join(zip.file_stem().unwrap_or_default());

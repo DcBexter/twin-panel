@@ -1,8 +1,8 @@
 //! What the panels do with a server: showing its folders, copying from and to it, changing things on it, and the
 //! FTP commands of the menus. All talk with the server happens in threads.
 use super::{
-    cmds, copydlg, egui, extra, fsops, ftp, ftpcopy, ftplink, mech, tools, tr, watch, wire, App, Arc, Ask, Cmd, Dlg,
-    Duration, Entry, Instant, Mutex, Out, PathBuf, VIEW_MAX,
+    cmds, copydlg, egui, extra, fsops, ftp, ftpcopy, ftplink, ftptemp, mech, tools, tr, watch, wire, App, Arc, Ask,
+    Cmd, Dlg, Duration, Entry, Instant, Mutex, Out, PathBuf, VIEW_MAX,
 };
 use extra::{ok_name, rjoin, say};
 use ftp::{split_path, Item};
@@ -634,23 +634,27 @@ impl App {
     // ----- files open in an editor -----
 
     /// F4 on a file of the server: a copy in the temp folder goes to the editor; `ftp_frame` sees when it
-    /// changes. The copies stay where they are: an editor may still hold one open.
+    /// changes, and `ftptemp` clears up behind it.
     fn ftp_edit(&mut self, link: Arc<Link>, path: &str, name: &str) {
-        self.x.ftp_n += 1;
-        let dir =
-            std::env::temp_dir().join(format!("twin-panel-ftp-{}", std::process::id())).join(self.x.ftp_n.to_string());
-        let (from, local) = (rjoin(path, name), dir.join(name));
+        let from = rjoin(path, name);
         let Some(it) = self.panels[self.active].listed.iter().find(|i| i.name == name).cloned() else { return };
+        let mut kept = match ftptemp::Kept::new(name) {
+            Ok(k) => k,
+            Err(e) => return self.error(e),
+        };
         let kit = self.ftp_kit(0, "");
         self.ftp_spawn(&format!("FTP: {from}"), move |stop, note| {
             let mut flow = kit.flow(stop, note);
             flow.begin(it.size);
-            match flow.down_file(&link, &from, it, local.clone()) {
+            let got = flow.down_file(&link, &from, it, kept.local.clone());
+            let seen = extra::stamp(&kept.local);
+            // no editor gets a copy of which nobody would know later whether it was changed
+            match got.and_then(|_| kept.safe(seen)) {
                 Err(_) if stop.load(Relaxed) => extra::fail(cancelled()),
                 Err(e) => Out::Err(e.to_string()),
                 Ok(_) => Out::Then(Box::new(move |app| {
-                    let stamp = extra::stamp(&local);
-                    app.x.ftp_edits.push((local.clone(), link, from, stamp));
+                    let local = kept.local.clone();
+                    app.x.ftp_edits.push(cmds::FtpEdit { kept, link, remote: from, seen });
                     // the test rig starts no programs
                     let started = if app.shot.is_none() { fsops::edit(&local, &app.opts.editor) } else { Ok(()) };
                     if let Err(e) = started {
@@ -698,13 +702,15 @@ impl App {
             return;
         }
         self.x.ftp_look = Some(now + watch::POLL);
-        let Some(n) = self.x.ftp_edits.iter().position(|e| extra::stamp(&e.0) != e.3) else {
+        let Some(n) = self.x.ftp_edits.iter().position(|e| extra::stamp(&e.kept.local) != e.seen) else {
             return;
         };
-        let (local, link, remote, _) = self.x.ftp_edits[n].clone();
+        let e = &mut self.x.ftp_edits[n];
+        let (local, link, remote) = (e.kept.local.clone(), e.link.clone(), e.remote.clone());
         // ponytail: a copy caught half written goes up again once the editor is done with it (the next look sees that change)
-        self.x.ftp_edits[n].3 = extra::stamp(&local);
-        if self.x.ftp_edits[n].3.is_none() {
+        let seen = extra::stamp(&local);
+        e.seen = seen;
+        if seen.is_none() {
             self.x.ftp_edits.remove(n); // the copy is gone: nothing to send
             return;
         }
@@ -727,12 +733,18 @@ impl App {
         let go = move |app: &mut App| {
             // that the file there is replaced was just said
             let kit = app.ftp_kit(1, "");
+            let copy = local.clone();
             let work = move |stop: &tools::Stop, note: &Mutex<String>| {
                 let mut flow = kit.flow(stop, note);
                 flow.up(&link, vec![(local, remote)])?;
                 flow.end()
             };
-            app.ftp_work("FTP", work, |_| {})
+            app.ftp_work("FTP", work, move |app| {
+                // what was changed since then is seen as a new change
+                if let Some(e) = app.x.ftp_edits.iter_mut().find(|e| e.kept.local == copy) {
+                    let _ = e.kept.safe(seen); // else it only stays longer than needed
+                }
+            })
         };
         if self.set.on("viewer.plugins_ftp_geaenderte") {
             go(self)

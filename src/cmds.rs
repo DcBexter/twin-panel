@@ -3,9 +3,10 @@
 #[cfg(all(unix, not(target_os = "macos")))]
 use super::trashwin;
 use super::{
-    arcedit, bars, cmd_id, conf_path, copydlg, drive_index, drive_name, egui, find, fsops, ftpcopy, ftplink, mech,
-    more, ops, pack, params, picks, sys, thumbs, tools, tr, watch, wired, App, Arc, Ask, Busy, Cmd, Dlg, Duration,
-    Entry, HashMap, Instant, Job, Key, Out, Panel, Path, PathBuf, Rect, Tree, CMDS_DE, CMDS_EN, KEYS_DE, KEYS_EN,
+    arcedit, bars, cmd_id, conf_path, copydlg, drive_index, drive_name, egui, find, fsops, ftpcopy, ftplink, ftptemp,
+    mech, more, ops, pack, params, picks, sys, thumbs, tools, tr, watch, wired, App, Arc, Ask, Busy, Cmd, Dlg,
+    Duration, Entry, HashMap, Instant, Job, Key, Out, Panel, Path, PathBuf, Rect, Tree, CMDS_DE, CMDS_EN, KEYS_DE,
+    KEYS_EN,
 };
 use std::collections::HashSet;
 use std::sync::atomic::Ordering::Relaxed;
@@ -239,7 +240,14 @@ impl PanelX {
 }
 
 /// A server file open in an editor: the local copy, the connection, the path there, the copy's time and size.
-pub type FtpEdit = (PathBuf, Arc<ftplink::Link>, String, Option<(std::time::SystemTime, u64)>);
+pub struct FtpEdit {
+    pub kept: ftptemp::Kept,
+    pub link: Arc<ftplink::Link>,
+    /// the path there
+    pub remote: String,
+    /// the copy when it was last looked at
+    pub seen: crate::extra::Stamp,
+}
 
 /// What follows a job.
 pub type JobEnd = Box<dyn FnOnce(&mut App, bool)>;
@@ -256,9 +264,8 @@ pub struct AppX {
     pub ftp_bg: Vec<Busy>,
     /// Independent checksum workers keep their result until no dialog is active.
     pub checks_bg: Vec<Busy>,
-    /// server files open in an editor: the copy here, the server, the path there, the copy's time and size
+    /// server files open in an editor
     pub ftp_edits: Vec<FtpEdit>,
-    pub ftp_n: usize,
     pub ftp_look: Option<Instant>,
     /// when the work in `busy` began, if it is work on a server
     pub ftp_since: Option<Instant>,

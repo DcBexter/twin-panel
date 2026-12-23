@@ -37,6 +37,7 @@ mod ftpcopy;
 mod ftpdlg;
 mod ftpget;
 mod ftplink;
+mod ftptemp;
 mod ftpx;
 mod hash;
 mod icons;
@@ -4271,6 +4272,9 @@ fn main() -> eframe::Result {
     }
     if start.old_copy == Some(false) && first {
         return Ok(()); // "only a copy that runs already", and there is none
+    }
+    if shot.is_none() {
+        ftptemp::sweep(&std::env::temp_dir());
     }
     viewport = saved_position(viewport, &conf);
     let mut options = eframe::NativeOptions::default();
