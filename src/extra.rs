@@ -311,24 +311,29 @@ impl App {
     /// The list style, columns and view mode of both panels.
     fn conf_views(&self, out: &mut String) {
         for (i, p) in self.panels.iter().enumerate() {
-            // the list style of program start stays when new ones are not to be saved
-            let mode = if self.opts.save_mode { p.mode } else { self.start_state.1[i] };
-            if mode != 0 {
-                put_line(out, &format!("mode{i}"), mode.to_string());
-            }
-            if p.x.cols != 0 {
-                put_line(out, &format!("cols{i}"), p.x.cols.to_string());
-            }
-            if p.x.vmode != 0 {
-                put_line(out, &format!("vmode{i}"), p.x.vmode.to_string());
-            }
-            let sort = if self.opts.save_mode { modes::order_text(p) } else { self.x.start_sort[i].clone() };
-            if sort != modes::order_text(&Panel::default()) {
-                put_line(out, &format!("sort{i}"), sort);
-            }
-            if let Some(e) = p.cur().filter(|e| e.name != "..") {
-                put_line(out, &format!("focus{i}"), e.name.clone());
-            }
+            self.conf_view(i, p, out);
+        }
+    }
+
+    /// The list style, columns, view mode, order and cursor of panel `i`.
+    fn conf_view(&self, i: usize, p: &Panel, out: &mut String) {
+        // the list style of program start stays when new ones are not to be saved
+        let mode = if self.opts.save_mode { p.mode } else { self.start_state.1[i] };
+        if mode != 0 {
+            put_line(out, &format!("mode{i}"), mode.to_string());
+        }
+        if p.x.cols != 0 {
+            put_line(out, &format!("cols{i}"), p.x.cols.to_string());
+        }
+        if p.x.vmode != 0 {
+            put_line(out, &format!("vmode{i}"), p.x.vmode.to_string());
+        }
+        let sort = if self.opts.save_mode { modes::order_text(p) } else { self.x.start_sort[i].clone() };
+        if sort != modes::order_text(&Panel::default()) {
+            put_line(out, &format!("sort{i}"), sort);
+        }
+        if let Some(e) = p.cur().filter(|e| e.name != "..") {
+            put_line(out, &format!("focus{i}"), e.name.clone());
         }
     }
 
@@ -716,8 +721,15 @@ impl App {
 
     /// The jobs in the background: one of the queue at a time, and those that run beside it.
     fn work_bg(&mut self, ctx: &egui::Context) {
+        if let Some(n) = self.step_jobs(ctx) {
+            self.job_done(ctx, n);
+        }
+    }
+
+    /// Lets the background jobs work a little; the place of the first one that is finished.
+    fn step_jobs(&mut self, ctx: &egui::Context) -> Option<usize> {
         let free = matches!(self.dlg, Dlg::None);
-        let (mut turn, mut ended) = (true, None);
+        let mut turn = true;
         for (n, j) in self.bg.iter_mut().enumerate() {
             j.paused = self.bg_pause || !(j.beside || std::mem::take(&mut turn));
             if j.ask.is_some() {
@@ -726,22 +738,25 @@ impl App {
             }
             // a finished copy with errors waits until its message can be shown
             if j.step(Duration::from_millis(8)) && (j.errors.is_empty() || free) {
-                ended = Some(n);
-                break;
+                return Some(n);
             }
             if !j.paused {
-                ctx.request_repaint_after(Duration::from_millis(if j.busy() { 40 } else { 0 }));
+                // at once while there is work, a little later while it waits
+                ctx.request_repaint_after(Duration::from_millis(40 * u64::from(j.busy())));
             }
         }
-        if let Some(n) = ended {
-            ctx.request_repaint();
-            let job = self.bg.remove(n);
-            self.job_sound(&job);
-            self.reload_keep();
-            if !job.errors.is_empty() {
-                let text = self.job_report(&job.errors);
-                super::admin::report(self, text, job.denied);
-            }
+        None
+    }
+
+    /// Takes the finished job `n` out of the list and tells what went wrong.
+    fn job_done(&mut self, ctx: &egui::Context, n: usize) {
+        ctx.request_repaint();
+        let job = self.bg.remove(n);
+        self.job_sound(&job);
+        self.reload_keep();
+        if !job.errors.is_empty() {
+            let text = self.job_report(&job.errors);
+            super::admin::report(self, text, job.denied);
         }
     }
 
