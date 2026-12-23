@@ -50,26 +50,58 @@ pub fn ok_step(s: &str) -> bool {
     }
 }
 
-/// The names of a text, split at "|". On Linux a "|" inside a name is written "\|" (there "\" is a letter like others).
-fn split_bar(spec: &str) -> Vec<String> {
-    let mut out = vec![String::new()];
-    let mut chars = spec.chars().peekable();
-    while let Some(c) = chars.next() {
-        let escaped = c == '\\' && !cfg!(windows) && chars.peek() == Some(&'|');
-        let c = if escaped { chars.next().unwrap_or(c) } else { c };
-        match c {
-            '|' if !escaped => out.push(String::new()),
-            c => out.last_mut().into_iter().for_each(|cur| cur.push(c)),
-        }
+/// The names of a text, split at "|". On Linux a name may hold that sign: it is written "\|" there. "\" is a
+/// letter like others on Linux, so only those right in front of a "|" count, and two of them stand for one.
+pub fn split_bar(spec: &str) -> Vec<String> {
+    if cfg!(windows) {
+        return spec.split('|').map(String::from).collect();
     }
+    let (mut out, mut cur, mut slashes) = (Vec::new(), String::new(), 0);
+    for c in spec.chars() {
+        match c {
+            '\\' => {
+                slashes += 1;
+                continue;
+            }
+            '|' => {
+                cur += &"\\".repeat(slashes / 2);
+                match slashes % 2 {
+                    0 => out.push(std::mem::take(&mut cur)),
+                    _ => cur.push('|'),
+                }
+            }
+            c => {
+                cur += &"\\".repeat(slashes);
+                cur.push(c);
+            }
+        }
+        slashes = 0;
+    }
+    out.push(cur + &"\\".repeat(slashes));
     out
 }
 
-/// The names joined for `folder_steps`; a "|" inside a name is escaped on Linux.
-// ponytail: a name that ends in "\" on Linux still runs into the next name; escaping that too would change typed names
+/// The reverse of `split_bar`.
 pub fn join_names(v: &[String]) -> String {
-    let esc = |n: &String| if cfg!(windows) { n.clone() } else { n.replace('|', "\\|") };
-    v.iter().map(esc).collect::<Vec<_>>().join("|")
+    if cfg!(windows) {
+        return v.join("|");
+    }
+    let mut out = String::new();
+    for (i, name) in v.iter().enumerate() {
+        let mut slashes = 0;
+        for c in name.chars() {
+            if c == '|' {
+                out += &"\\".repeat(slashes + 1);
+            }
+            slashes = if c == '\\' { slashes + 1 } else { 0 };
+            out.push(c);
+        }
+        if i + 1 < v.len() {
+            out += &"\\".repeat(slashes);
+            out.push('|');
+        }
+    }
+    out
 }
 
 /// The folder steps of each name in "a\b|c/d": None when a name is empty or has a step that is not allowed.
@@ -85,17 +117,22 @@ fn folder_steps(spec: &str) -> Option<Vec<Vec<String>>> {
         .collect()
 }
 
-/// The names a text for new ones stands for (see newnames.rs), or None when it is none.
-fn new_names(app: &App, text: &str) -> Option<Vec<String>> {
+/// The names a text for new ones stands for (see newnames.rs), or None when it is none. `many`: a "|" in it parts
+/// names, so the name under the cursor is written as `join_names` does.
+fn new_names(app: &App, text: &str, many: bool) -> Option<Vec<String>> {
     let p = &app.panels[app.active];
     let cur = p.cur().filter(|e| e.name != "..");
+    let name = cur.map(|e| if many { join_names(std::slice::from_ref(&e.name)) } else { e.name.clone() });
     let from = newnames::From {
         dir: &p.dir,
-        name: cur.map_or("", |e| e.name.as_str()),
+        name: name.as_deref().unwrap_or_default(),
         mtime: cur.map_or(0, |e| e.mtime),
         now: chrono::Local::now().timestamp(),
     };
-    let taken = |n: &str| p.dir.join(n).symlink_metadata().is_ok();
+    let taken = |n: &str| {
+        let n = if many { split_bar(n).concat() } else { n.to_string() };
+        p.dir.join(n).symlink_metadata().is_ok()
+    };
     let all = newnames::Mask::new(text.trim())?.all(&from, &taken);
     (!all.is_empty()).then_some(all)
 }
@@ -106,7 +143,7 @@ fn preview(ui: &mut egui::Ui, app: &App, text: &str, seen: &mut (String, String)
         return;
     }
     if seen.0 != text {
-        let line = match new_names(app, text).as_deref() {
+        let line = match new_names(app, text, false).as_deref() {
             Some([one]) => one.clone(),
             Some([first, .., last]) => format!("{first}  …  {last}"),
             _ => tr(app.de, "Ungültiger Name", "Invalid name").into(),
@@ -126,7 +163,7 @@ pub struct FolderWin {
 }
 
 pub fn open_folder(app: &mut App) {
-    let text = cursor_stem(app);
+    let text = join_names(&[cursor_stem(app)]);
     open_folder_named(app, text);
 }
 
@@ -149,6 +186,13 @@ impl form::Tool for FolderWin {
                     self.fresh = false;
                 }
                 preview(ui, app, &self.text, &mut self.seen);
+                if !cfg!(windows) && self.text.contains('|') {
+                    ui.label(tr(
+                        de,
+                        "\"|\" trennt mehrere Ordner. Gehört es zum Namen, \"\\|\" schreiben.",
+                        "\"|\" separates several folders. For one inside a name write \"\\|\".",
+                    ));
+                }
                 ui.horizontal(|ui| {
                     newnames::menu(ui, de, &mut self.text);
                     plus = ui
@@ -174,11 +218,12 @@ impl form::Tool for FolderWin {
         if !ok || self.text.trim().is_empty() {
             return true;
         }
-        let all = new_names(app, &self.text).map(|v| v.join("|"));
-        let Some(steps) = all.as_deref().and_then(folder_steps) else {
+        let all = new_names(app, &self.text, true);
+        let Some(steps) = all.and_then(|v| v.iter().map(|n| folder_steps(n)).collect::<Option<Vec<_>>>()) else {
             app.error(tr(de, "Ungültiger Name", "Invalid name"));
             return true;
         };
+        let steps = steps.concat();
         let a = app.active;
         let dir = app.panels[a].dir.clone();
         let (mut errs, mut denied) = (Vec::new(), Vec::new());
@@ -222,7 +267,7 @@ impl FileWin {
     fn create(&self, app: &mut App) -> bool {
         let de = app.de;
         let a = app.active;
-        let Some(names) = new_names(app, &self.text) else {
+        let Some(names) = new_names(app, &self.text, false) else {
             app.error(tr(de, "Ungültiger Name", "Invalid name"));
             return true;
         };
@@ -1923,11 +1968,11 @@ mod tests {
         assert_eq!(folder_steps("a\\b/c|d").unwrap(), vec![s(&["a", "b", "c"]), s(&["d"])]);
         #[cfg(not(windows))]
         assert_eq!(folder_steps("a\\b/c|d").unwrap(), vec![s(&["a\\b", "c"]), s(&["d"])]);
-        // on Linux a "|" in a name is written "\|" and does not split; names from a list are joined escaped
+        // whatever names are joined come apart again, on Linux also with "|" in them and "\" at their end
+        let odd: &[&str] = if cfg!(windows) { &["a", "b c"] } else { &["x|y", "a\\", "b\\|c\\\\", "|", "e\\f\\"] };
+        assert_eq!(split_bar(&join_names(&s(odd))), odd);
         #[cfg(not(windows))]
-        assert_eq!(folder_steps("x\\|y|z").unwrap(), vec![s(&["x|y"]), s(&["z"])]);
-        #[cfg(not(windows))]
-        assert_eq!(folder_steps(&join_names(&["x|y".into(), "z".into()])).unwrap(), vec![s(&["x|y"]), s(&["z"])]);
+        assert_eq!(folder_steps("x\\|y|z\\\\|w\\").unwrap(), vec![s(&["x|y"]), s(&["z\\"]), s(&["w\\"])]);
         assert!(folder_steps("a||b").is_none());
         assert!(folder_steps("a/../b").is_none());
         assert_eq!(folder_steps("x:y").is_none(), cfg!(windows));

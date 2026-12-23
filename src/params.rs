@@ -80,7 +80,7 @@ fn names(v: &str) -> Vec<String> {
     if !v.contains('|') && v.contains('"') {
         return super::cmds::split_args(v);
     }
-    v.split('|').map(|n| n.trim().trim_matches('"').to_string()).filter(|n| !n.is_empty()).collect()
+    attrdlg::split_bar(v).iter().map(|n| n.trim().trim_matches('"').to_string()).filter(|n| !n.is_empty()).collect()
 }
 
 /// Place `n` of `len`, counted from 1, or with a minus from the end. The hundreds stand for the same places.
