@@ -294,6 +294,70 @@ fn moving_from_a_server_deletes_there_what_arrived_whole() {
     assert!(there("/pub/two.txt") && !there("/pub/one.txt") && !r.has("two.txt"));
 }
 
+#[test]
+fn uploads_under_another_name_replace_the_old_file_only_when_whole() {
+    let (port, fs) = ftp::fake_server(&[("/in/a.txt", b"old")]);
+    let mut r = Rig::plain("ftpstage", &[("up/a.txt", "new"), ("up/b.txt", "b")]);
+    r.app.set.set("ftp.zwischenname", "1");
+    connect(&mut r, port);
+    enter(&mut r, "in");
+    r.key(Key::Tab, NONE);
+    r.go(1, "up");
+    let send = |r: &mut Rig, name: &str| {
+        r.mark(&[name]);
+        copy(r);
+        if name == "a.txt" {
+            r.asked();
+            r.click(Role::Button, "Überschreiben", 0);
+        }
+        r.wait();
+    };
+    let names = || fs.lock().unwrap().keys().filter(|k| k.starts_with("/in/")).cloned().collect::<Vec<_>>();
+    let sent = || on_server(&fs, "/.seen").unwrap();
+
+    // it breaks on the way: the old file is as it was, and nothing else is left
+    mark_on(&fs, "/.lose");
+    send(&mut r, "a.txt");
+    assert!(r.said().1.contains("!="));
+    assert_eq!((on_server(&fs, "/in/a.txt").unwrap(), names()), ("old".into(), vec!["/in/a.txt".to_string()]));
+
+    // the new name cannot be given: the old file comes back
+    fs.lock().unwrap().insert("/.norename".into(), Some(b"/in/b.txt".to_vec()));
+    send(&mut r, "b.txt");
+    assert!(r.said().1.contains("cannot rename"));
+    assert_eq!(names(), ["/in/a.txt"]);
+
+    // a server whose RNTO does not replace, then one whose RNTO does
+    send(&mut r, "a.txt");
+    assert!(r.calm());
+    assert_eq!((on_server(&fs, "/in/a.txt").unwrap(), names()), ("new".into(), vec!["/in/a.txt".to_string()]));
+    assert!(!sent().contains("STOR /in/a.txt") && sent().contains("SITE CHMOD 755 /in/twin-"));
+    mark_on(&fs, "/.replace");
+    std::fs::write(r.p("up/a.txt"), "newer").unwrap();
+    let before = sent().matches("RNTO").count();
+    send(&mut r, "a.txt");
+    assert!(r.calm());
+    assert_eq!((on_server(&fs, "/in/a.txt").unwrap(), names()), ("newer".into(), vec!["/in/a.txt".to_string()]));
+    assert_eq!(sent().matches("RNTO").count(), before + 1);
+
+    // not even the way back works: the old file is still there, and it is told where
+    fs.lock().unwrap().remove("/.replace");
+    fs.lock().unwrap().insert("/.norename".into(), Some(b"/in/a.txt".to_vec()));
+    send(&mut r, "a.txt");
+    let said = r.said().1;
+    let aside = said.split("heißt jetzt ").nth(1).unwrap().trim().to_string();
+    assert_eq!((names(), on_server(&fs, &aside).unwrap()), (vec![aside.clone()], "newer".into()));
+    fs.lock().unwrap().remove(&aside);
+    fs.lock().unwrap().insert("/in/a.txt".into(), Some(b"back".to_vec()));
+    r.app.ftp_reread();
+    r.wait();
+
+    // rights the server will not set would be lost: the file is written in its place
+    mark_on(&fs, "/.nochmod");
+    send(&mut r, "a.txt");
+    assert!(r.calm() && sent().contains("STOR /in/a.txt"));
+}
+
 /// A web server for a few files (path -> content). It knows ranges unless the path has "whole" in it.
 /// The second value collects the head of every request.
 fn web(files: &[(&str, &str)]) -> (u16, Arc<Mutex<String>>) {

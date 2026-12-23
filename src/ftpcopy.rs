@@ -80,6 +80,8 @@ pub struct Kit {
     only: String,
     /// F6: what arrived whole goes at its source
     pub mv: bool,
+    /// uploads get their name only when they are whole
+    stage: bool,
 }
 
 /// What to do with a file that exists.
@@ -695,8 +697,8 @@ impl Flow<'_> {
 
     /// One file to the server path `to`; `open` gives its content once that is needed. Returns whether the server
     /// named the size that was sent, None = the file was left out.
-    // ponytail: the server's old file is replaced in place; writing beside it and renaming would lose its rights and
-    // fails where RNTO does not replace. A broken upload is told and can be resumed.
+    // By default the server's old file is replaced in place: that keeps its owner and rights, and a broken upload can
+    // be resumed. Writing beside it first (`stage`) is a choice of the page "FTP".
     fn send(
         &mut self,
         link: &Link,
@@ -712,20 +714,22 @@ impl Flow<'_> {
             None => open(self)?,
         };
         self.done.set(self.done.get() + have);
+        let (at, old) = self.stage(link, &to, have)?;
         let res = link.run(self.stop, |c| {
-            let sent = c.put_at(&to, &mut self.meter(&mut f, from), have)?;
+            let sent = c.put_at(&at, &mut self.meter(&mut f, from), have)?;
             // a server that tells no sizes is believed; a move keeps its source then
-            let sure = match c.size(&to) {
-                Ok(n) if n != sent && !c.as_text(&to) => {
+            let sure = match c.size(&at) {
+                Ok(n) if n != sent && !c.as_text(&at) => {
                     return Err(io::Error::new(io::ErrorKind::UnexpectedEof, format!("{n} != {sent}")))
                 }
                 n => n.is_ok_and(|n| n == sent),
             };
             if new.time != 0 {
-                c.set_time(&to, new.time);
+                c.set_time(&at, new.time);
             }
             Ok(Some(sure))
         });
+        let res = if at == to { res } else { self.publish(link, &at, &to, old, res) };
         let (dir, name) = split_path(&to);
         match (&res, self.here.get_mut(dir)) {
             (Ok(_), Some(v)) => {
@@ -736,6 +740,52 @@ impl Flow<'_> {
             _ => drop(self.here.remove(dir)),
         }
         wire::log(4, res.is_err() as usize, &format!("FTP upload: {from} -> {to}"));
+        res
+    }
+
+    /// The name an upload is written under, and the file it replaces: `to` itself, or a name beside it. It stays `to`
+    /// where a new file in its place would lose something: the start of a resumed one, what a link leads to, rights
+    /// the server will not set (a hidden file does not even show them).
+    fn stage(&mut self, link: &Link, to: &str, have: u64) -> io::Result<(String, Option<Item>)> {
+        let own = (to.to_string(), None);
+        if !self.kit.stage || have > 0 {
+            return Ok(own);
+        }
+        let old = self.there(link, to)?;
+        let (dir, name) = split_path(to);
+        if let Some(o) = &old {
+            let listed = self.here.get(dir).is_some_and(|v| v.iter().any(|i| i.name == name));
+            // the rights it has already: this changes nothing and tells whether the server can do it
+            let keeps = |m: u32| link.run(self.stop, |c| Ok(c.chmod(to, m).is_ok()));
+            if !listed || o.link.is_some() || !o.mode.map_or(Ok(true), keeps)? {
+                return Ok(own);
+            }
+        }
+        // the ending decides whether it travels as text, so it stays
+        let ext = name.rsplit_once('.').map_or(String::new(), |x| format!(".{}", x.1));
+        let any = std::hash::BuildHasher::hash_one(&std::collections::hash_map::RandomState::new(), to) as u32;
+        Ok((extra::rjoin(dir, &format!("twin-{any:08x}{ext}")), old))
+    }
+
+    /// Gives the upload `at` its name, or takes it away when it failed.
+    fn publish(
+        &mut self,
+        link: &Link,
+        at: &str,
+        to: &str,
+        old: Option<Item>,
+        res: io::Result<Option<bool>>,
+    ) -> io::Result<Option<bool>> {
+        let de = self.kit.de;
+        let res = res.and_then(|sure| {
+            let left = link.run(self.stop, |c| replace(c, at, to, old.as_ref(), de))?;
+            self.errs.extend(left);
+            Ok(sure)
+        });
+        if res.is_err() && !link.is_closed() {
+            // also after a stop
+            let _ = link.run(&tools::Stop::default(), |c| c.delete(at));
+        }
         res
     }
 
@@ -927,6 +977,29 @@ pub fn finish(res: io::Result<()>, file: &Path, to: &Path, time: i64) -> io::Res
     }
 }
 
+/// Renames the whole upload `at` to `to`. The file `old` there gives way only for the moment of the renaming, and
+/// comes back when that fails. Returns what is to be told although it went well.
+fn replace(c: &mut ftp::Ftp, at: &str, to: &str, old: Option<&Item>, de: bool) -> io::Result<Option<String>> {
+    if let Some(m) = old.and_then(|o| o.mode) {
+        c.chmod(at, m)?;
+    }
+    match c.rename(at, to) {
+        // most servers replace what is there
+        Err(_) if old.is_some() => {}
+        res => return res.map(|_| None),
+    }
+    let aside = format!("{at}.old");
+    let named = || format!("{} {aside}", tr(de, "Die alte Datei heißt jetzt", "The old file is now called"));
+    c.rename(to, &aside)?;
+    if let Err(e) = c.rename(at, to) {
+        return Err(match c.rename(&aside, to) {
+            Ok(()) => e,
+            Err(_) => io::Error::other(format!("{e}. {}", named())),
+        });
+    }
+    Ok(c.delete(&aside).err().map(|e| format!("{to}: {e}. {}", named())))
+}
+
 /// The end of a move of one file: the source goes when the target is known to be whole, else it stays and that is said.
 fn let_go(de: bool, sure: bool, go: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
     if sure {
@@ -977,6 +1050,7 @@ impl App {
             },
             only: only.to_string(),
             mv: false,
+            stage: self.set.on("ftp.zwischenname"),
         }
     }
 

@@ -1628,6 +1628,7 @@ impl FakeSession {
             "DELE" => self.dele(p),
             "RNFR" => self.rename_from(p),
             "RNTO" => self.rename_to(p),
+            "SITE" if self.fs.lock().unwrap().contains_key("/.nochmod") => "504 no".into(),
             // SITE CHMOD 644 /path: the path must exist
             "SITE" => match arg.split_once(' ').and_then(|(_, rest)| rest.split_once(' ')) {
                 Some((_, path)) if self.fs.lock().unwrap().contains_key(&fake_path(&self.cwd, path)) => {
@@ -1803,7 +1804,11 @@ impl FakeSession {
             return "503 RNFR first".into();
         };
         let mut g = self.fs.lock().unwrap();
-        if g.contains_key(p) || g.get(&fake_parent(p)) != Some(&None) {
+        // "/.norename": no file gets this name; "/.replace": what is there gives way, as most servers do it
+        if g.get("/.norename").is_some_and(|v| v.as_deref() == Some(p.as_bytes()))
+            || (g.contains_key(p) && !g.contains_key("/.replace"))
+            || g.get(&fake_parent(p)) != Some(&None)
+        {
             return "550 cannot rename".into();
         }
         let pre = format!("{from}/");
