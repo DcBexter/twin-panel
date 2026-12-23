@@ -2,9 +2,10 @@
 //! marking by touch only, and the icon beside the clock.
 
 use super::{
-    cmd_id, egui, more, mpsc, places, pos2, sys, tools, tr, views, Align2, App, Arc, Dlg, HashMap, Job, Key, Ordering,
-    Path, PathBuf, Rect,
+    cmd_id, egui, fsops, more, mpsc, places, pos2, sys, tools, tr, views, Align2, App, Arc, Dlg, Entry, HashMap, Job,
+    Key, Ordering, Out, Path, PathBuf, Rect,
 };
+use std::collections::HashSet;
 use std::sync::atomic::AtomicBool;
 
 // ---- the command line completes paths ----
@@ -376,6 +377,46 @@ impl App {
             views::touch_set(t);
         }
         self.sizes_frame(ctx);
+        self.branch_frame();
+    }
+
+    /// A branch view with many files showed the first ones at once: the others are read beside the window's work.
+    fn branch_frame(&mut self) {
+        if self.busy.is_some() || self.job.is_some() || !matches!(self.dlg, Dlg::None) {
+            return;
+        }
+        let Some(i) = (0..2).find(|i| self.panels[*i].x.cut) else { return };
+        self.panels[i].x.cut = false;
+        let (dir, hidden, de) = (self.panels[i].dir.clone(), self.hidden, self.de);
+        self.spawn(tr(de, "Zweigansicht", "Branch view"), move |stop, note| {
+            let seen = |n: usize| {
+                if let Ok(mut t) = note.lock() {
+                    *t = format!("{n} {}", tr(de, "Dateien", "files"));
+                }
+                !stop.load(Ordering::Relaxed)
+            };
+            match fsops::list_branch(&dir, hidden, fsops::BRANCH_MOST, seen) {
+                Ok(v) => Out::Then(Box::new(move |app: &mut App| app.branch_full(i, &dir, v))),
+                // stopped: the first files stay
+                Err(_) => Out::Msg(String::new(), String::new(), false),
+            }
+        });
+    }
+
+    fn branch_full(&mut self, i: usize, dir: &Path, v: Vec<Entry>) {
+        let hidden = self.hidden;
+        let p = &mut self.panels[i];
+        if !p.branch || p.dir != dir {
+            return; // the panel went on in the meantime
+        }
+        let marked: HashSet<String> = p.entries.iter().filter(|e| e.selected).map(|e| e.name.clone()).collect();
+        p.x.full = Some(v);
+        if let Err(e) = p.load(hidden, None, None) {
+            return self.error(e);
+        }
+        for e in &mut p.entries {
+            e.selected = marked.contains(&e.name);
+        }
     }
 
     /// The settings changed.

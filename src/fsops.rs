@@ -534,15 +534,33 @@ pub fn list_paths(dir: &Path, names: &[String]) -> Vec<Entry> {
     out
 }
 
-/// All files below `dir`, named by their path relative to it (branch view).
-pub fn list_branch(dir: &Path, show_hidden: bool) -> io::Result<Vec<Entry>> {
+/// A linked folder that leads back to one it lies in: following it would never end.
+fn leads_up(link: &Path) -> bool {
+    let is_link = fs::symlink_metadata(link).is_ok_and(|m| m.file_type().is_symlink());
+    is_link
+        && match (link.canonicalize(), link.parent().map(Path::canonicalize)) {
+            (Ok(to), Some(Ok(from))) => from.starts_with(to),
+            _ => true,
+        }
+}
+
+/// How many files of a branch view are read on the spot; the rest is read beside the window's work.
+pub const BRANCH_FIRST: usize = 20_000;
+/// ponytail: a list ends at two million files, about half a gigabyte of memory
+pub const BRANCH_MOST: usize = 2_000_000;
+
+/// The files below `dir`, named by their path relative to it (branch view), up to about `most` of them.
+/// `seen` hears how many there are so far; false ends the search.
+pub fn list_branch(dir: &Path, show_hidden: bool, most: usize, seen: impl Fn(usize) -> bool) -> io::Result<Vec<Entry>> {
     let sep = std::path::MAIN_SEPARATOR;
     let mut out: Vec<Entry> = Vec::new();
     let mut stack = vec![String::new()];
     while let Some(rel) = stack.pop() {
-        // ponytail: cut off at 50,000 files and 32 levels (a link may point back up)
-        if out.len() >= 50_000 {
+        if out.len() >= most {
             break;
+        }
+        if !seen(out.len()) {
+            return Err(io::ErrorKind::Interrupted.into());
         }
         let v = match list_dir(&dir.join(&rel), show_hidden) {
             Ok(v) => v,
@@ -554,7 +572,7 @@ pub fn list_branch(dir: &Path, show_hidden: bool) -> io::Result<Vec<Entry>> {
             if !e.is_dir {
                 e.order = out.len();
                 out.push(e);
-            } else if rel.matches(sep).count() < 32 {
+            } else if rel.matches(sep).count() < 128 && !leads_up(&dir.join(&e.name)) {
                 stack.push(format!("{}{sep}", e.name));
             }
         }

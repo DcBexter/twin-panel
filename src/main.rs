@@ -613,7 +613,14 @@ impl Panel {
             self.vol = fsops::vol_info(&self.dir);
             return Ok(());
         }
-        let mut v = self.read_source(hidden, ftp)?;
+        let mut v = match self.x.full.take().filter(|_| self.branch) {
+            Some(v) => v,
+            None => {
+                let v = self.read_source(hidden, ftp)?;
+                self.x.cut = self.branch && self.x.feed.is_empty() && v.len() >= fsops::BRANCH_FIRST;
+                v
+            }
+        };
         let plain = self.remote.is_none() && self.zip.is_none();
         let (list, dir) = (self.list.clone(), self.dir.clone());
         self.filter_visible(&mut v, &list, &dir, plain);
@@ -645,7 +652,7 @@ impl Panel {
             }
             (None, Some((z, pre))) => fsops::list_zip(z, pre),
             (None, None) if self.branch && !self.x.feed.is_empty() => Ok(fsops::list_paths(&self.dir, &self.x.feed)),
-            (None, None) if self.branch => fsops::list_branch(&self.dir, hidden),
+            (None, None) if self.branch => fsops::list_branch(&self.dir, hidden, fsops::BRANCH_FIRST, |_| true),
             (None, None) => fsops::list_dir(&self.dir, hidden),
         }
     }

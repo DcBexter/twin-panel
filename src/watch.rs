@@ -77,6 +77,9 @@ impl App {
         );
         let hidden = self.hidden;
         let p = &mut self.panels[i];
+        if watcher && p.branch && p.entries.len() >= fsops::BRANCH_FIRST {
+            return; // reading a big tree again takes a while: only on request
+        }
         let names = |p: &Panel, marked: bool| -> HashSet<String> {
             p.entries.iter().filter(|e| e.selected || !marked).map(|e| e.name.clone()).collect()
         };

@@ -307,11 +307,11 @@ fn numbers_and_switches_behind_commands() {
 fn chains_wait_and_do_not_run_forever() {
     let mut r = Rig::new("panel-wait", &[("sub/", ""), ("a.txt", "1")]);
     let sub = r.p("sub");
-    r.app.run_typed("cm_Wait 700,cd sub");
+    r.app.run_typed("cm_Wait 60000,cd sub");
     r.run(vec![], NONE);
     r.run(vec![], NONE);
     assert_ne!(r.app.panels[0].dir, sub, "the pause holds the next command, not the window");
-    std::thread::sleep(Duration::from_millis(750));
+    r.app.x.wake = Some(Instant::now());
     r.settle();
     assert_eq!(r.app.panels[0].dir, sub);
     r.app.bars[2] = vec![bars::Btn { name: "em_a".into(), cmd: "em_a,cm_SrcByName".into(), ..Default::default() }];
@@ -471,4 +471,24 @@ fn columns_and_trees_get_wider_with_the_mouse() {
     let x = edge(&r, "Breite des Baums", 0).x;
     pull(&mut r, "Breite des Baums", 0, 50.0);
     assert!((edge(&r, "Breite des Baums", 0).x - (x + 50.0)).abs() < 3.0);
+}
+
+#[test]
+fn a_big_branch_shows_its_first_files_and_then_all() {
+    let mut r = Rig::plain("panel-branch", &[("a/1.txt", "1"), ("a/b/2.txt", "1"), ("c/3.txt", "1"), ("4.txt", "1")]);
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(r.p(""), r.p("a/b/up")).unwrap();
+    let some = fsops::list_branch(&r.p(""), false, 2, |_| true).unwrap();
+    assert!((2..4).contains(&some.len()));
+    assert!(fsops::list_branch(&r.p(""), false, 9, |_| false).is_err(), "it can be stopped");
+    r.app.run_typed("cm_DirBranch");
+    r.settle();
+    r.on("4.txt");
+    r.mark(&["4.txt"]);
+    // as after a scan that ended early
+    r.app.panels[0].x.cut = true;
+    std::fs::write(r.p("c/5.txt"), "new").unwrap();
+    r.wait();
+    assert_eq!((r.names(0).len(), r.cur(0), r.marked(0)), (6, "4.txt", vec!["4.txt"]));
+    assert!(r.calm());
 }

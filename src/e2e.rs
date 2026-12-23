@@ -801,6 +801,7 @@ fn copy_move_rename_delete() {
     r.key(Key::F5, NONE);
     r.key(Key::Enter, NONE);
     r.click(Role::Button, "Alle", 0);
+    r.wait();
     assert!(r.calm());
     assert_eq!(r.read("b/one.txt"), "HELLO3");
 

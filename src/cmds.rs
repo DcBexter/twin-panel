@@ -169,6 +169,9 @@ pub struct PanelX {
     pub only: Option<HashSet<String>>,
     /// branch view of these files and folders only
     pub branch_of: Vec<String>,
+    /// the branch view shows only the first files so far; and all of them, once they are read
+    pub cut: bool,
+    pub full: Option<Vec<Entry>>,
     /// a list of files from elsewhere (the hits of a search): only these are listed, as a branch
     pub feed: Vec<String>,
     /// further orders where the panel's own leaves names equal: column, downwards; and the orders to come back to
@@ -2442,7 +2445,7 @@ impl App {
     fn listing_text(&self, h: &Here, k: u8) -> String {
         let p = &self.panels[h.a];
         let rows = if k == 2 && h.local {
-            fsops::list_branch(&h.dir, self.hidden).unwrap_or_default()
+            fsops::list_branch(&h.dir, self.hidden, fsops::BRANCH_MOST, |_| true).unwrap_or_default()
         } else {
             p.entries.to_vec()
         };
