@@ -97,6 +97,8 @@ fn sync_with_an_archive() {
     let row = |n: &str, act: u8| (n.to_string(), act);
     assert_eq!(todo(&mut r), [row("both.txt", 1), row("gone.txt", 2), row("new.txt", 1), row("sub/deep.txt", 2)]);
     r.click(Role::Button, "Synchronisieren...", 0);
+    r.click(Role::Button, "Hintergrund", 0);
+    assert!(r.sees(Role::Label, "Mit einem Archiv geht das nicht im Hintergrund."));
     r.click(Role::Button, "OK", 0);
     // one question names the file that is replaced in the archive
     assert!(matches!(&r.app.dlg, Dlg::Confirm { text, .. } if text.contains("both.txt") && !text.contains("new.txt")));
@@ -153,6 +155,36 @@ fn sync_with_a_server() {
     r.click(Role::Button, "Vergleichen", 0);
     r.wait();
     assert_eq!(todo(&mut r), []);
+
+    // in the background over a connection of its own; what is replaced is asked about first
+    std::fs::write(r.p("dir/up.txt"), "up again").unwrap();
+    std::fs::write(r.p("dir/late.txt"), "late").unwrap();
+    r.click(Role::Button, "Vergleichen", 0);
+    r.wait();
+    assert_eq!(todo(&mut r), [row("late.txt", 2), row("up.txt", 2)]);
+    let logins = || String::from_utf8(on_server("/.seen").unwrap()).unwrap().matches("PASS").count();
+    let before = logins();
+    r.click(Role::Button, "Synchronisieren...", 0);
+    r.click(Role::Button, "Hintergrund", 0);
+    assert!(matches!(&r.app.dlg, Dlg::Confirm { text, .. } if text.contains("up.txt") && !text.contains("late.txt")));
+    assert_eq!(on_server("/pub/late.txt"), None);
+    r.key(Key::Enter, NONE);
+    assert!(r.sees(Role::Label, "Der Abgleich läuft im Hintergrund.") && r.app.busy.is_none());
+    r.key(Key::Escape, NONE);
+    let t = Instant::now();
+    while !r.app.x.ftp_bg.is_empty() {
+        assert!(t.elapsed() < Duration::from_secs(20), "the work behind never ended");
+        std::thread::sleep(Duration::from_millis(10));
+        r.run(vec![], NONE);
+    }
+    r.wait();
+    assert!(r.calm());
+    assert_eq!(
+        (on_server("/pub/up.txt"), on_server("/pub/late.txt")),
+        (Some(b"up again".into()), Some(b"late".into()))
+    );
+    assert_eq!(logins(), before + 1);
+    assert!(r.names(0).contains(&"late.txt") && r.app.link().is_some_and(|l| !l.is_closed()));
 }
 
 #[test]

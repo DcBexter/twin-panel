@@ -297,6 +297,24 @@ pub struct Haul {
     pub conf: fsops::JobConf,
 }
 
+/// Gives the hauls connections of their own, one for each they had, for work beside the window's. They are to be closed
+/// after it.
+pub fn apart(hauls: &mut [Haul]) -> Vec<Arc<Link>> {
+    let mut own: Vec<(Arc<Link>, Arc<Link>)> = Vec::new();
+    for p in hauls.iter_mut().flat_map(|h| [&mut h.from, &mut h.to]) {
+        let Place::Ftp(link, _) = p else { continue };
+        let new = match own.iter().find(|o| Arc::ptr_eq(&o.0, link)) {
+            Some(o) => o.1.clone(),
+            None => {
+                own.push((link.clone(), link.second()));
+                own[own.len() - 1].1.clone()
+            }
+        };
+        *link = new;
+    }
+    own.into_iter().map(|o| o.1).collect()
+}
+
 impl Haul {
     /// Does the work; the errors, one for each file that did not get through.
     pub fn run(&self, desk: &mut Desk) -> Vec<String> {
