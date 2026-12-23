@@ -36,6 +36,7 @@ mod picks_data;
 mod props;
 mod renamer;
 mod runas;
+mod startargs;
 mod syncdlg;
 mod sys;
 mod thumbs;
@@ -907,6 +908,9 @@ struct App {
 }
 
 fn conf_path() -> Option<PathBuf> {
+    if let Some(p) = startargs::SETTINGS.get() {
+        return Some(p.clone());
+    }
     match std::env::var_os("APPDATA") {
         Some(a) => Some(PathBuf::from(a).join("twin-panel.conf")),
         None => {
@@ -4161,6 +4165,10 @@ fn main() -> eframe::Result {
         .and_then(|i| args.get(i + 1))
         .map(PathBuf::from)
         .filter(|d| d.is_dir());
+    let start = startargs::parse(&args);
+    if let Some(p) = start.settings.clone() {
+        let _ = startargs::SETTINGS.set(p);
+    }
     let shot = args.iter().position(|a| a == "--screenshot").and_then(|i| args.get(i + 1)).map(PathBuf::from);
     // for pictures of the settings window: opens it on this page
     let page = args.iter().position(|a| a == "--settings").and_then(|i| args.get(i + 1)).cloned();
@@ -4172,7 +4180,7 @@ fn main() -> eframe::Result {
     // "save position": the window comes back where and as big as it was
     let conf = conf_path().filter(|_| shot.is_none()).and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
     // only one copy at a time, when the settings say so: the running one comes to the front
-    let lock = shot.is_none().then(wire::only_copy);
+    let lock = (shot.is_none() && !start.new_copy).then(wire::only_copy);
     let updated = args.iter().any(|a| a == update::FLAG);
     if matches!(lock, Some(Err(true)))
         && !updated
@@ -4207,6 +4215,7 @@ fn main() -> eframe::Result {
             setup(&cc.egui_ctx);
             let mut app = App::new(shot);
             apply_args(&mut app, &args, page, search);
+            startargs::apply(&mut app, &start);
             Ok(Box::new(app))
         }),
     );

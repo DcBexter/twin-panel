@@ -45,3 +45,13 @@ fn a_typed_folder_opens_with_or_without_cd() {
     r.settle();
     assert_eq!(r.app.panels[0].dir, sub, "a typed absolute folder is opened");
 }
+
+#[test]
+fn start_arguments_set_the_panels_folders() {
+    let mut r = Rig::new("panel-args", &[("sub/", ""), ("a.txt", "1")]);
+    let sub = r.p("sub");
+    let s = startargs::Start { right: Some(sub.clone()), ..Default::default() };
+    startargs::apply(&mut r.app, &s);
+    r.settle();
+    assert_eq!(r.app.panels[1].dir, sub);
+}
