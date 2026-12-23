@@ -319,8 +319,9 @@ fn le32(b: &[u8]) -> u32 {
 /// A name out of an archive.
 pub fn text(b: &[u8]) -> String {
     let b = &b[..b.iter().position(|c| *c == 0).unwrap_or(b.len())];
-    // ponytail: names that are not UTF-8 are read as Latin-1; old DOS code pages would need their tables
-    String::from_utf8(b.to_vec()).unwrap_or_else(|_| b.iter().map(|c| *c as char).collect())
+    // Names that are not UTF-8 come from DOS times: the code page 437 of the old archivers. 850 is not read yet
+    // ponytail: only 437 (tools.rs DOS_80); a 850 table and a setting for it would come next
+    String::from_utf8(b.to_vec()).unwrap_or_else(|_| crate::tools::plain_dec(b, true))
 }
 
 /// Seconds since 1970 as the local time a ZIP file keeps.
@@ -2186,6 +2187,12 @@ mod tests {
         out.extend(crc32fast::hash(&h).to_le_bytes());
         out.extend([0, 0]);
         out
+    }
+
+    #[test]
+    fn old_names_that_are_not_utf8_read_as_dos_437() {
+        assert_eq!(text(b"a\x80\xe1.txt\0junk"), "aÇß.txt");
+        assert_eq!(text("Übung".as_bytes()), "Übung");
     }
 
     #[test]
