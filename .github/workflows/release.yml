@@ -43,6 +43,7 @@ jobs:
           if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v$version" ]; then
             echo "::error::Tag $GITHUB_REF_NAME passt nicht zu Version $version in Cargo.toml"; exit 1
           fi
+          grep -qF "## Neu in $version" packaging/neuerungen.md || { echo "::error::Neuerungen für $version fehlen"; exit 1; }
           echo "VERSION=$version" >> "$GITHUB_ENV"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
@@ -88,8 +89,15 @@ jobs:
           $null = $app.CloseMainWindow()
           if (!$app.WaitForExit(30000)) { $app.Kill(); throw 'Fenster schließt nicht' }
           if ($app.ExitCode) { throw "Exit: $($app.ExitCode)" }
+          # alles, was das Programm behält, liegt in einem Ordner
+          if (!(Test-Path "$env:APPDATA\TwinPanel\twin-panel.conf")) { throw 'Einstellungen fehlen' }
+          $else = Get-ChildItem $env:APPDATA, $env:LOCALAPPDATA, $HOME -Filter 'twin*panel*' | Where-Object FullName -ne "$env:APPDATA\TwinPanel"
+          if ($else) { throw "Außerhalb des Ordners abgelegt: $($else.FullName)" }
           Start-Process "$dir\unins000.exe" '/VERYSILENT /SUPPRESSMSGBOXES' -Wait
-          if (Test-Path "$dir\Twin Panel.exe") { throw 'Deinstallation unvollständig' }
+          # das Deinstallationsprogramm löscht sich zuletzt selbst
+          for ($i = 0; $i -lt 20 -and (Test-Path $dir); $i++) { Start-Sleep 1 }
+          $left = @($dir) + ('Desktop', 'Programs' | ForEach-Object { Join-Path ([Environment]::GetFolderPath($_)) 'Twin Panel.lnk' }) | Where-Object { Test-Path $_ }
+          if ($left) { throw "Deinstallation unvollständig: $left" }
 
       - name: Pakete bauen (Linux)
         if: runner.os == 'Linux'
@@ -110,7 +118,8 @@ jobs:
           retention-days: 7
           compression-level: 0 # schon gepackt
 
-  # Laufen die Linux-Pakete auf dem System, auf dem sie gebaut sind, auf dem ältesten Debian und auf Fedora?
+  # Laufen die Linux-Pakete auf dem System, auf dem sie gebaut sind, auf dem ältesten Debian, auf Fedora und openSUSE?
+  # Danach dasselbe mit dem Archiv, dessen Bibliotheken noch vom Paket da sind.
   install:
     name: Installieren und starten (${{ matrix.image }})
     needs: build
@@ -120,7 +129,9 @@ jobs:
         include:
           - {image: 'ubuntu:22.04', name: ubuntu, install: 'apt-get update -q && apt-get install -qy xvfb /p/*.deb >/dev/null', remove: 'apt-get remove -qy twin-panel'}
           - {image: 'debian:12', name: debian, install: 'apt-get update -q && apt-get install -qy xvfb /p/*.deb >/dev/null', remove: 'apt-get remove -qy twin-panel'}
-          - {image: 'fedora:latest', name: fedora, install: 'dnf install -qy xorg-x11-server-Xvfb /p/*.rpm', remove: 'dnf remove -qy twin-panel'}
+          - {image: 'fedora:latest', name: fedora, install: 'dnf install -qy xorg-x11-server-Xvfb tar gzip /p/*.rpm', remove: 'dnf remove -qy --no-autoremove twin-panel'}
+          # ohne Schrift startet kein Fenster, und das Abbild bringt keine mit
+          - {image: 'opensuse/tumbleweed', name: opensuse, install: 'zypper -nq install --allow-unsigned-rpm xvfb-run dejavu-fonts tar gzip /p/*.rpm', remove: 'zypper -nq remove twin-panel'}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -136,8 +147,14 @@ jobs:
         run: |
           mkdir start
           docker run --rm -v "$PWD/dist:/p:ro" -v "$PWD/start:/start" "$IMAGE" sh -exc "$INSTALL
-            xvfb-run -a twin-panel --screenshot /start/start.png && test -s /start/start.png
-            $REMOVE"
+            # openSUSE nimmt sonst 8 Bit Farbtiefe
+            show() { xvfb-run -a -s '-screen 0 1280x1024x24' \"\$1\" --screenshot \"\$2\"; test -s \"\$2\"; }
+            show twin-panel /start/start.png
+            $REMOVE
+            if command -v twin-panel; then exit 1; fi
+            mkdir /tmp/archiv
+            tar -xzf /p/*.tar.gz -C /tmp/archiv
+            show /tmp/archiv/bin/twin-panel /tmp/archiv.png"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: start-${{ matrix.name }}
