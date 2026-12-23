@@ -878,11 +878,11 @@ fn bar_file_row(ui: &mut egui::Ui, de: bool, file: &mut String, load: &mut bool)
 fn bar_look_row(ui: &mut egui::Ui, de: bool, ed: &mut Edit) {
     ui.horizontal(|ui| {
         ui.label(tr(de, "Aussehen:", "Appearance:"));
-        bar_field(ui, tr(de, "Größe:", "Size:"), &mut ed.nums[0], 30.0);
+        bar_field(ui, tr(de, "Größe:", "Size:"), &mut ed.nums[0], 40.0);
         ui.checkbox(&mut ed.on[0], tr(de, "XP-Stil", "XP style"));
         ui.checkbox(&mut ed.on[1], tr(de, "Flache Icons", "Flat icons"));
         ui.checkbox(&mut ed.on[2], tr(de, "Kleine Icons", "Small icons"));
-        ui.add_enabled_ui(ed.on[2], |ui| ui.add(egui::TextEdit::singleline(&mut ed.nums[1]).desired_width(30.0)));
+        ui.add_enabled_ui(ed.on[2], |ui| ui.add(egui::TextEdit::singleline(&mut ed.nums[1]).desired_width(40.0)));
     });
 }
 

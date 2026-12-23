@@ -190,7 +190,7 @@ pub fn look(s: &Settings) -> Look {
         text: s.color("farben.text").unwrap_or(pal.ink),
         back,
         back2: s.color("farben.hinter2").unwrap_or(back),
-        mark: s.color("farben.markierung").unwrap_or(RED),
+        mark: s.color("farben.markierung").unwrap_or(if more::pal().dark { rgb(255, 110, 100) } else { RED }),
         cursor: s.color("farben.cursor"),
         cursor_text: s.color("farben.cursortext").unwrap_or(Color32::WHITE),
         inv_cursor: s.on("farben.benutze_invertierten_cursor"),

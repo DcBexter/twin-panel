@@ -239,6 +239,8 @@ fn widgets(v: &mut egui::Visuals, on: bool) {
     (v.widgets.inactive, v.widgets.hovered) = (std.widgets.inactive, std.widgets.hovered);
     (v.widgets.active, v.widgets.open) = (std.widgets.active, std.widgets.open);
     (v.widgets.inactive.fg_stroke, v.text_edit_bg_color) = (ink, std.text_edit_bg_color);
+    // the labels are as easy to read as the buttons
+    v.widgets.noninteractive.fg_stroke.color = pal().ink;
     if on {
         framed(v);
     }
@@ -320,7 +322,7 @@ pub fn push(ui: &mut egui::Ui, text: &str) -> bool {
 pub fn push_if(ui: &mut egui::Ui, on: bool, text: &str) -> bool {
     let size = vec2(8.8 * ui.spacing().button_padding.x, 0.0);
     let mut b = egui::Button::new(text).min_size(size);
-    if on && text == "OK" {
+    if on && ["OK", "Übernehmen", "Take over"].contains(&text) {
         b = b.stroke(Stroke::new(1.0, rgb(0, 120, 212)));
     }
     // the row keeps the text in the middle, also below other things
