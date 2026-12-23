@@ -77,7 +77,7 @@ pub mod linux {
         if !cfg!(test) && unsafe { libc::geteuid() } == 0 {
             return fsops::run_cmd(dir, line);
         }
-        let words: Vec<OsString> = apps::words(line).into_iter().map(Into::into).collect();
+        let words: Vec<OsString> = apps::words(line).iter().map(|w| crate::raw::path(w).into()).collect();
         let Some(first) = words.first() else { return Ok(()) };
         start(dir, &find(dir, first, de)?, &words[1..], None, de)
     }

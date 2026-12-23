@@ -2,6 +2,7 @@
 //! copies go on where they stopped, files keep their time, and the speed limit of the transfers holds.
 use super::{copydlg, extra, ftp, ftplink::Link, mech, more, tools, tr, wire, App, Arc, Dlg, Duration, Instant, Mutex};
 use super::{egui, Path, PathBuf};
+use crate::raw::Raw;
 use ftp::{split_path, Item};
 use std::cell::Cell;
 use std::collections::{HashMap, VecDeque};
@@ -525,11 +526,11 @@ impl Flow<'_> {
             }
             extra::say(self.note, from.display());
             let res = self.up_look(&from, &to, &mut todo, &mut work);
-            self.each(&from.display().to_string(), None, res)?;
+            self.each(&from.text(), None, res)?;
         }
         self.begin(work.iter().filter_map(|w| w.2.map(|s| s.size)).sum());
         for (from, to, side) in work {
-            let name = from.display().to_string();
+            let name = from.text();
             let res = match side {
                 None => self.make_dir(link, &to),
                 Some(new) => self.send(link, (&name, new), to, &mut |_| File::open(&from)),

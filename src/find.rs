@@ -4,6 +4,7 @@ use super::{
     vec2, viewer, App, Arc, AtomicU8, Dlg, Entry, HashMap, Key, Mutex, Ordering, Path, PathBuf,
 };
 use crate::place::Place;
+use crate::raw::{self, At, Raw};
 use chrono::Datelike;
 use regex::{Regex, RegexBuilder};
 use std::collections::BTreeSet;
@@ -458,7 +459,7 @@ impl Job {
 
     /// The whole question for a file or folder on a drive.
     pub fn fits(&mut self, path: &Path, md: &fs::Metadata) -> bool {
-        let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let name = path.file_name().unwrap_or_default().text();
         let mtime = md.modified().ok().map_or(0, |t| chrono::DateTime::<chrono::Local>::from(t).timestamp());
         if !self.light(&name, md.is_dir(), md.len(), mtime) {
             return false;
@@ -656,7 +657,7 @@ impl Walk {
             if self.stopped() {
                 return;
             }
-            *self.sh.at.lock().unwrap() = dir.display().to_string();
+            *self.sh.at.lock().unwrap() = dir.text();
             let Ok(rd) = fs::read_dir(&dir) else { continue };
             let mut subs = Vec::new();
             for e in rd.flatten() {
@@ -680,7 +681,7 @@ impl Walk {
             if self.stopped() {
                 return;
             }
-            *self.sh.at.lock().unwrap() = zip.join(&pre).display().to_string();
+            *self.sh.at.lock().unwrap() = zip.join(&pre).text();
             let Ok(list) = fsops::list_zip(zip, &pre) else { continue };
             for e in list {
                 if e.is_dir && (depth < 0 || level < depth) {
@@ -733,7 +734,7 @@ impl Walk {
         ));
         let mut c = std::process::Command::new(es);
         c.arg("-path").arg(root).arg("-export-txt").arg(&out);
-        *self.sh.at.lock().unwrap() = root.display().to_string();
+        *self.sh.at.lock().unwrap() = root.text();
         #[cfg(all(unix, not(target_os = "macos")))]
         let text = ops::located(es, root);
         #[cfg(any(windows, target_os = "macos"))]
@@ -750,7 +751,7 @@ impl Walk {
     fn locate(&mut self, prog: &Path, root: &Path) -> bool {
         let mut c = std::process::Command::new(prog);
         c.args(["-0", "-e", "--"]).arg(locate_pattern(root));
-        *self.sh.at.lock().unwrap() = root.display().to_string();
+        *self.sh.at.lock().unwrap() = root.text();
         let Ok(text) = sys::output(&mut c) else { return false };
         self.each_line(root, text.split('\0').filter(|l| !l.is_empty()));
         true
@@ -763,7 +764,7 @@ impl Walk {
             if self.stopped() {
                 break;
             }
-            let p = Path::new(line);
+            let p = &raw::path(line);
             let level = p.strip_prefix(root).map_or(0, |r| r.components().count());
             if level == 0 || (depth >= 0 && level as i32 > depth + 1) {
                 continue;
@@ -858,14 +859,14 @@ impl Walk {
         let whole = g.first().and_then(|p| fs::metadata(p).ok()).is_some_and(|m| m.len() <= HEAD_MAX);
         let mut out = Vec::new();
         for part in group_by_sum(g, |p| {
-            *sh.at.lock().unwrap() = p.display().to_string();
+            *sh.at.lock().unwrap() = p.text();
             head_sum(p, &stop)
         }) {
             if whole {
                 out.push(part);
             } else if part.len() > 1 {
                 out.extend(group_by_sum(part, |p| {
-                    *sh.at.lock().unwrap() = p.display().to_string();
+                    *sh.at.lock().unwrap() = p.text();
                     tools::hash_file(p, hash::Algo::Sha256, &stop)
                 }));
             }
@@ -1138,9 +1139,9 @@ impl Find {
             .map(|k| {
                 let p = &self.list[k].path;
                 if names {
-                    p.file_name().unwrap_or_default().to_string_lossy().into_owned()
+                    p.file_name().unwrap_or_default().text()
                 } else {
-                    p.display().to_string()
+                    p.text()
                 }
             })
             .collect::<Vec<_>>()
@@ -1189,7 +1190,7 @@ impl Find {
         } else if self.q.only_marked && !self.marked.is_empty() {
             self.marked.clone()
         } else {
-            self.q.dirs.split(';').map(str::trim).filter(|s| !s.is_empty()).map(|s| here.join(s)).collect()
+            self.q.dirs.split(';').map(str::trim).filter(|s| !s.is_empty()).map(|s| here.at(s)).collect()
         }
     }
 
@@ -1248,7 +1249,7 @@ impl Find {
                 app.arc_then(z.clone(), move |app: &mut App| app.goto(a, dir, Some((z, pre)), Some(&leaf)));
             }
             None => {
-                let name = h.path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                let name = h.path.file_name().unwrap_or_default().text();
                 app.goto(a, h.path.parent().unwrap_or(&h.path).to_path_buf(), None, Some(&name));
             }
         }
@@ -1725,7 +1726,7 @@ fn free_names(paths: Vec<PathBuf>, dir: &Path) -> Vec<(PathBuf, PathBuf)> {
     let mut used = BTreeSet::new();
     let mut out = Vec::new();
     for p in paths {
-        let name = p.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let name = p.file_name().unwrap_or_default().text();
         let (stem, ext) = mech::split_name(&name);
         let ext = if ext.is_empty() { String::new() } else { format!(".{ext}") };
         let mut to = name.clone();
@@ -1926,7 +1927,7 @@ impl Find {
             Act::Goto => return self.goto(app),
             Act::Feed => return self.feed_hits(app),
             Act::Tree => {
-                let at = PathBuf::from(self.q.dirs.split(';').next().unwrap_or("").trim());
+                let at = raw::path(self.q.dirs.split(';').next().unwrap_or("").trim());
                 self.pick.open(app, &at);
             }
             // while a search runs its list only grows
@@ -1935,7 +1936,7 @@ impl Find {
             Act::CopyTo => {
                 let other = &app.panels[1 - app.active];
                 let plain = other.zip.is_none() && other.remote.is_none();
-                let to = if plain { other.dir.display().to_string() } else { String::new() };
+                let to = if plain { other.dir.text() } else { String::new() };
                 self.copy_to = (!self.chosen().is_empty()).then_some(to);
             }
             Act::CopyPaths | Act::CopyNames => {}
@@ -2023,7 +2024,7 @@ impl Find {
             self.copy_to = (!shut && !cancel).then_some(to);
             return;
         }
-        let dir = PathBuf::from(to.trim());
+        let dir = raw::path(to.trim());
         let hits: Vec<Hit> = self.chosen().into_iter().map(|k| self.list[k].clone()).collect();
         if !dir.is_dir() || hits.iter().any(|h| h.is_dir && dir.starts_with(&h.path)) {
             app.error(format!("{}\n{}", dir.display(), tr(de, "Dorthin geht es nicht.", "This is no place for them.")));
@@ -2051,7 +2052,7 @@ impl Find {
     }
 
     fn open_drives(&mut self) {
-        let on: Vec<PathBuf> = self.q.dirs.split(';').map(|s| PathBuf::from(s.trim())).collect();
+        let on: Vec<PathBuf> = self.q.dirs.split(';').map(|s| raw::path(s.trim())).collect();
         let line = |d: PathBuf| (fsops::vol_info(&d).0, on.contains(&d), d);
         self.drives = Some(fsops::drives().into_iter().map(line).map(|(label, on, d)| (d, label, on)).collect());
     }
@@ -2072,7 +2073,7 @@ impl Find {
             None => Some(counts.to_string()),
             Some(h) if h.path.as_os_str().is_empty() => None,
             Some(h) if h.is_dir => Some(format!("[{}]", h.path.display())),
-            Some(h) => Some(h.path.display().to_string()),
+            Some(h) => Some(h.path.text()),
         }
     }
 
@@ -2090,7 +2091,7 @@ impl Find {
             ui.horizontal(|ui| drive_buttons(ui, de, &mut list, &mut ok, &mut cancel));
         });
         if ok || enter {
-            let picked: Vec<String> = list.iter().filter(|d| d.2).map(|d| d.0.display().to_string()).collect();
+            let picked: Vec<String> = list.iter().filter(|d| d.2).map(|d| d.0.text()).collect();
             if !picked.is_empty() {
                 self.q.dirs = picked.join(";");
             }
@@ -2191,7 +2192,7 @@ impl Find {
     fn windows_above(&mut self, app: &mut App, ctx: &egui::Context, enter: bool) -> bool {
         let de = app.de;
         if let Some(dir) = self.pick.show(app, ctx, enter) {
-            self.q.dirs = dir.display().to_string();
+            self.q.dirs = dir.text();
         }
         self.drives_window(ctx, de, enter);
         self.copy_window(app, ctx, enter);
@@ -2287,7 +2288,7 @@ impl Filter {
                 if !j.light(extra::leaf(&e.name), e.is_dir, e.size, e.mtime) {
                     return false; // the drive is asked only about files that can still fit
                 }
-                let file = dir.map(|d| d.join(&e.name));
+                let file = dir.map(|d| d.at(&e.name));
                 match file.as_ref().and_then(|f| fs::metadata(f).ok()) {
                     Some(md) => j.fits(file.as_ref().unwrap(), &md),
                     None => true,
@@ -2416,7 +2417,7 @@ impl App {
             base = b.parent().map(Path::to_path_buf);
         }
         let base = base.unwrap_or_else(|| self.panels[i].dir.clone());
-        let names = paths.iter().map(|p| p.strip_prefix(&base).unwrap_or(p).display().to_string()).collect();
+        let names = paths.iter().map(|p| p.strip_prefix(&base).unwrap_or(p).text()).collect();
         self.panels[i].tree = None;
         self.goto(i, base.clone(), None, None);
         let p = &mut self.panels[i];

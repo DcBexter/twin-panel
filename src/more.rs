@@ -3,6 +3,7 @@ use super::{
     conf, confx, egui, fsops, mech, modes, pos2, rgb, tr, vec2, views, App, Arc, Color32, Entry, FontId, Key, Opts,
     Panel, Path, PathBuf, Rect, Stroke, StrokeKind, Tree,
 };
+use crate::raw::{At, Raw};
 use std::cell::RefCell;
 use std::io::{Read, Seek};
 
@@ -592,7 +593,7 @@ pub fn font_files() -> Vec<(String, String)> {
             } else if ["ttf", "otf", "ttc"].contains(&ext.as_str()) {
                 let stem = p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
                 let name = std::fs::File::open(&p).ok().and_then(font_name).unwrap_or(stem);
-                v.push((name, p.display().to_string()));
+                v.push((name, p.text()));
             }
         }
     };
@@ -681,7 +682,7 @@ pub fn place(pan: &Panel) -> u8 {
         return 3;
     }
     // ponytail: by the path's look; a network drive with a letter counts as a disk
-    let d = pan.dir.display().to_string();
+    let d = pan.dir.text();
     if d.starts_with("\\\\") && !d.starts_with("\\\\?\\") {
         2
     } else if cfg!(windows)
@@ -1166,7 +1167,7 @@ fn crumb_list(ui: &egui::Ui, c: &Crumb, side: usize, rows: &[String]) -> (Option
                 egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
                     for name in rows {
                         if ui.selectable_label(false, name).clicked() {
-                            go = Some(c.dir.join(name));
+                            go = Some(c.dir.at(name));
                         }
                     }
                     if rows.is_empty() {

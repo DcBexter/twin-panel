@@ -1,6 +1,7 @@
 //! The compressed formats the crates read and write: XZ, BZIP2 and ZSTD, alone or around a TAR file,
 //! and 7z with its passwords. Packing and reading stay streams, so memory does not grow with the archive.
 use crate::pack::{self, tar_read, Kind, Out};
+use crate::raw::Raw;
 use sevenz_rust2::{ArchiveEntry, ArchiveWriter, EncoderConfiguration, SourceReader};
 use std::fs;
 use std::io::{self, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
@@ -312,7 +313,7 @@ pub fn seven_push<W: Write + Seek>(
 pub fn seven_item(path: &Path, name: &str) -> io::Result<(ArchiveEntry, From7)> {
     let md = fs::symlink_metadata(path)?;
     if md.is_symlink() {
-        let target = fs::read_link(path)?.to_string_lossy().into_owned();
+        let target = fs::read_link(path)?.text();
         let e = ArchiveEntry {
             size: target.len() as u64,
             has_windows_attributes: true,

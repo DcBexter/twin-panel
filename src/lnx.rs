@@ -3,6 +3,7 @@
 #![cfg(all(unix, not(target_os = "macos")))]
 
 use super::{apps, fsops};
+use crate::raw::{self, At};
 use std::cell::RefCell;
 use std::ffi::{OsStr, OsString};
 use std::io::{self, Read};
@@ -137,7 +138,7 @@ pub fn in_terminal(argv: &[OsString]) -> io::Result<Command> {
 
 /// The command that runs a shell line in a terminal; a shell stays there afterwards, so that its output can be read.
 pub fn terminal_keep(line: &str) -> io::Result<Command> {
-    in_terminal(&["sh".into(), "-c".into(), format!("{line}\nexec \"${{SHELL:-sh}}\"").into()])
+    in_terminal(&["sh".into(), "-c".into(), raw::path(&format!("{line}\nexec \"${{SHELL:-sh}}\"")).into()])
 }
 
 /// A terminal window that opens in `dir`.
@@ -191,9 +192,9 @@ pub fn run_program(dir: &Path, path: &Path) -> io::Result<()> {
 /// Runs a command line: a program with a window as it is, everything else in a terminal.
 pub fn run_line(dir: &Path, line: &str) -> io::Result<()> {
     let first = apps::words(line).into_iter().find(|w| !w.contains('=')).unwrap_or_default();
-    let prog = if first.contains('/') { Some(dir.join(&first)) } else { on_path(&first) };
+    let prog = if first.contains('/') { Some(dir.at(&first)) } else { on_path(&first) };
     let mut plain = Command::new("sh");
-    plain.arg("-c").arg(line).current_dir(dir);
+    plain.arg("-c").arg(raw::path(line)).current_dir(dir);
     if prog.is_some_and(|p| graphical(&p)) {
         return start(&mut plain);
     }

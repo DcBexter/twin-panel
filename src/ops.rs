@@ -5,6 +5,7 @@ use super::{
     cmd_id, egui, fsops, more, mpsc, places, pos2, sys, tools, tr, views, Align2, App, Arc, Dlg, Entry, HashMap, Job,
     Key, Ordering, Out, Path, PathBuf, Rect,
 };
+use crate::raw::{At, Raw};
 use std::collections::HashSet;
 use std::sync::atomic::AtomicBool;
 
@@ -51,7 +52,7 @@ pub fn completions(line: &str, dir: &Path) -> (usize, Vec<String>) {
         .flatten()
         .flatten()
         .filter(|e| !cd || e.file_type().is_ok_and(|t| t.is_dir()))
-        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .map(|e| e.file_name().text())
         .filter(|n| n.to_lowercase().starts_with(&low))
         .collect();
     v.sort_by_key(|n| n.to_lowercase());
@@ -243,12 +244,12 @@ pub const FAST: &str = if cfg!(all(unix, not(target_os = "macos"))) { "plocate" 
 /// ponytail: files newer than the list (it is made once a day) are not in it
 #[cfg(all(unix, not(target_os = "macos")))]
 pub fn located(prog: &Path, root: &Path) -> std::io::Result<Vec<u8>> {
-    let text = root.to_string_lossy();
+    let text = root.text();
     if text.contains(['*', '?', '[', '\\', '\n']) {
         return Err(std::io::ErrorKind::InvalidInput.into());
     }
     let mut c = std::process::Command::new(prog);
-    c.arg("--").arg(format!("{}/", text.trim_end_matches('/')));
+    c.arg("--").arg(crate::raw::path(&format!("{}/", text.trim_end_matches('/'))));
     sys::output(&mut c).map(String::into_bytes).and_then(|t| match t.is_empty() {
         true => Err(std::io::ErrorKind::NotFound.into()),
         false => Ok(t),
@@ -316,7 +317,7 @@ fn count_names(
     ctx: &egui::Context,
 ) {
     for n in names {
-        let p = dir.join(&n);
+        let p = dir.at(&n);
         let size = match es.and_then(|e| es_size(e, &p)) {
             Some(s) => s,
             // what the search program does not know is counted here, unless only it was asked for

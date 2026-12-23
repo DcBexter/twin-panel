@@ -3,6 +3,7 @@
 #![cfg(all(unix, not(target_os = "macos")))]
 
 use super::{apps, clip, egui, App, Path};
+use crate::raw::Raw;
 use std::path::PathBuf;
 use std::sync::{mpsc, Mutex};
 
@@ -75,7 +76,7 @@ impl App {
             return self.goto(side, path.to_path_buf(), None, None);
         }
         if let (Some(dir), Some(name)) = (path.parent(), path.file_name()) {
-            self.goto(side, dir.to_path_buf(), None, Some(&name.to_string_lossy()));
+            self.goto(side, dir.to_path_buf(), None, Some(&name.text()));
         }
     }
 

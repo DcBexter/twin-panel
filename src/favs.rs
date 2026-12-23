@@ -2,7 +2,8 @@
 //!
 //! An entry is `[title, command, folder]`. The title alone says what it is: `-` a line, `-Name` opens a
 //! submenu, `--` closes it. A `&` marks the letter that picks the entry.
-use super::{egui, marks, more, places, runas, tr, wire, wired, App, Dlg, Path, PathBuf};
+use super::{egui, marks, more, places, runas, tr, wire, wired, App, Dlg, Path};
+use crate::raw::{self, Raw};
 use wired::MenuItem;
 
 pub type Fav = [String; 3];
@@ -127,7 +128,7 @@ impl App {
             Some(to) => self.open_place(a, to),
             _ if line.is_empty() || self.command(&line) => {}
             _ => {
-                let at = if hot || dir.is_empty() { self.panels[a].dir.clone() } else { PathBuf::from(dir) };
+                let at = if hot || dir.is_empty() { self.panels[a].dir.clone() } else { raw::path(&dir) };
                 if let Err(e) = runas::start(&at, &line, self.de) {
                     self.error(e);
                 }
@@ -189,7 +190,7 @@ impl App {
         if inside {
             p.shown()
         } else {
-            p.dir.display().to_string()
+            p.dir.text()
         }
     }
 

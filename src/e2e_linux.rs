@@ -344,3 +344,75 @@ fn programs_start_as_the_administrator_and_as_another_user() {
     r.key(Key::Escape, NONE);
     assert!(r.calm());
 }
+
+/// A name of bytes that are no UTF-8 is shown, and copying, renaming, moving, packing and deleting mean that file and
+/// not the one whose name looks alike.
+#[test]
+fn names_that_are_no_text_mean_their_own_file() {
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+    let mut r = Rig::new("raw-names", &[("caf\u{fffd}.txt", "the other one"), ("d/x", "")]);
+    let odd = |dir: PathBuf, n: &[u8]| dir.join(OsStr::from_bytes(n));
+    let read = |p: PathBuf| std::fs::read_to_string(p).unwrap_or_default();
+    let (one, two) = (odd(r.base.clone(), b"caf\xe9.txt"), odd(r.base.clone(), b"caf\xe8.txt"));
+    std::fs::write(&one, "one").unwrap();
+    std::fs::write(&two, "two").unwrap();
+    std::fs::create_dir(odd(r.base.clone(), b"dir\xff")).unwrap();
+    r.go(1, "d");
+    r.go(0, "");
+    let name = |p: &PathBuf| raw::Raw::text(p.file_name().unwrap());
+    assert!(r.names(0).iter().filter(|n| n.starts_with("caf")).count() == 3 && name(&one) != name(&two));
+    // F5: both arrive under their real names, the third stays behind
+    r.mark(&[&name(&one), &name(&two)]);
+    r.key(Key::F5, NONE);
+    r.key(Key::Enter, NONE);
+    r.wait();
+    assert!(r.calm(), "{:?}", r.labels(Role::Label));
+    let to = |n: &[u8]| odd(r.base.join("d"), n);
+    assert_eq!((read(to(b"caf\xe9.txt")), read(to(b"caf\xe8.txt"))), ("one".into(), "two".into()));
+    assert_eq!(std::fs::read_dir(r.p("d")).unwrap().count(), 3);
+    // Shift+F6: another name with the same byte in it, then one of plain text
+    r.app.reload();
+    r.on(&name(&one));
+    let kept = name(&one).replace("caf", "tee");
+    r.app.do_rename(&kept);
+    assert_eq!(read(odd(r.base.clone(), b"tee\xe9.txt")), "one");
+    r.settle();
+    r.app.do_rename("tee.txt");
+    r.settle();
+    assert_eq!((r.read("tee.txt"), read(two.clone())), ("one".into(), "two".into()));
+    // the folder: in, up again, and the path line as text leads there
+    let dir = odd(r.base.clone(), b"dir\xff");
+    r.on(&name(&dir));
+    r.key(Key::Enter, NONE);
+    assert_eq!(r.dir(0), dir);
+    let line = r.app.panels[0].shown();
+    r.key(Key::Backspace, NONE);
+    r.settle();
+    assert_eq!((r.dir(0), r.cur(0)), (r.base.clone(), name(&dir).as_str()));
+    r.app.open_place(0, &line);
+    assert_eq!(r.dir(0), dir);
+    r.go(0, "");
+    // packed with "move" and unpacked again: nothing is lost, and the names are the same again
+    std::fs::write(&one, "one").unwrap();
+    r.app.reload();
+    r.mark(&[&name(&one), &name(&two)]);
+    r.key(Key::F5, ALT);
+    let zip = r.p("p.zip");
+    let Dlg::Pack(d) = &mut r.app.dlg else { panic!("no window") };
+    (d.target, d.mv) = (format!("zip:{}", zip.display()), true);
+    r.key(Key::Enter, NONE);
+    // the names are none that every packer reads
+    r.click(Role::Button, "Als UTF-8 speichern", 0);
+    r.wait();
+    assert!(zip.is_file() && !one.exists() && !two.exists(), "{:?}", r.labels(Role::Label));
+    r.app.start(Job::unpack("u", &zip, "", None, &r.base).unwrap());
+    r.wait();
+    assert_eq!((read(one.clone()), read(two.clone())), ("one".into(), "two".into()));
+    r.app.reload();
+    // F8: only the one under the cursor
+    r.on(&name(&two));
+    r.key(Key::F8, SHIFT);
+    r.key(Key::Enter, NONE);
+    r.wait();
+    assert!(!two.exists() && r.read("caf\u{fffd}.txt") == "the other one");
+}

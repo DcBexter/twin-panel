@@ -4,6 +4,7 @@
 #![cfg(all(unix, not(target_os = "macos")))]
 
 use super::{clip, egui, form, lnx, mech, more, tr, App, Cmd};
+use crate::raw::{At, Raw};
 use std::collections::{BTreeMap, HashSet};
 use std::ffi::OsString;
 use std::io::{self, Read, Write};
@@ -816,7 +817,7 @@ pub fn marked_with(app: &App, path: &Path) -> Vec<PathBuf> {
     let mut all = vec![path.to_path_buf()];
     if p.cur().is_some_and(|e| e.selected) && p.remote.is_none() && p.zip.is_none() {
         let mime = mime_of(path);
-        let marked = p.entries.iter().filter(|e| e.selected && !e.is_dir).map(|e| p.dir.join(&e.name));
+        let marked = p.entries.iter().filter(|e| e.selected && !e.is_dir).map(|e| p.dir.at(&e.name));
         all.extend(marked.filter(|f| f != path && mime_of(f) == mime));
     }
     all
@@ -963,7 +964,7 @@ impl With {
         if let Some(got) = self.pick.as_ref().and_then(|p| p.try_recv().ok()) {
             self.pick = None;
             match got {
-                Ok(Some(p)) => self.line = p.display().to_string(),
+                Ok(Some(p)) => self.line = p.text(),
                 Ok(None) => {}
                 Err(e) => app.error(e),
             }

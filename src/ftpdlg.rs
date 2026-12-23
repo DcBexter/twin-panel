@@ -2,6 +2,7 @@
 //! the firewall servers, the quick connection and "Neue URL...". Saved connections and folders are one
 //! list of `Entry` records (settings key "ftp"); the firewall servers are the records "ftp.proxy.N".
 use super::{conf, egui, extra, form, ftp, ftpget, ftplink::Link, more, sys, tr, App, Dlg, Out};
+use crate::raw::Raw;
 #[path = "ftp_vault.rs"]
 mod vault;
 #[cfg(all(unix, not(target_os = "macos")))]
@@ -1603,7 +1604,7 @@ impl form::Tool for Details {
     fn show(&mut self, app: &mut App, ctx: &egui::Context, enter: bool) -> bool {
         if self.pick.is_open() {
             if let Some(dir) = self.pick.show(app, ctx, enter) {
-                self.e.local = dir.display().to_string();
+                self.e.local = dir.text();
             }
             return true;
         }

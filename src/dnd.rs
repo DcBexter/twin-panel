@@ -4,6 +4,7 @@ use super::{
     copydlg, egui, more, pos2, text, tr, vec2, App, Ask, Cmd, Dlg, Key, Panel, Path, PathBuf, Rect, Stroke, StrokeKind,
 };
 use crate::cmds::X;
+use crate::raw::{At, Raw};
 use egui::{Align2, Pos2};
 use std::cell::RefCell;
 
@@ -330,7 +331,7 @@ impl App {
         if pan.zip.is_some() || pan.remote.is_some() {
             return;
         }
-        let paths: Vec<PathBuf> = pan.targets().iter().map(|t| pan.dir.join(t)).collect();
+        let paths: Vec<PathBuf> = pan.targets().iter().map(|t| pan.dir.at(t)).collect();
         let Some(b) = self.bars[k].get(n).filter(|b| !b.gap()).cloned() else {
             if let Some(p) = paths.first() {
                 self.bars[k].insert(n, super::bars::Btn::for_path(p));
@@ -342,7 +343,7 @@ impl App {
             return self.bar_run(k, &b);
         }
         let names: Result<Vec<String>, String> =
-            paths.iter().map(|p| self.shell_text(&p.display().to_string()).map(|t| format!("\"{t}\""))).collect();
+            paths.iter().map(|p| self.shell_text(&p.text()).map(|t| format!("\"{t}\""))).collect();
         match names {
             Ok(v) => self.bar_start(&b, &format!("{} {}", b.par.trim(), v.join(" "))),
             Err(e) => self.error(e),

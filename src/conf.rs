@@ -5,6 +5,7 @@ use super::{
     Arc, Cmd, Color32, Dlg, FontId, HashMap, Key, ListOpts, Opts, Ordering, Panel, Rect, Sense, Stroke, StrokeKind,
     UiBuilder, RED,
 };
+use crate::raw::{At, Raw};
 
 /// Every setting as text, by key; only what differs from the defaults is kept.
 #[derive(Clone, Default, PartialEq)]
@@ -1202,7 +1203,7 @@ fn add_ignored(win: &mut Win, pan: &Panel, with_path: bool) {
         if !list.is_empty() {
             list.push('\n');
         }
-        list += &if with_path { pan.dir.join(&n).display().to_string() } else { n };
+        list += &if with_path { pan.dir.at(&n).text() } else { n };
     }
     win.set.set("ignorier.liste", list);
 }

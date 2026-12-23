@@ -7,6 +7,7 @@ use super::{
     more, ops, pack, params, picks, sys, thumbs, tools, tr, watch, wired, App, Arc, Ask, Busy, Cmd, Dlg, Duration,
     Entry, HashMap, Instant, Job, Key, Out, Panel, Path, PathBuf, Rect, Tree, CMDS_DE, CMDS_EN, KEYS_DE, KEYS_EN,
 };
+use crate::raw::{At, Raw};
 use std::collections::HashSet;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::OnceLock;
@@ -240,7 +241,7 @@ impl PanelX {
     /// Whether a file passes the pattern, the programs-only switch and the quick filter.
     fn file_fits(&self, dir: &Path, name: &str, quick: &str) -> bool {
         (self.filter.is_empty() || find::special(&self.filter) || mech::wild(&self.filter, name))
-            && (!self.execs || sys::is_program(&dir.join(name)))
+            && (!self.execs || sys::is_program(&dir.at(name)))
             && (quick.is_empty() || mech::quick_match(name, quick, false, false))
     }
 }
@@ -1216,8 +1217,8 @@ fn list_bytes(s: &str, enc: u8) -> Vec<u8> {
 fn list_paths(b: &[u8], dir: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
     for l in list_text(b).lines().map(|l| l.trim().trim_matches('"')).filter(|l| !l.is_empty()) {
-        let p = dir.join(l);
-        let mask = p.file_name().map(|n| n.to_string_lossy().into_owned()).filter(|n| n.contains(['*', '?']));
+        let p = dir.at(l);
+        let mask = p.file_name().map(|n| n.text()).filter(|n| n.contains(['*', '?']));
         match (mask, p.parent()) {
             (Some(mask), Some(from)) => {
                 let found = fs::read_dir(from).into_iter().flatten().flatten();
@@ -1260,7 +1261,7 @@ fn count_dirs(
             t.clone_from(&n);
         }
         // half a folder is no size
-        if let Some(c) = fsops::count_until(&dir.join(&n), stop) {
+        if let Some(c) = fsops::count_until(&dir.at(&n), stop) {
             sizes.push((n, c.2));
         }
     }
@@ -1286,7 +1287,7 @@ impl App {
         let (a, dir, n) = (self.active, self.panels[self.active].dir.clone(), name.to_string());
         let (tx, rx) = std::sync::mpsc::channel();
         let halt = tools::Stop::default();
-        let (path, stop) = (dir.join(name), halt.clone());
+        let (path, stop) = (dir.at(name), halt.clone());
         std::thread::spawn(move || {
             let _ = tx.send(fsops::count_until(&path, &stop));
         });
@@ -1332,7 +1333,7 @@ impl App {
         if p.remote.is_some() || p.zip.is_some() {
             return None;
         }
-        p.cur().filter(|e| e.name != "..").map(|e| p.dir.join(&e.name))
+        p.cur().filter(|e| e.name != "..").map(|e| p.dir.at(&e.name))
     }
 
     /// The marked names as text rows: 0 plain, 1 with path, 2 with network path; with size, date, attributes; with a header.
@@ -1512,7 +1513,7 @@ impl App {
             s += &format!("[{sec}]\r\n");
             for k in 0..self.tabs[i].len().max(1) {
                 let p = self.tab_panel(i, k);
-                s += &format!("{k}_path={}\r\n", with_sep(p.dir.display().to_string()));
+                s += &format!("{k}_path={}\r\n", with_sep(p.dir.text()));
                 if !p.x.title.is_empty() {
                     s += &format!("{k}_caption={}\r\n", p.x.title.replace(['\r', '\n'], " "));
                 }
@@ -1651,7 +1652,7 @@ impl App {
             None => self.active,
         };
         let dir = self.panels[self.active].dir.clone();
-        let file = dir.join(arg.trim_matches('"'));
+        let file = dir.at(arg.trim_matches('"'));
         let t = TextCmd { up: base, mods, arg, file: &file, dir: &dir, a, de };
         match self.text_cmd(&t) {
             Ok(()) => self.after_text_cmd(),
@@ -1824,7 +1825,7 @@ impl App {
         let [zip, list] = names[..] else {
             return fail("Erwartet: Archivname und Listendatei.", "Expected: archive name and list file.");
         };
-        let zip = t.dir.join(zip);
+        let zip = t.dir.at(zip);
         let mut opt = fsops::ZipOpt::default();
         let (mut mv, mut over) = (false, None);
         for o in opts {
@@ -1841,7 +1842,7 @@ impl App {
                 }
             }
         }
-        let srcs = list_paths(&fs::read(t.dir.join(list))?, t.dir);
+        let srcs = list_paths(&fs::read(t.dir.at(list))?, t.dir);
         let mut items = pack::items(&srcs, true, true, false, false);
         let all = items.len();
         match (zip.exists(), over) {
@@ -1858,8 +1859,7 @@ impl App {
                     let there =
                         dirs.entry(pre.into()).or_insert_with(|| fsops::list_zip(&zip, pre).unwrap_or_default());
                     let old = there.iter().find(|e| e.name.eq_ignore_ascii_case(leaf));
-                    let time =
-                        |p: &Path| fsops::list_paths(t.dir, &[p.display().to_string()]).first().map_or(0, |e| e.mtime);
+                    let time = |p: &Path| fsops::list_paths(t.dir, &[p.text()]).first().map_or(0, |e| e.mtime);
                     *is_dir || old.is_none_or(|o| how == 'n' && o.mtime < time(path))
                 });
             }
@@ -1982,7 +1982,7 @@ impl App {
                 if let Some((arc, pre)) = self.panels[o].zip.clone() {
                     return self.arc_folder(arc, &pre, text);
                 }
-                match fs::create_dir_all(self.panels[o].dir.join(text)) {
+                match fs::create_dir_all(self.panels[o].dir.at(text)) {
                     Ok(()) => self.reload(),
                     Err(e) => self.error(e),
                 }
@@ -2019,7 +2019,7 @@ impl App {
             return;
         }
         let body = self.rows_text(0, details, header) + "\r\n";
-        self.write_asked(&dir.join(text), list_bytes(&body, enc));
+        self.write_asked(&dir.at(text), list_bytes(&body, enc));
     }
 
     /// The filter typed for the panel `a`: the quick filter, or the file pattern.
@@ -2258,7 +2258,7 @@ impl App {
                 // in a branch view the marked files sit in different folders
                 let mut dirs: Vec<String> = Vec::new();
                 for n in self.panels[h.a].targets() {
-                    let d = h.dir.join(&n).parent().unwrap_or(&h.dir).display().to_string();
+                    let d = h.dir.at(&n).parent().unwrap_or(&h.dir).text();
                     if !dirs.contains(&d) {
                         dirs.push(d);
                     }
@@ -2318,7 +2318,7 @@ impl App {
             return;
         }
         let (a, o) = (h.a, h.o);
-        let under = self.panels[a].cur().filter(|e| e.is_dir && e.name != "..").map(|e| h.dir.join(&e.name));
+        let under = self.panels[a].cur().filter(|e| e.is_dir && e.name != "..").map(|e| h.dir.at(&e.name));
         match k {
             11 | 12 => {
                 // into the panel on that side; from that panel itself: the folder of the other one
@@ -2530,7 +2530,7 @@ impl App {
             return;
         }
         // the same folder: one file gets a new name, several need a pattern
-        let text = if names.len() == 1 { names[0].clone() } else { with_sep(h.dir.display().to_string()) + "*.*" };
+        let text = if names.len() == 1 { names[0].clone() } else { with_sep(h.dir.text()) + "*.*" };
         let label = if names.len() == 1 {
             format!("\"{}\" {}", names[0], tr(h.de, "kopieren nach:", "copy to:"))
         } else {
@@ -2610,7 +2610,7 @@ impl App {
 
     fn forget_thumbs(&mut self, a: usize) {
         let p = &self.panels[a];
-        let paths: Vec<PathBuf> = p.targets().iter().map(|n| p.dir.join(n)).collect();
+        let paths: Vec<PathBuf> = p.targets().iter().map(|n| p.dir.at(n)).collect();
         self.pics.forget(&paths);
         thumbs::forget(&self.opts.th, &paths, thumbs::size(&self.opts));
         self.reload();
@@ -2757,7 +2757,7 @@ impl App {
     /// Title of a tab: its own, or the folder; a star marks a locked one.
     pub fn tab_name(&self, i: usize, k: usize) -> String {
         let p = self.tab_panel(i, k);
-        let name = if p.x.title.is_empty() { p.dir.display().to_string() } else { p.x.title.clone() };
+        let name = if p.x.title.is_empty() { p.dir.text() } else { p.x.title.clone() };
         if p.x.lock != 0 {
             format!("*{name}")
         } else {

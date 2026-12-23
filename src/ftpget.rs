@@ -2,6 +2,7 @@
 //! saved as a text file. One line is "ADDRESS" or "ADDRESS -> target here"; a line with "#" in front is a note.
 use super::{egui, extra, form, fsops, ftp, ftpcopy, ftpdlg, ftplink::Link, more, tools, tr, wire, App, Arc, Dlg};
 use super::{Duration, Instant, Out, Path, PathBuf};
+use crate::raw::Raw;
 use ftpcopy::{Flow, Side};
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
@@ -349,18 +350,13 @@ impl App {
     /// The window for one address; `url` = already typed elsewhere.
     pub fn get_window(&mut self, url: &str) {
         let Some(dir) = self.other_dir() else { return };
-        self.tool(GetOne { url: url.into(), dir: dir.display().to_string(), err: String::new() });
+        self.tool(GetOne { url: url.into(), dir: dir.text(), err: String::new() });
     }
 
     /// The window with the list.
     pub fn get_list_window(&mut self) {
         let Some(dir) = self.other_dir() else { return };
-        self.tool(GetList {
-            text: self.get_list(),
-            dir: dir.display().to_string(),
-            file: String::new(),
-            err: String::new(),
-        });
+        self.tool(GetList { text: self.get_list(), dir: dir.text(), file: String::new(), err: String::new() });
     }
 
     /// The server of an FTP line: with the login of a connection that is open or kept, else that of the address.

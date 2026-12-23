@@ -1,5 +1,6 @@
 //! Everything that touches the disk: listings, drives, ZIP archives and the copy/move/delete worker.
 use crate::mech;
+use crate::raw::{self, At, Raw};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::OsString;
 use std::io::{self, Read, Write};
@@ -97,7 +98,7 @@ pub fn mode_text(mode: u32) -> String {
 /// A link shows the data of its target, and the target is marked in the list; "" = no link.
 fn follow_link(de: &fs::DirEntry, name: &str, md: &mut fs::Metadata, attr: &mut String) -> String {
     let link = match de.file_type() {
-        Ok(t) if t.is_symlink() => fs::read_link(de.path()).map(|p| p.display().to_string()).unwrap_or_default(),
+        Ok(t) if t.is_symlink() => fs::read_link(de.path()).map(|p| p.text()).unwrap_or_default(),
         _ => String::new(),
     };
     if !link.is_empty() {
@@ -115,7 +116,7 @@ fn follow_link(de: &fs::DirEntry, name: &str, md: &mut fs::Metadata, attr: &mut 
 pub fn list_dir(dir: &Path, show_hidden: bool) -> io::Result<Vec<Entry>> {
     let mut out = Vec::new();
     for de in fs::read_dir(dir)?.flatten() {
-        let name = de.file_name().to_string_lossy().into_owned();
+        let name = de.file_name().text();
         let Ok(mut md) = de.metadata() else { continue };
         let (hidden, sys, mut attr) = attrs(&name, &md);
         if hidden && !show_hidden {
@@ -432,7 +433,7 @@ pub fn safe_rel(rest: &str) -> Option<PathBuf> {
         if c == ".." {
             return None;
         }
-        p.push(if cfg!(windows) { windows_name(c) } else { c.to_string() });
+        p.push(if cfg!(windows) { windows_name(c).into() } else { raw::path(c) });
     }
     (!p.as_os_str().is_empty()).then_some(p)
 }
@@ -709,7 +710,7 @@ pub fn terminal(dir: &Path) -> io::Result<()> {
 pub fn list_paths(dir: &Path, names: &[String]) -> Vec<Entry> {
     let mut out: Vec<Entry> = Vec::new();
     for name in names {
-        let Ok(md) = fs::metadata(dir.join(name)) else { continue };
+        let Ok(md) = fs::metadata(dir.at(name)) else { continue };
         let (hidden, sys, attr) = attrs(name.rsplit(['/', '\\']).next().unwrap_or(name), &md);
         let (mtime, date) = md.modified().map(stamp).unwrap_or_default();
         let size = if md.is_dir() { 0 } else { md.len() };
@@ -757,7 +758,7 @@ pub fn list_branch(dir: &Path, show_hidden: bool, most: usize, seen: impl Fn(usi
         if !seen(out.len()) {
             return Err(io::ErrorKind::Interrupted.into());
         }
-        let v = match list_dir(&dir.join(&rel), show_hidden) {
+        let v = match list_dir(&dir.at(&rel), show_hidden) {
             Ok(v) => v,
             Err(e) if rel.is_empty() => return Err(e),
             Err(_) => continue,
@@ -767,7 +768,7 @@ pub fn list_branch(dir: &Path, show_hidden: bool, most: usize, seen: impl Fn(usi
             if !e.is_dir {
                 e.order = out.len();
                 out.push(e);
-            } else if rel.matches(sep).count() < 128 && !leads_up(&dir.join(&e.name)) {
+            } else if rel.matches(sep).count() < 128 && !leads_up(&dir.at(&e.name)) {
                 stack.push(format!("{}{sep}", e.name));
             }
         }
@@ -1174,10 +1175,10 @@ fn question(c: &JobConf, path: &Path, is_dir: bool, del: bool, [ro, hid, sys]: [
 
 /// The first name next to `p` that is free: "a.txt" -> "a (2).txt".
 pub fn free_name(p: &Path) -> PathBuf {
-    let stem = p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-    let ext = p.extension().map(|s| format!(".{}", s.to_string_lossy())).unwrap_or_default();
+    let stem = p.file_stem().map(|s| s.text()).unwrap_or_default();
+    let ext = p.extension().map(|s| format!(".{}", s.text())).unwrap_or_default();
     (2..)
-        .map(|n| p.with_file_name(format!("{stem} ({n}){ext}")))
+        .map(|n| p.with_file_name(raw::path(&format!("{stem} ({n}){ext}"))))
         .find(|q| fs::symlink_metadata(q).is_err())
         .unwrap_or_default()
 }
@@ -1324,7 +1325,7 @@ const LINK_MAX: u64 = 4096;
 /// Makes the symbolic link `dst` with the target `to`, which counts from the folder of `dst`.
 fn make_link(to: &str, dst: &Path) -> io::Result<()> {
     #[cfg(unix)]
-    return std::os::unix::fs::symlink(to, dst);
+    return std::os::unix::fs::symlink(raw::path(to), dst);
     #[cfg(windows)]
     {
         let to = to.replace('/', "\\");
@@ -1622,7 +1623,7 @@ impl Job {
             }
             let dst = dst.join(rel);
             // two names that are one file here: only one of them can stay
-            if !f.is_dir() && !seen.insert(crate::arcedit::fold(&dst.to_string_lossy())) {
+            if !f.is_dir() && !seen.insert(crate::arcedit::fold(&dst.text())) {
                 left += 1;
             }
             match (f.is_dir(), f.is_symlink()) {
@@ -1706,7 +1707,7 @@ impl Job {
         self.ask = None;
         self.pair = None;
         if let Some(Task::Copy { dst, .. } | Task::Extract { dst, .. }) = self.tasks.front_mut() {
-            dst.set_file_name(name);
+            dst.set_file_name(raw::path(name));
         }
     }
 
@@ -1928,7 +1929,7 @@ impl Job {
         if later || !self.conf.ask_errors || self.all[7] == Some(false) || (archive && e.raw_os_error().is_none()) {
             return self.leave(task, &e.to_string());
         }
-        self.ask = Some(PathBuf::from(&self.current));
+        self.ask = Some(raw::path(&self.current));
         self.why = 7;
         self.err_text = e.to_string();
         self.tasks.push_front(task);
@@ -1983,7 +1984,7 @@ impl Job {
             Task::Space(dir) => self.run_space(dir),
             Task::RmDir(p) => self.run_rmdir(p),
             Task::List { items, way } => {
-                self.current = items.first().map(|i| i.0.display().to_string()).unwrap_or_default();
+                self.current = items.first().map(|i| i.0.text()).unwrap_or_default();
                 let (items, way, only) = (items.clone(), *way, self.plan.only.clone());
                 self.work.start(Task::List { items: items.clone(), way }, move |ctl| {
                     filejob::list(&items, way, &only, ctl).map(|f| Made::Found(Box::new(f)))
@@ -1996,7 +1997,7 @@ impl Job {
                 Ok(done)
             }
             Task::DirTime { src, dst, new, time } => {
-                self.current = dst.display().to_string();
+                self.current = dst.text();
                 if *new {
                     filejob::dress(src, dst, self.plan.ntfs)?;
                 }
@@ -2022,7 +2023,7 @@ impl Job {
     }
 
     fn run_mkdir(&mut self, p: &Path) -> io::Result<bool> {
-        self.current = p.display().to_string();
+        self.current = p.text();
         if self.unpack_root.as_deref().is_some_and(|r| through_link(r, p)) {
             return Err(oe("a link of the archive is in the way"));
         }
@@ -2032,7 +2033,7 @@ impl Job {
 
     /// Copies or moves one file: what has to be asked is asked here, the rest is done by the thread.
     fn run_copy(&mut self, src: &Path, dst: &Path, mv: bool) -> io::Result<bool> {
-        self.current = src.display().to_string();
+        self.current = src.text();
         let md = fs::symlink_metadata(src)?;
         if self.plan.skip_unread && md.is_file() && fs::File::open(src).is_err() {
             self.skipped = true;
@@ -2103,7 +2104,7 @@ impl Job {
 
     /// Removes a folder a move or a deletion has emptied. One that still holds what was left out stays.
     fn run_rmdir(&mut self, p: &Path) -> io::Result<bool> {
-        self.current = p.display().to_string();
+        self.current = p.text();
         match filejob::rmdir(p) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             Err(e) if e.kind() == io::ErrorKind::DirectoryNotEmpty && (self.kept || !self.plan.only.is_empty()) => {
@@ -2119,7 +2120,7 @@ impl Job {
     }
 
     fn run_space(&mut self, dir: &Path) -> io::Result<bool> {
-        self.current = dir.display().to_string();
+        self.current = dir.text();
         match self.once.take().or(self.all[6]) {
             None => {
                 self.why = 6;
@@ -2137,7 +2138,7 @@ impl Job {
     }
 
     fn run_delete(&mut self, path: &Path, trash: bool) -> io::Result<bool> {
-        self.current = path.display().to_string();
+        self.current = path.text();
         let p = path.to_path_buf();
         let task = |trash| Task::Delete { path: path.to_path_buf(), trash };
         if trash {
@@ -2184,7 +2185,7 @@ impl Job {
     }
 
     fn run_extract(&mut self, index: usize, dst: &Path) -> io::Result<bool> {
-        self.current = dst.display().to_string();
+        self.current = dst.text();
         let dst = match self.may_unpack(index, dst)? {
             None => return Ok(false),
             Some(None) => {
@@ -2224,7 +2225,7 @@ impl Job {
 
     /// Makes the symbolic link of an archive entry, once its target is checked to stay inside the folder.
     fn run_link(&mut self, index: usize, dst: &Path) -> io::Result<bool> {
-        self.current = dst.display().to_string();
+        self.current = dst.text();
         let root = self.unpack_root.clone().ok_or_else(|| oe("archive not open"))?;
         let pass = Some(self.zopt.pass.as_str()).filter(|p| !p.is_empty());
         let ar = self.zipr.as_mut().ok_or_else(|| oe("archive not open"))?;

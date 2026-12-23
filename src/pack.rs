@@ -1,6 +1,7 @@
 //! Archives beside the plain ZIP file: own readers and writers for TAR, GZ, ARJ and LZH, the
 //! system's archive tool, and the packer programs the settings name. Whatever is read becomes one
 //! stored ZIP in the temp folder first, so that lists, the viewer and unpacking know a single format.
+use crate::raw::{self, Raw};
 use std::collections::HashMap;
 use std::fs;
 use std::io::{self, BufReader, BufWriter, Read, Write};
@@ -532,7 +533,7 @@ pub fn mode_of(md: &fs::Metadata) -> u32 {
 
 /// The target of a symbolic link, as text.
 pub fn link_target(p: &Path) -> io::Result<String> {
-    fs::read_link(p).map(|t| t.to_string_lossy().into_owned())
+    fs::read_link(p).map(|t| t.text())
 }
 
 /// A folder with all it holds, as entries below `pre`. Links are kept as links, not followed.
@@ -542,7 +543,7 @@ fn dir_to_zip(dir: &Path, pre: &str, out: &mut Out) -> io::Result<()> {
     for e in all {
         stopped(out.stop)?;
         let md = fs::symlink_metadata(e.path())?;
-        let name = format!("{pre}{}", e.file_name().to_string_lossy());
+        let name = format!("{pre}{}", e.file_name().text());
         if md.is_symlink() {
             out.link(&name, &link_target(&e.path())?, file_stamp(&md))?;
         } else if md.is_dir() {
@@ -1362,7 +1363,7 @@ fn tail<R: Read + Send + 'static>(r: Option<R>) -> std::thread::JoinHandle<Vec<u
 /// Runs a program to its end; "cancel" ends it. An error carries what the program said last.
 fn run(prog: &Path, args: &[String], cwd: Option<&Path>, stop: &AtomicBool) -> io::Result<()> {
     let mut c = Command::new(prog);
-    c.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    c.args(args.iter().map(|a| raw::path(a))).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     if let Some(d) = cwd {
         c.current_dir(d);
     }
@@ -1449,8 +1450,8 @@ fn unpack_with(
     dir: &Path,
     pw: Option<&str>,
 ) -> io::Result<(PathBuf, Vec<String>)> {
-    let a = Some(arc.display().to_string());
-    let d = Some(format!("{}{MAIN_SEPARATOR}", dir.display()));
+    let a = Some(arc.text());
+    let d = Some(format!("{}{MAIN_SEPARATOR}", dir.text()));
     // the Linux programs for these two know no target folder: they are started in it
     let here = d.clone().filter(|_| cfg!(windows));
     let s = |t: &str| Some(t.to_string());
@@ -1461,11 +1462,10 @@ fn unpack_with(
         Kind::Rar => (RAR, vec![s("x"), s("-y"), p("-p").or(s("-p-")), a, d]),
         Kind::Uc2 => (UC2, vec![s("x"), a, d.map(|d| format!("#{d}"))]),
         Kind::Ace => (ACE, vec![s("x"), s("-y"), p("-p"), a, here]),
-        Kind::Seven => (SEVEN, vec![s("x"), s("-y"), Some(format!("-o{}", dir.display())), p("-p"), a]),
-        Kind::Zip if conf.zip_nt => (
-            UNZIP,
-            vec![s("-o"), pw.map(|_| "-P".into()), pw.map(String::from), a, s("-d"), Some(dir.display().to_string())],
-        ),
+        Kind::Seven => (SEVEN, vec![s("x"), s("-y"), Some(format!("-o{}", dir.text())), p("-p"), a]),
+        Kind::Zip if conf.zip_nt => {
+            (UNZIP, vec![s("-o"), pw.map(|_| "-P".into()), pw.map(String::from), a, s("-d"), Some(dir.text())])
+        }
         Kind::Zip => (UNZIP, vec![s("-d"), s("-o"), p("-s"), a, d]),
         Kind::Row(n) => {
             let row = conf
@@ -1473,7 +1473,7 @@ fn unpack_with(
                 .get(n)
                 .filter(|r| !r[2].trim().is_empty())
                 .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, ""))?;
-            let one = [("%A", arc.display().to_string()), ("%D", dir.display().to_string())];
+            let one = [("%A", arc.text()), ("%D", dir.text())];
             return Ok((conf.find(&row[1])?, fill_args(&row[2], &one, ("", &[]))));
         }
         _ => return Err(io::Error::new(io::ErrorKind::NotFound, "")),
@@ -1699,7 +1699,7 @@ fn own_read(
         out.finish()
     };
     let sys = || {
-        let s = |p: &Path| p.display().to_string();
+        let s = |p: &Path| p.text();
         let mut args = vec!["-xf".to_string(), s(arc), "-C".into(), s(tmp)];
         if let Some(pw) = pw {
             args.extend(["--passphrase".to_string(), pw.to_string()]);
@@ -1715,10 +1715,10 @@ fn own_read(
             r => r,
         },
         k if k.is_single() => with(&mut |o| {
-            let name = arc.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            let name = arc.file_name().unwrap_or_default().text();
             // a name without the ending of its format stays whole
             let inner = match conf.kind(&name) {
-                Some(_) => arc.file_stem().unwrap_or_default().to_string_lossy().into_owned(),
+                Some(_) => arc.file_stem().unwrap_or_default().text(),
                 None => name,
             };
             o.file(&inner, file_stamp(&fs::metadata(arc)?))?;
@@ -1771,9 +1771,9 @@ fn brief_path(p: &Path, short: bool) -> PathBuf {
 /// The name of an entry: its path below `base` (`short_base` for the short form) with `paths`, else its file name.
 fn entry_name(p: &Path, b: &Path, base: &Path, short_base: &Path, paths: bool) -> String {
     match (paths, b.strip_prefix(short_base)) {
-        (true, Ok(rel)) => rel.to_string_lossy().into_owned(),
-        (true, Err(_)) => p.strip_prefix(base).unwrap_or(p).to_string_lossy().into_owned(),
-        (false, _) => b.file_name().unwrap_or_default().to_string_lossy().into_owned(),
+        (true, Ok(rel)) => rel.text(),
+        (true, Err(_)) => p.strip_prefix(base).unwrap_or(p).text(),
+        (false, _) => b.file_name().unwrap_or_default().text(),
     }
 }
 
@@ -1814,11 +1814,11 @@ pub fn own_way(req: &Req, conf: &Conf) -> bool {
 
 /// The names of a packing run as its program takes them, seen from the folder `cwd`.
 fn line_names(req: &Req, cwd: &Path, short: bool) -> Vec<String> {
-    let s = |p: &Path| p.display().to_string();
+    let s = |p: &Path| p.text();
     if req.paths {
         let keep = |p: &&PathBuf| req.recurse || !fs::symlink_metadata(p).is_ok_and(|m| m.is_dir());
         let name = |p: &PathBuf| match short {
-            true => crate::sys::short_path(p).file_name().map_or(s(p), |n| n.to_string_lossy().into_owned()),
+            true => crate::sys::short_path(p).file_name().map_or(s(p), |n| n.text()),
             false => s(p.strip_prefix(cwd).unwrap_or(p)),
         };
         // a name must not pass for a switch or a list of names
@@ -1842,7 +1842,7 @@ pub fn pack_line(req: &Req, conf: &Conf) -> io::Result<(PathBuf, Vec<String>, Pa
         Kind::Zip => conf.short_zip,
         _ => false,
     };
-    let s = |p: &Path| p.display().to_string();
+    let s = |p: &Path| p.text();
     let names = line_names(req, &cwd, short);
     let (l, pw, vol) = (req.how.level.unwrap_or(6).clamp(0, 9) as usize, &req.how.pass, req.volume);
     let on = |c: bool, t: &str| c.then(|| t.to_string());

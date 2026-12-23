@@ -4,6 +4,7 @@ use super::{
     Align2, App, Ask, Cmd, Color32, Dlg, FontId, HashMap, Path, PathBuf, Pos2, Rect, Sense, Stroke, StrokeKind, Tool,
     GAP, SIDE, TOOLS,
 };
+use crate::raw::Raw;
 use std::{fs, io};
 
 pub const MAX: usize = 100;
@@ -72,8 +73,8 @@ impl Btn {
 
     /// A button for a file or folder that was dropped on the bar.
     pub fn for_path(p: &Path) -> Btn {
-        let tip = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let path = p.display().to_string();
+        let tip = p.file_name().map(|n| n.text()).unwrap_or_default();
+        let path = p.text();
         let cmd = if p.is_dir() { format!("cd {path}") } else { path };
         Btn { cmd, tip, ..Default::default() }
     }

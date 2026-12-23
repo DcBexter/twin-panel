@@ -6,6 +6,7 @@ use super::{
     PathBuf,
 };
 use crate::place::{at, Desk, Haul, Piece, Place};
+use crate::raw::{self, Raw};
 use egui::{pos2, vec2, Align2, Color32, Sense};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::time::{Duration, UNIX_EPOCH};
@@ -121,7 +122,7 @@ fn key(it: &Item) -> (bool, String) {
 
 /// Takes one entry of a listed folder, a subfolder with what is in it.
 fn visit(e: &fs::DirEntry, rel: &str, o: &Opts, top: bool, stop: &tools::Stop, out: &mut Vec<Item>) -> io::Result<()> {
-    let name = e.file_name().to_string_lossy().into_owned();
+    let name = e.file_name().text();
     if top && o.only.as_ref().is_some_and(|s| !s.contains(&name.to_lowercase())) {
         return Ok(());
     }
@@ -447,7 +448,7 @@ fn target(text: &str, de: bool) -> Result<PathBuf, String> {
     if t.is_empty() {
         return Err(tr(de, "Bitte einen Zielordner angeben.", "Please give a target folder.").into());
     }
-    let p = PathBuf::from(t);
+    let p = raw::path(t);
     if p.exists() && !p.is_dir() {
         return Err(format!("{} {}", t, tr(de, "ist kein Ordner.", "is not a folder.")));
     }
@@ -652,7 +653,7 @@ impl Run {
         let Some(d) = self.pick.show(app, ctx, enter) else {
             return;
         };
-        let s = d.display().to_string();
+        let s = d.text();
         if self.pick_at == 0 {
             self.to_r = s;
         } else {
@@ -1490,7 +1491,7 @@ impl SyncWin {
     /// Takes in the folder picked in the folder tree; a new folder forgets the comparison.
     fn take_folder_pick(&mut self, app: &App, ctx: &egui::Context, enter: bool) {
         if let Some(d) = self.pick.show(app, ctx, enter) {
-            let s = d.display().to_string();
+            let s = d.text();
             if self.pick_at == 0 {
                 self.l = s;
             } else {

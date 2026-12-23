@@ -1,5 +1,6 @@
 //! File tools for the two-panel manager: split/join, text encodings, checksums, multi-rename, notes, compare, sync.
 
+use crate::raw::{At, Raw};
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
@@ -55,7 +56,7 @@ fn read_capped(p: &Path) -> io::Result<Vec<u8>> {
 }
 
 fn file_name(p: &Path) -> io::Result<String> {
-    p.file_name().map(|n| n.to_string_lossy().into_owned()).ok_or_else(|| io::Error::other("path has no file name"))
+    p.file_name().map(|n| n.text()).ok_or_else(|| io::Error::other("path has no file name"))
 }
 
 /// Final path component (both separators); None for "", "." and ".." and for characters Windows forbids in names.
@@ -233,15 +234,15 @@ pub fn decode_file(src: &Path, dst_dir: &Path, rename: bool) -> io::Result<PathB
         codec::decode(&String::from_utf8_lossy(&data)).ok_or_else(|| io::Error::other("nothing to decode"))?;
     let name = match leaf(&stored) {
         Some(n) => n.to_string(),
-        None => format!("{}.out", src.file_stem().map_or("decoded".into(), |s| s.to_string_lossy())),
+        None => format!("{}.out", src.file_stem().map_or("decoded".into(), |s| s.text())),
     };
-    let mut out = dst_dir.join(&name);
+    let mut out = dst_dir.at(&name);
     if rename {
         let (stem, ext) = split_ext(&name);
         let dot = if ext.is_empty() { "" } else { "." };
         let mut n = 2;
         while out.exists() {
-            out = dst_dir.join(format!("{stem} ({n}){dot}{ext}"));
+            out = dst_dir.at(format!("{stem} ({n}){dot}{ext}"));
             n += 1;
         }
     }
@@ -303,7 +304,7 @@ fn walk(
     for e in fs::read_dir(dir)? {
         check(stop)?;
         let e = e?;
-        let name = e.file_name().to_string_lossy().into_owned();
+        let name = e.file_name().text();
         let r = if rel.is_empty() { name } else { format!("{rel}/{name}") };
         let p = e.path();
         if e.file_type()?.is_dir() {
@@ -372,7 +373,7 @@ fn collect_sum_files(dir: &Path, names: &[String], stop: &Stop) -> io::Result<Ve
 
 /// One name as an entry: a folder gives its files below it, a file gives itself, anything else nothing.
 fn files_of_name(dir: &Path, name: &str, stop: &Stop) -> io::Result<Vec<(String, PathBuf, fs::Metadata)>> {
-    let p = dir.join(name);
+    let p = dir.at(name);
     if fs::symlink_metadata(&p)?.is_dir() {
         let mut found = Vec::new();
         walk(&p, name, true, stop, &mut found, usize::MAX)?;
@@ -634,9 +635,9 @@ fn notes_in(file: &Path, dos: bool) -> HashMap<String, String> {
 pub fn notes(dir: &Path) -> HashMap<String, String> {
     let c = note_conf();
     let [first, second] = note_files(c.kind);
-    let mut m = notes_in(&dir.join(first), c.dos);
+    let mut m = notes_in(&dir.at(first), c.dos);
     if c.both {
-        for (n, t) in notes_in(&dir.join(second), c.dos) {
+        for (n, t) in notes_in(&dir.at(second), c.dos) {
             m.entry(n).or_insert(t);
         }
     }
@@ -670,7 +671,7 @@ pub fn set_note_as(dir: &Path, name: &str, text: &str, c: NoteConf) -> io::Resul
     // a comment that is taken away must not come back from the file of the other kind
     let files = note_files(c.kind);
     for f in &files[..if gone && c.both { 2 } else { 1 }] {
-        set_note_in(&dir.join(f), name, &t, c)?;
+        set_note_in(&dir.at(f), name, &t, c)?;
     }
     Ok(())
 }

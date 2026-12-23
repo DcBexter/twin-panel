@@ -395,7 +395,11 @@ pub fn quiet(c: &mut Command) -> &mut Command {
 /// A program that runs unseen and hands back what it printed.
 pub fn output(c: &mut Command) -> io::Result<String> {
     let o = quiet(c).output()?;
-    let text = String::from_utf8_lossy(&o.stdout).trim().to_string();
+    #[cfg(unix)]
+    let text = crate::raw::Raw::text(<std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(&o.stdout));
+    #[cfg(windows)]
+    let text = String::from_utf8_lossy(&o.stdout);
+    let text = text.trim().to_string();
     if o.status.success() || !text.is_empty() {
         Ok(text)
     } else {
@@ -576,7 +580,7 @@ pub fn net_name(path: &Path) -> String {
         s
     }
     #[cfg(not(windows))]
-    path.display().to_string()
+    crate::raw::Raw::text(path)
 }
 
 /// The text fields of a program file's version block as (name, text): versions, product, copyright,

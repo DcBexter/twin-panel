@@ -3,6 +3,7 @@
 use super::{egui, extra, fsops, pack, tools, tr, watch, App, Dlg, Job, Out, Path, PathBuf};
 use crate::arcedit::{self, Change, Clash};
 use crate::fsops::ZipOpt;
+use crate::raw::{At, Raw};
 use std::cell::{Cell, RefCell};
 use std::io;
 use std::sync::Mutex;
@@ -54,7 +55,7 @@ pub fn shown(arc: &Path) -> String {
             let sep = std::path::MAIN_SEPARATOR.to_string();
             format!("{}{sep}{}", shown(&o), name.replace('/', &sep))
         }
-        None => arc.file_name().unwrap_or_default().to_string_lossy().into_owned(),
+        None => arc.file_name().unwrap_or_default().text(),
     }
 }
 
@@ -496,7 +497,7 @@ impl App {
         if let Some((arc, pre)) = p.zip.clone() {
             return self.arc_inner(arc, format!("{pre}{}", e.name));
         }
-        let arc = dir.join(&e.name);
+        let arc = dir.at(&e.name);
         if self.pack_conf().kind_at(&arc).is_some() {
             self.arc_then(arc.clone(), move |app: &mut App| app.goto(a, dir, Some((arc, String::new())), None))
         } else {

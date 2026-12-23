@@ -4,6 +4,7 @@ use super::{
     arch, cmds, conf, conf_data, conf_path, confx, egui, fsops, icon_at, marks, mech, more, picks, places, runas,
     thumbs, tr, vec2, viewer, wire, App, Arc, Cmd, Dlg, Key, Path, PathBuf, MENUS,
 };
+use crate::raw::{self, Raw};
 use conf::Win;
 use conf_data::Ctl;
 
@@ -578,13 +579,13 @@ pub fn often_file(set: &conf::Settings) -> Option<PathBuf> {
 
 pub fn often_read(file: &Path) -> Vec<(PathBuf, u32)> {
     let text = read_small(&file.to_string_lossy()).unwrap_or_default();
-    let row = |l: &str| l.split_once('\t').and_then(|(n, p)| Some((PathBuf::from(p), n.parse().ok()?)));
+    let row = |l: &str| l.split_once('\t').and_then(|(n, p)| Some((raw::path(p), n.parse().ok()?)));
     text.lines().filter_map(row).filter(|r: &(PathBuf, u32)| r.0.is_absolute()).take(10000).collect()
 }
 
 pub fn often_write(file: &Path, often: &[(PathBuf, u32)]) -> std::io::Result<()> {
     std::fs::create_dir_all(file.parent().unwrap_or(Path::new(".")))?;
-    let lines: Vec<String> = often.iter().map(|o| format!("{}\t{}", o.1, o.0.display())).collect();
+    let lines: Vec<String> = often.iter().map(|o| format!("{}\t{}", o.1, o.0.text())).collect();
     std::fs::write(file, lines.join("\n"))
 }
 
@@ -662,11 +663,8 @@ pub fn hist_rows(hist: &[PathBuf], pos: usize, often: &[(PathBuf, u32)], set: &c
     }
     let split = list.len();
     let width = set.num("verlauf.breite", 8, 2000);
-    let rows: Vec<(String, PathBuf)> = list
-        .into_iter()
-        .chain(top.into_iter().map(|o| &o.0))
-        .map(|h| (shorten(&h.display().to_string(), width), h.clone()))
-        .collect();
+    let rows: Vec<(String, PathBuf)> =
+        list.into_iter().chain(top.into_iter().map(|o| &o.0)).map(|h| (shorten(&h.text(), width), h.clone())).collect();
     let at = |d: Option<&PathBuf>, from: usize, to: usize| {
         d.and_then(|d| rows[from..to].iter().position(|r| r.1 == *d)).map(|n| n + from)
     };
@@ -893,7 +891,7 @@ impl App {
             // a start: the built-in menu as a file next to the settings
             match self.menu_start_file(de) {
                 Ok(p) => {
-                    file = p.display().to_string();
+                    file = p.text();
                     win.set.set("sprache.menuedatei", file.clone());
                 }
                 Err(e) => {

@@ -12,6 +12,7 @@ use super::{fs, io, AtomicBool, Duration, HashSet, Instant, OsString, Path, Path
 use super::{walk, Job, Plan};
 #[cfg(all(test, windows))]
 use super::{Command, SystemTime};
+use crate::raw::Raw;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
 use std::sync::{mpsc, Arc};
 
@@ -249,7 +250,7 @@ fn twice(tasks: &[Task]) -> HashSet<OsString> {
 /// A path without upper and lower case: many drives do not tell them apart, on Linux as well. Where one does,
 /// the worst is a question too many.
 pub(super) fn key(p: &Path) -> OsString {
-    p.to_string_lossy().to_lowercase().into()
+    p.text().to_lowercase().into()
 }
 
 /// Whether both names lead to one file or folder, whatever they are called.
@@ -272,7 +273,7 @@ fn inside(dst: &Path, src: &Path) -> bool {
 
 /// The same place, only written with other upper and lower case letters.
 pub fn case_only(src: &Path, dst: &Path) -> bool {
-    let low = |p: &Path| p.to_string_lossy().to_lowercase();
+    let low = |p: &Path| p.text().to_lowercase();
     src != dst && low(src) == low(dst) && same_id(src, dst).unwrap_or(false)
 }
 

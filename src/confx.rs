@@ -1,6 +1,7 @@
 //! The settings pages that keep lists of the user's own (columns, view modes, rules for them),
 //! and the small windows in front of the settings: a line of text, a choice, a file, a set of columns.
 use super::{conf, conf_data, egui, fsops, modes, more, text, tr, vec2, viewer, Align2, Key, Path, PathBuf, Rect};
+use crate::raw::{At, Raw};
 use conf::Win;
 use conf_data::{Ctl, PAGES};
 
@@ -66,7 +67,7 @@ fn folder(dir: &Path) -> Vec<(String, bool)> {
         .into_iter()
         .flatten()
         .flatten()
-        .map(|e| (e.file_name().to_string_lossy().into_owned(), e.path().is_dir()))
+        .map(|e| (e.file_name().text(), e.path().is_dir()))
         .collect();
     rows.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.to_lowercase().cmp(&b.0.to_lowercase())));
     // ponytail: a folder shows its first 5000 entries; type the path for what lies beyond
@@ -79,7 +80,7 @@ impl Front {
     pub fn file(key: &str, now: &str, here: &Path) -> Front {
         let p = Path::new(now);
         let dir = if p.is_dir() { p } else { p.parent().filter(|d| d.is_dir()).unwrap_or(here) }.to_path_buf();
-        Front::File { key: key.into(), typed: dir.display().to_string(), rows: folder(&dir), dir }
+        Front::File { key: key.into(), typed: dir.text(), rows: folder(&dir), dir }
     }
 }
 
@@ -423,7 +424,7 @@ impl Win {
             return;
         }
         if let (Front::File { dir, typed, rows, .. }, Some(d)) = (&mut f, rep.go.take()) {
-            (*typed, *rows, *dir) = (d.display().to_string(), folder(&d), d);
+            (*typed, *rows, *dir) = (d.text(), folder(&d), d);
         }
         self.front_result(f, rep, de);
     }
@@ -434,9 +435,7 @@ impl Win {
         match f {
             Front::Text { text, then, .. } if done => then(self, text.trim().to_string()),
             Front::Pick { then, .. } if picked.is_some() => then(self, picked.unwrap_or(0)),
-            Front::File { key, .. } if chosen.is_some() => {
-                self.put(&key, chosen.unwrap_or_default().display().to_string())
-            }
+            Front::File { key, .. } if chosen.is_some() => self.put(&key, chosen.unwrap_or_default().text()),
             Front::Cols { ref title, .. } if done && title.trim().is_empty() => {
                 self.note = tr(de, "Die Spalten brauchen einen Namen.", "The columns need a name.").into();
                 self.front = Some(f);
@@ -538,7 +537,7 @@ fn file_ui(
     file_typed(ui, de, typed, rep);
     ui.horizontal_wrapped(|ui| {
         for d in fsops::drives() {
-            if ui.button(d.display().to_string()).clicked() {
+            if ui.button(d.text()).clicked() {
                 rep.go = Some(d);
             }
         }
@@ -586,7 +585,7 @@ fn file_rows(ui: &mut egui::Ui, dir: &Path, rows: &[(String, bool)], rep: &mut R
 fn file_row(ui: &mut egui::Ui, dir: &Path, name: &str, is_dir: bool, rep: &mut Reply) {
     let label = if is_dir { format!("[{name}]") } else { name.to_string() };
     if ui.selectable_label(false, label).clicked() {
-        *(if is_dir { &mut rep.go } else { &mut rep.chosen }) = Some(dir.join(name));
+        *(if is_dir { &mut rep.go } else { &mut rep.chosen }) = Some(dir.at(name));
     }
 }
 
