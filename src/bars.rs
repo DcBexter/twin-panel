@@ -1,8 +1,8 @@
 //! The two button bars: buttons of the user's own, bar files, and the window that changes them.
 use super::{
-    cmds, conf, conf_path, ctl, dnd, egui, favs, icons, more, picks, pos2, rgb, runas, sys, text, tr, vec2, wire,
-    wired, Align2, App, Ask, Cmd, Color32, Dlg, FontId, HashMap, Path, PathBuf, Pos2, Rect, Sense, Stroke, StrokeKind,
-    Tool, GAP, SIDE, TOOLS,
+    cmds, conf, conf_path, ctl, dnd, egui, favs, icons, more, picks, pos2, rgb, runas, text, tr, vec2, wire, wired,
+    Align2, App, Ask, Cmd, Color32, Dlg, FontId, HashMap, Path, PathBuf, Pos2, Rect, Sense, Stroke, StrokeKind, Tool,
+    GAP, SIDE, TOOLS,
 };
 use std::{fs, io};
 
@@ -245,8 +245,8 @@ fn load_pic(ctx: &egui::Context, file: &str) -> Option<egui::TextureHandle> {
         {
             // the system's own picture of the file, unless one of its symbols is asked for by number
             let (w, h, px) = match nth {
-                Some(n) => sys::icon_at(&path, n, 32)?,
-                None => sys::shell_image(&path, 32, 4)?,
+                Some(n) => super::sys::icon_at(&path, n, 32)?,
+                None => super::sys::shell_image(&path, 32, 4)?,
             };
             egui::ColorImage::from_rgba_premultiplied([w as usize, h as usize], &px)
         }

@@ -46,6 +46,7 @@ impl App {
     pub fn drive_rows(&mut self, ui: &mut egui::Ui, i: usize) {
         self.drives_ask(ui.ctx());
         let known = self.x.drives.known.lock().map(|k| k.clone()).unwrap_or_default();
+        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
         for d in &self.drives {
             let (label, free, all) = known.get(d).cloned().unwrap_or_default();
             let size = |n| mech::size_text(n, 7, &self.opts.fmt);

@@ -1,6 +1,7 @@
 //! The windows with a list to pick from: folders visited, tabs, command lines. Typing narrows the list, Del takes an
 //! entry off it.
 use super::{egui, form, more, tr, wired, App, Key, PathBuf};
+use std::collections::HashSet;
 
 enum Of {
     /// folders seen on a side; the names on the rows can be shortened
@@ -38,7 +39,9 @@ impl App {
     pub fn list_folders(&mut self, a: usize, thin: bool) {
         let p = &self.panels[a];
         let list = wired::hist_rows(&p.hist, p.hist_pos, &self.x.often, &self.set, thin);
-        let (rows, dirs) = list.rows.into_iter().unzip();
+        // an often used folder that was visited too stands in the list once
+        let mut seen = HashSet::new();
+        let (rows, dirs) = list.rows.into_iter().filter(|r| seen.insert(r.1.clone())).unzip();
         self.list_win(Of::Folders(a, dirs), rows, list.focus);
     }
 
@@ -116,7 +119,8 @@ impl ListWin {
         let mut act = None;
         egui::ScrollArea::vertical().min_scrolled_height(300.0).max_height(300.0).auto_shrink(false).show(ui, |ui| {
             for n in hits {
-                let r = ui.add(egui::Button::selectable(*n == self.cur, &self.rows[*n]).truncate());
+                let row = egui::Button::selectable(*n == self.cur, &self.rows[*n]).truncate();
+                let r = ui.add(row.min_size(egui::vec2(ui.available_width(), 0.0)));
                 if r.clicked() {
                     self.cur = *n;
                 }
@@ -177,10 +181,8 @@ impl ListWin {
             Of::Folders(a, dirs) => {
                 let dir = dirs[n].clone();
                 app.forget_folder(*a, &dir);
-                // the folder can be there twice: visited, and often used
-                let mut at = dirs.iter();
-                self.rows.retain(|_| at.next() != Some(&dir));
-                dirs.retain(|d| *d != dir);
+                self.rows.remove(n);
+                dirs.remove(n);
             }
             Of::Tabs(a) => {
                 let locked = app.tab_panel(*a, n).x.lock != 0;
