@@ -23,6 +23,8 @@ mod ftpdlg;
 mod ftpx;
 mod hash;
 mod listing;
+#[cfg(all(unix, not(target_os = "macos")))]
+mod lnx;
 mod mech;
 mod menus;
 mod modes;
@@ -39,6 +41,8 @@ mod syncdlg;
 mod sys;
 mod thumbs;
 mod tools;
+#[cfg(all(unix, not(target_os = "macos")))]
+mod trashwin;
 mod update;
 mod viewer;
 mod views;
@@ -819,6 +823,9 @@ enum Dlg {
         text: String,
         yes: Option<OnYes>,
     },
+    /// the trash of the freedesktop spec (Linux)
+    #[cfg(all(unix, not(target_os = "macos")))]
+    Trash(Box<trashwin::Win>),
     /// one button per option
     Choice {
         title: String,
@@ -1190,6 +1197,14 @@ impl App {
             (None, false) => {
                 // an entry of the program's own list opens the file first (Enter, double click)
                 if assoc::open_internal(self, &dir, &e.name) {
+                    return;
+                }
+                // Linux: a program starts itself (scripts and console programs in a terminal), never through xdg-open
+                #[cfg(all(unix, not(target_os = "macos")))]
+                if sys::is_program(&dir.join(&e.name)) {
+                    if let Err(err) = lnx::run_program(&dir, &dir.join(&e.name)) {
+                        self.error(err);
+                    }
                     return;
                 }
                 if let Err(err) = open::that_detached(dir.join(&e.name)) {
@@ -1927,7 +1942,11 @@ impl App {
 
     fn desktop(&mut self, a: usize) {
         if let Some(h) = fsops::home() {
-            self.goto(a, h.join("Desktop"), None, None);
+            #[cfg(all(unix, not(target_os = "macos")))]
+            let desk = lnx::desktop_dir().unwrap_or_else(|| h.join("Desktop"));
+            #[cfg(not(all(unix, not(target_os = "macos"))))]
+            let desk = h.join("Desktop");
+            self.goto(a, desk, None, None);
         }
     }
 
@@ -2688,7 +2707,34 @@ impl App {
                     ui.close();
                 }
             }
+            #[cfg(all(unix, not(target_os = "macos")))]
+            self.mount_items(ui, i);
         });
+    }
+
+    /// Linux: unmounted partitions to mount, and the eject of the panel's removable drive.
+    #[cfg(all(unix, not(target_os = "macos")))]
+    fn mount_items(&mut self, ui: &mut egui::Ui, i: usize) {
+        let de = self.de;
+        let cur = self.panels[i].dir.clone();
+        if (sys::removable(&cur) || sys::optical(&cur)) && ui.button(tr(de, "[-Auswerfen-]", "[-Eject-]")).clicked() {
+            let home = fsops::home().unwrap_or_else(|| PathBuf::from("/"));
+            match lnx::unmount(&cur, true) {
+                Ok(()) => self.go = Some((i, home)),
+                Err(e) => self.error(e),
+            }
+            ui.close();
+        }
+        for b in unmounted_cached(ui.ctx()) {
+            let name = if b.label.is_empty() { b.dev.clone() } else { format!("{} ({})", b.label, b.dev) };
+            if ui.button(format!("[+{name}]")).clicked() {
+                match lnx::mount_block(&b.dev) {
+                    Ok(dir) => self.go = Some((i, dir)),
+                    Err(e) => self.error(e),
+                }
+                ui.close();
+            }
+        }
     }
 
     /// Screen readers get the drives as the box's options; no size, so the mouse never hits them.
@@ -3183,6 +3229,8 @@ impl App {
                 keep = self.input_window(ctx, *ask, (title.as_str(), label.as_str()), text, fresh, enter);
             }
             Dlg::Info { title, text } => keep = self.info_window(ctx, title, text, enter),
+            #[cfg(all(unix, not(target_os = "macos")))]
+            Dlg::Trash(w) => keep = w.show(ctx, self.de),
             Dlg::View(v) => keep &= self.viewer_ui(ctx, v),
             Dlg::Tool(t) => {
                 keep = t.show(self, ctx, enter);
@@ -4098,6 +4146,21 @@ impl eframe::App for App {
     }
 }
 
+/// The unmounted partitions for the drive menu. The menu is drawn on every mouse move, so lsblk runs at most every 3 seconds.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn unmounted_cached(ctx: &egui::Context) -> Vec<lnx::Block> {
+    let id = egui::Id::unique("unmounted_blocks");
+    ctx.data_mut(|d| {
+        let old = Instant::now() - Duration::from_secs(60);
+        let (at, list) = d.get_temp_mut_or_insert_with(id, || (old, Vec::<lnx::Block>::new()));
+        if at.elapsed() > Duration::from_secs(3) {
+            *at = Instant::now();
+            *list = lnx::unmounted();
+        }
+        list.clone()
+    })
+}
+
 fn setup(ctx: &egui::Context) {
     more::set_fonts(ctx, None);
     ctx.set_theme(egui::Theme::Light);
@@ -4146,7 +4209,9 @@ fn main() -> eframe::Result {
         .with_title("Twin Panel")
         .with_inner_size([1084.0, 761.0])
         .with_min_inner_size([640.0, 360.0])
-        .with_icon(app_icon());
+        .with_icon(app_icon())
+        // Wayland: the taskbar matches the window with twin-panel.desktop by this id
+        .with_app_id("twin-panel");
     // "save position": the window comes back where and as big as it was
     let conf = conf_path().filter(|_| shot.is_none()).and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
     // only one copy at a time, when the settings say so: the running one comes to the front
@@ -4250,6 +4315,70 @@ fn apply_args(app: &mut App, args: &[String], page: Option<String>, search: Opti
         let a = app.active;
         app.goto(a, d, None, None);
         app.todo.push(Cmd::Search);
+    } else if let Some(d) = plain_path(args) {
+        // a folder or file given as a plain argument (file manager default): its folder opens in the active panel
+        let a = app.active;
+        app.goto(a, d, None, None);
+    }
+}
+
+/// Undoes the %XX escapes of a file URI; an escape that is not hex stays as it is.
+fn percent_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        let hex =
+            b.get(i + 1..i + 3).and_then(|h| std::str::from_utf8(h).ok()).and_then(|h| u8::from_str_radix(h, 16).ok());
+        match (b[i], hex) {
+            (b'%', Some(v)) => {
+                out.push(v);
+                i += 3;
+            }
+            _ => {
+                out.push(b[i]);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// The folder a plain command line argument names (a file gives its folder); options and their values are skipped.
+fn plain_path(args: &[String]) -> Option<PathBuf> {
+    const WITH_VALUE: [&str; 5] = ["--search", "--screenshot", "--settings", "--set", "--run"];
+    args.iter().enumerate().skip(1).find_map(|(i, a)| {
+        if a.starts_with('-') || WITH_VALUE.contains(&args[i - 1].as_str()) {
+            return None;
+        }
+        // desktop launchers pass %U as file:// URIs, with the path percent-encoded
+        let p = match a.strip_prefix("file://") {
+            Some(uri) => PathBuf::from(percent_decode(uri)),
+            None => PathBuf::from(a),
+        };
+        let p = p.canonicalize().ok()?;
+        if p.is_dir() {
+            Some(p)
+        } else {
+            p.parent().map(Path::to_path_buf)
+        }
+    })
+}
+
+#[cfg(test)]
+mod path_arg_tests {
+    use super::*;
+
+    #[test]
+    fn plain_argument_names_a_folder_and_skips_option_values() {
+        assert_eq!(percent_decode("a%20b%C3%A4%zz"), "a b\u{e4}%zz");
+        let dir = std::env::temp_dir();
+        let want = dir.canonicalize().unwrap();
+        let arg = |a: &[&str]| plain_path(&a.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        assert_eq!(arg(&["twin-panel", "--set", dir.to_str().unwrap()]), None);
+        assert_eq!(arg(&["twin-panel", dir.to_str().unwrap()]), Some(want.clone()));
+        let uri = format!("file://{}", dir.to_str().unwrap().replace(' ', "%20"));
+        assert_eq!(arg(&["twin-panel", &uri]), Some(want));
     }
 }
 

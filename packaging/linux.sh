@@ -28,7 +28,7 @@ Section: utils
 Priority: optional
 Installed-Size: $(du -sk "$root/usr" | cut -f1)
 Depends: libc6 (>= 2.39), libgcc-s1, libwayland-client0, libwayland-cursor0, libwayland-egl1, libxkbcommon0, libxkbcommon-x11-0, libx11-6, libx11-xcb1, libxcursor1, libxi6, libegl1, libvulkan1
-Recommends: libarchive-tools, mesa-vulkan-drivers, xdg-utils
+Recommends: libarchive-tools, mesa-vulkan-drivers, xdg-utils, xdg-user-dirs, udisks2, libglib2.0-bin, gvfs, plocate
 Description: Two-panel file manager
 CONTROL
 dpkg-deb --root-owner-group --build "$root" "dist/Twin-Panel-Linux-amd64.deb"

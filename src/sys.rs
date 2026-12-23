@@ -182,7 +182,9 @@ pub fn removable(p: &Path) -> bool {
     {
         p.ancestors().last().is_some_and(|root| unsafe { GetDriveTypeW(wide(root).as_ptr()) } == 2)
     }
-    #[cfg(not(windows))]
+    #[cfg(all(unix, not(target_os = "macos")))]
+    return crate::lnx::device_kind(p).0;
+    #[cfg(target_os = "macos")]
     {
         let _ = p;
         false
@@ -190,13 +192,15 @@ pub fn removable(p: &Path) -> bool {
 }
 
 /// Whether the drive with this root is a hard disk built in.
-/// ponytail: only Windows tells, elsewhere every drive counts as one
+/// ponytail: Linux reads the removable flag of the disk, macOS counts every drive as fixed
 pub fn fixed(root: &Path) -> bool {
     #[cfg(windows)]
     {
         unsafe { GetDriveTypeW(wide(root).as_ptr()) == 3 }
     }
-    #[cfg(not(windows))]
+    #[cfg(all(unix, not(target_os = "macos")))]
+    return !crate::lnx::device_kind(root).0;
+    #[cfg(target_os = "macos")]
     {
         let _ = root;
         true
@@ -210,7 +214,9 @@ pub fn optical(root: &Path) -> bool {
     {
         unsafe { GetDriveTypeW(wide(root).as_ptr()) == 5 }
     }
-    #[cfg(not(windows))]
+    #[cfg(all(unix, not(target_os = "macos")))]
+    return crate::lnx::device_kind(root).1;
+    #[cfg(target_os = "macos")]
     {
         let _ = root;
         false
@@ -605,11 +611,7 @@ pub fn run_keep(dir: &Path, line: &str) -> io::Result<()> {
         c
     };
     #[cfg(all(unix, not(target_os = "macos")))]
-    let mut c = {
-        let mut c = Command::new("x-terminal-emulator");
-        c.args(["-e", "sh", "-c"]).arg(format!("{line}; exec sh"));
-        c
-    };
+    let mut c = crate::lnx::terminal_keep(dir, line)?;
     c.current_dir(dir).spawn().map(|_| ())
 }
 

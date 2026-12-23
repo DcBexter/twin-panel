@@ -1,5 +1,7 @@
 //! Every built-in command under its name (command line, start menu, buttons), the commands that have
 //! no menu entry of their own, and their keys.
+#[cfg(all(unix, not(target_os = "macos")))]
+use super::trashwin;
 use super::{
     bars, cmd_id, conf_path, copydlg, drive_index, drive_name, egui, find, fsops, mech, more, ops, pack, picks, sys,
     thumbs, tools, tr, watch, wired, App, Arc, Ask, Busy, Cmd, Dlg, Duration, Entry, HashMap, Instant, Job, Key, Out,
@@ -1979,6 +1981,15 @@ impl App {
     }
 
     fn place_at(&mut self, h: &Here, k: u8) {
+        // Linux: the trash is a window of its own (restore and empty need the trash spec's files)
+        #[cfg(all(unix, not(target_os = "macos")))]
+        if k == 4 {
+            match trashwin::Win::open() {
+                Ok(w) => self.dlg = Dlg::Trash(Box::new(w)),
+                Err(e) => self.error(e),
+            }
+            return;
+        }
         match sys::place(k) {
             Ok(Some(d)) => self.goto(h.a, d, None, None),
             Ok(None) => {}

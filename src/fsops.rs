@@ -26,6 +26,8 @@ pub struct Entry {
     pub sys: bool,
     /// what the list shows when that is not the name (8.3 forms); empty = the name itself
     pub short: String,
+    /// where a symbolic link points; empty when the entry is no link
+    pub link: String,
 }
 
 impl Entry {
@@ -43,7 +45,7 @@ fn oe<E: ToString>(e: E) -> io::Error {
     io::Error::other(e.to_string())
 }
 
-fn stamp(t: SystemTime) -> (i64, String) {
+pub(crate) fn stamp(t: SystemTime) -> (i64, String) {
     let d: chrono::DateTime<chrono::Local> = t.into();
     (d.timestamp(), d.format("%d.%m.%Y %H:%M").to_string())
 }
@@ -79,7 +81,12 @@ pub fn list_dir(dir: &Path, show_hidden: bool) -> io::Result<Vec<Entry>> {
         if hidden && !show_hidden {
             continue;
         }
-        if md.file_type().is_symlink() {
+        // a link shows the data of its target, and the target is marked in the list
+        let link = match de.file_type() {
+            Ok(t) if t.is_symlink() => fs::read_link(de.path()).map(|p| p.display().to_string()).unwrap_or_default(),
+            _ => String::new(),
+        };
+        if !link.is_empty() {
             if let Ok(m) = fs::metadata(de.path()) {
                 md = m;
             }
@@ -96,6 +103,7 @@ pub fn list_dir(dir: &Path, show_hidden: bool) -> io::Result<Vec<Entry>> {
             order: out.len(),
             hidden,
             sys,
+            link,
             ..Default::default()
         });
     }
@@ -409,7 +417,20 @@ pub fn drives() -> Vec<PathBuf> {
     (0..26u8).filter(|i| mask >> i & 1 == 1).map(|i| PathBuf::from(format!("{}:\\", (b'A' + i) as char))).collect()
 }
 
-#[cfg(not(windows))]
+#[cfg(all(unix, not(target_os = "macos")))]
+pub fn drives() -> Vec<PathBuf> {
+    let mut v = vec![PathBuf::from("/")];
+    v.extend(home());
+    // the real mounts: removable sticks, discs, network and gvfs shares; a bind-mounted file is no drive
+    for d in crate::lnx::mounts().into_iter().map(|m| m.dir).filter(|d| d.is_dir()) {
+        if !v.contains(&d) {
+            v.push(d);
+        }
+    }
+    v
+}
+
+#[cfg(target_os = "macos")]
 pub fn drives() -> Vec<PathBuf> {
     let mut v = vec![PathBuf::from("/")];
     v.extend(home());
@@ -446,7 +467,12 @@ fn label(p: &Path) -> String {
     String::from_utf16_lossy(&buf[..buf.iter().position(|c| *c == 0).unwrap_or(0)])
 }
 
-#[cfg(not(windows))]
+#[cfg(all(unix, not(target_os = "macos")))]
+fn label(p: &Path) -> String {
+    crate::lnx::volume_label(p)
+}
+
+#[cfg(target_os = "macos")]
 fn label(_p: &Path) -> String {
     String::new()
 }
@@ -466,6 +492,13 @@ pub(crate) fn editor_command(path: &Path, editor: &str) -> Command {
         let mut c = Command::new(editor.trim());
         c.arg(path);
         return c;
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        // the default program for text, not for the file's own type (an HTML file would open the browser)
+        if let Some(c) = crate::lnx::text_editor(path) {
+            return c;
+        }
     }
     #[cfg(windows)]
     let mut c = Command::new("notepad.exe");
@@ -507,7 +540,7 @@ pub fn terminal(dir: &Path) -> io::Result<()> {
     #[cfg(target_os = "macos")]
     return Command::new("open").args(["-a", "Terminal", "."]).current_dir(dir).spawn().map(|_| ());
     #[cfg(all(unix, not(target_os = "macos")))]
-    return Command::new("x-terminal-emulator").current_dir(dir).spawn().map(|_| ());
+    return crate::lnx::terminal_in(dir);
 }
 
 /// The files and folders named in `names` (below `dir`, or with their whole path) as one list; what is gone drops out.

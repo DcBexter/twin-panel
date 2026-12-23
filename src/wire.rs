@@ -161,11 +161,44 @@ pub fn sys_fmt() -> mech::Fmt {
     })
 }
 
-// ponytail: outside Windows (and in the tests) a German look stands for the system's;
-// read LC_NUMERIC/LC_TIME here if that ever matters.
+/// Outside Windows the system's look comes from the locale variables: LC_NUMERIC for numbers, LC_TIME for dates.
 #[cfg(not(all(windows, not(test))))]
 pub fn sys_fmt() -> mech::Fmt {
-    mech::Fmt::default()
+    let loc = |cat: &str| {
+        ["LC_ALL", cat, "LANG"].iter().find_map(|k| std::env::var(k).ok().filter(|v| !v.is_empty())).unwrap_or_default()
+    };
+    fmt_from_locale(&loc("LC_NUMERIC"), &loc("LC_TIME"))
+}
+
+/// The look for a numbers locale and a time locale ("de_DE.UTF-8" style). C, POSIX and unknown ones keep the default.
+// ponytail: a few languages and the US and UK date orders; the rest keeps the German look
+#[cfg(not(all(windows, not(test))))]
+fn fmt_from_locale(num: &str, time: &str) -> mech::Fmt {
+    let mut f = mech::Fmt::default();
+    match num.get(..2).unwrap_or_default().to_ascii_lowercase().as_str() {
+        "en" | "ja" | "zh" | "ko" => (f.thousands, f.decimal) = (',', '.'),
+        "fr" => (f.thousands, f.decimal) = (' ', ','),
+        _ => {}
+    }
+    match time.get(..5).unwrap_or_default().to_ascii_lowercase().as_str() {
+        "en_us" => (f.order, f.date_sep, f.h12) = (1, '/', true),
+        "en_gb" => (f.order, f.date_sep) = (0, '/'),
+        _ => {}
+    }
+    f
+}
+
+#[cfg(all(test, not(all(windows, not(test)))))]
+mod locale_tests {
+    use super::*;
+
+    #[test]
+    fn us_english_numbers_and_dates() {
+        let f = fmt_from_locale("en_US.UTF-8", "en_US.UTF-8");
+        assert_eq!((f.thousands, f.decimal, f.order, f.date_sep, f.h12), (',', '.', 1, '/', true));
+        // C and unknown locales keep the German look
+        assert_eq!(fmt_from_locale("C", "POSIX"), mech::Fmt::default());
+    }
 }
 
 /// Takes the "one running copy" lock. `Err(true)`: another copy holds it; `Err(false)`: there is no lock

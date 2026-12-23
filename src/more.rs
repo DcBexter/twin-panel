@@ -585,7 +585,9 @@ pub fn row_pic(e: &Entry, m: &More, place: u8) -> u8 {
 /// A shortcut gets a small arrow in the corner of its picture.
 pub fn overlay(p: &egui::Painter, b: Rect, e: &Entry, m: &More) {
     let ext = e.name.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
-    if m.overlay && !e.is_dir && matches!(ext.as_str(), "lnk" | "url" | "desktop") {
+    // a symbolic link gets the arrow too, folders included
+    let linked = !e.link.is_empty();
+    if m.overlay && (linked || (!e.is_dir && matches!(ext.as_str(), "lnk" | "url" | "desktop"))) {
         let k = b.width() / 16.0;
         let box_ = Rect::from_min_size(b.left_bottom() + vec2(0.0, -7.0 * k), vec2(7.0 * k, 7.0 * k));
         p.rect(box_, 0.0, Color32::WHITE, Stroke::new(1.0, rgb(110, 110, 110)), StrokeKind::Inside);

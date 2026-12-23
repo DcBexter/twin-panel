@@ -104,7 +104,14 @@ fn count_bg(paths: Vec<PathBuf>) -> Count {
     slot
 }
 
+/// Linux links have no suffix; the name is taken as it is.
+#[cfg(not(windows))]
+fn lnk(p: PathBuf) -> PathBuf {
+    p
+}
+
 /// Appends ".lnk" unless the name has it already.
+#[cfg(windows)]
 fn lnk(p: PathBuf) -> PathBuf {
     if p.to_string_lossy().to_lowercase().ends_with(".lnk") {
         p
