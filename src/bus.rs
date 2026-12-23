@@ -22,7 +22,7 @@ struct Door {
 }
 
 impl Door {
-    fn pass(&self, uris: Vec<String>, props: bool) {
+    fn forward(&self, uris: Vec<String>, props: bool) {
         let _ = self.tx.lock().unwrap_or_else(|e| e.into_inner()).send((uris, props));
         self.ctx.request_repaint();
     }
@@ -31,15 +31,15 @@ impl Door {
 #[zbus::interface(name = "org.freedesktop.FileManager1")]
 impl Door {
     fn show_folders(&self, uris: Vec<String>, _startup_id: String) {
-        self.pass(uris, false);
+        self.forward(uris, false);
     }
 
     fn show_items(&self, uris: Vec<String>, _startup_id: String) {
-        self.pass(uris, false);
+        self.forward(uris, false);
     }
 
     fn show_item_properties(&self, uris: Vec<String>, _startup_id: String) {
-        self.pass(uris, true);
+        self.forward(uris, true);
     }
 }
 

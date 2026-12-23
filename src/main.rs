@@ -971,7 +971,7 @@ enum Dlg {
         text: String,
         bad: String,
         /// the program for it will show the password to others
-        open: bool,
+        shows_pass: bool,
         then: Option<OnDone>,
     },
     Pack(Box<arch::Draft>),
@@ -2279,8 +2279,8 @@ impl App {
             1 => m.alt && !m.ctrl,
             _ => false,
         };
-        let sign = Some(key.name()).filter(|n| n.len() == 1 && n.chars().all(|c| c.is_ascii_alphanumeric()));
-        if let (true, Some(n)) = (combo, sign) {
+        let letter = Some(key.name()).filter(|n| n.len() == 1 && n.chars().all(|c| c.is_ascii_alphanumeric()));
+        if let (true, Some(n)) = (combo, letter) {
             self.find_add(&n.to_lowercase());
             return true;
         }
@@ -2311,7 +2311,7 @@ impl App {
             }
             Key::Escape => self.panels[a].find = None,
             // a key that types: its character arrives as text
-            _ if !m.ctrl && !m.alt && !m.command && (sign.is_some() || TYPING.contains(&key)) => {}
+            _ if !m.ctrl && !m.alt && !m.command && (letter.is_some() || TYPING.contains(&key)) => {}
             // every other key ends the search and does its usual work
             _ => {
                 self.panels[a].find = None;
@@ -2639,14 +2639,14 @@ impl App {
         } else {
             key.replace("Strg", "Ctrl").replace("Umschalt", "Shift").replace("Pfeil links", "Left")
         };
-        let salt = egui::IdSalt::new("pic");
+        let spot = egui::IdSalt::new("pic");
         let button = if pics {
-            egui::Button::new((egui::Atom::custom(salt, vec2(size, size)), label))
+            egui::Button::new((egui::Atom::custom(spot, vec2(size, size)), label))
         } else {
             egui::Button::new(label)
         };
         let r = ui.add_enabled_ui(cmd.is_some(), |ui| button.shortcut_text(key).atom_ui(ui)).inner;
-        if let Some(b) = r.rect(salt) {
+        if let Some(b) = r.rect(spot) {
             let pic = cmd.and_then(icons::pic_of);
             let flags = (checked, cells, frame, r.response.hovered());
             paint_menu_cell(ui.painter(), b, flags, pic, size);

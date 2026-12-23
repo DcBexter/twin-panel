@@ -195,7 +195,7 @@ pub struct Item {
     pub name: String,
     pub is_dir: bool,
     pub size: u64,
-    /// sortable time key: minutes-resolution value that grows with time (e.g. ((((year*13+month)*32+day)*24+hour)*60+minute)
+    /// when it was changed, in seconds since 1970; 0 when unknown
     pub mtime: i64,
     /// "dd.mm.yyyy hh:mm" (00:00 when the listing gives only a year), "" when unknown
     pub date: String,
@@ -777,7 +777,7 @@ impl Ftp {
     }
 
     /// Sets the server to text or binary for this file; true = text.
-    fn kind(&mut self, path: &str) -> io::Result<bool> {
+    fn set_kind(&mut self, path: &str) -> io::Result<bool> {
         let text = self.as_text(path);
         if text != self.text {
             self.ok(if text { "TYPE A" } else { "TYPE I" }, 2)?;
@@ -898,7 +898,7 @@ impl Ftp {
     pub fn get_at(&mut self, path: &str, w: &mut dyn Write, max: Option<u64>, from: u64) -> io::Result<u64> {
         let (mut total, mut again) = (from, 0);
         loop {
-            let text = self.kind(path)?;
+            let text = self.set_kind(path)?;
             if text && from > 0 {
                 return Err(invalid("a text transfer cannot be resumed"));
             }
@@ -959,7 +959,7 @@ impl Ftp {
         let (mut total, mut again) = (from, 0);
         r.seek(SeekFrom::Start(from))?;
         loop {
-            let text = self.kind(path)?;
+            let text = self.set_kind(path)?;
             if text && from > 0 {
                 return Err(invalid("a text transfer cannot be resumed"));
             }

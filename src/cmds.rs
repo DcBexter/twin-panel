@@ -314,7 +314,7 @@ pub struct AppX {
     pub sync_cd: bool,
     pub drives: super::drivelist::Drives,
     /// a folder change that must not open a tab or pull the other panel along
-    pub pass: bool,
+    pub plain_move: bool,
     /// the next pasted text is a list of names to mark
     pub paste_sel: bool,
     /// the first button of the menu bar
@@ -1453,7 +1453,7 @@ impl App {
 
     /// A locked tab keeps its folder: going elsewhere opens a new tab first.
     pub fn goto_hook(&mut self, i: usize, dir: &Path) {
-        if self.panels[i].x.lock == 1 && !self.x.pass && self.panels[i].dir != dir {
+        if self.panels[i].x.lock == 1 && !self.x.plain_move && self.panels[i].dir != dir {
             let copy = self.panels[i].clone();
             self.tab_add(i, copy, true);
         }
@@ -1472,7 +1472,7 @@ impl App {
         px.feed.clear();
         self.often_went(i);
         self.mode_auto(i);
-        if !self.x.sync_cd || self.x.pass {
+        if !self.x.sync_cd || self.x.plain_move {
             return;
         }
         // the other panel follows into the folder of the same name, or up
@@ -1487,9 +1487,9 @@ impl App {
         };
         match to.filter(|t| t.is_dir()) {
             Some(t) => {
-                self.x.pass = true;
+                self.x.plain_move = true;
                 self.goto(o, t, None, None);
-                self.x.pass = false;
+                self.x.plain_move = false;
             }
             None => self.x.sync_cd = false,
         }
@@ -2904,9 +2904,9 @@ impl App {
         let p = &self.panels[a];
         if p.x.lock != 0 && p.x.base.is_dir() {
             let base = p.x.base.clone();
-            self.x.pass = true;
+            self.x.plain_move = true;
             self.goto(a, base, None, None);
-            self.x.pass = false;
+            self.x.plain_move = false;
         }
     }
 }
