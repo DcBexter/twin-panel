@@ -1951,7 +1951,7 @@ impl form::Tool for CertAsk {
                 "Vertraue nur, wenn der Fingerabdruck stimmt. Danach gilt für diesen Server nur noch dieses Zertifikat.",
                 "Trust it only when the fingerprint is right. From then on only this certificate counts for this server.",
             ));
-            ui.horizontal(|ui| {
+            more::buttons(ui, |ui| {
                 yes = more::push(ui, tr(de, "Vertrauen", "Trust"));
                 no = more::push(ui, tr(de, "Abbrechen", "Cancel"));
             });

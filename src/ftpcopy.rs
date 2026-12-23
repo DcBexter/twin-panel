@@ -933,7 +933,7 @@ fn question_ui(ctx: &egui::Context, de: bool, q: &mut Question, fmt: &mech::Fmt)
         clash_buttons(ui, de, c, &mut answer);
         clash_rename(ui, de, &mut q.name, &mut answer);
         ui.separator();
-        if more::push(ui, tr(de, "Abbrechen", "Cancel")) {
+        if more::buttons(ui, |ui| more::push(ui, tr(de, "Abbrechen", "Cancel"))) {
             answer = Some(Answer::Cancel);
         }
     });

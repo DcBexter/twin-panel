@@ -317,10 +317,27 @@ pub fn head(ui: &mut egui::Ui, text: impl Into<egui::WidgetText>) -> Rect {
     bar
 }
 
-/// The row of buttons that ends a dialog, a little apart from what stands above it.
+/// The row of buttons that ends a dialog, at its right end and a little apart from what stands above it.
 pub fn buttons<R>(ui: &mut egui::Ui, body: impl FnOnce(&mut egui::Ui) -> R) -> R {
     ui.add_space(6.0);
-    ui.horizontal(body).inner
+    ui.horizontal(|ui| at_end(ui, body)).inner
+}
+
+/// Puts `body` at the right end of a row, its parts in their order.
+pub fn at_end<R>(ui: &mut egui::Ui, body: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let id = ui.scope_id().with("at_end");
+    // as wide as it was the last time; where that is not known yet, the frame is laid out once more
+    let wide = ui.data(|d| d.get_temp::<f32>(id));
+    if !ui.is_sizing_pass() {
+        ui.add_space((ui.available_width() - wide.unwrap_or(f32::INFINITY) - 0.5).max(0.0));
+    }
+    let r = ui.scope(|ui| ui.horizontal(body).inner);
+    let now = r.response.rect.width();
+    if wide.is_none_or(|w| (w - now).abs() > 0.5) {
+        ui.data_mut(|d| d.insert_temp(id, now));
+        ui.ctx().request_discard("a row of buttons got its width");
+    }
+    r.inner
 }
 
 /// The paper a list in a dialog lies on. Its rows are close to each other, as wide as the list and
@@ -875,7 +892,7 @@ pub fn font_ui(
         ui.add(egui::TextEdit::singleline(pt).char_limit(4).desired_width(40.0));
     });
     let mut out = (false, false, false);
-    ui.horizontal(|ui| {
+    buttons(ui, |ui| {
         out.0 = push(ui, "OK");
         out.1 = ui.button(tr(de, "Standardschrift", "Standard font")).clicked();
         out.2 = push(ui, tr(de, "Abbrechen", "Cancel"));
@@ -953,8 +970,10 @@ pub fn table_ui(
             let fresh = |h: &(String, u8)| ["", "#0000ff", "0"][h.1.min(2) as usize].to_string();
             rows.push(heads.iter().map(fresh).collect());
         }
-        out.0 = push(ui, "OK");
-        out.1 = push(ui, tr(de, "Abbrechen", "Cancel"));
+        at_end(ui, |ui| {
+            out.0 = push(ui, "OK");
+            out.1 = push(ui, tr(de, "Abbrechen", "Cancel"));
+        });
     });
     out
 }

@@ -945,7 +945,7 @@ impl App {
             if !d.note.is_empty() {
                 ui.label(d.note.as_str());
             }
-            ui.horizontal(|ui| pack_buttons(ui, d, de, &mut go, &mut tree, keep));
+            more::buttons(ui, |ui| pack_buttons(ui, d, de, &mut go, &mut tree, keep));
         });
         *keep &= !r.should_close();
         if let Some(n) = picked {

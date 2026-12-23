@@ -1289,7 +1289,7 @@ fn chooser_list(ui: &mut egui::Ui, c: &mut Chooser, done: &mut Option<PathBuf>) 
 
 /// Take the picked file, or cancel the chooser.
 fn chooser_buttons(ui: &mut egui::Ui, de: bool, c: &mut Chooser, done: &mut Option<PathBuf>, close: &mut bool) {
-    ui.horizontal(|ui| {
+    more::buttons(ui, |ui| {
         if more::push_if(ui, c.sel.is_some(), tr(de, "Übernehmen", "Take")) {
             *done = c.sel.map(|i| c.dir.join(&c.files[i]));
         }
@@ -1667,7 +1667,7 @@ impl Cmp {
                 "Die Datei auf dem Datenträger ist nicht mehr die, die hier gelesen wurde. Trotzdem ersetzen?",
                 "The file on the disk is no longer the one that was read here. Replace it anyway?",
             ));
-            ui.horizontal(|ui| {
+            more::buttons(ui, |ui| {
                 yes = more::push(ui, tr(de, "Ersetzen", "Replace"));
                 no = more::push(ui, tr(de, "Abbrechen", "Cancel"));
             });
@@ -2000,7 +2000,7 @@ impl Cmp {
             if self.edit && !self.binary {
                 (copy_from, undo) = self.edit_buttons(ui, de, idle);
             }
-            close = more::push(ui, tr(de, "Schließen", "Close"));
+            close = more::at_end(ui, |ui| more::push(ui, tr(de, "Schließen", "Close")));
         });
         if stop {
             if let Some((_, s)) = &self.work {

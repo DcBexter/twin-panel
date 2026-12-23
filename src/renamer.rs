@@ -1864,7 +1864,7 @@ impl Renamer {
                 ui.label(tr(de, "bis:", "to:"));
                 ui.add(egui::DragValue::new(&mut to).range(1..=255));
             });
-            ui.horizontal(|ui| {
+            more::buttons(ui, |ui| {
                 ok = ui.button(tr(de, "Einfügen", "Insert")).clicked();
                 quit = more::push(ui, tr(de, "Abbrechen", "Cancel"));
             });
@@ -1897,7 +1897,7 @@ impl Renamer {
                         .desired_width(280.0),
                 );
                 let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                ui.horizontal(|ui| {
+                more::buttons(ui, |ui| {
                     let can = !name.trim().is_empty();
                     ok = more::push_if(ui, can, tr(de, "Speichern", "Save")) || (enter && can);
                     quit = more::push(ui, tr(de, "Abbrechen", "Cancel"));

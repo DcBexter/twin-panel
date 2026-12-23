@@ -1610,7 +1610,7 @@ impl form::Tool for Import {
         let r = more::modal(ctx, "import").show(ctx, |ui| {
             self.body(ui, de, &mut read);
             ui.separator();
-            ui.horizontal(|ui| {
+            more::buttons(ui, |ui| {
                 let ready = self.plan.is_some() && self.on.contains(&true);
                 go = more::push_if(ui, ready, tr(de, "Übernehmen", "Take over")) || go && ready;
                 no = more::push(ui, tr(de, "Nicht jetzt", "Not now"));

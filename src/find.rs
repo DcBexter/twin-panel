@@ -2378,9 +2378,10 @@ impl form::Tool for Group {
             ok |= self.name_list(ui, &names);
             ui.horizontal(|ui| {
                 define = ui.button(tr(de, "Definieren...", "Define...")).clicked();
-                ui.add_space(120.0);
-                ok |= more::push(ui, "OK");
-                cancel = more::push(ui, tr(de, "Abbrechen", "Cancel"));
+                more::at_end(ui, |ui| {
+                    ok |= more::push(ui, "OK");
+                    cancel = more::push(ui, tr(de, "Abbrechen", "Cancel"));
+                });
             });
         });
         if define {

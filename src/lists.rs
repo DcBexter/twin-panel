@@ -146,7 +146,7 @@ impl ListWin {
 
     fn buttons(&self, ui: &mut egui::Ui, de: bool, any: bool) -> Option<Act> {
         let mut act = None;
-        ui.horizontal(|ui| {
+        more::buttons(ui, |ui| {
             let folders = matches!(self.of, Of::Folders(..));
             let mut push = |ui: &mut egui::Ui, on: bool, text: &str, a: Act| {
                 if more::push_if(ui, on, text) {

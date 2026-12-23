@@ -1034,7 +1034,7 @@ impl form::Tool for With {
             });
             let text = tr(de, "Diesen Dateityp immer damit öffnen", "Always open this file type with it");
             ui.checkbox(&mut self.always, text);
-            ui.horizontal(|ui| {
+            more::buttons(ui, |ui| {
                 let ready = self.sel.is_some() || !self.line.trim().is_empty();
                 ok = (ok && ready) | more::push_if(ui, ready, "OK");
                 cancel = more::push(ui, tr(de, "Abbrechen", "Cancel"));

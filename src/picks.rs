@@ -267,7 +267,7 @@ impl TreeWin {
         let (mut toggle, mut abort) = (false, false);
         let closed = form::window(ctx, "treescan", tr(de, "Verzeichnisbaum", "Directory tree"), 300.0, |ui| {
             ui.label(format!("{} {n}", tr(de, "Verzeichnisse gelesen:", "Folders read:")));
-            ui.horizontal(|ui| {
+            more::buttons(ui, |ui| {
                 toggle = ui.button(if paused { tr(de, "Weiter", "Resume") } else { "Pause" }).clicked();
                 abort = more::push(ui, tr(de, "Abbrechen", "Cancel"));
             });
@@ -969,7 +969,7 @@ impl form::Tool for VersionWin {
                 _ => open_props = other_tab(ui, de),
             }
             ui.separator();
-            ok = more::push(ui, "OK");
+            more::buttons(ui, |ui| ok = more::push(ui, "OK"));
         });
         self.readonly = ro;
         self.hidden = hid;

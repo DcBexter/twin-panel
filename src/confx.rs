@@ -544,7 +544,7 @@ fn file_ui(
         }
     });
     file_rows(ui, dir, rows, rep);
-    ui.horizontal(|ui| {
+    more::buttons(ui, |ui| {
         if ui.button(tr(de, "Diesen Ordner nehmen", "Take this folder")).clicked() {
             rep.chosen = Some(dir.to_path_buf());
         }
@@ -625,8 +625,10 @@ fn cols_ui(
         if ui.add_enabled(cols.len() < 20, egui::Button::new(tr(de, "Spalte hinzufügen", "Add column"))).clicked() {
             cols.push((tr(de, "Datum und Zeit", "Date and time").into(), "110".into(), false, "1".into()));
         }
-        rep.done = more::push(ui, "OK");
-        rep.cancel = ui.button(cancel_text).clicked();
+        more::at_end(ui, |ui| {
+            rep.done = more::push(ui, "OK");
+            rep.cancel = more::push(ui, cancel_text);
+        });
     });
 }
 

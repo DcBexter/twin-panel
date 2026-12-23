@@ -247,8 +247,10 @@ impl form::Tool for FileWin {
                     ))
                     .clicked();
                 tree = more::push(ui, tr(de, "Verzeichnisbaum", "Folder tree"));
-                ok |= more::push(ui, "OK");
-                cancel = more::push(ui, tr(de, "Abbrechen", "Cancel"));
+                more::at_end(ui, |ui| {
+                    ok |= more::push(ui, "OK");
+                    cancel = more::push(ui, tr(de, "Abbrechen", "Cancel"));
+                });
             });
         });
         if plus {
@@ -393,8 +395,10 @@ impl form::Tool for CommentWin {
             ui.horizontal(|ui| {
                 ui.checkbox(&mut self.dos, tr(de, "Benutze OEM (DOS)-Schrift", "Use OEM (DOS) font"));
                 ui.label(self.text.chars().count().to_string());
-                ok = ui.button("F2 OK").clicked();
-                cancel = more::push(ui, tr(de, "Abbrechen", "Cancel"));
+                more::at_end(ui, |ui| {
+                    ok = more::push(ui, "F2 OK");
+                    cancel = more::push(ui, tr(de, "Abbrechen", "Cancel"));
+                });
             });
         });
         if closed || cancel {

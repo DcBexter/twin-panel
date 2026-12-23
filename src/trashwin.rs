@@ -147,7 +147,7 @@ impl form::Tool for Win {
             if let Some(all) = self.ask {
                 return self.sure(ui, all, de);
             }
-            ui.horizontal(|ui| close = self.buttons(ui, ready, de));
+            more::buttons(ui, |ui| close = self.buttons(ui, ready, de));
         });
         !(closed || close)
     }

@@ -213,7 +213,7 @@ impl App {
                 let note = b.note.lock().map(|n| n.clone()).unwrap_or_default();
                 ui.add(egui::Label::new(note).truncate());
             });
-            ui.horizontal(|ui| {
+            more::buttons(ui, |ui| {
                 if b.can_background {
                     background = ui.button(tr(de, "Hintergrund", "Background")).clicked();
                 }

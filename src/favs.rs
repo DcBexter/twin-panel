@@ -160,7 +160,7 @@ impl App {
                 let b = egui::Button::new(tr(de, "Aktuelles Verzeichnis hinzufügen", "Add current directory"));
                 add = ui.add_enabled(!known && self.hot.len() < MAX, b).clicked();
                 edit = ui.button(tr(de, "Bearbeiten …", "Edit …")).clicked();
-                *keep &= !more::push(ui, tr(de, "Schließen", "Close"));
+                *keep &= !more::at_end(ui, |ui| more::push(ui, tr(de, "Schließen", "Close")));
             });
         });
         *keep &= !r.should_close();
