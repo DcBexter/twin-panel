@@ -1,14 +1,17 @@
-<h1><img src="packaging/icon.png" alt="" width="44" align="top"> Twin Panel</h1>
+<h1 align="center"><img src="packaging/icon.png" alt="" width="44" align="top"> Twin Panel</h1>
 
-[![Version](https://img.shields.io/github/v/release/DcBexter/twin-panel?label=Version)](../../releases/latest)
-[![Build](https://img.shields.io/github/actions/workflow/status/DcBexter/twin-panel/ci.yml?branch=main&label=Build)](../../actions/workflows/ci.yml)
-[![Sicherheit](https://img.shields.io/github/actions/workflow/status/DcBexter/twin-panel/github-code-scanning%2Fcodeql?label=Sicherheit)](../../actions/workflows/github-code-scanning/codeql)
-[![Downloads](https://img.shields.io/github/downloads/DcBexter/twin-panel/total?label=Downloads)](../../releases)
-[![Ko-fi](https://img.shields.io/badge/Ko--fi-unterst%C3%BCtzen-FF5E5B?logo=kofi&logoColor=white)](https://ko-fi.com/DcBexter)
+<p align="center">
+<a href="../../releases/latest"><img src="https://img.shields.io/github/v/release/DcBexter/twin-panel?label=Version" alt="Version"></a>
+<a href="../../actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/DcBexter/twin-panel/ci.yml?branch=main&amp;label=Build" alt="Build"></a>
+<a href="../../actions/workflows/github-code-scanning/codeql"><img src="https://img.shields.io/github/actions/workflow/status/DcBexter/twin-panel/github-code-scanning%2Fcodeql?label=Sicherheit" alt="Sicherheit"></a>
+<a href="../../releases"><img src="https://img.shields.io/github/downloads/DcBexter/twin-panel/total?label=Downloads" alt="Downloads"></a>
+<a href="https://ko-fi.com/DcBexter"><img src="https://img.shields.io/badge/Ko--fi-unterst%C3%BCtzen-FF5E5B?logo=kofi&amp;logoColor=white" alt="Ko-fi"></a>
+</p>
 
-**Dateimanager mit zwei Fenstern für Windows und Linux**
+<p align="center"><b>Dateimanager mit zwei Fenstern für Windows und Linux</b><br>
+Deutsch und Englisch, kostenlos und ohne Anmeldung</p>
 
-Kopieren, vergleichen, synchronisieren, packen, umbenennen und FTP, alles auch über die Tastatur. Deutsch und Englisch, kostenlos und ohne Anmeldung.
+Kopieren, vergleichen, synchronisieren, packen, umbenennen und FTP, alles auch über die Tastatur.
 
 ## Herunterladen
 
