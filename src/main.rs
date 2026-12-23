@@ -4116,6 +4116,8 @@ impl eframe::App for App {
     /// The folders, the order and the cursor as they are now; of several copies only the first one, so that a window
     /// left open for long does not undo what was changed in another.
     fn on_exit(&mut self) {
+        #[cfg(all(unix, not(target_os = "macos")))]
+        clip::real::hand_over();
         if self.x.first {
             self.save_conf();
         }
