@@ -8,7 +8,7 @@ repository = "https://github.com/DcBexter/twin-panel"
 
 [dependencies]
 eframe = "0.37"
-image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "bmp"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "bmp", "webp", "tiff", "tga", "pnm", "qoi", "ico"] }
 zip = { version = "9.3", default-features = false, features = ["deflate-flate2-zlib-rs", "chrono"] }
 flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }

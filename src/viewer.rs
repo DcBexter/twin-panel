@@ -5,6 +5,10 @@ use super::{
 };
 use std::borrow::Cow;
 use std::io;
+use std::time::{Duration, Instant};
+
+mod find;
+mod pic;
 
 /// What is shown: a file on disk, a file inside a ZIP archive (archive, name inside), or bytes from
 /// elsewhere (title, bytes, whether more would have followed).
@@ -48,8 +52,7 @@ pub fn val(s: &conf::Settings, k: &str) -> String {
 /// Files the system's player gets instead, and pictures only another program can show.
 pub const MEDIA: [&str; 14] =
     ["avi", "wav", "mp3", "mp4", "mkv", "mov", "wmv", "mpg", "mpeg", "ogg", "flac", "m4a", "mid", "webm"];
-pub const OTHER_PICS: [&str; 12] =
-    ["tif", "tiff", "webp", "ico", "pcx", "tga", "psd", "jp2", "heic", "svg", "wmf", "emf"];
+pub const OTHER_PICS: [&str; 8] = ["pcx", "psd", "jp2", "heic", "svg", "wmf", "emf", "dds"];
 
 /// The code pages of the menu: number (0 to 2 are the system's Windows, DOS and Mac sets), name.
 const PAGES: [(u32, &str, &str); 20] = [
@@ -107,6 +110,12 @@ pub enum Act {
     Fit,
     FitBig,
     Center,
+    TurnR,
+    TurnL,
+    Mirror,
+    PicZoom(i8),
+    PicReset,
+    Goto,
     Conf,
     SavePos,
     Zoom(u16),
@@ -129,7 +138,9 @@ const FILE: [Item; 8] = [
     SEP,
     ("Beenden", "Exit", "Esc", Act::Close),
 ];
-const EDIT: [Item; 10] = [
+const EDIT: [Item; 12] = [
+    ("Zu Position springen...", "Go to position...", "Strg+G", Act::Goto),
+    SEP,
     ("Als Text kopieren", "Copy as text", "Strg+C", Act::Copy),
     ("Als Hex-Zeichen kopieren", "Copy as hex characters", "Strg+Umschalt+C", Act::CopyHex),
     ("Alles markieren", "Select all", "Strg+A", Act::All),
@@ -141,7 +152,7 @@ const EDIT: [Item; 10] = [
     ("Ziel herunterladen als...", "Download target as...", "", Act::Download),
     ("Alle URLs kopieren", "Copy all URLs", "", Act::Urls),
 ];
-const OPTS: [Item; 20] = [
+const OPTS: [Item; 27] = [
     ("1 nur Text", "1 Text only", "1", Act::Mode(1)),
     ("2 Binär", "2 Binary", "2", Act::Mode(2)),
     ("3 Hexadezimal", "3 Hexadecimal", "3", Act::Mode(3)),
@@ -161,6 +172,13 @@ const OPTS: [Item; 20] = [
     ("Nur größere Bilder anpassen", "Fit larger pictures only", "", Act::FitBig),
     ("Bilder zentrieren", "Center pictures", "", Act::Center),
     SEP,
+    ("Nach rechts drehen", "Turn right", "R", Act::TurnR),
+    ("Nach links drehen", "Turn left", "Umschalt+R", Act::TurnL),
+    ("Spiegeln", "Mirror", "M", Act::Mirror),
+    ("Vergrößern", "Zoom in", "+", Act::PicZoom(1)),
+    ("Verkleinern", "Zoom out", "-", Act::PicZoom(-1)),
+    ("Originalgröße", "Original size", "0", Act::PicReset),
+    SEP,
     ("Konfigurieren...", "Configure...", "", Act::Conf),
 ];
 
@@ -171,6 +189,8 @@ pub struct Find {
     pub words: bool,
     pub back: bool,
     pub hex: bool,
+    /// the text is a regular expression (text views only)
+    pub regex: bool,
 }
 
 /// What decides how a file opens.
@@ -222,8 +242,23 @@ pub struct Viewer {
     /// what is marked: where the marking began and where it ends now, as places in `text` or `bytes`
     pub sel: (usize, usize),
     drag: bool,
-    pic: Option<egui::ColorImage>,
+    /// the pictures of the file: one, or the frames of an animation
+    frames: Vec<pic::Frame>,
+    /// the frame on screen and when it came up
+    frame: usize,
+    shown_since: Option<Instant>,
+    /// quarter turns clockwise and mirroring of the picture, as the user set them
+    turn: u8,
+    flip: bool,
+    /// the scale the picture is drawn at when it is not fitted; none = the zoom percent
+    pscale: Option<f32>,
+    /// the scale drawn last, for zooming from it
+    pshown: f32,
+    /// how far the picture is dragged from its place
+    pan: egui::Vec2,
+    /// the texture of the frame, with the frame, quarter turns and mirroring it shows
     tex: Option<egui::TextureHandle>,
+    tex_key: (usize, u8, bool),
     links: Vec<String>,
     off: egui::Vec2,
     page: f32,
@@ -342,14 +377,6 @@ fn utf16(b: &[u8]) -> String {
     let w: Vec<u16> =
         b.as_chunks::<2>().0.iter().map(|c| if be { u16::from_be_bytes(*c) } else { u16::from_le_bytes(*c) }).collect();
     String::from_utf16_lossy(&w)
-}
-
-fn picture(b: &[u8]) -> Option<egui::ColorImage> {
-    let img = image::load_from_memory(b).ok()?;
-    // ponytail: a picture is drawn from at most 4096 points a side; a bigger one is made smaller first
-    let img = if img.width().max(img.height()) > 4096 { img.thumbnail(4096, 4096) } else { img };
-    let rgba = img.to_rgba8();
-    Some(egui::ColorImage::from_rgba_unmultiplied([rgba.width() as usize, rgba.height() as usize], rgba.as_raw()))
 }
 
 const ENTITIES: [(&str, &str); 14] = [
@@ -689,6 +716,7 @@ impl Viewer {
             f => f,
         };
         self.cp = None;
+        (self.turn, self.flip) = (0, false);
         let m = self.auto(self.c.pics);
         if !self.set_mode(m) {
             let m = self.auto(false);
@@ -756,8 +784,8 @@ impl Viewer {
                 }
             }
             2 | 3 => {}
-            4 => match picture(b) {
-                Some(p) => (self.pic, self.tex) = (Some(p), None),
+            4 => match pic::decode(b) {
+                Some(f) => self.frames = f,
                 None => return false,
             },
             5 => {
@@ -769,10 +797,20 @@ impl Viewer {
             _ => return false,
         }
         (self.mode, self.text, self.links, self.sel) = (m, text, links, (0, 0));
+        // a picture starts at its first frame, fitted, unmoved and as it is in the file
+        (self.frame, self.shown_since, self.pscale, self.pan, self.tex) = (0, None, None, egui::Vec2::ZERO, None);
         self.chars = table(self.page_now());
         self.goto = Some(0.0);
         self.build(self.want(usize::MAX));
         true
+    }
+
+    /// Draws the picture at scale `s` from now on, instead of fitting it to the window.
+    fn zoom_to(&mut self, s: f32) {
+        let s = s.clamp(0.05, 16.0);
+        // the drag keeps its place relative to the picture
+        self.pan *= s / self.pshown.max(f32::MIN_POSITIVE);
+        (self.pscale, self.fit, self.pshown) = (Some(s), false, s);
     }
 
     pub fn texty(&self) -> bool {
@@ -831,7 +869,7 @@ impl Viewer {
 
     #[cfg(test)]
     pub fn pic_size(&self) -> Option<[usize; 2]> {
-        self.pic.as_ref().filter(|_| self.mode == 4).map(|p| p.size)
+        self.frames.first().filter(|_| self.mode == 4).map(|p| p.img.size)
     }
 
     fn row_at(&self, off: usize) -> usize {
@@ -926,6 +964,9 @@ impl Viewer {
     pub fn search(&mut self, back: bool, de: bool) {
         let f = self.find.clone();
         let texty = self.texty();
+        if f.regex && texty && !f.hex {
+            return self.search_re(&f, back, de);
+        }
         let raw = f.hex && !texty;
         let Some(needle) = self.needle(&f, raw, texty, de) else {
             return;
@@ -941,6 +982,47 @@ impl Viewer {
             }
             None => self.note = format!("{} {}", tr(de, "Nicht gefunden:", "Not found:"), f.text),
         }
+    }
+
+    /// Looks for a regular expression in the text, from the marked hit on; `back` = towards the start.
+    fn search_re(&mut self, f: &Find, back: bool, de: bool) {
+        let re = match find::compile(&f.text, f.case, f.words) {
+            Ok(re) => re,
+            Err(e) => {
+                self.note = format!("{} {e}", tr(de, "Ungültiger Ausdruck:", "Invalid expression:"));
+                return;
+            }
+        };
+        let (a, b) = (self.sel.0.min(self.sel.1), self.sel.0.max(self.sel.1));
+        let hit = if back {
+            let end = if a == b && a == 0 { self.text.len() } else { a };
+            find::prev(&re, &self.text, end)
+        } else {
+            find::next(&re, &self.text, a + (a != b) as usize)
+        };
+        match hit {
+            Some((p, e)) => {
+                (self.sel, self.show) = ((p, e), Some(p));
+                self.note.clear();
+            }
+            None => self.note = format!("{} {}", tr(de, "Nicht gefunden:", "Not found:"), f.text),
+        }
+    }
+
+    /// Puts the place at `pct` per cent of the file in view, at the top of the screen.
+    pub fn jump(&mut self, pct: f64) {
+        let mut at = (self.len() as f64 * pct / 100.0) as usize;
+        if self.texty() {
+            while at < self.text.len() && !self.text.is_char_boundary(at) {
+                at += 1;
+            }
+        }
+        (self.sel, self.show) = ((at, at), Some(at.min(self.len())));
+    }
+
+    /// Turns the picture by `q` quarters clockwise.
+    fn turn_by(&mut self, q: u8) {
+        self.turn = (self.turn + q) % 4;
     }
 
     /// The bytes the search looks for: hex pairs, or the text in the form the view holds it.
@@ -1071,6 +1153,7 @@ impl Viewer {
             Act::Next | Act::Prev => self.list.len() > 1,
             Act::Reload => !matches!(self.list.get(self.at), Some(Src::Mem(..))),
             Act::Copy | Act::CopyHex => self.sel.0 != self.sel.1,
+            Act::TurnR | Act::TurnL | Act::Mirror | Act::PicZoom(_) | Act::PicReset => self.mode == 4,
             Act::Url | Act::Download => self.url_here().is_some(),
             _ => true,
         }
@@ -1099,6 +1182,7 @@ impl Viewer {
                 (Key::A, true, _) => Act::All,
                 (Key::P, true, _) => Act::Print,
                 (Key::F, true, _) | (Key::F7, ..) => Act::Find,
+                (Key::G, true, _) => Act::Goto,
                 (_, true, _) if !matches!(key, Key::Home | Key::End) => continue,
                 (Key::F3, _, true) => Act::Back,
                 (Key::F3, ..) => Act::Again,
@@ -1111,6 +1195,12 @@ impl Viewer {
                 (Key::N, ..) => Act::Next,
                 (Key::P, ..) => Act::Prev,
                 (Key::Q, ..) => Act::Close,
+                (Key::R, _, true) => Act::TurnL,
+                (Key::R, ..) => Act::TurnR,
+                (Key::M, ..) => Act::Mirror,
+                (Key::Plus | Key::Equals, ..) => Act::PicZoom(1),
+                (Key::Minus, ..) => Act::PicZoom(-1),
+                (Key::Num0, ..) => Act::PicReset,
                 _ if digit.is_some() => Act::Mode(digit.unwrap_or(0) as u8 + 1),
                 _ => {
                     self.move_key(key, m.shift);
@@ -1271,6 +1361,7 @@ impl Viewer {
                 1 => tr(de, "Speichern unter:", "Save as:"),
                 2 => tr(de, "Suchen nach:", "Find:"),
                 3 => tr(de, "Codeseite (Zahl):", "Code page (number):"),
+                5 => tr(de, "Position in Prozent:", "Position in percent:"),
                 _ => tr(de, "Herunterladen nach:", "Download to:"),
             });
             let te = ui
@@ -1284,6 +1375,7 @@ impl Viewer {
                 ui.checkbox(&mut find.words, tr(de, "Als ganzes Wort", "As a whole word"));
                 ui.checkbox(&mut find.back, tr(de, "Rückwärts", "Backwards"));
                 ui.checkbox(&mut find.hex, "Hex");
+                ui.checkbox(&mut find.regex, tr(de, "Regulärer Ausdruck", "Regular expression"));
             }
             if (te.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter))) || ui.button("OK").clicked() {
                 acts.push(Act::Ok);
@@ -1401,24 +1493,62 @@ impl Viewer {
         }
     }
 
+    /// Draws the picture: fitted or at its scale, turned and mirrored as set, dragged by the mouse, animated.
     fn picture_ui(&mut self, ui: &mut egui::Ui, max_h: f32) {
-        let Some(img) = &self.pic else {
+        if self.frames.is_empty() {
+            return;
+        }
+        self.animate(ui.ctx());
+        let key = (self.frame, self.turn, self.flip);
+        if self.tex.is_none() || self.tex_key != key {
+            let img = pic::turn(&self.frames[self.frame].img, self.turn, self.flip);
+            self.tex = Some(ui.ctx().load_texture("view", img, egui::TextureOptions::LINEAR));
+            self.tex_key = key;
+        }
+        let Some(tex) = self.tex.as_ref() else {
             return;
         };
-        let tex =
-            self.tex.get_or_insert_with(|| ui.ctx().load_texture("view", img.clone(), egui::TextureOptions::LINEAR));
-        let orig = vec2(img.size[0] as f32, img.size[1] as f32);
+        let (id, orig) = (tex.id(), tex.size_vec2());
         let room = vec2(ui.available_width(), max_h);
         let fit = self.fit && (!self.fit_big || orig.x > room.x || orig.y > room.y);
-        let size =
-            if fit { orig * (room.x / orig.x).min(room.y / orig.y) } else { orig * (self.zoom.max(25) as f32 / 100.0) };
-        let center = self.center;
-        egui::ScrollArea::both().max_height(max_h).auto_shrink(false).show(ui, |ui| {
-            let (rect, _) = ui.allocate_exact_size(size.max(room), Sense::hover());
-            let place =
-                if center { Rect::from_center_size(rect.center(), size) } else { Rect::from_min_size(rect.min, size) };
-            egui::Image::new((tex.id(), size)).paint_at(ui, place);
-        });
+        let scale = if fit {
+            (room.x / orig.x.max(1.0)).min(room.y / orig.y.max(1.0))
+        } else {
+            self.pscale.unwrap_or(self.zoom.max(25) as f32 / 100.0)
+        };
+        self.pshown = scale;
+        let (rect, resp) = ui.allocate_exact_size(room, Sense::click_and_drag());
+        if resp.dragged() {
+            self.pan += resp.drag_delta();
+        }
+        let wheel = if resp.hovered() { ui.input(|i| i.smooth_scroll_delta.y) } else { 0.0 };
+        if wheel != 0.0 {
+            self.zoom_to(if wheel > 0.0 { scale * 1.1 } else { scale / 1.1 });
+        }
+        let size = orig * scale;
+        let base = if self.center { rect.center() } else { rect.min + size / 2.0 };
+        let place = Rect::from_center_size(base + self.pan, size);
+        ui.painter().with_clip_rect(rect).image(
+            id,
+            place,
+            Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+            Color32::WHITE,
+        );
+    }
+
+    /// Moves an animation on to the frame due now, and asks for the next repaint when it is due.
+    fn animate(&mut self, ctx: &egui::Context) {
+        if self.frames.len() < 2 {
+            return;
+        }
+        let now = Instant::now();
+        let since = *self.shown_since.get_or_insert(now);
+        let elapsed = now.saturating_duration_since(since).as_millis() as u64;
+        let (f, into) = pic::step(&self.frames, self.frame, elapsed);
+        self.frame = f;
+        self.shown_since = now.checked_sub(Duration::from_millis(into)).or(Some(now));
+        let left = self.frames[f].delay_ms.saturating_sub(into).max(1);
+        ctx.request_repaint_after(Duration::from_millis(left));
     }
 }
 
@@ -1813,6 +1943,15 @@ impl App {
                 v.set_mode(if v.mode == 4 { 1 } else { v.mode });
             }
             Act::Wrap => (v.wrap, v.cols) = (!v.wrap, 0),
+            Act::Goto => v.ask(5, String::new()),
+            Act::TurnR | Act::TurnL if v.mode == 4 => v.turn_by(if a == Act::TurnR { 1 } else { 3 }),
+            Act::Mirror if v.mode == 4 => v.flip = !v.flip,
+            Act::PicZoom(d) if v.mode == 4 => {
+                let base = if v.fit { v.pshown } else { v.pscale.unwrap_or(v.zoom as f32 / 100.0) };
+                v.zoom_to(if d > 0 { base * 1.25 } else { base / 1.25 });
+            }
+            Act::PicReset if v.mode == 4 => v.zoom_to(1.0),
+            Act::TurnR | Act::TurnL | Act::Mirror | Act::PicZoom(_) | Act::PicReset => {}
             Act::Caret => v.caret = !v.caret,
             Act::Fit => v.fit = !v.fit,
             Act::FitBig => v.fit_big = !v.fit_big,
@@ -1909,6 +2048,13 @@ fn prompt_ok(v: &mut Viewer, base: &Path, de: bool) {
             v.search(v.find.back, de);
             return;
         }
+        5 => match text.trim().trim_end_matches('%').trim().replace(',', ".").parse::<f64>() {
+            Ok(p) if (0.0..=100.0).contains(&p) => {
+                v.jump(p);
+                String::new()
+            }
+            _ => tr(de, "Eine Zahl von 0 bis 100 eingeben.", "Type a number from 0 to 100.").into(),
+        },
         3 => match text.parse::<u32>().ok().filter(|n| sys::decode(*n, b"a").is_some()) {
             Some(n) => {
                 v.cp = Some(n);
