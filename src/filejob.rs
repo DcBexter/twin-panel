@@ -1,11 +1,17 @@
 //! Copying, moving and deleting beside the window: neither a big file nor a huge tree nor a slow drive stops it.
 //! The job (`fsops::Job`) decides and asks; what takes time runs here, one piece at a time, in a thread.
+#[cfg(unix)]
+use super::dir_mode;
+#[cfg(windows)]
+use super::wide;
 use super::{
     copy_link, count_until, free_name, get_attrs, mech, oe, persist_new, same_dev, set_attrs, special, vol_info,
 };
-use super::{fs, io, wide, AtomicBool, Duration, HashSet, Instant, OsString, Path, PathBuf, Read, Task, Write};
+use super::{fs, io, AtomicBool, Duration, HashSet, Instant, OsString, Path, PathBuf, Read, Task, Write};
 #[cfg(test)]
-use super::{walk, Command, Job, Plan, SystemTime};
+use super::{walk, Job, Plan};
+#[cfg(all(test, windows))]
+use super::{Command, SystemTime};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
 use std::sync::{mpsc, Arc};
 
