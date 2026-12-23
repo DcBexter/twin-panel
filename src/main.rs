@@ -28,6 +28,7 @@ mod menus;
 mod modes;
 mod more;
 mod ops;
+mod overask;
 mod pack;
 mod panes;
 mod picks;
@@ -936,6 +937,14 @@ const TYPING: [Key; 12] = [
 
 fn cmd_id() -> egui::Id {
     egui::Id::unique("cmdline")
+}
+
+/// What the window of a running job does with it.
+#[derive(PartialEq)]
+enum JobAct {
+    Beside,
+    Queue,
+    Cancel,
 }
 
 impl App {
@@ -2143,6 +2152,7 @@ impl App {
             ask_readonly: o.ask_readonly,
             ask_hidden: o.ask_hidden,
             ask_nonempty: o.ask_nonempty,
+            ask_errors: true,
             zip_level: o.zip_level,
             keep_broken: self.set.on("zip.behalte_defekte_dateien"),
             precount: self.set.on("operation.vor_dem_kopieren"),
@@ -2152,7 +2162,10 @@ impl App {
 
     /// Steps the running copy; when it is done, its sound plays, the panels reread and its errors are shown.
     fn step_job(&mut self, ctx: &egui::Context) {
-        if self.job.as_mut().is_some_and(|j| j.step(Duration::from_millis(12))) {
+        let ends = self.job.as_mut().is_some_and(|j| j.step(Duration::from_millis(12)));
+        // a big file: the window looks again now and then; many small ones: at once
+        let slow = self.job.as_ref().is_some_and(|j| j.busy() || j.paused || j.ask.is_some());
+        if ends {
             let job = self.job.take().unwrap();
             self.job_sound(&job);
             self.reload();
@@ -2164,16 +2177,21 @@ impl App {
             }
             self.job_after(job.errors.is_empty());
         }
-        ctx.request_repaint();
+        ctx.request_repaint_after(Duration::from_millis(if slow { 40 } else { 0 }));
     }
 
-    /// The last errors of a run (at most twelve, the rest is counted).
-    fn show_job_errors(&mut self, errors: &[String]) {
+    /// The errors of a run (at most twelve, the rest is counted).
+    fn job_report(&self, errors: &[String]) -> String {
         let more = errors.len().saturating_sub(12);
-        let mut text = errors[..errors.len() - more].join("\n");
+        let mut lines: Vec<String> = errors[..errors.len() - more].iter().map(|e| fsops::say(self.de, e)).collect();
         if more > 0 {
-            text += &format!("\n... (+{more})");
+            lines.push(format!("... (+{more})"));
         }
+        lines.join("\n")
+    }
+
+    fn show_job_errors(&mut self, errors: &[String]) {
+        let text = self.job_report(errors);
         // the window that started a run comes back once the message is closed
         if matches!(self.dlg, Dlg::Tool(_)) {
             self.x.back.push(std::mem::replace(&mut self.dlg, Dlg::None));
@@ -3202,34 +3220,67 @@ impl App {
         }
     }
 
-    /// The window of a running transfer: its progress, the question it asks, and Cancel, which ends it.
+    /// The window of a running job: its progress, the question it asks, and what can be done with it.
     fn job_window(&mut self, ctx: &egui::Context) {
         let de = self.de;
-        let cancel_text = tr(de, "Abbrechen", "Cancel");
+        // what comes after this job needs its end here: packing in several runs, the window that compares folders
+        let bound = self.x.after.is_some() || !self.x.packq.is_empty();
+        let limit = copydlg::limit(&self.set);
+        let (mut now, mut act) = (limit, None);
+        let queue = !self.bg.is_empty();
         let Some(job) = &mut self.job else {
             return;
         };
-        let mut cancel = false;
+        let free = !bound && job.sync.is_none();
         more::modal(ctx, "job").show(ctx, |ui| {
-            ui.set_width(440.0);
+            ui.set_width(520.0);
             ui.strong(job.title.as_str());
             ui.add(egui::Label::new(job.current.as_str()).truncate());
             ui.add(egui::ProgressBar::new(job.progress()).show_percentage());
             if let Some(s) = ops::job_scope(de, job) {
                 ui.label(s);
             }
-            if job.ask.is_some() {
-                ui.separator();
-                dialogs::job_ask_ui(ui, de, job);
-            }
-            cancel = ui.button(cancel_text).clicked();
+            overask::show(ui, de, job, &self.opts.th, &self.opts.fmt);
+            ui.separator();
+            copydlg::speed_row(ui, de, &mut now);
+            ui.horizontal(|ui| {
+                let pause = if job.paused { tr(de, "Fortsetzen", "Resume") } else { tr(de, "Pause", "Pause") };
+                job.paused ^= more::push(ui, pause);
+                if more::push_if(ui, free, tr(de, "Im Hintergrund", "Background")) {
+                    act = Some(JobAct::Beside);
+                }
+                if queue && more::push_if(ui, free, tr(de, "Hinten einreihen", "To the queue")) {
+                    act = Some(JobAct::Queue);
+                }
+                if more::push(ui, tr(de, "Abbrechen", "Cancel")) {
+                    act = Some(JobAct::Cancel);
+                }
+            });
         });
-        if cancel {
-            self.job = None;
-            self.land = None;
-            self.x.after = None;
-            self.x.packq.clear();
-            self.reload();
+        copydlg::set_limit(self, limit, now);
+        match act {
+            Some(JobAct::Cancel) => self.job_cancel(),
+            Some(act) => {
+                if let Some(mut job) = self.job.take() {
+                    (job.beside, job.paused) = (act == JobAct::Beside, false);
+                    self.land = None;
+                    self.bg.push(job);
+                    self.bg_open = true;
+                }
+            }
+            None => {}
+        }
+    }
+
+    /// Gives up the job in front. What it has done stays done; what went wrong until then is told.
+    fn job_cancel(&mut self) {
+        let errors = self.job.take().map(|j| j.errors).unwrap_or_default();
+        self.land = None;
+        self.x.after = None;
+        self.x.packq.clear();
+        self.reload();
+        if !errors.is_empty() {
+            self.show_job_errors(&errors);
         }
     }
 
@@ -4236,6 +4287,8 @@ fn apply_args(app: &mut App, args: &[String], page: Option<String>, search: Opti
 
 #[cfg(test)]
 mod e2e;
+#[cfg(test)]
+mod e2e_dateien;
 
 #[cfg(test)]
 mod tests {

@@ -346,7 +346,7 @@ fn matches_token(p: &[char], n: &[char]) -> bool {
     false
 }
 
-fn tokens(s: &str) -> Vec<String> {
+pub fn tokens(s: &str) -> Vec<String> {
     let (mut out, mut cur, mut quoted) = (Vec::new(), String::new(), false);
     for c in s.chars() {
         match c {

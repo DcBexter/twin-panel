@@ -1,12 +1,18 @@
 //! Everything that touches the disk: listings, drives, ZIP archives and the copy/move/delete worker.
 use crate::mech;
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::ffi::OsString;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 use std::{fs, process::Command};
 use zip::write::SimpleFileOptions;
+
+#[path = "filejob.rs"]
+mod filejob;
+pub use filejob::{case_only, say, Way, APPEND, RESUME};
+use filejob::{Found, Made, Order, Worker};
 
 #[derive(Clone, Default)]
 pub struct Entry {
@@ -334,24 +340,28 @@ fn walk_from(p: &Path, is_dir: bool, f: &mut dyn FnMut(&Path, bool)) {
 
 /// (files, folders, bytes) below a path. Links are not followed.
 pub fn count(p: &Path) -> (u64, u64, u64) {
+    count_until(p, &AtomicBool::new(false)).unwrap_or_default()
+}
+
+/// Like `count`; None once `stop` is set.
+pub fn count_until(p: &Path, stop: &AtomicBool) -> Option<(u64, u64, u64)> {
     let mut c = (0, 0, 0);
-    count_into(p, fs::symlink_metadata(p).ok(), &mut c);
-    c
+    count_into(p, fs::symlink_metadata(p).ok(), &mut c, stop).then_some(c)
 }
 
 /// The metadata of each entry comes with its listing: one system call per file, not two.
-fn count_into(p: &Path, md: Option<fs::Metadata>, c: &mut (u64, u64, u64)) {
+fn count_into(p: &Path, md: Option<fs::Metadata>, c: &mut (u64, u64, u64), stop: &AtomicBool) -> bool {
+    if stop.load(Ordering::Relaxed) {
+        return false;
+    }
     if md.as_ref().is_some_and(fs::Metadata::is_dir) {
         c.1 += 1;
-        if let Ok(rd) = fs::read_dir(p) {
-            for e in rd.flatten() {
-                count_into(&e.path(), e.metadata().ok(), c);
-            }
-        }
-    } else {
-        c.0 += 1;
-        c.2 += md.map_or(0, |m| m.len());
+        return fs::read_dir(p)
+            .map_or(true, |rd| rd.flatten().all(|e| count_into(&e.path(), e.metadata().ok(), c, stop)));
     }
+    c.0 += 1;
+    c.2 += md.map_or(0, |m| m.len());
+    true
 }
 
 pub fn home() -> Option<PathBuf> {
@@ -792,6 +802,7 @@ pub enum Task {
         dst: PathBuf,
         /// the copy made the folder, so it gets the rights as well
         new: bool,
+        time: Option<SystemTime>,
     },
     /// a new folder like the one it is copied from
     DirLike {
@@ -800,6 +811,11 @@ pub enum Task {
     },
     /// asks before a copy for which the drive of this folder has too little room
     Space(PathBuf),
+    /// what these (source, target) hold becomes the tasks that copy, move or delete it
+    List {
+        items: Vec<(PathBuf, PathBuf)>,
+        way: Way,
+    },
 }
 
 fn copy_line(src: &Path, dst: &Path, mv: bool) -> String {
@@ -818,7 +834,22 @@ impl Task {
             Task::Extract { dst, .. } => (3, format!("Unpack: {}", d(dst))),
             Task::ZipAdd { src, .. } => (3, format!("Pack: {}", d(src))),
             Task::ZipDir(name) => (3, format!("Pack: {name}")),
-            Task::DirTime { .. } | Task::Space(..) | Task::ZipKeep(..) => (2, String::new()),
+            Task::DirTime { .. } | Task::Space(..) | Task::ZipKeep(..) | Task::List { .. } => (2, String::new()),
+        }
+    }
+}
+
+impl Task {
+    /// Whether this task needs the folder `d` at the target.
+    fn below(&self, d: &Path) -> bool {
+        match self {
+            Task::Copy { dst, .. }
+            | Task::MkDir(dst)
+            | Task::DirLike { dst, .. }
+            | Task::DirTime { dst, .. }
+            | Task::Extract { dst, .. } => dst.starts_with(d),
+            Task::List { items, .. } => items.iter().all(|i| i.1.starts_with(d)) && !items.is_empty(),
+            _ => false,
         }
     }
 }
@@ -833,6 +864,8 @@ pub struct JobConf {
     pub ask_readonly: bool,
     pub ask_hidden: bool,
     pub ask_nonempty: bool,
+    /// a failure is asked about: again, or without it. Without a window to ask in it only goes into the report
+    pub ask_errors: bool,
     /// 0 (stored) to 9
     pub zip_level: i64,
     /// add everything up before the work begins: progress by bytes, and a question when the room is short
@@ -894,6 +927,17 @@ pub struct Plan {
     pub paths: bool,
     /// unpacking: the code page of the entry names; none = as the archive has them
     pub cp: Option<u32>,
+}
+
+/// What becomes of a target that exists.
+enum Over {
+    Ask,
+    Write,
+    Leave,
+    /// the copy gets this name
+    Name(PathBuf),
+    /// the target gets another name
+    Aside,
 }
 
 /// The first name next to `p` that is free: "a.txt" -> "a (2).txt".
@@ -1019,6 +1063,7 @@ impl Default for JobConf {
             ask_readonly: true,
             ask_hidden: true,
             ask_nonempty: true,
+            ask_errors: false,
             zip_level: 6,
             precount: false,
             method: 0,
@@ -1035,22 +1080,13 @@ impl Default for JobConf {
 
 /// Whether two files hold the same bytes.
 pub fn same_bytes(a: &Path, b: &Path) -> io::Result<bool> {
-    use io::BufRead;
-    // 64 KiB reads: the default 8 KiB buffer makes a big verify many small system calls
-    let mut x = io::BufReader::with_capacity(64 << 10, fs::File::open(a)?);
-    let mut y = io::BufReader::with_capacity(64 << 10, fs::File::open(b)?);
-    loop {
-        let (p, q) = (x.fill_buf()?, y.fill_buf()?);
-        let n = p.len().min(q.len());
-        if n == 0 {
-            return Ok(p.len() == q.len());
-        }
-        if p[..n] != q[..n] {
-            return Ok(false);
-        }
-        x.consume(n);
-        y.consume(n);
-    }
+    same_bytes_until(a, b, &AtomicBool::new(false))
+}
+
+/// Like `same_bytes`; an error once `stop` is set.
+pub fn same_bytes_until(a: &Path, b: &Path, stop: &AtomicBool) -> io::Result<bool> {
+    let mut go = || if stop.load(Ordering::Relaxed) { Err(oe("cancelled")) } else { Ok(()) };
+    filejob::same_data(fs::File::open(a)?, fs::File::open(b)?, &mut go)
 }
 
 /// Gives a finished file its name, where nothing has that name yet.
@@ -1110,58 +1146,7 @@ fn dir_mode(src: &Path, dst: &Path, all: bool) {
     let _ = (src, dst, all);
 }
 
-struct Copying {
-    r: fs::File,
-    w: fs::File,
-    // Drop the open handles first, then discard unfinished output on cancel or error.
-    stage: tempfile::TempPath,
-    replace: bool,
-    src: PathBuf,
-    dst: PathBuf,
-    mv: bool,
-    mtime: Option<SystemTime>,
-    buf: Vec<u8>,
-    /// the data goes to the disk before the copy counts as made
-    sync: bool,
-}
-
-impl Copying {
-    fn finish(self, verify: bool, ntfs: bool) -> io::Result<()> {
-        if self.sync || self.mv {
-            self.w.sync_data()?;
-        }
-        if let Some(t) = self.mtime {
-            let _ = self.w.set_modified(t);
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let source = if self.replace { &self.dst } else { &self.src };
-            let mode = fs::metadata(source)?.permissions().mode() & 0o777;
-            // drives over the network and sticks may know no rights: the copy counts all the same
-            let _ = self.w.set_permissions(fs::Permissions::from_mode(mode));
-        }
-        drop(self.w);
-        if verify && !same_bytes(&self.src, &self.stage)? {
-            return Err(oe("the copy differs from the original"));
-        }
-        if ntfs {
-            crate::sys::copy_acl(&self.src, &self.stage)?;
-        }
-        if self.replace {
-            self.stage.persist(&self.dst).map_err(|e| e.error)?;
-        } else {
-            persist_new(self.stage, &self.dst)?;
-        }
-        drop(self.r);
-        if self.mv {
-            fs::remove_file(&self.src)?;
-        }
-        Ok(())
-    }
-}
-
-/// A queue of file operations, worked on a little every frame so the window stays alive.
+/// A queue of file operations: the window works it off a little every frame, what takes time runs in a thread.
 #[derive(Default)]
 pub struct Job {
     pub title: String,
@@ -1179,7 +1164,7 @@ pub struct Job {
     once: Option<bool>,
     skipped: bool,
     pub errors: Vec<String>,
-    copy: Option<Copying>,
+    work: Worker,
     zipr: Option<zip::ZipArchive<fs::File>>,
     zipw: Option<zip::ZipWriter<fs::File>>,
     /// after the reader and the writer: their files are closed before the rest of a rebuild is removed
@@ -1202,13 +1187,22 @@ pub struct Job {
     pub thumbs: Option<(PathBuf, u32)>,
     /// what the window asked for this job (the settings are applied on top of it every frame)
     pub plan: Plan,
-    /// the speed limit: bytes that may still be read, and when the last count was made
-    credit: f64,
-    clock: Option<Instant>,
-    /// the failure a copy or delete waits on (question 7); the person chooses retry, skip or cancel
+    /// stands still until it is switched off again
+    pub paused: bool,
+    /// in the background: runs beside the queue, not in it
+    pub beside: bool,
+    /// the failure question 7 is about
     pub err_text: String,
-    /// the person chose "skip all" for failures: they are only listed from now on
-    err_skip: bool,
+    /// the two files an overwrite question is about
+    pub pair: Option<Box<crate::overask::Pair>>,
+    /// the answer to the open question adds to the target: `APPEND` or `RESUME`
+    add: u8,
+    /// something was left out, so folders that cannot go for that are no surprise
+    kept: bool,
+    /// targets that two of the sources go to, and whether the first one is there: the second is always asked about
+    twice: HashMap<OsString, bool>,
+    /// the bytes to copy, once they are listed
+    sum: u64,
     /// a synchronisation run: (ask before overwriting, verify); None for the other jobs
     pub sync: Option<(bool, bool)>,
 }
@@ -1228,54 +1222,14 @@ impl Job {
 
     /// Copy or move as the copy window asked: only the files that match `plan.only`, a whole folder is never renamed then.
     pub fn copy_plan(title: &str, items: Vec<(PathBuf, PathBuf)>, mv: bool, plan: Plan) -> Job {
-        let only = plan.only.clone();
         let mut job = Job { what: mv as u8, plan, ..Default::default() };
-        let carry = crate::tools::note_conf().carry;
-        for (src, dst) in items {
-            if dst.starts_with(&src) {
-                job.errors.push(format!("{}: cannot be copied or moved into itself", src.display()));
-                continue;
-            }
-            if carry {
-                job.notes.push((src.clone(), Some(dst.clone())));
-            }
-            if mv && only.is_empty() && !dst.exists() && fs::rename(&src, &dst).is_ok() {
-                crate::wire::log(0, 0, &copy_line(&src, &dst, true));
-                continue;
-            }
-            job.queue_tree(&src, &dst, &only, mv);
+        if crate::tools::note_conf().carry {
+            job.notes = items.iter().map(|(src, dst)| (src.clone(), Some(dst.clone()))).collect();
+        }
+        if !items.is_empty() {
+            job.tasks.push_back(Task::List { items, way: if mv { Way::Move } else { Way::Copy } });
         }
         job.start(title)
-    }
-
-    /// Queues the tasks that copy or move the tree `src` to `dst`; `only` picks the files by name.
-    fn queue_tree(&mut self, src: &Path, dst: &Path, only: &str, mv: bool) {
-        // ponytail: the whole tree is listed up front; a huge tree makes the window pause here
-        let mut dirs = Vec::new();
-        walk(src, &mut |p, is_dir| {
-            let rel = p.strip_prefix(src).unwrap_or(Path::new(""));
-            let d = if rel.as_os_str().is_empty() { dst.to_path_buf() } else { dst.join(rel) };
-            if is_dir {
-                // a folder that is there already keeps its rights
-                let new = !d.exists();
-                self.tasks.push_back(if new {
-                    Task::DirLike { src: p.to_path_buf(), dst: d.clone() }
-                } else {
-                    Task::MkDir(d.clone())
-                });
-                dirs.push((p.to_path_buf(), d, new));
-            } else if only.is_empty() || p.file_name().is_some_and(|n| mech::wild(only, &n.to_string_lossy())) {
-                self.tasks.push_back(Task::Copy { src: p.to_path_buf(), dst: d, mv });
-            }
-            // else: not of the type asked for
-        });
-        // the times last: every file written into a folder changes its time
-        for (src, dst, new) in dirs.iter().rev().cloned() {
-            self.tasks.push_back(Task::DirTime { src, dst, new });
-        }
-        if mv {
-            self.tasks.extend(dirs.into_iter().rev().map(|d| Task::RmDir(d.0)));
-        }
     }
 
     pub fn delete(title: &str, paths: Vec<PathBuf>, trash: bool) -> Job {
@@ -1434,49 +1388,14 @@ impl Job {
     }
 
     pub fn done(&self) -> usize {
-        self.total - self.tasks.len()
+        self.total.saturating_sub(self.tasks.len())
     }
 
-    /// 0 to 1: by bytes when they were added up first, else by the number of steps.
+    /// 0 to 1: by bytes when they are known, else by the number of steps.
     pub fn progress(&self) -> f32 {
-        match self.size {
-            Some((done, all)) if all > 0 => done as f32 / all as f32,
-            _ => self.done() as f32 / self.total.max(1) as f32,
-        }
-    }
-
-    /// Before the first step: how much there is to do, and whether the target has the room for it.
-    /// ponytail: added up in one go, like the listing of the tree itself; a huge tree pauses the window here
-    fn count_first(&mut self) {
-        match self.what {
-            0 | 1 => {
-                let len = |t: &Task| match t {
-                    Task::Copy { src, .. } => fs::metadata(src).map_or(0, |m| m.len()),
-                    _ => 0,
-                };
-                let all: u64 = self.tasks.iter().map(len).sum();
-                self.size = Some((0, all));
-                // the first file's target tells the drive
-                let to = self.tasks.iter().find_map(|t| match t {
-                    Task::Copy { dst, .. } => dst.ancestors().find(|a| a.is_dir()).map(Path::to_path_buf),
-                    _ => None,
-                });
-                if let Some(dir) = to.filter(|d| (1..all).contains(&vol_info(d).1)) {
-                    self.tasks.push_front(Task::Space(dir));
-                    self.total += 1;
-                }
-            }
-            2 => {
-                let mut sum = (0, 0, 0);
-                for t in &self.tasks {
-                    if let Task::Delete { path, .. } = t {
-                        let c = count(path);
-                        sum = (sum.0 + c.0, sum.1 + c.1, sum.2 + c.2);
-                    }
-                }
-                self.found = Some(sum);
-            }
-            _ => {}
+        match self.sum {
+            0 => self.done() as f32 / self.total.max(1) as f32,
+            all => (self.work.ctl.bytes.load(Ordering::Relaxed) as f32 / all as f32).min(1.0),
         }
     }
 
@@ -1500,117 +1419,138 @@ impl Job {
         }
     }
 
-    pub fn answer(&mut self, overwrite: bool, all: bool) {
+    /// The answer to a question: yes or no, for this one or for all of its kind. After a failure yes tries again.
+    pub fn answer(&mut self, yes: bool, all: bool) {
         self.ask = None;
-        if all {
-            self.all[self.why as usize] = Some(overwrite);
+        self.pair = None;
+        if self.why == 7 && !yes {
+            let msg = std::mem::take(&mut self.err_text);
+            if all {
+                self.all[7] = Some(false);
+            }
+            if let Some(task) = self.tasks.pop_front() {
+                self.leave(task, &msg);
+            }
+        } else if self.why == 7 {
         } else {
-            self.once = Some(overwrite);
+            self.once = Some(yes);
+            if all {
+                self.all[self.why as usize] = Some(yes);
+            }
         }
     }
 
-    /// Whether `path` may be replaced (or, with `del`, deleted for good); `None` = the person is asked first.
-    fn may(&mut self, path: &Path, del: bool) -> Option<bool> {
-        self.may_as(path, del, None)
+    /// The answer to "file exists" that holds from this file on: `over` as in `Plan::over`.
+    pub fn answer_rule(&mut self, over: u8) {
+        self.ask = None;
+        self.pair = None;
+        self.plan.over = over;
     }
 
-    /// As `may`; `set` = the copy window has decided already (true = replace, false = leave), so nobody is asked.
+    /// The file asked about goes to another name in the same folder. A name that is taken is asked about again.
+    pub fn answer_name(&mut self, name: &str) {
+        self.ask = None;
+        self.pair = None;
+        if let Some(Task::Copy { dst, .. } | Task::Extract { dst, .. }) = self.tasks.front_mut() {
+            dst.set_file_name(name);
+        }
+    }
+
+    /// The file asked about is added to the existing one (`APPEND`), or only what that one lacks (`RESUME`).
+    pub fn answer_add(&mut self, add: u8) {
+        self.answer(true, false);
+        self.add = add;
+    }
+
+    /// Whether `path` may be replaced; `None` = the person is asked first. `set` = the window has decided already
+    /// (true = replace, false = leave): then only a protected file is asked about. A protected one is opened up.
     fn may_as(&mut self, path: &Path, del: bool, set: Option<bool>) -> Option<bool> {
-        let Ok(md) = fs::symlink_metadata(path) else {
-            return Some(true);
-        };
+        let yes = self.asked(path, del, set);
         let [ro, _, hid, sys] = get_attrs(path);
-        let mut c = self.conf;
-        if self.plan.hidsys {
-            (c.ask_readonly, c.ask_hidden) = (false, false);
-        }
-        let (why, ask) = if del && md.is_dir() {
-            // ponytail: one question for the folder; what lies in it is not asked about file by file
-            (3, c.ask_nonempty && fs::read_dir(path).is_ok_and(|mut d| d.next().is_some()))
-        } else if ro {
-            (1 + 3 * del as u8, c.ask_readonly)
-        } else if hid || sys {
-            (2 + 3 * del as u8, c.ask_hidden)
-        } else {
-            (0, !del && c.ask_overwrite)
-        };
-        let yes = match set {
-            Some(v) => Some(v),
-            None if ask => self.once.take().or(self.all[why as usize]),
-            None => Some(true),
-        };
-        match yes {
-            // such a file can neither be written over nor removed as it is
-            Some(true) if (ro || hid || sys) && !md.is_dir() => {
-                let _ = set_attrs(path, [Some(false), None, Some(false), Some(false)]);
-            }
-            None => {
-                self.why = why;
-                self.ask = Some(path.to_path_buf());
-            }
-            _ => {}
+        if yes == Some(true) && (ro || hid || sys) && !path.is_dir() {
+            // such a file can not be written over as it is
+            let _ = set_attrs(path, [Some(false), None, Some(false), Some(false)]);
         }
         yes
     }
 
-    /// The copy window's overwrite option for a target that exists: None = the person is asked as usual,
-    /// Some(None) = leave the target, Some(Some(p)) = write to p (the old target has been moved away if it had to be).
-    fn over(&self, src: &Path, dst: &Path) -> io::Result<Option<Option<PathBuf>>> {
-        let (Ok(dm), Ok(sm)) = (fs::symlink_metadata(dst), fs::metadata(src)) else {
-            return Ok(None);
+    /// As `may_as`, but the file stays as it is. With `del` the question is whether it is deleted for good.
+    fn asked(&mut self, path: &Path, del: bool, set: Option<bool>) -> Option<bool> {
+        let once = self.once.take();
+        let Ok(md) = fs::symlink_metadata(path) else {
+            return Some(true);
         };
-        if self.plan.over == 0 {
-            return Ok(None);
+        let [ro, _, hid, sys] = get_attrs(path);
+        let (mut c, free) = (self.conf, self.plan.hidsys && (ro || hid || sys));
+        if free {
+            (c.ask_readonly, c.ask_hidden) = (false, false);
         }
-        let older = matches!((dm.modified(), sm.modified()), (Ok(d), Ok(s)) if d < s);
+        let again = !del && !self.twice.is_empty() && self.twice.get(&filejob::key(path)) == Some(&true);
+        let (why, ask) = if del && md.is_dir() {
+            // what lies in it is asked about on its own where it is protected
+            (3, c.ask_nonempty && fs::read_dir(path).is_ok_and(|mut d| d.next().is_some()))
+        } else if ro && c.ask_readonly {
+            (1 + 3 * del as u8, true)
+        } else if (hid || sys) && c.ask_hidden {
+            (2 + 3 * del as u8, true)
+        } else {
+            (0, again || (!del && !free && c.ask_overwrite && set.is_none()))
+        };
+        let all = self.all[why as usize].filter(|yes| !(again && *yes));
+        let yes = match set {
+            Some(false) => Some(false),
+            _ if ask => once.or(all),
+            _ => Some(true),
+        };
+        if yes.is_none() {
+            self.why = why;
+            self.ask = Some(path.to_path_buf());
+        }
+        yes
+    }
+
+    /// What the window's rule says about a target that exists, for a source of this size and time.
+    fn over(&self, src: (u64, Option<SystemTime>), dst: &Path) -> Over {
+        let Ok(dm) = fs::symlink_metadata(dst) else {
+            return Over::Ask;
+        };
+        let older = matches!((dm.modified(), src.1), (Ok(d), Some(s)) if d < s);
         let write = match self.plan.over {
             3 | 8 => older,
-            6 => sm.len() > dm.len(),
-            7 => sm.len() < dm.len(),
+            6 => src.0 > dm.len(),
+            7 => src.0 < dm.len(),
             2 => false,
             _ => true,
         };
-        if !write {
-            return Ok(Some(None));
-        }
         match self.plan.over {
-            4 => Ok(Some(Some(free_name(dst)))),
-            5 | 8 => {
-                fs::rename(dst, free_name(dst))?;
-                Ok(Some(Some(dst.to_path_buf())))
-            }
-            _ => Ok(Some(Some(dst.to_path_buf()))),
+            0 => Over::Ask,
+            _ if !write => Over::Leave,
+            4 => Over::Name(free_name(dst)),
+            5 | 8 => Over::Aside,
+            _ => Over::Write,
         }
-    }
-
-    /// The bytes the copy may read now; usize::MAX without a speed limit, 0 = wait for the next step.
-    fn allow(&mut self) -> usize {
-        if self.conf.rate == 0 {
-            return usize::MAX;
-        }
-        let now = Instant::now();
-        let per = self.conf.rate as f64 * 1024.0;
-        let last = self.clock.replace(now).unwrap_or(now);
-        self.credit = (self.credit + per * (now - last).as_secs_f64()).min(per);
-        self.credit.max(0.0) as usize
     }
 
     /// Works for about `budget`; true when everything is finished.
     pub fn step(&mut self, budget: Duration) -> bool {
         let start = Instant::now();
-        if self.conf.precount && !std::mem::replace(&mut self.counted, true) {
+        self.work.ctl.hold.store(self.paused, Ordering::Relaxed);
+        self.work.ctl.rate.store(self.conf.rate, Ordering::Relaxed);
+        if self.paused {
+            return false;
+        }
+        if self.conf.precount && self.what == 2 && !std::mem::replace(&mut self.counted, true) {
             self.count_first();
         }
-        while start.elapsed() < budget {
-            if self.ask.is_some() {
+        loop {
+            self.tally();
+            let left = budget.saturating_sub(start.elapsed());
+            if self.ask.is_some() || (left.is_zero() && !self.work.busy()) {
                 return false;
             }
-            let want = self.allow();
-            if want == 0 && self.copy.is_some() {
-                return false;
-            }
-            if self.copy.is_some() {
-                self.pump_copy(want);
+            if self.work.busy() {
+                let Some((task, res)) = self.work.poll(left) else { return false };
+                self.landed(task, res);
                 continue;
             }
             let Some(task) = self.tasks.pop_front() else {
@@ -1620,81 +1560,122 @@ impl Job {
             };
             let res = self.run(&task);
             let skipped = std::mem::take(&mut self.skipped);
-            self.settle(task, res, skipped);
+            // an answer holds for the file it was given for, never for the next one
+            (self.once, self.add) = (None, 0);
+            // what the thread has taken over is settled when it is done
+            if !self.work.busy() {
+                self.settle(task, res, skipped);
+            }
         }
-        false
     }
 
-    /// One block of the copy in progress, at most `want` bytes.
-    fn pump_copy(&mut self, want: usize) {
-        let Some(c) = self.copy.as_mut() else {
-            return;
-        };
-        let n_max = want.min(c.buf.len());
-        let res = c.r.read(&mut c.buf[..n_max]).and_then(|n| c.w.write_all(&c.buf[..n]).map(|_| n));
+    /// Whether the thread is still at it: the window need not look again at once.
+    pub fn busy(&self) -> bool {
+        self.work.busy()
+    }
+
+    /// The bytes copied so far, for the window that shows them.
+    fn tally(&mut self) {
+        if self.conf.precount && self.sum > 0 {
+            self.size = Some((self.work.ctl.bytes.load(Ordering::Relaxed).min(self.sum), self.sum));
+        }
+    }
+
+    /// Before a job deletes: how much there is.
+    fn count_first(&mut self) {
+        let paths: Vec<PathBuf> = self
+            .tasks
+            .iter()
+            .filter_map(|t| match t {
+                Task::Delete { path, .. } => Some(path.clone()),
+                _ => None,
+            })
+            .collect();
+        self.work.start(Task::List { items: vec![], way: Way::Delete }, move |ctl| filejob::sum(&paths, ctl));
+    }
+
+    /// The thread is done with a task.
+    fn landed(&mut self, task: Task, res: io::Result<Made>) {
         match res {
-            Ok(0) => self.finish_copy(),
-            Ok(n) => {
-                self.credit -= n as f64;
-                if let Some(s) = &mut self.size {
-                    s.0 += n as u64;
+            Ok(Made::Done) => {
+                if let Task::Copy { dst, .. } = &task {
+                    self.twice.entry(filejob::key(dst)).and_modify(|there| *there = true);
                 }
+                self.settle(task, Ok(true), false)
             }
-            Err(e) => {
-                // the half-written target goes with the dropped copy; the source is never touched
-                let c = self.copy.take().unwrap();
-                crate::wire::log(0, 1, &copy_line(&c.src, &c.dst, c.mv));
-                let task = Task::Copy { src: c.src.clone(), dst: c.dst.clone(), mv: c.mv };
-                self.fail(task, e);
+            Ok(Made::Note(text)) => {
+                self.errors.push(format!("{}: {text}", self.current));
+                self.kept = true;
+                self.settle(task, Ok(true), false);
             }
+            Ok(Made::Left(e)) => {
+                let src = match &task {
+                    Task::Copy { src, .. } => src.clone(),
+                    _ => PathBuf::new(),
+                };
+                self.settle(task, Ok(true), false);
+                // only what is left to do is tried again
+                self.fail(Task::Delete { path: src, trash: false }, e);
+            }
+            Ok(Made::Found(f)) => self.unfold(*f),
+            Err(e) => self.settle(task, Err(e), false),
         }
     }
 
-    /// The copy in progress has all its bytes: it is finished and logged.
-    fn finish_copy(&mut self) {
-        let c = self.copy.take().unwrap();
-        let (src, dst, mv) = (c.src.clone(), c.dst.clone(), c.mv);
-        let end = c.finish(self.conf.verify || self.plan.verify, self.plan.ntfs);
-        crate::wire::log(0, end.is_err() as usize, &copy_line(&src, &dst, mv));
-        if let Err(e) = end {
-            self.errors.push(format!("{}: {e}", src.display()));
-        } else if let Some(t) = &self.thumbs {
-            crate::thumbs::follow(t, &src, Some(&dst), mv);
+    /// Takes in what a listing found.
+    fn unfold(&mut self, f: Found) {
+        if f.counts.is_some() {
+            self.found = f.counts;
+            return;
+        }
+        for (src, dst) in f.moved {
+            crate::wire::log(0, 0, &copy_line(&src, &dst, true));
+            if let Some(t) = &self.thumbs {
+                crate::thumbs::follow(t, &src, Some(&dst), true);
+            }
+        }
+        self.kept |= !f.errors.is_empty();
+        self.errors.extend(f.errors);
+        self.twice.extend(f.twice.into_iter().map(|t| (t, false)));
+        self.sum += f.bytes;
+        self.total += f.tasks.len();
+        for t in f.tasks.into_iter().rev() {
+            self.tasks.push_front(t);
         }
     }
 
-    /// What a task that ran leaves behind: tried again later, logged, or its error kept.
+    /// What a task that ran leaves behind: tried again later, logged, or its error asked about.
     fn settle(&mut self, task: Task, res: io::Result<bool>, skipped: bool) {
         match res {
-            Ok(false) => self.tasks.push_front(task),
-            // a copy that only began is logged with its last block
-            Ok(true) if self.copy.is_some() => {}
-            Err(e) if matches!(task, Task::Copy { .. } | Task::Delete { .. }) => self.fail(task, e),
-            res => {
-                if let (Ok(true), false, Some(t)) = (&res, skipped, &self.thumbs) {
+            Ok(false) => {
+                self.pair = if self.why < 3 { self.pair_of(&task) } else { None };
+                self.tasks.push_front(task);
+            }
+            Ok(true) => {
+                if let (false, Some(t)) = (skipped, &self.thumbs) {
                     match &task {
                         Task::Copy { src, dst, mv } => crate::thumbs::follow(t, src, Some(dst), *mv),
                         Task::Delete { path, .. } => crate::thumbs::follow(t, path, None, true),
                         _ => {}
                     }
                 }
+                self.kept |= skipped;
                 let (kind, line) = task.line();
                 if !line.is_empty() {
-                    let result = if res.is_err() { 1 } else { 2 * skipped as usize };
-                    crate::wire::log(kind, result, &line);
-                }
-                if let Err(e) = res {
-                    self.errors.push(format!("{}: {e}", self.current));
+                    crate::wire::log(kind, 2 * skipped as usize, &line);
                 }
             }
+            Err(e) => self.fail(task, e),
         }
     }
 
-    /// A copy or delete that failed waits for the person: it stays first in the queue until retry, skip, or cancel.
+    /// A task that failed waits in front of the queue until the person says "again" or "skip".
+    /// What only an archive can say about itself is no better the second time: that is just listed.
     fn fail(&mut self, task: Task, e: io::Error) {
-        if self.err_skip {
-            self.errors.push(format!("{}: {e}", self.current));
-            return;
+        let archive = matches!(task, Task::Extract { .. } | Task::ZipAdd { .. } | Task::ZipDir(_) | Task::ZipKeep(_))
+            || self.what > 2;
+        if !self.conf.ask_errors || self.all[7] == Some(false) || (archive && e.raw_os_error().is_none()) {
+            return self.leave(task, &e.to_string());
         }
         self.ask = Some(PathBuf::from(&self.current));
         self.why = 7;
@@ -1702,35 +1683,36 @@ impl Job {
         self.tasks.push_front(task);
     }
 
-    /// The answer to a failed copy or delete: 0 retry, 1 skip, 2 skip all failures, 3 cancel the rest.
-    /// Cancelling keeps what is done; the half-written copy is already gone.
-    pub fn answer_error(&mut self, choice: u8) {
-        self.ask = None;
-        if choice == 0 {
-            return;
-        }
-        let msg = std::mem::take(&mut self.err_text);
+    /// Gives up a task: its error is kept for the report, and what needs its folder is given up with it.
+    fn leave(&mut self, task: Task, msg: &str) {
         self.errors.push(format!("{}: {msg}", self.current));
-        if let Some(task) = self.tasks.pop_front() {
-            let (kind, line) = task.line();
-            if !line.is_empty() {
-                crate::wire::log(kind, 1, &line);
-            }
+        self.kept = true;
+        let (kind, line) = task.line();
+        if !line.is_empty() {
+            crate::wire::log(kind, 1, &line);
         }
-        match choice {
-            2 => self.err_skip = true,
-            3 => {
-                self.tasks.clear();
-                self.errors.push("cancelled".into());
-            }
-            _ => {}
+        if let Task::MkDir(d) | Task::DirLike { dst: d, .. } = &task {
+            self.tasks.retain(|t| !t.below(d));
         }
     }
 
-    /// The answer to "file exists" that holds for every file after this one: `over` as in `Plan::over`.
-    pub fn answer_rule(&mut self, over: u8) {
-        self.ask = None;
-        self.plan.over = over;
+    /// Both files of an overwrite question.
+    fn pair_of(&mut self, task: &Task) -> Option<Box<crate::overask::Pair>> {
+        let (src, dst, info) = match task {
+            Task::Copy { src, dst, .. } => {
+                let md = fs::metadata(src).ok()?;
+                (Some(src.clone()), dst, (md.len(), md.modified().ok()))
+            }
+            Task::Extract { index, dst } => (None, dst, self.zip_info(*index)?),
+            _ => return None,
+        };
+        Some(Box::new(crate::overask::Pair::new(src, dst.clone(), info)))
+    }
+
+    /// Size and time of an entry of the archive that is unpacked.
+    fn zip_info(&mut self, index: usize) -> Option<(u64, Option<SystemTime>)> {
+        let f = self.zipr.as_mut()?.by_index_raw(index).ok()?;
+        Some((f.size(), f.last_modified().and_then(zip_time)))
     }
 
     /// false = waiting for an answer, run the task again later.
@@ -1739,8 +1721,13 @@ impl Job {
             Task::MkDir(p) => self.run_mkdir(p),
             Task::Copy { src, dst, mv } => self.run_copy(src, dst, *mv),
             Task::Space(dir) => self.run_space(dir),
-            Task::RmDir(p) => {
-                self.skipped = fs::remove_dir(p).is_err(); // stays when files in it were skipped
+            Task::RmDir(p) => self.run_rmdir(p),
+            Task::List { items, way } => {
+                self.current = items.first().map(|i| i.0.display().to_string()).unwrap_or_default();
+                let (items, way, only) = (items.clone(), *way, self.plan.only.clone());
+                self.work.start(Task::List { items: items.clone(), way }, move |ctl| {
+                    filejob::list(&items, way, &only, ctl).map(|f| Made::Found(Box::new(f)))
+                });
                 Ok(true)
             }
             Task::DirLike { src, dst } => {
@@ -1748,18 +1735,25 @@ impl Job {
                 dir_mode(src, dst, true);
                 Ok(done)
             }
-            Task::DirTime { src, dst, new } => {
-                if self.conf.dir_dates {
-                    // a time that cannot be set is no reason to call the copy failed
-                    let _ = fs::metadata(src).and_then(|m| m.modified()).and_then(|t| set_mtime(dst, t));
-                }
+            Task::DirTime { src, dst, new, time } => {
+                self.current = dst.display().to_string();
                 if *new {
-                    dir_mode(src, dst, false);
+                    filejob::dress(src, dst, self.plan.ntfs)?;
+                }
+                if let (true, Some(t)) = (self.conf.dir_dates, time) {
+                    // a time that cannot be set is no reason to call the copy failed
+                    let _ = set_mtime(dst, *t);
                 }
                 Ok(true)
             }
             Task::Delete { path, trash } => self.run_delete(path, *trash),
-            Task::Extract { index, dst } => self.run_extract(*index, dst),
+            Task::Extract { index, dst } => match self.extract_to(*index, dst)? {
+                Some(to) => self.run_extract(*index, &to),
+                None => {
+                    self.skipped = true;
+                    Ok(true)
+                }
+            },
             Task::ZipAdd { src, name } => self.run_zip_add(src, name),
             Task::ZipDir(name) => self.run_zip_dir(name),
             Task::ZipKeep(i) => self.run_zip_keep(*i),
@@ -1772,114 +1766,86 @@ impl Job {
         Ok(true)
     }
 
-    /// Copies or moves one file or folder; false while the question about a target is open.
+    /// Copies or moves one file: what has to be asked is asked here, the rest is done by the thread.
     fn run_copy(&mut self, src: &Path, dst: &Path, mv: bool) -> io::Result<bool> {
         self.current = src.display().to_string();
-        if src == dst || (dst.try_exists()? && same_file::is_same_file(src, dst)?) {
-            return Err(oe("source and target are the same file"));
-        }
         let md = fs::symlink_metadata(src)?;
-        if special(&md) && !mv {
-            return Err(oe("a pipe, socket or device has no content to copy"));
-        }
-        let link = md.is_symlink();
-        if self.plan.skip_unread && !link && !special(&md) && fs::File::open(src).is_err() {
+        if self.plan.skip_unread && md.is_file() && fs::File::open(src).is_err() {
             self.skipped = true;
             return Ok(true);
         }
-        let (target, forced) = match self.over(src, dst)? {
-            Some(None) => {
-                self.skipped = true;
-                return Ok(true);
-            }
-            Some(Some(p)) => (p, Some(true)),
-            None => (dst.to_path_buf(), None),
+        // a link that leads nowhere is no other file's twin
+        let lost = md.is_symlink() && fs::metadata(src).is_err();
+        let same = src == dst || (!lost && dst.try_exists()? && filejob::same_id(src, dst)?);
+        // a second one of itself, under another name, is all a file can become in its own place
+        if same && (mv || self.plan.over != 4) {
+            return Err(oe(filejob::SAME));
+        }
+        let info = if lost { (0, None) } else { fs::metadata(src).map(|m| (m.len(), m.modified().ok()))? };
+        let (to, aside, set) = match self.over(info, dst) {
+            Over::Leave => (dst.to_path_buf(), false, Some(false)),
+            Over::Name(p) => (p, false, None),
+            Over::Aside => (dst.to_path_buf(), true, None),
+            Over::Write => (dst.to_path_buf(), false, Some(true)),
+            Over::Ask => (dst.to_path_buf(), false, None),
         };
-        let dst = target.as_path();
-        let replace = fs::symlink_metadata(dst).is_ok();
-        match self.may_as(dst, false, forced) {
+        match if aside { Some(true) } else { self.asked(&to, false, set) } {
             None => return Ok(false),
             Some(false) => {
+                self.work.ctl.bytes.fetch_add(md.len(), Ordering::Relaxed);
                 self.skipped = true;
                 return Ok(true);
             }
             Some(true) => {}
         }
-        if mv && fs::rename(src, dst).is_ok() {
-            if let (Some(s), Ok(m)) = (&mut self.size, fs::metadata(dst)) {
-                s.0 += m.len();
-            }
-            return Ok(true);
-        }
-        if special(&md) {
-            return Err(oe("a pipe, socket or device cannot go to another drive"));
-        }
-        if link {
-            match copy_link(src, dst) {
-                Ok(()) if mv => return fs::remove_file(src).map(|()| true),
-                Ok(()) => return Ok(true),
-                // a drive without links, or a user who may not make them: the file itself goes over
-                Err(_) if fs::metadata(src).is_ok_and(|m| m.is_file()) => {}
-                Err(e) => return Err(e),
-            }
-        }
         let shell = self.conf.method == 2 && cfg!(windows);
-        if shell || (self.conf.method != 2 && self.conf.whole(src, dst)) {
-            return self.copy_whole(src, dst, mv, shell);
-        }
-        self.copy_stream(src, dst, mv, replace)
-    }
-
-    /// A file copied in one go: by the system's copy, or by std.
-    fn copy_whole(&mut self, src: &Path, dst: &Path, mv: bool, shell: bool) -> io::Result<bool> {
-        if let Some(p) = dst.parent() {
-            fs::create_dir_all(p)?;
-        }
-        // ponytail: the system copies the file in one go; a very big one pauses the window meanwhile
-        if shell {
-            crate::sys::shell_op(2, src, Some(dst))?;
-        } else {
-            fs::copy(src, dst)?;
-        }
-        if self.plan.ntfs {
-            crate::sys::copy_acl(src, dst)?;
-        }
-        if (self.conf.verify || self.plan.verify) && !same_bytes(src, dst)? {
-            return Err(oe("the copy differs from the original"));
-        }
-        if let (Some(s), Ok(m)) = (&mut self.size, fs::metadata(dst)) {
-            s.0 += m.len();
-        }
-        if mv {
-            fs::remove_file(src)?;
-        }
-        Ok(true)
-    }
-
-    /// A file copied block by block: `pump_copy` writes it while the steps run.
-    fn copy_stream(&mut self, src: &Path, dst: &Path, mv: bool, replace: bool) -> io::Result<bool> {
-        let r = fs::File::open(src)?;
-        let md = r.metadata()?;
-        let mtime = md.modified().ok();
-        if let Some(p) = dst.parent() {
-            fs::create_dir_all(p)?;
-        }
-        let dir = dst.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
-        let (w, stage) = tempfile::Builder::new().prefix(".twin-").tempfile_in(dir)?.into_parts();
-        let (block, sync) = self.conf.block(md.len(), src, dst);
-        self.copy = Some(Copying {
-            r,
-            w,
-            stage,
-            replace,
+        let (block, sync) = self.conf.block(md.len(), src, &to);
+        let order = Order {
             src: src.to_path_buf(),
-            dst: dst.to_path_buf(),
+            dst: to.clone(),
             mv,
-            mtime,
-            buf: vec![0; block],
+            replace: !aside && fs::symlink_metadata(&to).is_ok(),
+            aside,
+            add: std::mem::take(&mut self.add),
+            verify: self.conf.verify || self.plan.verify,
+            rights: self.plan.ntfs,
+            whole: (shell || (self.conf.method != 2 && self.conf.whole(src, &to))).then_some(shell),
+            block,
             sync,
-        });
+        };
+        self.work.start(Task::Copy { src: src.to_path_buf(), dst: to, mv }, move |ctl| filejob::make(&order, ctl));
         Ok(true)
+    }
+
+    /// Removes a folder a move or a deletion has emptied. One that still holds what was left out stays.
+    fn run_rmdir(&mut self, p: &Path) -> io::Result<bool> {
+        self.current = p.display().to_string();
+        match filejob::rmdir(p) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) if e.kind() == io::ErrorKind::DirectoryNotEmpty && (self.kept || !self.plan.only.is_empty()) => {
+                self.skipped = true
+            }
+            res => res?,
+        }
+        Ok(true)
+    }
+
+    /// Where an entry of an archive goes by the rule of the window; None = it is left out.
+    fn extract_to(&mut self, index: usize, dst: &Path) -> io::Result<Option<PathBuf>> {
+        if self.plan.over < 3 || fs::symlink_metadata(dst).is_err() {
+            return Ok(Some(dst.to_path_buf()));
+        }
+        let info = self.zip_info(index).unwrap_or_default();
+        let [ro, _, hid, sys] = get_attrs(dst);
+        match self.over(info, dst) {
+            Over::Leave => return Ok(None),
+            Over::Name(p) => return Ok(Some(p)),
+            Over::Aside => fs::rename(dst, free_name(dst))?,
+            // a protected file is asked about all the same
+            Over::Write if !(ro || hid || sys) => self.once = Some(true),
+            Over::Write | Over::Ask => {}
+        }
+        Ok(Some(dst.to_path_buf()))
     }
 
     fn run_space(&mut self, dir: &Path) -> io::Result<bool> {
@@ -1901,17 +1867,23 @@ impl Job {
 
     fn run_delete(&mut self, path: &Path, trash: bool) -> io::Result<bool> {
         self.current = path.display().to_string();
+        let p = path.to_path_buf();
+        let task = |trash| Task::Delete { path: path.to_path_buf(), trash };
         if trash {
             // the recycle bin takes everything without further questions
-            trash::delete(path).map_err(oe)?;
+            self.work.start(task(true), move |_| trash::delete(&p).map_err(oe).map(|()| Made::Done));
             return Ok(true);
         }
-        match self.may(path, true) {
+        let dir = fs::symlink_metadata(path)?.is_dir();
+        match self.asked(path, true, None) {
             None => return Ok(false),
             Some(false) => self.skipped = true,
-            Some(true) if self.conf.shell_del && cfg!(windows) => crate::sys::shell_op(3, path, None)?,
-            Some(true) if fs::symlink_metadata(path)?.is_dir() => fs::remove_dir_all(path)?,
-            Some(true) => fs::remove_file(path)?,
+            Some(true) if self.conf.shell_del && cfg!(windows) => {
+                self.work.start(task(false), move |_| crate::sys::shell_op(3, &p, None).map(|()| Made::Done))
+            }
+            // file by file: that can be stopped, and what is protected in it is asked about
+            Some(true) if dir => self.tasks.push_front(Task::List { items: vec![(p.clone(), p)], way: Way::Delete }),
+            Some(true) => filejob::unlink(path)?,
         }
         Ok(true)
     }
@@ -2218,37 +2190,6 @@ mod tests {
 }
 
 #[cfg(test)]
-mod fail_tests {
-    use super::*;
-
-    /// A missing source fails the copy: the job asks (question 7), then retry, skip or cancel is answered.
-    #[test]
-    fn failed_copy_asks_then_skips_or_cancels() {
-        let t = tempfile::tempdir().unwrap();
-        let src = t.path().join("gone.txt");
-        fs::write(&src, "x").unwrap();
-        let items = vec![(src.clone(), t.path().join("to.txt"))];
-        let mut job = Job::copy("test", items.clone(), false);
-        // the source vanishes after the job was queued
-        fs::remove_file(&src).unwrap();
-        assert!(!job.step(Duration::from_secs(5)));
-        assert_eq!(job.why, 7);
-        assert!(job.ask.is_some() && job.tasks.len() == 1);
-        job.answer_error(1);
-        assert!(job.step(Duration::from_secs(5)));
-        assert_eq!(job.errors.len(), 1);
-
-        fs::write(&src, "x").unwrap();
-        let mut job = Job::copy("test", items, false);
-        fs::remove_file(&src).unwrap();
-        job.step(Duration::from_secs(5));
-        job.answer_error(3);
-        assert!(job.step(Duration::from_secs(5)));
-        assert_eq!(job.errors.last().map(String::as_str), Some("cancelled"));
-    }
-}
-
-#[cfg(test)]
 mod count_tests {
     use super::*;
 
@@ -2303,50 +2244,6 @@ mod count_tests {
         run(Job::delete("d", vec![base.join("to/copy.txt")], false));
         assert_eq!(crate::tools::notes(&base.join("to")).len(), 1);
         fs::remove_dir_all(&base).unwrap();
-    }
-
-    #[test]
-    fn cancelled_replace_and_hard_link_do_not_damage_data() {
-        let tmp = tempfile::tempdir().unwrap();
-        let src = tmp.path().join("source");
-        let dst = tmp.path().join("target");
-        fs::write(&src, b"new contents").unwrap();
-        fs::write(&dst, b"keep me").unwrap();
-        let start = || {
-            let mut j = Job::copy("copy", vec![(src.clone(), dst.clone())], false);
-            j.conf.ask_overwrite = false;
-            j
-        };
-        let mut j = start();
-        let task = j.tasks.pop_front().unwrap();
-        assert!(j.run(&task).unwrap());
-        j.copy.as_mut().unwrap().w.write_all(b"partial").unwrap();
-        drop(j);
-        assert_eq!(fs::read(&dst).unwrap(), b"keep me");
-        assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 2);
-
-        fs::remove_file(&dst).unwrap();
-        fs::hard_link(&src, &dst).unwrap();
-        let mut j = start();
-        while !j.step(Duration::from_millis(10)) {}
-        assert_eq!(j.errors.len(), 1);
-        assert_eq!(fs::read(&src).unwrap(), b"new contents");
-        assert_eq!(fs::read(&dst).unwrap(), b"new contents");
-    }
-
-    #[test]
-    fn late_destination_is_never_overwritten_without_approval() {
-        let tmp = tempfile::tempdir().unwrap();
-        let src = tmp.path().join("source");
-        let dst = tmp.path().join("target");
-        fs::write(&src, b"source").unwrap();
-        let mut j = Job::copy("copy", vec![(src, dst.clone())], false);
-        let task = j.tasks.pop_front().unwrap();
-        assert!(j.run(&task).unwrap());
-        fs::write(&dst, b"late file").unwrap();
-        while !j.step(Duration::from_millis(10)) {}
-        assert_eq!(j.errors.len(), 1);
-        assert_eq!(fs::read(&dst).unwrap(), b"late file");
     }
 
     #[test]

@@ -34,7 +34,7 @@ fn cursor_stem(app: &App) -> String {
 }
 
 /// True for one step of a path: a name the system accepts, not "." or "..". Windows refuses more characters than Linux.
-fn ok_step(s: &str) -> bool {
+pub fn ok_step(s: &str) -> bool {
     if s == "." || s == ".." {
         return false;
     }

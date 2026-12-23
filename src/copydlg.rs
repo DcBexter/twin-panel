@@ -1,5 +1,5 @@
 //! The windows for copying, moving, linking, unpacking and deleting, and the background transfers.
-use super::{conf, dialogs, egui, extra, form, fsops, mech, preselect, sys, tr, App, Dlg, Out, Path, PathBuf};
+use super::{conf, egui, extra, form, fsops, mech, overask, preselect, sys, tr, App, Dlg, Out, Path, PathBuf};
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, Mutex};
 
@@ -183,40 +183,44 @@ pub struct CopyWin {
 
 /// The mask in a target whose last name has wildcards ("*.bak", "new?.*"): the folder part and the mask.
 fn target_mask(t: &str) -> Option<(&str, &str)> {
-    let i = t.rfind(['/', '\\']).map_or(0, |i| i + 1);
+    let i = t.rfind(std::path::is_separator).map_or(0, |i| i + 1);
     t[i..].contains(['*', '?']).then(|| t.split_at(i))
 }
 
-/// The new name of a copy under a mask: `*` takes the rest of the part it stands in, `?` one character,
-/// other letters stand as they are. A mask without a dot keeps the name's extension.
-/// ponytail: `**` is not special; it works like `*`
+/// The new name of a copy under a mask. Name and extension are filled on their own: a letter takes the place of
+/// the one in the name, `?` keeps that one, `*` the rest. `**` puts the whole name behind the letters before it,
+/// `*?` starts again at the first letter ("x_*?ab*" makes "x_abme" of "name"). Without a dot the extension stays.
 pub fn apply_mask(mask: &str, name: &str) -> String {
     let (ms, mx) = mask.rsplit_once('.').map_or((mask, None), |(s, x)| (s, Some(x)));
     let (ns, nx) = name.rsplit_once('.').filter(|(s, _)| !s.is_empty()).map_or((name, ""), |(s, x)| (s, x));
-    let mut out = fill_part(ms, ns);
-    match mx {
-        Some(x) => {
-            out.push('.');
-            out.push_str(&fill_part(x, nx));
-        }
-        None if !nx.is_empty() => {
-            out.push('.');
-            out.push_str(nx);
-        }
-        None => {}
+    let stem = fill_part(ms, ns);
+    match mx.map_or_else(|| nx.to_string(), |x| fill_part(x, nx)) {
+        x if x.is_empty() => stem,
+        x => format!("{stem}.{x}"),
     }
-    out
 }
 
 /// One part of a mask filled from the same part of the name.
-fn fill_part(pat: &str, src: &str) -> String {
+fn fill_part(mask: &str, src: &str) -> String {
     let mut out = String::new();
-    let mut rest = src.chars();
-    for c in pat.chars() {
-        match c {
-            '*' => out.extend(rest.by_ref()),
-            '?' => out.extend(rest.next()),
-            c => out.push(c),
+    let (mut m, mut rest) = (mask.chars().peekable(), src.chars());
+    while let Some(c) = m.next() {
+        match (c, m.peek()) {
+            ('*', Some('*')) => {
+                m.next();
+                out.push_str(src);
+                rest = "".chars();
+            }
+            ('*', Some('?')) => {
+                m.next();
+                rest = src.chars();
+            }
+            ('*', _) => out.extend(rest.by_ref()),
+            ('?', _) => out.extend(rest.next()),
+            (c, _) => {
+                rest.next();
+                out.push(c);
+            }
         }
     }
     out
@@ -352,8 +356,10 @@ impl CopyWin {
     fn go(&mut self, app: &mut App, queue: bool) -> bool {
         let text = self.target.trim().to_string();
         let t = text.strip_suffix("*.*").unwrap_or(&text).to_string();
-        // a mask in the last name ("*.bak") renames each copy; its folder part is the target
-        let (t, mask) = match target_mask(&t) {
+        // a mask in the last name ("*.bak") renames each copy; its folder part is the target. The name itself is
+        // no mask, whatever letters it has
+        let own = self.names.len() == 1 && Path::new(&t).ends_with(extra::leaf(&self.names[0]));
+        let (t, mask) = match target_mask(&t).filter(|_| !own) {
             Some((base, m)) => (base.to_string(), Some(m.to_string())),
             None => (t, None),
         };
@@ -374,8 +380,8 @@ impl CopyWin {
         let dst = self.from.join(&t);
         // one name and a target that is no folder = a copy under a new name
         let into = t.is_empty()
-            || t.ends_with(['/', '\\'])
-            || dst.is_dir()
+            || t.ends_with(std::path::is_separator)
+            || (dst.is_dir() && !(self.names.len() == 1 && fsops::case_only(&self.from.join(&self.names[0]), &dst)))
             || self.names.len() > 1
             || mask.is_some()
             || (self.all && !self.marked.is_empty());
@@ -396,7 +402,7 @@ impl CopyWin {
             only: only_of(&self.only),
             hidsys: self.hidsys,
             skip_unread: self.skip_unread,
-            ntfs: self.ntfs && cfg!(windows),
+            ntfs: self.ntfs,
             verify: self.verify,
             ..Default::default()
         };
@@ -791,22 +797,6 @@ pub fn quick(app: &mut App, t: Box<dyn form::Tool>) {
 
 /// The copy window in front, if it is one (the tests look at it).
 #[cfg(test)]
-mod mask_tests {
-    use super::*;
-
-    #[test]
-    fn masks_rename_copies() {
-        assert_eq!(apply_mask("*.bak", "a.txt"), "a.bak");
-        assert_eq!(apply_mask("new_?.*", "abc.txt"), "new_a.txt");
-        assert_eq!(apply_mask("*", "keep.me"), "keep.me");
-        assert_eq!(apply_mask("*.bak", "noext"), "noext.bak");
-        assert_eq!(apply_mask("pre*", "a.txt"), "prea.txt");
-        assert_eq!(target_mask("dir\\*.bak"), Some(("dir\\", "*.bak")));
-        assert_eq!(target_mask("dir\\plain"), None);
-    }
-}
-
-#[cfg(test)]
 pub fn copy_of(d: &Dlg) -> Option<&CopyWin> {
     match d {
         Dlg::Tool(t) => (t.as_ref() as &dyn std::any::Any).downcast_ref::<CopyWin>(),
@@ -1095,6 +1085,21 @@ struct Pick {
     limit: (bool, u32),
 }
 
+/// The speed limit of all copies: whether it is on, and its kB/s.
+pub fn limit(set: &conf::Settings) -> (bool, u32) {
+    let kbs = set.free("transfer.kbs").trim().parse::<u32>().ok().filter(|v| *v >= 1).unwrap_or(5);
+    (set.free("transfer.limit") == "1", kbs)
+}
+
+/// Keeps the limit when a window changed it.
+pub fn set_limit(app: &mut App, was: (bool, u32), now: (bool, u32)) {
+    if now != was {
+        app.set.set_free("transfer.limit", if now.0 { "1" } else { "" });
+        app.set.set_free("transfer.kbs", &now.1.to_string());
+        app.save_conf();
+    }
+}
+
 /// The background transfers: the running one, the queue and the speed limit.
 pub fn transfers(app: &mut App, ctx: &egui::Context) {
     if !app.bg_open {
@@ -1103,11 +1108,9 @@ pub fn transfers(app: &mut App, ctx: &egui::Context) {
     let de = app.de;
     let mut open = true;
     let sel_id = egui::Id::NULL.with("transfers.sel");
-    let saved = (
-        app.set.free("transfer.limit") == "1",
-        app.set.free("transfer.kbs").trim().parse::<u32>().ok().filter(|v| *v >= 1).unwrap_or(5),
-    );
+    let saved = limit(&app.set);
     let mut pick = Pick { sel: ctx.data(|d| d.get_temp(sel_id)).unwrap_or(0), drop: None, move_to: None, limit: saved };
+    let (th, fmt, asks) = (&app.opts.th, &app.opts.fmt, app.bg.iter().any(|j| j.ask.is_some()));
     let mut q = Queues { bg: &mut app.bg, pause: &mut app.bg_pause, ftp: &app.x.ftp_bg, checks: &app.x.checks_bg };
     pick.sel = pick.sel.min((q.bg.len() + q.workers()).saturating_sub(1));
     egui::Window::new(tr(de, "Hintergrund-Transfers", "Background transfers"))
@@ -1117,11 +1120,13 @@ pub fn transfers(app: &mut App, ctx: &egui::Context) {
         .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-12.0, -12.0))
         .open(&mut open)
         .show(ctx, |ui| {
-            ui.set_width(320.0);
+            ui.set_width(if asks { 460.0 } else { 320.0 });
             let left = q.bg.len() + q.workers();
             transfer_header(ui, &q, left);
             transfer_list(ui, de, &q, &mut pick, left);
-            transfer_question(ui, de, &mut q);
+            if let Some(job) = q.bg.iter_mut().find(|j| j.ask.is_some()) {
+                overask::show(ui, de, job, th, fmt);
+            }
             transfer_controls(ui, de, &mut q, &mut pick, left);
             speed_row(ui, de, &mut pick.limit);
         });
@@ -1136,11 +1141,7 @@ pub fn transfers(app: &mut App, ctx: &egui::Context) {
         app.reload_keep();
     }
     ctx.data_mut(|d| d.insert_temp(sel_id, pick.sel));
-    if pick.limit != saved {
-        app.set.set_free("transfer.limit", if pick.limit.0 { "1" } else { "" });
-        app.set.set_free("transfer.kbs", &pick.limit.1.to_string());
-        app.save_conf();
-    }
+    set_limit(app, saved, pick.limit);
     if !open {
         app.bg_open = false;
     }
@@ -1165,7 +1166,8 @@ fn transfer_list(ui: &mut egui::Ui, de: bool, q: &Queues, pick: &mut Pick, left:
                 ui.label(tr(de, "Keine Transfers in der Warteschlange.", "No transfers in the queue."));
             }
             for (n, job) in q.bg.iter().enumerate() {
-                let text = format!("{}  {}", job.title, job.current);
+                let beside = if job.beside { tr(de, " (nebenher)", " (beside the queue)") } else { "" };
+                let text = format!("{}{beside}  {}", job.title, job.current);
                 if ui.selectable_label(pick.sel == n, text).clicked() {
                     pick.sel = n;
                 }
@@ -1183,14 +1185,6 @@ fn worker_rows(ui: &mut egui::Ui, q: &Queues, pick: &mut Pick) {
             pick.sel = q.bg.len() + k;
         }
     }
-}
-
-/// The question of the first job when it waits for an answer, with its answer buttons.
-fn transfer_question(ui: &mut egui::Ui, de: bool, q: &mut Queues) {
-    let Some(job) = q.bg.first_mut() else {
-        return;
-    };
-    dialogs::job_ask_ui(ui, de, job);
 }
 
 /// The buttons for moving, pausing and cancelling the selected transfer.
@@ -1233,7 +1227,7 @@ fn cancel_worker(ui: &mut egui::Ui, de: bool, q: &Queues, sel: usize) {
 }
 
 /// The speed limit: the check box and the kB/s value.
-fn speed_row(ui: &mut egui::Ui, de: bool, limit: &mut (bool, u32)) {
+pub fn speed_row(ui: &mut egui::Ui, de: bool, limit: &mut (bool, u32)) {
     ui.horizontal(|ui| {
         ui.checkbox(&mut limit.0, tr(de, "Max.Geschwind.", "Max. speed"));
         ui.add_enabled(limit.0, egui::DragValue::new(&mut limit.1).range(1..=1 << 20).speed(1.0).fixed_decimals(1));
@@ -1352,6 +1346,26 @@ mod tests {
             assert_eq!(fs::read_to_string(base.join("dst/a.txt")).unwrap(), want);
             let _ = fs::remove_dir_all(&base);
         }
+    }
+
+    #[test]
+    fn masks_name_the_copies() {
+        for (mask, name, want) in [
+            ("*.bak", "a.txt", "a.bak"),
+            ("*.bak", "noext", "noext.bak"),
+            ("*", "keep.me", "keep.me"),
+            ("*.*", "noext", "noext"),
+            ("*_rest.*", "name.ext", "name_rest.ext"),
+            ("start_**_rest.*", "name.ext", "start_name_rest.ext"),
+            ("start_*?do*_rest.*", "name.ext", "start_dome_rest.ext"),
+            ("??-*.t?t", "abcd.doc", "ab-d.tot"),
+            ("x*.*", "abc.tar.gz", "xbc.tar.gz"),
+            ("*.bak", ".profile", ".profile.bak"),
+        ] {
+            assert_eq!(apply_mask(mask, name), want, "{mask} {name}");
+        }
+        assert_eq!(target_mask("dir/*.bak"), Some(("dir/", "*.bak")));
+        assert_eq!(target_mask("d*r/plain"), None);
     }
 
     #[test]
