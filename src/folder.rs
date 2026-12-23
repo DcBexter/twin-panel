@@ -121,7 +121,8 @@ pub fn arrive() {
     // where the often used folders and the thumbnails were
     let mut old: Vec<_> = pairs.last().and_then(|p| p.0.parent()).map(Path::to_path_buf).into_iter().collect();
     if cfg!(not(windows)) {
-        old.extend(var("XDG_CACHE_HOME").or_else(|| Some(fsops::home()?.join(".cache"))).map(|c| c.join("TwinPanel")));
+        let cache = var("XDG_CACHE_HOME").or_else(|| Some(fsops::home()?.join(".cache")));
+        old.extend(cache.iter().flat_map(|c| [c.join("TwinPanel"), c.join("twin-panel")]));
     }
     std::thread::spawn(move || old.iter().for_each(|d| thumbs::clear_store(d)));
 }

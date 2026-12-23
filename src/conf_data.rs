@@ -932,7 +932,7 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     ("log.verzeichnisse_anlegen_loesch", "1"),
     ("miniatur.benutze_explorer_methode", "1"),
     ("miniatur.breite", "96"),
-    ("miniatur.datenbank", if cfg!(windows) { "Thumbnails" } else { "%$LOCAL_APPDATA%/twin-panel" }),
+    ("miniatur.datenbank", "Thumbnails"),
     ("miniatur.entferne_vorschaubilder_fuer", "0"),
     ("miniatur.entferne_vorschaubilder_fuer_2", "0"),
     ("miniatur.entferne_vorschaubilder_fuer_3", "0"),

@@ -88,9 +88,8 @@ fn db_of(s: &conf::Settings) -> Option<PathBuf> {
         }
     };
     let dir = match text.strip_prefix("%$LOCAL_APPDATA%") {
-        // the usual folder of the versions before 0.4.0
-        Some("\\TwinPanel") if cfg!(windows) => conf_path()?.with_file_name("Thumbnails"),
-        Some("\\TwinPanel") => local().join("twin-panel"),
+        // the usual folder of the versions before 0.4.0, and on Linux before 0.4.3
+        Some("\\TwinPanel" | "/twin-panel") => conf_path()?.with_file_name("Thumbnails"),
         Some(rest) => local().join(rest.trim_start_matches(['\\', '/'])),
         None => conf_path()?.with_file_name(wire::expand(text)),
     };
@@ -643,7 +642,7 @@ mod tests {
         );
         let s = conf::Settings::default();
         assert!(
-            db_of(&s).is_some_and(|d| d.ends_with(if cfg!(windows) { "TwinPanel/Thumbnails" } else { "twin-panel" }))
+            db_of(&s).is_some_and(|d| Some(d) == conf_path().map(|c| c.with_file_name("Thumbnails")))
                 && viewer_line(&s, "a.pdf", Path::new("a.pdf")).is_none()
         );
     }

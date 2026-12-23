@@ -1,3 +1,5 @@
-## Neu in 0.4.2
+## Neu in 0.4.3
 
-Twin Panel hat ein neues Logo: zwei Ordner mit Pfeilen in beide Richtungen. Es erscheint im Fenster, in der Taskleiste, im Startmenü und auf dem Desktop. Unter Windows trägt es jetzt auch die Programmdatei ohne Installation.
+- **Einfacher installieren:** Der Installer für Windows stellt keine Fragen mehr. Starten, auf **Installieren** klicken, fertig.
+- **Alles in einem Ordner:** Unter Linux liegen jetzt auch die Vorschaubilder bei den Einstellungen in `~/.config/twin-panel`. Der alte Speicher in `~/.cache` wird beim Start aufgeräumt.
+- **openSUSE:** Das Paket wird vor jeder Version auch dort ausprobiert.

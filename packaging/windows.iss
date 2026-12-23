@@ -10,12 +10,15 @@ AppVersion={#Version}
 AppPublisher=DcBexter
 AppPublisherURL=https://github.com/DcBexter/twin-panel
 DefaultDirName={autopf}\Twin Panel
+; keine Fragen: starten, "Installieren", fertig
+DisableDirPage=yes
 DisableProgramGroupPage=yes
 ; ohne Administratorrechte in das eigene Konto, dort kann sich das Programm selbst aktualisieren
 PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 SetupIconFile=icon.ico
+UninstallDisplayName=Twin Panel
 UninstallDisplayIcon={app}\Twin Panel.exe
 OutputDir=..\dist
 OutputBaseFilename=Twin-Panel-Setup
@@ -27,9 +30,6 @@ WizardStyle=modern
 Name: "de"; MessagesFile: "compiler:Languages\German.isl"
 Name: "en"; MessagesFile: "compiler:Default.isl"
 
-[Tasks]
-Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"
-
 [Files]
 Source: "..\target\release\twin-panel.exe"; DestDir: "{app}"; DestName: "Twin Panel.exe"; Flags: ignoreversion
 Source: "..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreversion
@@ -37,7 +37,7 @@ Source: "..\target\LIZENZEN.txt"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{autoprograms}\Twin Panel"; Filename: "{app}\Twin Panel.exe"
-Name: "{autodesktop}\Twin Panel"; Filename: "{app}\Twin Panel.exe"; Tasks: desktopicon
+Name: "{autodesktop}\Twin Panel"; Filename: "{app}\Twin Panel.exe"
 
 [Run]
 Filename: "{app}\Twin Panel.exe"; Description: "{cm:LaunchProgram,Twin Panel}"; Flags: nowait postinstall skipifsilent
