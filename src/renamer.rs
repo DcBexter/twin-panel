@@ -4,7 +4,7 @@
 use super::{conf, ctl, egui, pos2, props, tr, App, Dlg, HashMap, Out, Panel, Path, PathBuf, Rect, RED};
 use crate::more::Tip as _;
 use crate::raw::{self, At, Raw};
-use crate::{extra, form, fsops, more, tools};
+use crate::{extra, form, fsops, mech, more, tools};
 use chrono::TimeZone;
 use rust_bausteine::look::step;
 use std::cell::RefCell;
@@ -88,14 +88,6 @@ pub struct Src<'a> {
     pub ms: Option<u32>,
     /// the text of the clipboard for [X]; empty when there is none
     pub clip: &'a str,
-}
-
-/// Split at the last dot; a leading dot does not count.
-fn split_ext(s: &str) -> (&str, &str) {
-    match s.rfind('.') {
-        Some(i) if i > 0 => (&s[..i], &s[i + 1..]),
-        _ => (s, ""),
-    }
 }
 
 /// How the text of a mask is written: as typed, upper, lower, or the first letter of each word upper.
@@ -638,7 +630,7 @@ fn case(s: &str, mode: usize) -> String {
                 4 => words(n, false),
                 _ => words(n, true),
             };
-            match split_ext(s) {
+            match mech::split_name(s) {
                 (n, e) if !e.is_empty() => format!("{}.{}", f(n), e.to_lowercase()),
                 _ => f(s),
             }
@@ -657,7 +649,7 @@ pub fn new_name(rule: &Rule, src: &Src) -> String {
 pub fn made_name(rule: &Rule, src: &Src) -> Option<String> {
     // [I]: the name of a folder has no extension
     let whole = src.is_dir && rule.name.contains("[I]");
-    let (base, ext) = if whole { (src.name, "") } else { split_ext(src.name) };
+    let (base, ext) = if whole { (src.name, "") } else { mech::split_name(src.name) };
     let mut fill = Fill { src, rule, base, ext, time: src.mtime, ms: src.ms, missing: false };
     let nm = fill.expand(&rule.name);
     let ex = fill.expand(&rule.ext);
@@ -758,7 +750,7 @@ fn number_dupes(items: &[Item], news: &mut [String], in_use: &mut dyn FnMut(&Pat
             next.insert(k, 2);
             continue;
         };
-        let (base, ext) = split_ext(n);
+        let (base, ext) = mech::split_name(n);
         let (base, ext) = (base.to_string(), ext.to_string());
         loop {
             let cand = if ext.is_empty() { format!("{base}-{no}") } else { format!("{base}-{no}.{ext}") };
@@ -1949,7 +1941,7 @@ impl Renamer {
         let name = |i: &Item| i.name.to_lowercase();
         match col {
             0 | 2 => self.items.sort_by_cached_key(name),
-            1 => self.items.sort_by_cached_key(|i| (split_ext(&i.name).1.to_lowercase(), name(i))),
+            1 => self.items.sort_by_cached_key(|i| (mech::split_name(&i.name).1.to_lowercase(), name(i))),
             3 => self.items.sort_by_key(|i| i.size),
             4 => self.items.sort_by_key(|i| i.mtime),
             _ => self.items.sort_by_cached_key(|i| (i.dir.clone(), name(i))),
@@ -2281,8 +2273,8 @@ fn list_row(
 
 /// The cells of a list row: old name, new extension, new name, size, date and folder.
 fn list_texts(it: &Item, row: &Row) -> [String; 6] {
-    let old_ext = split_ext(&it.name).1;
-    let new_ext = split_ext(&row.new).1;
+    let old_ext = mech::split_name(&it.name).1;
+    let new_ext = mech::split_name(&row.new).1;
     let ext = if old_ext == new_ext { String::new() } else { new_ext.to_string() };
     let size = if it.is_dir { "<DIR>".to_string() } else { it.size.to_string() };
     let date = chrono::Local
