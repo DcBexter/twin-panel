@@ -520,10 +520,7 @@ impl App {
                 let Some(s) = switches(arg, "PVBORSHAGTW") else { return false };
                 match r.cmd {
                     Cmd::X(_) => copydlg::open_copy(self, copydlg::Kind::Link),
-                    c => {
-                        let names = self.panels[i].targets();
-                        self.copy_move(c == Cmd::Move, &names, 1 - i);
-                    }
+                    c => self.copy_move(c == Cmd::Move, 1 - i),
                 }
                 copydlg::preset(self, &s);
             }

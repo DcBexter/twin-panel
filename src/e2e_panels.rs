@@ -877,3 +877,17 @@ fn text_in_files_filters_colours_and_picks_views() {
     r.app.mode_set(0, 1);
     assert!(r.app.panels[0].tree.is_none());
 }
+
+/// On the row [..] with nothing marked there is nothing to copy or delete: the window says so.
+#[test]
+fn a_command_without_files_says_what_is_missing() {
+    let mut r = Rig::new("nothing-marked", &[("a.txt", "1")]);
+    let hint = "Bitte zuerst Dateien markieren oder den Cursor auf eine Datei stellen.";
+    for (key, with) in [(Key::F5, NONE), (Key::F6, NONE), (Key::F8, NONE), (Key::F5, ALT), (Key::M, CTRL)] {
+        r.key(key, with);
+        assert_eq!(r.said(), ("Nichts markiert".into(), hint.into()), "{key:?}");
+    }
+    r.key(Key::ArrowDown, NONE);
+    r.key(Key::F5, NONE);
+    assert!(crate::copydlg::copy_of(&r.app.dlg).is_some());
+}

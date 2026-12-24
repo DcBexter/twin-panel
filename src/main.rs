@@ -1999,6 +1999,14 @@ impl App {
         let dir = self.panels[a].dir.clone();
         let names = self.panels[a].targets();
         let other = self.panels[o].dir.clone();
+        if names.is_empty() && needs_files(c) {
+            self.x.arg = None;
+            let text = "Bitte zuerst Dateien markieren oder den Cursor auf eine Datei stellen.";
+            return self.info(
+                tr(de, "Nichts markiert", "Nothing marked"),
+                tr(de, text, "Please mark files first or put the cursor on a file."),
+            );
+        }
         if self.panels[a].remote.is_some() && self.run_remote(c) {
             return;
         }
@@ -2023,8 +2031,8 @@ impl App {
             Cmd::ViewCur => self.view(true),
             Cmd::ViewExt => self.view_ext(a, &dir),
             Cmd::Edit => self.edit_cur(a, &dir),
-            Cmd::Copy => self.copy_move(false, &names, o),
-            Cmd::Move => self.copy_move(true, &names, o),
+            Cmd::Copy => self.copy_move(false, o),
+            Cmd::Move => self.copy_move(true, o),
             Cmd::MkDir => self.make_folder(),
             Cmd::Delete => self.delete(true, a, &dir, names),
             Cmd::DeleteHard => self.delete(false, a, &dir, names),
@@ -2142,10 +2150,7 @@ impl App {
     }
 
     /// Copy or move to the other panel; into an archive it is packing.
-    fn copy_move(&mut self, mv: bool, names: &[String], o: usize) {
-        if names.is_empty() {
-            return;
-        }
+    fn copy_move(&mut self, mv: bool, o: usize) {
         if self.panels[o].zip.is_some() {
             return self.pack_open(mv); // copying into an archive is packing
         }
@@ -4140,6 +4145,23 @@ fn paint_menu_cell(
     if let Some(ic) = pic {
         icon_at(p, b, ic, size / 16.0);
     }
+}
+
+/// The commands that work on what is marked or under the cursor: the row [..] is neither.
+fn needs_files(c: Cmd) -> bool {
+    matches!(
+        c,
+        Cmd::Copy
+            | Cmd::Move
+            | Cmd::Delete
+            | Cmd::DeleteHard
+            | Cmd::Pack
+            | Cmd::Attr
+            | Cmd::MultiRename
+            | Cmd::SumMake
+            | Cmd::CalcSpace
+            | Cmd::X(cmds::X::CopySame | cmds::X::PackMove | cmds::X::Shortcut | cmds::X::BranchSel)
+    )
 }
 
 /// The commands the FTP server in the other panel refuses: only copying (F5) goes there.

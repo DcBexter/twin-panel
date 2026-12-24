@@ -969,7 +969,7 @@ fn copy_move_rename_delete() {
     r.set("diverses.loeschen_von_nicht", "1");
     r.on("..");
     r.key(Key::F8, NONE);
-    assert!(r.calm());
+    assert_eq!(r.said().0, "Nichts markiert");
     r.on("two.txt"); // F8 without Shift: into the recycle bin
     r.key(Key::F8, NONE);
     assert!(crate::copydlg::delete_of(&r.app.dlg)
