@@ -605,7 +605,7 @@ mod tests {
         let make = |arc: &Path, kind: Kind| {
             fs::write(p("a.txt"), want).unwrap();
             fs::write(p("b.txt"), &long).unwrap();
-            let add = pack::items(&[p("a.txt"), p("b.txt")], true, true, false, false);
+            let add = pack::items(&[p("a.txt"), p("b.txt")], true, true, false, false).unwrap();
             let c = crate::arcedit::Change { add, ..Default::default() };
             let how = crate::fsops::ZipOpt { level: Some(0), ..Default::default() };
             crate::arcedit::change((arc, kind), &conf, &c, &how, &AtomicBool::new(false), &Mutex::default()).unwrap();

@@ -726,7 +726,7 @@ mod tests {
         }
 
         fn add(&self, names: &[&str]) -> Vec<(PathBuf, String, bool)> {
-            pack::items(&names.iter().map(|n| self.p(n)).collect::<Vec<_>>(), true, true, false, false)
+            pack::items(&names.iter().map(|n| self.p(n)).collect::<Vec<_>>(), true, true, false, false).unwrap()
         }
 
         fn go(&self, arc: &Path, kind: Kind, c: &Change, how: &ZipOpt) -> io::Result<()> {

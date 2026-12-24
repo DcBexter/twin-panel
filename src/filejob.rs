@@ -1729,7 +1729,8 @@ mod tests {
             walk(&p(to), &mut |q, dir| {
                 let q = q.strip_prefix(p(to)).unwrap().to_string_lossy().replace('\\', "/");
                 all.push(if dir { q + "/" } else { q });
-            });
+            })
+            .unwrap();
             all.sort();
             all.join(" ")
         };
@@ -1830,7 +1831,7 @@ mod tests {
                 assert!(b.as_ref().is_err() || *b.as_ref().unwrap() == text, "{i}");
                 there += b.is_ok() as usize;
             }
-            walk(t.path(), &mut |q, _| assert!(!q.to_string_lossy().contains(".twin-"), "{}", q.display()));
+            walk(t.path(), &mut |q, _| assert!(!q.to_string_lossy().contains(".twin-"), "{}", q.display())).unwrap();
             there
         };
         // a cancel in the midst of it

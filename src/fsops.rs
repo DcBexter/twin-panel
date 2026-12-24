@@ -505,24 +505,28 @@ fn place_of(ar: &Zip, cp: Option<u32>, name: &str) -> Option<usize> {
         .find(|i| ar.by_index_data(*i).ok().and_then(|f| zname(&f, cp)).is_some_and(|n| n.replace('\\', "/") == name))
 }
 
-pub fn walk(p: &Path, f: &mut dyn FnMut(&Path, bool)) {
+/// Calls `f` for `p` and all below it. A folder that cannot be listed does not stop the others; the first one is the
+/// error.
+pub fn walk(p: &Path, f: &mut dyn FnMut(&Path, bool)) -> io::Result<()> {
     // ponytail: links are not followed; a linked folder is treated as one file
     let is_dir = fs::symlink_metadata(p).map(|m| m.is_dir()).unwrap_or(false);
-    walk_from(p, is_dir, f);
+    walk_from(p, is_dir, f)
 }
 
 /// The entries of a listing already say whether they are folders; asking for each one again
 /// opens every file on Windows.
-fn walk_from(p: &Path, is_dir: bool, f: &mut dyn FnMut(&Path, bool)) {
+fn walk_from(p: &Path, is_dir: bool, f: &mut dyn FnMut(&Path, bool)) -> io::Result<()> {
     f(p, is_dir);
+    let mut res = Ok(());
     if is_dir {
-        if let Ok(rd) = fs::read_dir(p) {
-            for e in rd.flatten() {
-                let sub = e.file_type().is_ok_and(|t| t.is_dir());
-                walk_from(&e.path(), sub, f);
-            }
+        let named = |e: io::Error| io::Error::new(e.kind(), format!("{}: {e}", p.display()));
+        for e in fs::read_dir(p).map_err(named)? {
+            let e = e.map_err(named)?;
+            let sub = e.file_type().is_ok_and(|t| t.is_dir());
+            res = res.and(walk_from(&e.path(), sub, f));
         }
     }
+    res
 }
 
 /// (files, folders, bytes) below a path. Links are not followed.
@@ -2436,7 +2440,7 @@ impl Job {
 #[cfg(test)]
 pub fn zip_up(srcs: &[PathBuf], zip: &Path, level: i64) {
     use crate::{arcedit, pack};
-    let c = arcedit::Change { add: pack::items(srcs, true, true, false, false), ..Default::default() };
+    let c = arcedit::Change { add: pack::items(srcs, true, true, false, false).unwrap(), ..Default::default() };
     let how = ZipOpt { level: Some(level), ..Default::default() };
     let (stop, note) = (AtomicBool::new(false), Default::default());
     arcedit::change((zip, pack::Kind::Zip), &pack::Conf::default(), &c, &how, &stop, &note).unwrap();
@@ -2593,7 +2597,7 @@ mod tests {
         }
         let pack = |rels: &[&str], zip: &Path, how: ZipOpt| {
             let srcs: Vec<PathBuf> = rels.iter().map(|r| base.join(r)).collect();
-            let add = crate::pack::items(&srcs, true, true, false, false);
+            let add = crate::pack::items(&srcs, true, true, false, false).unwrap();
             let c = crate::arcedit::Change { add, ..Default::default() };
             let conf = crate::pack::Conf { temp: Some(base.clone()), rig: true, ..Default::default() };
             let (stop, note) = (AtomicBool::new(false), Default::default());

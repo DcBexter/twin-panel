@@ -1921,7 +1921,7 @@ impl App {
             }
         }
         let srcs = list_paths(&fs::read(t.dir.at(list))?, t.dir);
-        let mut items = pack::items(&srcs, true, true, false, false);
+        let mut items = pack::items(&srcs, true, true, false, false)?;
         let all = items.len();
         match (zip.exists(), over) {
             (true, None) => {

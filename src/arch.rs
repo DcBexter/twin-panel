@@ -873,7 +873,8 @@ impl App {
         let conf = self.pack_conf();
         let own = pack::own_way(&req, &conf);
         if own && req.kind == Kind::Zip && self.set.num("zip.unicode", 0, 6) == 0 {
-            let names = pack::items(&req.srcs, req.paths, req.recurse, req.nobase, conf.short_zip);
+            // a folder that cannot be listed: the packing says so
+            let names = pack::items(&req.srcs, req.paths, req.recurse, req.nobase, conf.short_zip).unwrap_or_default();
             req.how.names = match self.x.pack_names {
                 Some(n) => n,
                 None if names.iter().all(|i| fsops::dos_name(&i.1)) => 0,
@@ -931,8 +932,12 @@ impl App {
         let (trash, seen) = (self.opts.trash, self.arc_seen(&req.arc));
         let t0 = std::time::Instant::now();
         self.spawn(title, move |stop, note| {
-            let before = if req.mv { pack::seen(&req.srcs) } else { vec![] };
-            let res = pack::pack(&req, &conf, stop, note).and_then(|()| {
+            let before = if req.mv { pack::seen(&req.srcs) } else { Ok(vec![]) };
+            let (res, before) = match before {
+                Ok(b) => (pack::pack(&req, &conf, stop, note), b),
+                Err(e) => (Err(e), vec![]),
+            };
+            let res = res.and_then(|()| {
                 if own {
                     arcwin::write_up((&req.arc, seen), &conf, &req.how, stop, note)
                 } else {
@@ -955,7 +960,7 @@ impl App {
         let stay = own || matches!(req.kind, Kind::Row(_));
         match res {
             // what was changed or added since is not in the archive, or not as it is now
-            Ok(()) if req.mv && stay && pack::seen(&req.srcs) != before => {
+            Ok(()) if req.mv && stay && pack::seen(&req.srcs).ok().as_ref() != Some(&before) => {
                 self.x.packq.clear();
                 self.reload();
                 let text = tr(
