@@ -4,7 +4,9 @@
 use super::{conf_path, fsops, renamer, startargs, thumbs, Path, PathBuf};
 use rust_bausteine::settings::{self, Problem};
 use serde_json::{Map, Value};
-use std::{fs, io, sync::OnceLock, time::SystemTime};
+use std::collections::BTreeMap;
+use std::sync::{Mutex, OnceLock, PoisonError};
+use std::{fs, io, time::SystemTime};
 
 /// The settings of the versions before `JSON`.
 const LINES: &str = "twin-panel.conf";
@@ -20,6 +22,8 @@ const ONCE: [&str; 17] = [
 
 /// Why the settings of the version before did not come over. They must not count as old once new ones are saved.
 static STUCK: OnceLock<String> = OnceLock::new();
+/// The lines of this window when it last read or wrote each file. What differs from them was changed in this window.
+static OWN: Mutex<BTreeMap<PathBuf, String>> = Mutex::new(BTreeMap::new());
 
 fn var(name: &str) -> Option<PathBuf> {
     std::env::var_os(name).map(PathBuf::from).filter(|p| p.is_absolute())
@@ -85,6 +89,7 @@ pub fn read(file: &Path) -> Result<String, Problem> {
     if let Some(e) = STUCK.get().filter(|_| startargs::SETTINGS.get().is_none()) {
         return Err(Problem::Unreadable(io::Error::other(e.as_str())));
     }
+    OWN.lock().unwrap_or_else(PoisonError::into_inner).remove(file);
     Ok(settings::load_with(file, to_lines)?.unwrap_or_default())
 }
 
@@ -139,12 +144,49 @@ fn copy(from: &Path, to: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Writes the lines of the settings: a crash in between leaves those before, never half a file.
-pub fn save(file: &Path, lines: &str) -> io::Result<()> {
-    match STUCK.get().filter(|_| startargs::SETTINGS.get().is_none()) {
-        Some(e) => Err(io::Error::other(e.as_str())),
-        None => settings::save(file, &to_json(lines)),
+/// Lines that only make sense together: the tabs, a button bar, the records "name.0", "name.1" of a list.
+fn part(line: &str) -> &str {
+    let key = line.split('=').next().unwrap_or_default();
+    match key.rsplit_once('.') {
+        _ if key.starts_with("tab") => "tab",
+        _ if matches!(key, "barset" | "btn") => "bar",
+        Some((list, n)) if key.starts_with("free.") && n.parse::<u32>().is_ok() => list,
+        _ => key,
     }
+}
+
+/// The lines of this window, and those of the file wherever this window changed nothing since `before`.
+// ponytail: the servers count as one part, so of two windows that both add one the last wins; merge them line by line
+// if that ever hurts
+fn merge(before: &str, own: &str, file: &str) -> String {
+    let [before, own, file] = [before, own, file].map(|lines| {
+        let mut parts = BTreeMap::<&str, Vec<&str>>::new();
+        lines.lines().for_each(|l| parts.entry(part(l)).or_default().push(l));
+        parts
+    });
+    let changed = |k: &str| own.get(k) != before.get(k);
+    let mine = own.iter().filter(|(k, _)| changed(k));
+    let theirs = file.iter().filter(|(k, _)| !changed(k));
+    mine.chain(theirs).flat_map(|(_, lines)| lines).map(|l| format!("{l}\n")).collect()
+}
+
+/// The window starts with these lines of the file.
+pub fn started(file: &Path, lines: String) {
+    OWN.lock().unwrap_or_else(PoisonError::into_inner).insert(file.into(), lines);
+}
+
+/// Writes the lines of the settings: a crash in between leaves those before, never half a file. What another window has
+/// saved in the meantime stays, unless it was changed here too.
+pub fn save(file: &Path, lines: &str) -> io::Result<()> {
+    if let Some(e) = STUCK.get().filter(|_| startargs::SETTINGS.get().is_none()) {
+        return Err(io::Error::other(e.as_str()));
+    }
+    let mut own = OWN.lock().unwrap_or_else(PoisonError::into_inner);
+    let now = own.get(file).zip(fs::read(file).ok().and_then(|b| to_lines(&b)));
+    let all = now.map(|(before, now)| merge(before, lines, &now));
+    settings::save(file, &to_json(all.as_deref().unwrap_or(lines)))?;
+    own.insert(file.into(), lines.into());
+    Ok(())
 }
 
 /// The folder belongs to the person alone.
@@ -293,6 +335,30 @@ mod tests {
         assert_eq!(to_lines(br#" {"hidden": true, "set": {"n": 7}, "list": 3}"#).unwrap(), "hidden=1\nset.n=7\n");
         for bad in [&b"{\"lang\": "[..], b"lang=\xff", b"\0\0\0"] {
             assert_eq!(to_lines(bad), None);
+        }
+    }
+
+    #[test]
+    fn two_windows_keep_what_the_other_one_saved() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.json");
+        let start = "lang=de\npos=1\nset.a=1\nfree.cols.0=x\ntab0=A\ntabx0=1\nftp=one\nftp=two\n";
+        fs::write(&file, serde_json::to_vec(&to_json(start)).unwrap()).unwrap();
+        started(&file, start.into());
+        // the other window: a server more and one less, a setting changed, one new, one back to its default
+        let other = "lang=de\npos=1\nset.b=2\nfree.cols.0=x\nfree.cols.1=y\ntab0=A\ntabx0=1\nftp=two\nftp=three\n";
+        fs::write(&file, serde_json::to_vec(&to_json(other)).unwrap()).unwrap();
+        // this one moved its window, opened a tab, dropped the columns
+        let here = "lang=de\npos=2\nset.a=1\ntab0=A\ntabx0=1\ntab0=B\nftp=one\nftp=two\n";
+        let want = "lang=de\npos=2\nset.b=2\nftp=two\nftp=three\ntab0=A\ntabx0=1\ntab0=B\n";
+        let sorted = |lines: &str| {
+            let mut all: Vec<_> = lines.lines().map(String::from).collect();
+            all.sort_by_key(|l| part(l).to_string());
+            all
+        };
+        for _ in 0..2 {
+            save(&file, here).unwrap();
+            assert_eq!(sorted(&to_lines(&fs::read(&file).unwrap()).unwrap()), sorted(want));
         }
     }
 

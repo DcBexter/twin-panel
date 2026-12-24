@@ -1249,6 +1249,9 @@ impl App {
         for p in &app.panels {
             app.last_dir.insert(current_drive(&p.dir, &app.drives), p.dir.clone());
         }
+        if app.shot.is_none() {
+            app.conf_files().into_iter().for_each(|(file, lines)| folder::started(&file, lines));
+        }
         if let Some(problem) = lost.first() {
             app.settings_lost(problem);
         }
@@ -1302,6 +1305,19 @@ impl App {
         }
     }
 
+    /// The settings file and, when they have one of their own, that of the servers, each with its lines.
+    fn conf_files(&self) -> Vec<(PathBuf, String)> {
+        let lines = format!(
+            "lang={}\nhidden={}\nleft={}\nright={}\n",
+            if self.de { "de" } else { "en" },
+            self.x.unsaved.get("hidden").map_or(self.hidden, |u| u.1) as u8,
+            self.kept_dir(0).display(),
+            self.kept_dir(1).display()
+        ) + &self.conf_extra();
+        let servers = startargs::SERVERS.get().map(|p| (p.clone(), self.servers_text()));
+        conf_path().map(|p| (p, lines)).into_iter().chain(servers).collect()
+    }
+
     fn save_conf(&self) {
         let _ = self.try_save_conf();
     }
@@ -1310,21 +1326,12 @@ impl App {
         if self.shot.is_some() {
             return Ok(());
         }
-        if let Some(p) = conf_path() {
-            std::fs::create_dir_all(p.parent().unwrap_or(Path::new(".")))?;
-            let s = format!(
-                "lang={}\nhidden={}\nleft={}\nright={}\n",
-                if self.de { "de" } else { "en" },
-                self.x.unsaved.get("hidden").map_or(self.hidden, |u| u.1) as u8,
-                self.kept_dir(0).display(),
-                self.kept_dir(1).display()
-            ) + &self.conf_extra();
-            folder::save(&p, &s)?;
-            if let Some(p) = startargs::SERVERS.get() {
-                folder::save(p, &self.servers_text())?;
-            }
-        } else {
+        let files = self.conf_files();
+        if files.is_empty() {
             return Err(std::io::Error::other("No settings directory"));
+        }
+        for (file, lines) in files {
+            folder::save(&file, &lines)?;
         }
         self.often_save();
         Ok(())
