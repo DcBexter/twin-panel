@@ -1,35 +1,4 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "extends": ["config:recommended", "helpers:pinGitHubActionDigests", "schedule:monthly", ":semanticCommits"],
-  "timezone": "Europe/Berlin",
-  "dependencyDashboard": { "enabled": false },
-  "minimumReleaseAge": "7 days",
-  "prConcurrentLimit": 2,
-  "rebaseWhen": "conflicted",
-  "automergeType": "pr",
-  "automergeStrategy": "squash",
-  "platformAutomerge": false,
-  "vulnerabilityAlerts": { "enabled": true, "semanticCommitType": "fix", "automerge": true, "schedule": ["at any time"], "minimumReleaseAge": null },
-  "lockFileMaintenance": { "enabled": true, "automerge": true },
-  "packageRules": [
-    {
-      "description": "Nur Sicherheitsupdates (fix) lösen allein eine neue Version aus, der Rest kommt mit der nächsten",
-      "matchPackageNames": ["*"],
-      "semanticCommitType": "chore"
-    },
-    {
-      "description": "Kleine Updates gesammelt in einem PR, spart CI-Minuten",
-      "matchUpdateTypes": ["minor", "patch", "digest", "pinDigest"],
-      "groupName": "kleine Updates",
-      "automerge": true
-    },
-    {
-      "description": "0.x-Sprünge ändern Schnittstellen, die prüft ein Mensch",
-      "matchManagers": ["cargo"],
-      "matchCurrentVersion": "/^0\\./",
-      "matchUpdateTypes": ["minor"],
-      "groupName": null,
-      "automerge": false
-    }
-  ]
+  "extends": ["github>DcBexter/rust-bausteine:rust"]
 }

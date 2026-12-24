@@ -1,231 +1,47 @@
-# Stand von main: testen und, wenn seit der letzten Version ein feat, fix oder perf dazukam, Pakete bauen,
-# Installation ausprobieren, Tag setzen und Release veröffentlichen. Die Nummer ergibt sich aus den Commits.
+# Hat die Version in Cargo.toml auf main noch keinen Tag: testen, Pakete bauen, Installation ausprobieren, taggen und
+# als GitHub-Release veröffentlichen.
 # Von Hand gestartet: dasselbe ohne Release, die Pakete hängen als Artefakte am Lauf.
+# Die Schritte stehen in DcBexter/rust-bausteine, hier nur, was Twin Panel eigen ist.
 name: Release
 
 on:
   push:
     branches: [main]
-    paths-ignore: ['**.md', 'LICENSE']
   workflow_dispatch:
 
 permissions:
   contents: read
 
-# nacheinander: Der nächste Lauf zählt vom Tag des vorigen weiter
 concurrency:
+  # nacheinander: so sieht der zweite Lauf den Tag des ersten
   group: release-${{ github.ref }}
-  cancel-in-progress: false
-
-env:
-  CARGO_TERM_COLOR: always
-  CARGO_INCREMENTAL: 0
 
 jobs:
-  # läuft neben dem Bauen her
-  test:
-    name: Tests
-    uses: ./.github/workflows/ci.yml # actionlint kennt "$/" noch nicht # zizmor: ignore[self-repository]
-
   version:
-    name: Version bestimmen
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    outputs:
-      version: ${{ steps.next.outputs.version }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          fetch-depth: 0 # Tags und Commits zählen
-      - id: next
-        run: |
-          version=$(sh tools/version.sh)
-          if [ -z "$version" ] && [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
-            version=$(git describe --tags --abbrev=0 --match 'v[0-9]*' | cut -c2-)
-          fi
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "Version: ${version:-keine neue}" >> "$GITHUB_STEP_SUMMARY"
+    uses: DcBexter/rust-bausteine/.github/workflows/rust-vorbereiten.yml@PINPINPIN
 
-  build:
-    name: Pakete bauen (${{ matrix.os }})
+  # neben dem Bauen statt davor, mit dem Zwischenspeicher der CI
+  test:
     needs: version
-    if: needs.version.outputs.version
-    strategy:
-      fail-fast: false
-      matrix:
-        # das älteste System legt die Mindestversion von glibc fest (2.35: Ubuntu 22.04, Debian 12)
-        os: [windows-2025, ubuntu-22.04]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
-    env:
-      VERSION: ${{ needs.version.outputs.version }}
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      # Ein PR sieht nur seine eigenen Caches und kann den von main nicht verändern
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3 # zizmor: ignore[cache-poisoning]
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      # nach dem Cache, dessen Schlüssel sonst mit jeder Version wechselt
-      - name: Version eintragen
-        run: |
-          sed -i "s/^version = \"0\.0\.0\"$/version = \"$VERSION\"/" Cargo.toml
-          sed -i "/^name = \"twin-panel\"$/{n;s/\"0\.0\.0\"/\"$VERSION\"/}" Cargo.lock
-          grep -qx "version = \"$VERSION\"" Cargo.toml
-      - name: rpm für das Paket (Linux)
-        if: runner.os == 'Linux'
-        run: sudo apt-get update -q && sudo apt-get install -qy --no-install-recommends rpm
-      - run: cargo build --release --locked
-      - name: Lizenztexte der Bibliotheken sammeln
-        run: python tools/lizenzen.py target/LIZENZEN.txt
+    if: needs.version.outputs.bauen == 'true'
+    uses: ./.github/workflows/ci.yml
 
-      - name: Installer bauen (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DVersion=$env:VERSION" packaging\windows.iss
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          # ohne Installation zu starten, und das, was die Update-Funktion lädt
-          Copy-Item target\release\twin-panel.exe dist\Twin-Panel.exe
-      - name: Installieren, starten, entfernen (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        timeout-minutes: 5
-        run: |
-          $setup = Start-Process 'dist\Twin-Panel-Setup.exe' '/VERYSILENT /SUPPRESSMSGBOXES /CURRENTUSER' -Wait -PassThru
-          if ($setup.ExitCode) { throw "Setup: $($setup.ExitCode)" }
-          $dir = "$env:LOCALAPPDATA\Programs\Twin Panel"
-          foreach ($place in 'Desktop', 'Programs') {
-            if (!(Test-Path (Join-Path ([Environment]::GetFolderPath($place)) 'Twin Panel.lnk'))) { throw "Verknüpfung fehlt: $place" }
-          }
-          # ohne --screenshot: der Runner zeichnet dafür zu wenige Bilder in 40 s
-          $app = Start-Process "$dir\Twin Panel.exe" -PassThru
-          $null = $app.Handle # sonst bleibt ExitCode leer
-          for ($i = 0; $i -lt 60 -and !$app.HasExited -and $app.MainWindowHandle -eq 0; $i++) { Start-Sleep 1; $app.Refresh() }
-          if ($app.HasExited -or $app.MainWindowHandle -eq 0) { throw "Kein Fenster, Exit: $($app.ExitCode)" }
-          Start-Sleep 15
-          Add-Type -AssemblyName System.Drawing, System.Windows.Forms
-          $b = [Windows.Forms.Screen]::PrimaryScreen.Bounds
-          $pic = [Drawing.Bitmap]::new($b.Width, $b.Height)
-          [Drawing.Graphics]::FromImage($pic).CopyFromScreen($b.Location, [Drawing.Point]::Empty, $b.Size)
-          $pic.Save("$env:RUNNER_TEMP\start.png")
-          $null = $app.CloseMainWindow()
-          if (!$app.WaitForExit(30000)) { $app.Kill(); throw 'Fenster schließt nicht' }
-          if ($app.ExitCode) { throw "Exit: $($app.ExitCode)" }
-          # alles, was das Programm behält, liegt in einem Ordner
-          if (!(Test-Path "$env:APPDATA\TwinPanel\twin-panel.conf")) { throw 'Einstellungen fehlen' }
-          $else = Get-ChildItem $env:APPDATA, $env:LOCALAPPDATA, $HOME -Filter 'twin*panel*' | Where-Object FullName -ne "$env:APPDATA\TwinPanel"
-          if ($else) { throw "Außerhalb des Ordners abgelegt: $($else.FullName)" }
-          Start-Process "$dir\unins000.exe" '/VERYSILENT /SUPPRESSMSGBOXES' -Wait
-          # das Deinstallationsprogramm löscht sich zuletzt selbst
-          for ($i = 0; $i -lt 20 -and (Test-Path $dir); $i++) { Start-Sleep 1 }
-          $left = @($dir) + ('Desktop', 'Programs' | ForEach-Object { Join-Path ([Environment]::GetFolderPath($_)) 'Twin Panel.lnk' }) | Where-Object { Test-Path $_ }
-          if ($left) { throw "Deinstallation unvollständig: $left" }
+  pakete:
+    needs: version
+    if: needs.version.outputs.bauen == 'true'
+    uses: DcBexter/rust-bausteine/.github/workflows/rust-pakete.yml@PINPINPIN
+    with:
+      name: Twin Panel
+      programm: twin-panel
+      einstellungen: TwinPanel\twin-panel.conf
+      deb-recommends: libarchive-tools, mesa-vulkan-drivers, xdg-utils, xdg-user-dirs, udisks2, libglib2.0-bin, gvfs, gvfs-backends, gvfs-fuse, libsecret-tools, pkexec | policykit-1, zenity, plocate
+      rpm-recommends: bsdtar, xdg-utils, xdg-user-dirs, udisks2, gvfs, gvfs-smb, gvfs-fuse, libsecret, polkit, zenity, plocate
 
-      - name: Pakete bauen (Linux)
-        if: runner.os == 'Linux'
-        run: |
-          sh packaging/linux.sh "$VERSION"
-          cp target/LIZENZEN.txt dist/
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: runner.os == 'Windows'
-        with:
-          name: start-Windows
-          path: ${{ runner.temp }}/start.png
-          retention-days: 7
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: paket-${{ runner.os }}
-          path: dist/*
-          if-no-files-found: error
-          retention-days: 7
-          compression-level: 0 # schon gepackt
-
-  # Laufen die Linux-Pakete auf dem System, auf dem sie gebaut sind, auf dem ältesten Debian, auf Fedora und openSUSE?
-  # Danach dasselbe mit dem Archiv, dessen Bibliotheken noch vom Paket da sind.
-  install:
-    name: Installieren und starten (${{ matrix.image }})
-    needs: build
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - {image: 'ubuntu:22.04', name: ubuntu, install: 'apt-get update -q && apt-get install -qy xvfb /p/*.deb >/dev/null', remove: 'apt-get remove -qy twin-panel'}
-          - {image: 'debian:12', name: debian, install: 'apt-get update -q && apt-get install -qy xvfb /p/*.deb >/dev/null', remove: 'apt-get remove -qy twin-panel'}
-          - {image: 'fedora:latest', name: fedora, install: 'dnf install -qy xorg-x11-server-Xvfb tar gzip /p/*.rpm && rpm -U --oldpackage --replacepkgs --nosignature /p/*.rpm', remove: 'dnf remove -qy --no-autoremove twin-panel'}
-          # rpm -U: so aktualisiert sich das Programm selbst (src/update.rs)
-          # ohne Schrift startet kein Fenster, und das Abbild bringt keine mit
-          - {image: 'opensuse/tumbleweed', name: opensuse, install: 'zypper -nq install --allow-unsigned-rpm xvfb-run dejavu-fonts tar gzip /p/*.rpm && rpm -U --oldpackage --replacepkgs --nosignature /p/*.rpm', remove: 'zypper -nq remove twin-panel'}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    steps:
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: paket-Linux
-          path: dist
-      - name: Installieren, starten, entfernen
-        env:
-          IMAGE: ${{ matrix.image }}
-          INSTALL: ${{ matrix.install }}
-          REMOVE: ${{ matrix.remove }}
-        run: |
-          mkdir start
-          docker run --rm -v "$PWD/dist:/p:ro" -v "$PWD/start:/start" "$IMAGE" sh -exc "$INSTALL
-            # openSUSE nimmt sonst 8 Bit Farbtiefe
-            show() { xvfb-run -a -s '-screen 0 1280x1024x24' \"\$1\" --screenshot \"\$2\"; test -s \"\$2\"; }
-            show twin-panel /start/start.png
-            $REMOVE
-            if command -v twin-panel || ls -d /usr/share/doc/twin-panel; then exit 1; fi
-            mkdir /tmp/archiv
-            tar -xzf /p/*.tar.gz -C /tmp/archiv
-            show /tmp/archiv/bin/twin-panel /tmp/archiv.png"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: start-${{ matrix.name }}
-          path: start/start.png
-          retention-days: 7
-
-  # von Hand gestartet läuft alles außer dem Veröffentlichen
   release:
-    name: Veröffentlichen
-    needs: [test, version, build, install]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    needs: [version, test, pakete]
     permissions:
-      contents: write # Tag und Release anlegen
-    steps:
-      # die Neuerungen stehen im Quellcode
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          fetch-depth: 0 # sind sie seit der letzten Version geändert?
-          sparse-checkout: packaging
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: paket-*
-          path: dist
-          merge-multiple: true
-      # Die Dateinamen bleiben von Version zu Version gleich: README und Update-Funktion verweisen darauf.
-      - name: Release veröffentlichen
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          VERSION: ${{ needs.version.outputs.version }}
-        run: |
-          (cd dist && sha256sum -- * > SHA256SUMS.txt)
-          last=$(git describe --tags --abbrev=0 --match 'v[0-9]*')
-          { echo "## Neu in $VERSION"; echo; } > notes.md
-          if git diff --quiet "$last" HEAD -- packaging/neuerungen.md; then
-            echo '- Fehler behoben und mitgelieferte Bibliotheken aktualisiert.' >> notes.md
-          else
-            cat packaging/neuerungen.md >> notes.md
-          fi
-          cat notes.md >> "$GITHUB_STEP_SUMMARY"
-          if [ "$GITHUB_EVENT_NAME" != push ]; then ls -l dist; exit; fi
-          gh release create "v$VERSION" dist/* --target "$GITHUB_SHA" --title "Twin Panel v$VERSION" \
-            --notes-file notes.md --generate-notes
+      contents: write
+    uses: DcBexter/rust-bausteine/.github/workflows/rust-release.yml@PINPINPIN
+    with:
+      name: Twin Panel
+      tag: ${{ needs.version.outputs.tag }}
