@@ -928,13 +928,15 @@ impl Win {
         // what stands behind a text or a tick box begins at the same place in all rows
         let texts = |c: &Ctl| matches!(c.kind, Kind::Check | Kind::Radio);
         if row.len() > 1 && (row[0].kind == Kind::Label || !(texts(&row[1]) || row[0].kind == Kind::Push)) {
-            wide[0] = wide[0].map(|w| w.max(COLUMN - indent));
+            // in a narrow window the text gives up the free room behind it, before the row runs out of the window
+            let rest: f32 = wide[1..].iter().map(|w| w.unwrap_or(SHARE)).sum();
+            wide[0] = wide[0].map(|w| w.max((COLUMN - indent).min(room - rest)));
         }
         // the fields without a width of their own share what is left
         let open = wide.iter().filter(|w| w.is_none()).count().max(1) as f32;
         let share = (room - wide.iter().flatten().sum::<f32>()) / open;
         for (n, c) in row.iter().enumerate() {
-            let w = wide[n].unwrap_or(share.clamp(80.0, if tall(c) { 2000.0 } else { 420.0 })).min(room);
+            let w = wide[n].unwrap_or(share.clamp(SHARE, if tall(c) { 2000.0 } else { 420.0 })).min(room);
             let (r, _) = ui.allocate_exact_size(vec2(w, self.height(ui, c, w, de)), Sense::hover());
             // a setting that cannot work here is greyed and says why under the mouse
             let why = wired::limit(c.key, de);
@@ -1260,6 +1262,8 @@ impl Win {
 
 /// Where the second control of a row begins, seen from the left edge of the page.
 const COLUMN: f32 = 250.0;
+/// The least width of a field that shares what is left of its row.
+const SHARE: f32 = 80.0;
 
 /// Lists and fields of many lines: `size` is their height, and they take the width of the page.
 fn tall(c: &Ctl) -> bool {
@@ -1557,6 +1561,19 @@ mod tests {
             high.push((button("OK"), button("Abbrechen")));
         }
         assert_eq!(high[0], high[1]);
+    }
+
+    #[test]
+    fn the_rows_end_within_a_narrow_window() {
+        let mut r = Rig::plain("conf-narrow", &[]);
+        r.size = vec2(700.0, 500.0);
+        for (page, last) in [("farben", "Mischen …"), ("diverses", "Vorhandene …")] {
+            open(&mut r, page);
+            let all = r.all(Role::Button, last);
+            assert!(!all.is_empty(), "{page}");
+            let edge = r.ctx.memory(|m| m.area_rect(egui::Id::unique("options"))).unwrap().right();
+            assert!(all.iter().all(|b| b.1.right() < edge), "{page}: {all:?}, the window ends at {edge}");
+        }
     }
 
     #[test]
