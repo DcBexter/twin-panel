@@ -1607,7 +1607,7 @@ impl form::Tool for Cmp {
         if !sub {
             self.keys(ctx, de);
         }
-        let width = ctx.content_rect().width().min(960.0) - 20.0;
+        let width = ctx.content_rect().width().clamp(944.0, 984.0) - 44.0;
         let esc = form::window(ctx, "cmp", tr(de, "Inhalte vergleichen", "Compare contents"), width, |ui| {
             self.body(ui, app, enter)
         });

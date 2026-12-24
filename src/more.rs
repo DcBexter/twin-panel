@@ -271,8 +271,26 @@ pub fn framed(v: &mut egui::Visuals) {
 pub const BLUE: Color32 = rgb(0, 84, 153);
 
 /// The frame every dialog is shown in: room at the edges and the panels behind it only a little darker.
+/// One that is bigger than the window is drawn smaller, so that all of it can be seen and used.
 pub fn modal(ctx: &egui::Context, id: &str) -> egui::Modal {
-    egui::Modal::new(egui::Id::unique(id)).frame(paper(ctx)).backdrop_color(Color32::from_black_alpha(40))
+    let id = egui::Id::unique(id);
+    let screen = ctx.content_rect();
+    // laid out in the room the biggest dialogs need, however small the window is
+    let room = Rect::from_center_size(screen.center(), screen.size().max(vec2(984.0, 600.0)));
+    let area = egui::Modal::default_area(id).constrain_to(room);
+    // as big as it turned out in the frame before
+    let size = ctx.memory(|m| m.area_rect(id)).map_or(egui::Vec2::ZERO, |r| r.size());
+    let k = (screen.size() / size.max(egui::Vec2::splat(1.0))).min_elem().min(1.0);
+    let shade = Color32::from_black_alpha(40);
+    ctx.set_transform_layer(area.layer(), egui::emath::TSTransform::new(screen.center().to_vec2() * (1.0 - k), k));
+    let modal = egui::Modal::new(id).frame(paper(ctx)).area(area);
+    if k == 1.0 {
+        return modal.backdrop_color(shade);
+    }
+    // the shade of the dialog itself would shrink with it
+    let below = egui::LayerId::new(egui::Order::Middle, id.with("shade"));
+    ctx.layer_painter(below).rect_filled(screen, 0.0, shade);
+    modal.backdrop_color(Color32::TRANSPARENT)
 }
 
 /// The same frame for a window beside the work.

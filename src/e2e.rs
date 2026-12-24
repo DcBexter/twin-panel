@@ -21,6 +21,8 @@ pub struct Rig {
     pub frame: eframe::Frame,
     pub app: App,
     pub base: PathBuf,
+    /// of the window
+    pub size: egui::Vec2,
     pub nodes: Vec<(NodeId, Node)>,
     /// texts the program put on the clipboard
     pub copied: Vec<String>,
@@ -66,8 +68,16 @@ impl Rig {
         app.goto(0, base.clone(), None, None);
         app.goto(1, base.clone(), None, None);
         app.x.update.begun = true; // no look for updates on the web, its answer would change the settings mid-test
-        let mut r =
-            Rig { ctx, frame: eframe::Frame::_new_kittest(), app, base, nodes: vec![], copied: vec![], closed: false };
+        let mut r = Rig {
+            ctx,
+            frame: eframe::Frame::_new_kittest(),
+            app,
+            base,
+            size: vec2(1084.0, 761.0),
+            nodes: vec![],
+            copied: vec![],
+            closed: false,
+        };
         r.settle();
         r
     }
@@ -79,7 +89,7 @@ impl Rig {
     pub fn run(&mut self, mut events: Vec<Event>, modifiers: M) {
         events.insert(0, Event::ModifiersChanged(modifiers));
         let input = egui::RawInput {
-            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1084.0, 761.0))),
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size)),
             events,
             focused: true,
             ..Default::default()
@@ -390,8 +400,27 @@ fn age(p: &Path, secs: u64) {
     f.set_modified(t).unwrap();
 }
 
-/// Run alone with cargo test --release large_folder_timing -- --ignored --nocapture.
+#[test]
+fn a_dialog_bigger_than_the_window_can_be_used_whole() {
+    let mut r = Rig::plain("smallwin", &[("a.txt", "a"), ("b.txt", "b")]);
+    r.size = vec2(640.0, 360.0);
+    for open in [Cmd::Diff, Cmd::Sync] {
+        r.app.todo.push(open);
+        // the list of the second one takes some frames to its full height
+        (0..8).for_each(|_| r.settle());
+        assert!(!r.calm());
+        let (_, close) = r.find(Role::Button, "Schließen", 0).unwrap();
+        // where the layer of the dialog draws it
+        let layer = r.ctx.memory(|m| m.top_modal_layer()).unwrap();
+        let close = r.ctx.layer_transform_to_global(layer).unwrap() * close;
+        assert!(Rect::from_min_size(Pos2::ZERO, r.size).contains_rect(close), "{close:?}");
+        r.mouse(close.center(), PointerButton::Primary, 1);
+        assert!(r.calm());
+    }
+}
+
 /// Deterministic data and warm frames keep disk and window creation out of these timings.
+/// Run alone with cargo test --release large_folder_timing -- --ignored --nocapture.
 #[test]
 #[ignore = "local timing, not a pass/fail performance threshold"]
 fn large_folder_timing() {
