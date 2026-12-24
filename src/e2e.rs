@@ -382,7 +382,7 @@ impl Rig {
 }
 
 /// What a control says: its label; a plain text carries its words as the value.
-fn words(n: &Node) -> &str {
+pub fn words(n: &Node) -> &str {
     let plain = n.role() == Role::Label;
     let text = n.label().or(n.value().filter(|_| plain)).unwrap_or("").trim();
     text.strip_prefix("✔ ").unwrap_or(text)

@@ -935,18 +935,24 @@ impl Win {
         // the fields without a width of their own share what is left
         let open = wide.iter().filter(|w| w.is_none()).count().max(1) as f32;
         let share = (room - wide.iter().flatten().sum::<f32>()) / open;
-        for (n, c) in row.iter().enumerate() {
-            let w = wide[n].unwrap_or(share.clamp(SHARE, if tall(c) { 2000.0 } else { 420.0 })).min(room);
-            let (r, _) = ui.allocate_exact_size(vec2(w, self.height(ui, c, w, de)), Sense::hover());
-            // a setting that cannot work here is greyed and says why under the mouse
-            let why = wired::limit(c.key, de);
-            let on = why.is_none() && self.usable_in(row, n);
-            let name = row[..n].iter().rev().map(|k| tr(de, k.de, k.en)).find(|t| !t.is_empty()).unwrap_or("");
-            self.draw_kind(ui, cv, c, &Slot { r, id: (self.page, j + n), on, de, name }, act);
-            if let Some(t) = why {
-                more::hint(ctl(ui, r, ("limit", j + n), Sense::hover(), egui::Role::Label, t), t);
+        // what does not fit beside the others goes on in the next line: a row that ran out of the window
+        // would make the page wider for all rows below it
+        let least: f32 = wide.iter().map(|w| w.unwrap_or(SHARE).min(room)).sum();
+        let flow = egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(least > room);
+        ui.with_layout(flow, |ui| {
+            for (n, c) in row.iter().enumerate() {
+                let w = wide[n].unwrap_or(share.clamp(SHARE, if tall(c) { 2000.0 } else { 420.0 })).min(room);
+                let (r, _) = ui.allocate_exact_size(vec2(w, self.height(ui, c, w, de)), Sense::hover());
+                // a setting that cannot work here is greyed and says why under the mouse
+                let why = wired::limit(c.key, de);
+                let on = why.is_none() && self.usable_in(row, n);
+                let name = row[..n].iter().rev().map(|k| tr(de, k.de, k.en)).find(|t| !t.is_empty()).unwrap_or("");
+                self.draw_kind(ui, cv, c, &Slot { r, id: (self.page, j + n), on, de, name }, act);
+                if let Some(t) = why {
+                    more::hint(ctl(ui, r, ("limit", j + n), Sense::hover(), egui::Role::Label, t), t);
+                }
             }
-        }
+        });
     }
 
     /// Texts without a setting of their own follow the control behind them in the row, or else the one before.
@@ -1597,5 +1603,19 @@ mod tests {
         let high = rects[shade + 1..].iter().filter(|q| q.0.height() > 200.0 && q.0.bottom() > ok.top());
         let seen: Vec<Rect> = high.map(|q| q.0.intersect(q.1)).collect();
         assert!(!seen.is_empty() && seen.iter().all(|r| r.bottom() < ok.top()), "{ok:?}: {seen:?}");
+    }
+
+    #[test]
+    fn a_row_too_wide_for_the_window_goes_on_in_the_next_line() {
+        let mut r = Rig::plain("conf-wrap", &[]);
+        r.dpi("192");
+        for (page, last) in [("spalten", "Löschen"), ("modus", "Ansicht löschen …"), ("log", "Suchen …")] {
+            open(&mut r, page);
+            let edge = r.ctx.memory(|m| m.area_rect(egui::Id::unique("options"))).unwrap().right();
+            // greyed buttons count as well
+            let mut all = r.nodes.iter().filter(|n| n.1.role() == Role::Button && crate::e2e::words(&n.1) == last);
+            let right = all.next_back().unwrap().1.bounds().unwrap().x1 as f32;
+            assert!(right < edge, "{page}: {last} ends at {right}, the window at {edge}");
+        }
     }
 }
