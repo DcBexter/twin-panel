@@ -2950,14 +2950,21 @@ mod tests {
         let _ = fs::remove_dir_all(&d);
     }
 
-    /// A folder with files that hold their own name, and pairs of it: a chain, a swap, a new case, a subfolder.
+    /// What file `k` of `mixed` holds: its own name. Those of the chain are as big as each other.
+    fn text_of(old: &str, k: usize) -> String {
+        old.repeat(k.max(2) + 1)
+    }
+
+    /// A folder with files of the same age, and pairs of it: a chain, a swap, a new case, a subfolder.
     fn mixed(name: &str) -> (PathBuf, Vec<(PathBuf, PathBuf)>) {
         let d = std::env::temp_dir().join(format!("twin-renamer-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(&d).unwrap();
         let names = [("1", "2"), ("2", "3"), ("3", "4"), ("a", "b"), ("b", "a"), ("case", "CASE"), ("x", "sub/y")];
         for (k, (old, _)) in names.iter().enumerate() {
-            fs::write(d.join(old), old.repeat(k + 1)).unwrap();
+            let mut f = fs::File::create(d.join(old)).unwrap();
+            f.write_all(text_of(old, k).as_bytes()).unwrap();
+            f.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000)).unwrap();
         }
         (d.clone(), names.iter().map(|(a, b)| (d.join(a), d.join(b))).collect())
     }
@@ -2965,7 +2972,7 @@ mod tests {
     /// The files of `mixed` have their names again, and nothing else is there.
     fn as_before(d: &Path, pairs: &[(PathBuf, PathBuf)]) {
         for (k, (old, _)) in pairs.iter().enumerate() {
-            assert_eq!(fs::read_to_string(old).unwrap(), base_name(old).repeat(k + 1));
+            assert_eq!(fs::read_to_string(old).unwrap(), text_of(&base_name(old), k));
         }
         let files = fs::read_dir(d).unwrap().filter(|e| e.as_ref().unwrap().path().is_file()).count();
         assert_eq!(files, pairs.len());
