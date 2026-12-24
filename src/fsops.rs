@@ -2679,7 +2679,8 @@ mod count_tests {
         assert_eq!(c.copy_buffer(10 << 20, true), (10 << 20, false));
         assert_eq!(c.copy_buffer((10 << 20) + 1, true), (10 << 20, true));
         assert_eq!(JobConf { method: 0, ..c }.copy_buffer(11 << 20, true), (32768, false));
-        assert_eq!(JobConf { method: 1, ..d }.copy_buffer(11 << 20, false), (65536, false));
+        assert_eq!(d.copy_buffer(5000, true), (32768, false));
+        assert_eq!(d.copy_buffer(11 << 20, false), (1 << 20, false));
         assert_eq!(JobConf { blocks: [1; 4], ..c }.copy_buffer(1 << 20, true), (32768, false));
         if cfg!(windows) {
             let p = Path::new;
