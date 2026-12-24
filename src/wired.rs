@@ -601,8 +601,7 @@ pub fn play(path: PathBuf) {
         extern "system" {
             fn PlaySoundW(name: *const u16, module: *const core::ffi::c_void, flags: u32) -> i32;
         }
-        use std::os::windows::ffi::OsStrExt;
-        let w: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+        let w = crate::sys::wide(path);
         // SAFETY: `w` ends with 0 and lives through the call; SND_FILENAME | SND_NODEFAULT | SND_ASYNC copies nothing after it returns
         unsafe { PlaySoundW(w.as_ptr(), std::ptr::null(), 0x20000 | 0x2 | 0x1) };
     }

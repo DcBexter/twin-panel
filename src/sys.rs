@@ -6,7 +6,7 @@ use std::process::Command;
 #[cfg(windows)]
 #[link(name = "shell32")]
 extern "system" {
-    fn ShellExecuteW(
+    pub(crate) fn ShellExecuteW(
         hwnd: isize,
         verb: *const u16,
         file: *const u16,
@@ -182,8 +182,9 @@ extern "system" {
     fn GetShortPathNameW(long: *const u16, short: *mut u16, cap: u32) -> u32;
 }
 
+/// The text as the system reads it: UTF-16 with a 0 at its end.
 #[cfg(windows)]
-fn wide(s: impl AsRef<std::ffi::OsStr>) -> Vec<u16> {
+pub(crate) fn wide(s: impl AsRef<std::ffi::OsStr>) -> Vec<u16> {
     use std::os::windows::ffi::OsStrExt;
     s.as_ref().encode_wide().chain([0]).collect()
 }

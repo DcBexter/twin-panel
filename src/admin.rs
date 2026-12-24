@@ -264,14 +264,13 @@ extern "system" {
 /// Starts the helper through the question of Windows and waits for it: the number of operations that failed.
 #[cfg(all(windows, not(test)))]
 fn run_as(words: &[OsString]) -> io::Result<u32> {
-    use std::os::windows::ffi::OsStrExt;
-    let wide = |s: &std::ffi::OsStr| s.encode_wide().chain([0]).collect::<Vec<u16>>();
+    use crate::sys::wide;
     let mut line = FLAG.to_string();
     for w in words {
         let w = w.to_str().filter(|w| !w.contains('"')).ok_or(io::ErrorKind::InvalidInput)?;
         line += &word(w);
     }
-    let (verb, file, args) = (wide("runas".as_ref()), wide(std::env::current_exe()?.as_ref()), wide(line.as_ref()));
+    let (verb, file, args) = (wide("runas"), wide(std::env::current_exe()?), wide(line));
     // SAFETY: a zeroed record is valid; the strings live until the call is over
     let mut e: Exec = unsafe { std::mem::zeroed() };
     e.size = std::mem::size_of::<Exec>() as u32;
