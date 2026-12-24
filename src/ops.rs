@@ -36,7 +36,7 @@ fn word_start(line: &str) -> (bool, usize) {
 }
 
 /// Where the name being typed begins in `line`, and what in the folders fits it (folders only after "cd").
-/// ponytail: the folder is read in one go while typing; a slow network folder makes the typing wait
+/// ponytail: the folder is read in one go while typing; one on the network that does not answer at once offers nothing
 pub fn completions(line: &str, dir: &Path) -> (usize, Vec<String>) {
     let (cd, start) = word_start(line);
     let word = &line[start..];
@@ -47,7 +47,10 @@ pub fn completions(line: &str, dir: &Path) -> (usize, Vec<String>) {
         return (0, Vec::new());
     }
     let low = leaf.to_lowercase();
-    let mut v: Vec<String> = std::fs::read_dir(places::typed_path(dir, base))
+    let from = places::typed_path(dir, base);
+    let mut v: Vec<String> = Some(&from)
+        .filter(|d| fsops::there(d))
+        .and_then(|d| std::fs::read_dir(d).ok())
         .into_iter()
         .flatten()
         .flatten()

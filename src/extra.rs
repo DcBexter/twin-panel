@@ -297,7 +297,7 @@ impl App {
         // a tab locked with folder changes allowed starts again in its own folder
         let back = self.set.on("tabs.zurueck_zum_gesperrten");
         let p = &mut self.panels[i];
-        if back && p.x.lock == 2 && p.x.base.is_dir() && p.zip.is_none() && p.remote.is_none() {
+        if back && p.x.lock == 2 && fsops::there(&p.x.base) && p.zip.is_none() && p.remote.is_none() {
             p.dir = p.x.base.clone();
         }
         self.reload();
@@ -594,7 +594,7 @@ impl App {
     fn conf_tab_line(&mut self, k: &str, side: usize, v: &str) {
         match k {
             "tab0" | "tab1" => {
-                if Path::new(v).is_dir() {
+                if fsops::worth_a_try(Path::new(v)) {
                     self.tabs[side].push(Panel { dir: v.into(), hist: vec![v.into()], ..Default::default() });
                 }
             }

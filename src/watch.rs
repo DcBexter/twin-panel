@@ -1,7 +1,8 @@
 //! The page "Aktualisieren": the panels are read again when the program comes to the
 //! front and when their folders change on the disk.
-use super::{egui, fsops, mpsc, App, Arc, Duration, Entry, Instant, Mutex, Panel, Path, PathBuf};
-use std::collections::HashSet;
+use super::{egui, fsops, mpsc, tr, App, Arc, Duration, Entry, Instant, Mutex, Ordering, Out, Panel, Path, PathBuf};
+use crate::raw::Raw as _;
+use std::collections::{HashMap, HashSet};
 use std::time::SystemTime;
 
 /// How often the folders are looked at. On Linux the system says whether anything happened there, and only then a
@@ -9,6 +10,9 @@ use std::time::SystemTime;
 /// ponytail: Windows reads them every time. A folder it reports on is held open, and then no folder above it can be
 /// renamed, by nobody, and no USB disk removed safely: that is worse than a listing a second
 pub const POLL: Duration = Duration::from_millis(if cfg!(test) { 30 } else { 1000 });
+
+/// How long an answer of a share counts before it is asked again.
+const NET_FRESH: Duration = Duration::from_secs(30);
 
 /// What a folder looks like: a number made from its files, and when something last changed there.
 type Pic = (u64, Option<SystemTime>);
@@ -24,11 +28,25 @@ pub struct Watch {
     seen: [Option<Seen>; 2],
     rx: Option<mpsc::Receiver<Scan>>,
     next: Option<Instant>,
+    /// sides whose folder on the network does not answer yet: the folder, and where the answer comes in
+    away: [Option<(PathBuf, mpsc::Receiver<fsops::Net>)>; 2],
+    /// what the shares said, and when
+    shares: HashMap<PathBuf, (fsops::Net, Instant)>,
     /// what the system reports; only the thread that scans uses it, for asking about a folder can take long
     notes: Arc<Mutex<notes::Notes>>,
 }
 
 impl Watch {
+    /// Side `i` waits for a folder on the network.
+    pub fn is_away(&self, i: usize) -> bool {
+        self.away[i].is_some()
+    }
+
+    /// The two sides change places.
+    pub fn swap(&mut self) {
+        self.away.swap(0, 1);
+    }
+
     /// Both sides have a picture taken with or without sizes.
     #[cfg(test)]
     pub fn ready(&self, deep: bool) -> bool {
@@ -286,6 +304,11 @@ mod notes {
     }
 }
 
+/// The share a folder is in, or its drive.
+fn share(dir: &Path) -> &Path {
+    dir.ancestors().last().unwrap_or(dir)
+}
+
 /// A panel that is read from the disk itself: not a server, an archive or the folder tree.
 pub fn local(p: &Panel) -> bool {
     p.remote.is_none() && p.zip.is_none() && p.tree.is_none()
@@ -335,10 +358,13 @@ impl App {
             on("refresh.kopfzeile_anpassen_freier"),
         );
         let hidden = self.hidden;
-        let p = &mut self.panels[i];
-        if watcher && p.branch && p.entries.len() >= fsops::BRANCH_FIRST {
+        if watcher && self.panels[i].branch && self.panels[i].entries.len() >= fsops::BRANCH_FIRST {
             return; // reading a big tree again takes a while: only on request
         }
+        if !self.answers(i) {
+            return;
+        }
+        let p = &mut self.panels[i];
         let names = |p: &Panel, marked: bool| -> HashSet<String> {
             p.entries.iter().filter(|e| e.selected || !marked).map(|e| e.name.clone()).collect()
         };
@@ -371,6 +397,106 @@ impl App {
         }
     }
 
+    /// What the share of `dir` said lately; asked now, it gets a moment for its answer. Without one: where it comes in.
+    fn net_says(&mut self, dir: &Path) -> Result<fsops::Net, mpsc::Receiver<fsops::Net>> {
+        let known = self.x.watch.shares.get(share(dir)).filter(|(_, at)| at.elapsed() < NET_FRESH);
+        if let Some((is, _)) = known {
+            return Ok(*is);
+        }
+        let rx = fsops::ask_net(dir);
+        match rx.recv_timeout(fsops::NET_WAIT) {
+            Ok(is) if is != fsops::Net::Away => {
+                self.net_said(dir, is);
+                Ok(is)
+            }
+            Ok(is) => Ok(is),
+            Err(_) => Err(rx),
+        }
+    }
+
+    /// Keeps an answer. What is done next reads the folder without asking again, however slow the network is.
+    fn net_said(&mut self, dir: &Path, is: fsops::Net) {
+        self.x.watch.shares.insert(share(dir).to_path_buf(), (is, Instant::now()));
+    }
+
+    /// True: `dir` is on the network and takes its time. The window shows that it waits and offers to give up; `then`
+    /// runs when the answer is there. Behind other work it cannot wait: then it is an error. False: it can be read now.
+    pub fn waits_for(&mut self, dir: &Path, then: impl FnOnce(&mut App) + Send + 'static) -> bool {
+        if !crate::ops::on_net(dir) {
+            return false;
+        }
+        let (mut got, rx) = match self.net_says(dir) {
+            Ok(fsops::Net::Away) => (Some(fsops::Net::Away), None),
+            Ok(_) => return false,
+            Err(rx) => (None, Some(rx)),
+        };
+        let away = tr(self.de, "Der Netzwerkordner antwortet nicht.", "The network folder does not respond.");
+        let away = format!("{}\n{away}", dir.text());
+        if self.busy.is_some() {
+            self.error(away);
+            return true;
+        }
+        let dir = dir.to_path_buf();
+        self.spawn(tr(self.de, "Netzwerkordner öffnen", "Opening network folder"), move |stop, note| {
+            crate::extra::say(note, dir.text());
+            while let Some(rx) = rx.as_ref().filter(|_| got.is_none() && !stop.load(Ordering::Relaxed)) {
+                got = rx.recv_timeout(Duration::from_millis(50)).ok();
+            }
+            match got {
+                None => Out::Msg(String::new(), String::new(), false),
+                Some(fsops::Net::Away) => Out::Err(away),
+                Some(is) => Out::Then(Box::new(move |app: &mut App| {
+                    app.net_said(&dir, is);
+                    then(app);
+                })),
+            }
+        });
+        true
+    }
+
+    /// Whether the folder of side `i` can be read now. If it is on the network and cannot, the side keeps the rows it
+    /// has, and is read as soon as the answer is there.
+    pub fn answers(&mut self, i: usize) -> bool {
+        self.x.watch.away[i] = None;
+        let p = &self.panels[i];
+        if p.remote.is_some() || !crate::ops::on_net(&p.dir) {
+            return true;
+        }
+        let dir = p.dir.clone();
+        // a refusal is not kept: the person may have logged in since
+        self.x.watch.shares.retain(|_, (is, _)| *is == fsops::Net::Answers);
+        let rx = match self.net_says(&dir) {
+            Ok(fsops::Net::Answers) => return true,
+            Ok(fsops::Net::Away) => fsops::ask_net(&dir),
+            // asked again when the window comes to the front
+            Ok(fsops::Net::Refused) => mpsc::channel().1,
+            Err(rx) => rx,
+        };
+        self.x.watch.away[i] = Some((dir, rx));
+        false
+    }
+
+    /// Reads the sides whose folder on the network answers at last.
+    fn take_back(&mut self, ctx: &egui::Context) {
+        for i in 0..2 {
+            let p = &self.panels[i];
+            let Some((dir, rx)) = &self.x.watch.away[i] else { continue };
+            if *dir != p.dir || p.remote.is_some() {
+                self.x.watch.away[i] = None;
+                continue;
+            }
+            match rx.try_recv() {
+                Ok(fsops::Net::Answers) => {
+                    let dir = dir.clone();
+                    self.net_said(&dir, fsops::Net::Answers);
+                    self.reread(i, false);
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {}
+                _ => ctx.request_repaint_after(Duration::from_millis(500)),
+            }
+        }
+    }
+
     /// Once a frame. `focused`: the window is in front.
     /// Servers, archives and the folder tree are left alone: they are read again on request only.
     pub fn watch_frame(&mut self, ctx: &egui::Context, focused: bool) {
@@ -379,6 +505,9 @@ impl App {
             self.reread_on_focus();
         }
         self.x.watch.front = Some(focused);
+        if !working {
+            self.take_back(ctx);
+        }
         if self.x.watch_off || !self.set.on("refresh.refresh_beim_erzeugen") {
             self.x.watch.seen = Default::default();
             return;
@@ -415,7 +544,10 @@ impl App {
     /// The folders that are watched: on the disk, and not on a drive that is left alone.
     fn watched(&self) -> [Option<PathBuf>; 2] {
         let skip = self.set.get("refresh.nicht_auto");
-        [0, 1].map(|i| Some(&self.panels[i]).filter(|p| local(p) && !listed(skip, &p.dir)).map(|p| p.dir.clone()))
+        [0, 1].map(|i| {
+            let fits = |p: &&Panel| local(p) && !listed(skip, &p.dir) && !self.x.watch.is_away(i);
+            Some(&self.panels[i]).filter(fits).map(|p| p.dir.clone())
+        })
     }
 
     /// The pictures a scan found: a folder whose picture changed is read again.
@@ -466,5 +598,139 @@ impl App {
             self.x.watch.rx = Some(rx);
         }
         self.x.watch.next = Some(Instant::now() + POLL);
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use crate::e2e::Rig;
+    use crate::egui::accesskit::Role;
+    use crate::fsops::{self, Net};
+    use std::path::{Path, PathBuf};
+
+    /// A folder on the network that does not answer: the window neither waits nor forgets it.
+    #[test]
+    fn a_network_folder_that_is_away_is_waited_for() {
+        let away = PathBuf::from(r"\\127.0.0.2\not-shared\folder");
+        assert!(!fsops::there(&away) && fsops::worth_a_try(&away) && !fsops::worth_a_try(Path::new(r"C:\not here")));
+        let mut r = Rig::plain("netaway", &[("a.txt", "a")]);
+        r.app.goto(0, away.clone(), None, None);
+        r.wait();
+        assert!(r.info().1.contains("antwortet nicht"), "{:?}", r.info());
+        assert_eq!((r.dir(0), r.names(0)), (r.base.clone(), vec!["..", "a.txt"]));
+        r.said();
+
+        // a second one while the first is still asked: the window stays free all the same
+        let start = std::time::Instant::now();
+        r.app.goto(0, away.clone(), None, None);
+        r.app.goto(1, PathBuf::from(r"\\127.0.0.3\not-shared"), None, None);
+        assert!(start.elapsed() < std::time::Duration::from_secs(5) && r.app.busy.is_some());
+        assert!(r.info().1.contains("127.0.0.3") && r.info().1.contains("antwortet nicht"), "{:?}", r.info());
+        r.wait();
+        r.said();
+        assert_eq!((r.dir(0), r.dir(1)), (r.base.clone(), r.base.clone()));
+
+        // as after a start: the folder of the last time stays, and so does the other side
+        r.app.panels[0] = crate::Panel::unloaded(away.clone());
+        r.app.reload();
+        r.settle();
+        let waits = |r: &Rig| r.labels(Role::Label).iter().any(|l| l.contains("sobald er erreichbar ist"));
+        assert!(waits(&r) && r.dir(0) == away && r.names(1) == ["..", "a.txt"]);
+
+        // a new tab for it does not show the rows of the folder before
+        let tab = r.app.tab_for(1, away.clone());
+        r.app.tab_add(1, tab, true);
+        r.settle();
+        assert_eq!((r.dir(1), r.names(1)), (away.clone(), vec![]));
+        r.app.tab_switch(1, 0);
+
+        // it answers; what is read then is a folder here, which stands for the one that came back
+        let (tx, rx) = std::sync::mpsc::channel();
+        r.app.panels[0].dir = r.base.clone();
+        r.app.x.watch.away[0] = Some((r.base.clone(), rx));
+        r.settle();
+        assert!(waits(&r) && r.names(0).is_empty());
+        tx.send(Net::Answers).unwrap();
+        r.settle();
+        assert!(!waits(&r) && r.names(0) == ["..", "a.txt"]);
+    }
+
+    /// The folder `name` of the test by way of the share Windows makes of the system's drive, if it lets us in.
+    fn shared(r: &Rig, name: &str) -> Option<PathBuf> {
+        let base = r.p(name).display().to_string();
+        Some(PathBuf::from(format!(r"\\localhost\{}$\{}", &base[..1], &base[3..]))).filter(|p| p.is_dir())
+    }
+
+    /// What goes on after a folder is open does so on a slow share too: found files are shown as such, and the other
+    /// panel comes along without a new tab for its locked one, until it has no such folder.
+    #[test]
+    fn what_follows_a_slow_network_folder_waits_for_it() {
+        let mut r = Rig::plain(
+            "netnext",
+            &[("here/both/a.txt", "a"), ("here/one/a.txt", "a"), ("far/both/b.txt", "b"), ("far/c.txt", "c")],
+        );
+        let Some(far) = shared(&r, "far") else { return };
+        fsops::NET_SLOW.set(std::time::Duration::from_millis(600));
+        r.app.feed(1, vec![far.join("both").join("b.txt"), far.join("c.txt")]);
+        r.wait();
+        assert_eq!((r.app.panels[1].branch, r.names(1)), (true, vec!["..", r"both\b.txt", "c.txt"]));
+
+        r.go(0, "here");
+        r.app.goto(1, far.clone(), None, None);
+        (r.app.panels[1].x.lock, r.app.x.sync_cd) = (1, true);
+        r.app.x.watch.shares.clear();
+        r.app.goto(0, r.p("here/both"), None, None);
+        assert_eq!(r.dir(1), far);
+        r.wait();
+        assert_eq!((r.dir(1), r.app.tabs[1].len(), r.app.x.sync_cd), (far.join("both"), 0, true));
+        r.app.goto(0, r.p("here"), None, None);
+        assert_eq!(r.dir(1), far);
+        r.app.x.watch.shares.clear();
+        r.app.goto(0, r.p("here/one"), None, None);
+        r.wait();
+        assert_eq!((r.dir(1), r.app.x.sync_cd), (far, false));
+    }
+
+    /// A share that takes longer for every answer than the window waits: all ways into it still lead there, the window
+    /// stays free meanwhile, and reading again brings the rows.
+    #[test]
+    fn a_slow_network_folder_opens_all_the_same() {
+        let mut r = Rig::plain("netslow", &[("sub/a.txt", "a")]);
+        let Some(far) = shared(&r, "sub") else { return };
+        fsops::NET_SLOW.set(std::time::Duration::from_millis(600));
+        type Way = fn(&mut crate::App, &Path);
+        let ways: [Way; 4] = [
+            |app, p| app.goto(0, p.to_path_buf(), None, None),
+            |app, p| app.go_spot(0, p),
+            |app, p| app.open_place(0, &p.display().to_string()),
+            |app, p| app.run_line(&p.display().to_string()),
+        ];
+        // names are only offered while typing when the share answers at once
+        let offered = |p: &Path| crate::ops::completions(&format!(r"{}\", p.display()), p).1;
+        assert_eq!(offered(&far), [""; 0]);
+        fsops::NET_SLOW.set(std::time::Duration::ZERO);
+        assert_eq!(offered(&far), ["a.txt"]);
+        fsops::NET_SLOW.set(std::time::Duration::from_millis(600));
+        for way in ways {
+            r.go(0, "");
+            r.app.x.watch.shares.clear();
+            let start = std::time::Instant::now();
+            way(&mut r.app, &far);
+            assert!(start.elapsed() < std::time::Duration::from_millis(590) && r.app.busy.is_some());
+            r.wait();
+            assert_eq!((r.dir(0), r.names(0)), (far.clone(), vec!["..", "a.txt"]));
+        }
+        // read again after a pause: the rows stay, and the new one comes with the answer
+        r.app.x.watch.shares.clear();
+        std::fs::write(r.p("sub/b.txt"), "b").unwrap();
+        r.app.reload();
+        assert!(r.app.x.watch.is_away(0) && r.names(0) == ["..", "a.txt"]);
+        std::thread::sleep(std::time::Duration::from_millis(800));
+        r.settle();
+        assert_eq!(r.names(0), ["..", "a.txt", "b.txt"]);
+        // no such share: the system says so, it is not taken for one that does not answer
+        r.app.goto(0, PathBuf::from(r"\\localhost\no-such-share\x"), None, None);
+        r.wait();
+        assert!(!r.info().1.is_empty() && !r.info().1.contains("antwortet nicht"), "{:?}", r.info());
     }
 }

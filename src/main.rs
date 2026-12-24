@@ -1147,8 +1147,8 @@ impl App {
                 match line.split_once('=') {
                     Some(("lang", v)) => de = v != "en",
                     Some(("hidden", v)) => hidden = v == "1",
-                    Some(("left", v)) if raw::path(v).is_dir() => dirs[0] = raw::path(v),
-                    Some(("right", v)) if raw::path(v).is_dir() => dirs[1] = raw::path(v),
+                    Some(("left", v)) if fsops::worth_a_try(&raw::path(v)) => dirs[0] = raw::path(v),
+                    Some(("right", v)) if fsops::worth_a_try(&raw::path(v)) => dirs[1] = raw::path(v),
                     Some((k, v)) => more.push((k.into(), v.into())),
                     None => {}
                 }
@@ -1294,8 +1294,9 @@ impl App {
     fn reload(&mut self) {
         self.drives = fsops::drives();
         let hidden = self.hidden;
-        for p in &mut self.panels {
-            while p.load(hidden, None).is_err() {
+        for i in 0..2 {
+            while self.answers(i) && self.panels[i].load(hidden, None).is_err() {
+                let p = &mut self.panels[i];
                 // the connection is gone: back to the local folder
                 if p.remote.take().is_some() {
                     continue;
@@ -1324,6 +1325,12 @@ impl App {
         remote: Option<(String, String)>,
         focus: Option<&str>,
     ) {
+        if remote.is_none() {
+            let (d, z, f) = (dir.clone(), zip.clone(), focus.map(str::to_string));
+            if self.waits_for(&dir, move |app| app.goto(i, d, z, f.as_deref())) {
+                return;
+            }
+        }
         self.goto_hook(i, &dir);
         let hidden = self.hidden;
         let p = &mut self.panels[i];
@@ -1968,6 +1975,7 @@ impl App {
                 self.tabs.swap(0, 1);
                 self.tab.swap(0, 1);
                 self.quick = self.quick.map(|q| 1 - q);
+                self.x.watch.swap();
                 self.active = o;
                 self.save_conf();
             }
@@ -2894,6 +2902,14 @@ impl App {
         more::list_font(true);
         let (mut hit, name_rect) = self.list_body(ui, &pass, &geo, &mut todo);
         more::list_font(false);
+        if self.x.watch.is_away(i) && self.panels[i].entries.is_empty() {
+            let text = tr(
+                pass.de,
+                "Kein Zugriff auf den Netzwerkordner. Er wird gelesen, sobald er erreichbar ist.",
+                "No access to the network folder. It is read as soon as it can be reached.",
+            );
+            ui.put(geo.list.shrink(24.0), egui::Label::new(text).wrap());
+        }
         // Shift+click marks the rows from the cursor to the clicked row, and does nothing else
         if let Some((row, mark, open)) = hit.as_mut().filter(|_| ui.input(|inp| inp.modifiers.shift)) {
             self.mark_span(i, self.panels[i].cursor, *row);
@@ -2949,7 +2965,7 @@ impl App {
 
     /// The folder last seen on drive `d`, or its root when the settings say so.
     fn drive_dir(&self, d: &Path) -> PathBuf {
-        let last = self.last_dir.get(&drive_name(d)).filter(|l| !self.opts.root_on_drive && l.is_dir());
+        let last = self.last_dir.get(&drive_name(d)).filter(|l| !self.opts.root_on_drive && fsops::there(l));
         last.map_or_else(|| d.to_path_buf(), Clone::clone)
     }
 

@@ -815,6 +815,10 @@ impl App {
         // a typed absolute folder (or one with ~ or %VAR%) or a server is opened, as if "cd" stood before it
         let typed = places::typed_path(&dir, line);
         let whole = line.starts_with(['~', '%']) || Path::new(line.trim_matches('"')).is_absolute();
+        let again = line.to_string();
+        if whole && self.waits_for(&typed, move |app| app.run_line(&again)) {
+            return;
+        }
         if (whole && typed.is_dir()) || places::is_address(line) {
             return self.open_place(a, line);
         }

@@ -1447,6 +1447,11 @@ impl App {
         let mut p = self.panels[from].clone();
         p.hist = vec![dir.clone()];
         p.hist_pos = 0;
+        if p.dir != dir {
+            // rows of another folder: they would stay while one on the network does not answer
+            p.entries = Default::default();
+            (p.cursor, p.top) = (0, 0);
+        }
         p.dir = dir;
         (p.zip, p.remote, p.tree, p.branch) = (None, None, None, false);
         p.x = PanelX::default();
@@ -1487,14 +1492,34 @@ impl App {
         } else {
             None
         };
-        match to.filter(|t| t.is_dir()) {
-            Some(t) => {
-                self.x.plain_move = true;
-                self.goto(o, t, None, None);
-                self.x.plain_move = false;
-            }
+        match to {
+            Some(t) => self.follow(o, t),
             None => self.x.sync_cd = false,
         }
+    }
+
+    /// Panel `o` goes along with the other one. Without such a folder there they no longer move together.
+    fn follow(&mut self, o: usize, to: PathBuf) {
+        let again = to.clone();
+        if self.waits_for(&to, move |app| app.follow(o, again)) {
+            return;
+        }
+        if to.is_dir() {
+            self.plain_goto(o, to);
+        } else {
+            self.x.sync_cd = false;
+        }
+    }
+
+    /// Goes to `dir` without a new tab for a locked one, and without taking the other panel along.
+    fn plain_goto(&mut self, i: usize, dir: PathBuf) {
+        let again = dir.clone();
+        if self.waits_for(&dir, move |app| app.plain_goto(i, again)) {
+            return;
+        }
+        self.x.plain_move = true;
+        self.goto(i, dir, None, None);
+        self.x.plain_move = false;
     }
 
     /// The foreground job is done: what waits for it runs, or the next packing run starts.
@@ -1625,7 +1650,7 @@ impl App {
                 let mut p = self.tab_for(side, self.panels[side].dir.clone());
                 p.x.far = Some(ftpget::clean(v));
                 got[side].0.push(p);
-            } else if Path::new(v).is_dir() && room {
+            } else if fsops::worth_a_try(Path::new(v)) && room {
                 let p = self.tab_for(side, v.into());
                 got[side].0.push(p);
             }
@@ -2904,11 +2929,9 @@ impl App {
     /// Goes back to the folder a locked tab is locked to.
     fn back_to_locked(&mut self, a: usize) {
         let p = &self.panels[a];
-        if p.x.lock != 0 && p.x.base.is_dir() {
+        if p.x.lock != 0 && fsops::there(&p.x.base) {
             let base = p.x.base.clone();
-            self.x.plain_move = true;
-            self.goto(a, base, None, None);
-            self.x.plain_move = false;
+            self.plain_goto(a, base);
         }
     }
 }

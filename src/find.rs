@@ -2530,6 +2530,10 @@ impl App {
             base = b.parent().map(Path::to_path_buf);
         }
         let base = base.unwrap_or_else(|| self.panels[i].dir.clone());
+        let again = paths.clone();
+        if self.waits_for(&base, move |app| app.feed(i, again)) {
+            return;
+        }
         let names = paths.iter().map(|p| p.strip_prefix(&base).unwrap_or(p).text()).collect();
         self.panels[i].tree = None;
         self.goto(i, base.clone(), None, None);

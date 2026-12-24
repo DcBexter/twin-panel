@@ -631,6 +631,63 @@ pub fn drives() -> Vec<PathBuf> {
     v
 }
 
+/// How long the window waits for a folder on the network before it goes on without it.
+pub const NET_WAIT: Duration = Duration::from_millis(200);
+
+/// What the network says about a folder.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Net {
+    /// the share is there, whether the folder is or not
+    Answers,
+    /// the computer answers, but it has no such share, or lets nobody in without a login
+    Refused,
+    Away,
+}
+
+/// Errors of Windows that come from a computer which was reached: no access, no such share, wrong or missing login.
+const REFUSALS: [i32; 15] = [5, 65, 67, 86, 1219, 1240, 1244, 1272, 1326, 1327, 1330, 1331, 1385, 1907, 1909];
+
+#[cfg(test)]
+thread_local! {
+    /// The tests' slow network: every answer takes this long.
+    pub static NET_SLOW: std::cell::Cell<Duration> = const { std::cell::Cell::new(Duration::ZERO) };
+}
+
+/// Asks for a folder on the network in a thread of its own: one that is switched off takes 20 seconds to fail.
+/// While it is away it is asked again and again, until it answers or nobody listens any more.
+pub fn ask_net(dir: &Path) -> std::sync::mpsc::Receiver<Net> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let dir = dir.to_path_buf();
+    #[cfg(test)]
+    let slow = NET_SLOW.get();
+    std::thread::spawn(move || loop {
+        #[cfg(test)]
+        std::thread::sleep(slow);
+        let root = || dir.ancestors().last().unwrap_or(&dir);
+        let is = match fs::metadata(&dir).or_else(|_| fs::metadata(root())) {
+            Ok(_) => Net::Answers,
+            Err(e) if cfg!(windows) && e.raw_os_error().is_some_and(|n| REFUSALS.contains(&n)) => Net::Refused,
+            Err(_) => Net::Away,
+        };
+        // a refused login is not tried over and over: that can lock the account
+        if tx.send(is).is_err() || is != Net::Away {
+            return;
+        }
+        std::thread::sleep(Duration::from_secs(15));
+    });
+    rx
+}
+
+/// Whether the folder is there; one on the network that does not answer at once counts as missing.
+pub fn there(dir: &Path) -> bool {
+    (!crate::ops::on_net(dir) || ask_net(dir).recv_timeout(NET_WAIT) == Ok(Net::Answers)) && dir.is_dir()
+}
+
+/// Whether a folder of the last start is taken over: one on the network is asked only when it is shown.
+pub fn worth_a_try(dir: &Path) -> bool {
+    crate::ops::on_net(dir) || dir.is_dir()
+}
+
 #[cfg(windows)]
 fn label(p: &Path) -> String {
     use std::os::windows::ffi::OsStrExt;
