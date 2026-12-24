@@ -1126,8 +1126,8 @@ dependencies = [
 
 [[package]]
 name = "egui-app-update"
-version = "0.1.0"
-source = "git+https://github.com/DcBexter/egui-app-update?tag=v0.1.0#86bb41b2d6009b1ec12f96898b47ba6ef7ca7d94"
+version = "0.2.0"
+source = "git+https://github.com/DcBexter/rust-bausteine?tag=v0.2.0#97fc3135d0e08635129e8be989bb10fca672dca3"
 dependencies = [
  "egui",
  "serde",
@@ -3388,6 +3388,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "rust-bausteine"
+version = "0.2.0"
+source = "git+https://github.com/DcBexter/rust-bausteine?tag=v0.2.0#97fc3135d0e08635129e8be989bb10fca672dca3"
+dependencies = [
+ "egui-app-update",
+]
+
+[[package]]
 name = "rustc-hash"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4202,7 +4210,6 @@ dependencies = [
  "chrono",
  "crc32fast",
  "eframe",
- "egui-app-update",
  "flate2",
  "fs4",
  "image",
@@ -4213,6 +4220,7 @@ dependencies = [
  "rcgen",
  "regex",
  "ring",
+ "rust-bausteine",
  "rustls",
  "rustls-native-certs",
  "same-file",

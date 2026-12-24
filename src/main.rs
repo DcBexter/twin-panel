@@ -2607,15 +2607,6 @@ impl App {
         });
     }
 
-    /// A newer version was found: a button beside the help menu offers it.
-    fn update_button(&mut self, ui: &mut egui::Ui) {
-        let Some(v) = self.update_found() else { return };
-        let text = egui::RichText::new(format!("Update {v}")).color(Color32::WHITE);
-        if ui.add(egui::Button::new(text).fill(Color32::from_rgb(0, 103, 192))).clicked() {
-            self.update_open();
-        }
-    }
-
     fn menu_items(&mut self, ui: &mut egui::Ui, items: &[Item]) {
         // the start menu lists the person's own entries first
         if items.iter().any(|it| it.3 == Some(Cmd::EditStart)) && !self.starts.is_empty() {

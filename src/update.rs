@@ -1,7 +1,7 @@
-//! Updates and the window about the program come from egui-app-update. Here is what this program tells it: its files,
+//! Updates and the window about the program come from rust-bausteine. Here is what this program tells it: its files,
 //! its texts and where its settings are.
 use super::{app_icon, conf::Settings as Conf, egui, folder, tr, App};
-use egui_app_update::{is_newer, Event, Program, Settings as Kept, Updater, TEXTS};
+use rust_bausteine::update::{is_newer, Event, Program, Settings as Kept, Updater, TEXTS};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 /// Given to the new version, which starts while the old one still runs.
@@ -92,7 +92,7 @@ fn write(set: &mut Conf, kept: &Kept) {
 fn renew_icon(exe: &std::path::Path) {
     let file = exe.with_file_name("icon.ico");
     let old = "sha256:1631b1bd725270fc5ddfb904ed6b6d6f03ccd1b591b40b13133959f5e4a28fd5";
-    let same = std::fs::read(&file).is_ok_and(|data| egui_app_update::checksum_matches(&data, old));
+    let same = std::fs::read(&file).is_ok_and(|data| rust_bausteine::update::checksum_matches(&data, old));
     if same && std::fs::write(&file, include_bytes!("../packaging/icon.ico")).is_ok() {
         super::sys::assoc_changed(); // Explorer draws its icons anew
     }
@@ -138,13 +138,9 @@ impl App {
         self.x.update.logo.get_or_insert_with(load).id()
     }
 
-    /// The newer version found last, for the button beside the help menu.
-    pub fn update_found(&self) -> Option<String> {
-        self.x.update.updater.newer(&read(&self.set)).map(str::to_string)
-    }
-
-    pub fn update_open(&mut self) {
-        self.x.update.updater.open_newer();
+    /// A newer version was found: a button beside the help menu offers it.
+    pub fn update_button(&mut self, ui: &mut egui::Ui) {
+        self.x.update.updater.button(ui, &read(&self.set));
     }
 
     /// 0 looks for an update, 1 offers all versions, 2 shows on the web what is new.

@@ -8,7 +8,7 @@ repository = "https://github.com/DcBexter/twin-panel"
 
 [dependencies]
 eframe = "0.38.1"
-egui-app-update = { git = "https://github.com/DcBexter/egui-app-update", tag = "v0.1.0" }
+rust-bausteine = { git = "https://github.com/DcBexter/rust-bausteine", tag = "v0.2.0", features = ["update"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "bmp", "webp", "tiff", "tga", "pnm", "qoi", "ico"] }
 zip = { version = "9.3", default-features = false, features = ["deflate-flate2-zlib-rs", "chrono", "aes-crypto", "bzip2", "deflate64", "lzma", "ppmd", "xz", "zstd"] }
 flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
