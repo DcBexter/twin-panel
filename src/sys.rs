@@ -399,11 +399,12 @@ unsafe fn bitmap_px(bmp: isize) -> Option<(u32, u32, Vec<u8>)> {
 }
 
 /// Lets the system open `file` with one of its verbs ("open", "runasuser", ...).
+/// `show` 1 shows its window, 0 hides it.
 #[cfg(windows)]
-fn shell(verb: &str, file: impl AsRef<std::ffi::OsStr>) -> io::Result<()> {
+pub(crate) fn shell(verb: &str, file: impl AsRef<std::ffi::OsStr>, show: i32) -> io::Result<()> {
     let (v, f) = (wide(verb), wide(file));
     // SAFETY: both strings end with 0 and live through the call
-    let r = unsafe { ShellExecuteW(0, v.as_ptr(), f.as_ptr(), std::ptr::null(), std::ptr::null(), 1) };
+    let r = unsafe { ShellExecuteW(0, v.as_ptr(), f.as_ptr(), std::ptr::null(), std::ptr::null(), show) };
     if r > 32 {
         Ok(())
     } else {
@@ -415,7 +416,7 @@ fn shell(verb: &str, file: impl AsRef<std::ffi::OsStr>) -> io::Result<()> {
 /// ponytail: only Windows names such ways, elsewhere the file just opens
 pub fn open_verb(p: &Path, verb: &str) -> io::Result<()> {
     #[cfg(windows)]
-    return shell(verb, p);
+    return shell(verb, p, 1);
     #[cfg(not(windows))]
     {
         let _ = verb;
@@ -474,7 +475,7 @@ pub fn place(kind: u8) -> io::Result<Option<PathBuf>> {
             2 => explorer("shell:NetworkPlacesFolder"),
             3 => explorer("shell:PrintersFolder"),
             4 => explorer("shell:RecycleBinFolder"),
-            6 => shell("open", "compmgmt.msc").map(|_| None),
+            6 => shell("open", "compmgmt.msc", 1).map(|_| None),
             _ => Err(no()),
         }
     }
@@ -567,7 +568,7 @@ pub fn shortcut(target: &Path, link: &Path) -> io::Result<()> {
 #[cfg(any(windows, target_os = "macos"))]
 pub fn open_as(path: &Path) -> io::Result<()> {
     #[cfg(windows)]
-    return shell("runasuser", path);
+    return shell("runasuser", path, 1);
     #[cfg(not(windows))]
     {
         let _ = path;

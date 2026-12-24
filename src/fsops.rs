@@ -2,6 +2,8 @@
 use crate::mech;
 use crate::pack::oe;
 use crate::raw::{self, At, Raw};
+#[cfg(windows)]
+use crate::sys::wide;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::OsString;
 use std::io::{self, Read, Write};
@@ -578,30 +580,10 @@ extern "system" {
 }
 
 #[cfg(windows)]
-#[link(name = "shell32")]
-extern "system" {
-    fn ShellExecuteW(
-        hwnd: isize,
-        verb: *const u16,
-        file: *const u16,
-        params: *const u16,
-        dir: *const u16,
-        show: i32,
-    ) -> isize;
-    fn SHObjectProperties(hwnd: isize, kind: u32, name: *const u16, page: *const u16) -> i32;
-}
-
-#[cfg(windows)]
 #[link(name = "mpr")]
 extern "system" {
     fn WNetConnectionDialog(hwnd: isize, kind: u32) -> u32;
     fn WNetDisconnectDialog(hwnd: isize, kind: u32) -> u32;
-}
-
-#[cfg(windows)]
-fn wide(s: impl AsRef<std::ffi::OsStr>) -> Vec<u16> {
-    use std::os::windows::ffi::OsStrExt;
-    s.as_ref().encode_wide().chain([0]).collect()
 }
 
 #[cfg(windows)]
@@ -694,11 +676,10 @@ pub fn worth_a_try(dir: &Path) -> bool {
 
 #[cfg(windows)]
 fn label(p: &Path) -> String {
-    use std::os::windows::ffi::OsStrExt;
     let Some(root) = p.ancestors().last() else {
         return String::new();
     };
-    let w: Vec<u16> = root.as_os_str().encode_wide().chain([0]).collect();
+    let w = wide(root);
     let mut buf = [0u16; 261];
     let null = std::ptr::null_mut();
     let ok =
@@ -929,16 +910,20 @@ pub fn parse_stamp(s: &str) -> Option<SystemTime> {
     Some(chrono::Local.from_local_datetime(&t).single()?.into())
 }
 
-pub fn set_mtime(path: &Path, t: SystemTime) -> io::Result<()> {
+/// A file or folder, opened to change its times.
+pub fn open_for_times(path: &Path) -> io::Result<fs::File> {
     #[cfg(windows)]
-    let f = {
+    {
         use std::os::windows::fs::OpenOptionsExt;
         // only the right to change attributes, and folders too
-        fs::File::options().access_mode(0x100).custom_flags(0x0200_0000).open(path)?
-    };
+        fs::File::options().access_mode(0x100).custom_flags(0x0200_0000).open(path)
+    }
     #[cfg(not(windows))]
-    let f = if path.is_dir() { fs::File::open(path)? } else { fs::File::options().write(true).open(path)? };
-    f.set_modified(t)
+    fs::File::options().read(path.is_dir()).write(!path.is_dir()).open(path)
+}
+
+pub fn set_mtime(path: &Path, t: SystemTime) -> io::Result<()> {
+    open_for_times(path)?.set_modified(t)
 }
 
 /// Names the drive `p` lies on. Only Windows has one call for this.
@@ -963,14 +948,7 @@ pub fn set_label(p: &Path, name: &str) -> io::Result<()> {
 /// Sends a file to the printer the system's way.
 pub fn print(path: &Path) -> io::Result<()> {
     #[cfg(windows)]
-    {
-        let null = std::ptr::null();
-        let r = unsafe { ShellExecuteW(0, wide("print").as_ptr(), wide(path).as_ptr(), null, null, 0) };
-        if r <= 32 {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(())
-    }
+    return crate::sys::shell("print", path, 0);
     #[cfg(not(windows))]
     Command::new("lp").arg(path).spawn().map(|_| ())
 }
@@ -1021,11 +999,7 @@ pub fn share(on: bool, path: &Path, de: bool) -> io::Result<()> {
     #[cfg(windows)]
     {
         let _ = on;
-        let page = wide(if de { "Freigabe" } else { "Sharing" });
-        if unsafe { SHObjectProperties(0, 2, wide(path).as_ptr(), page.as_ptr()) } == 0 {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(())
+        crate::sys::props(path, Some(if de { "Freigabe" } else { "Sharing" }))
     }
     #[cfg(target_os = "macos")]
     {

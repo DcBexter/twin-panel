@@ -1220,13 +1220,10 @@ pub(super) fn dress(src: &Path, dst: &Path, rights: bool) -> io::Result<()> {
     let md = fs::metadata(src)?;
     #[cfg(windows)]
     {
-        use std::os::windows::fs::OpenOptionsExt;
         copy_streams(src, dst);
         if let Ok(c) = md.created() {
             let t = std::os::windows::fs::FileTimesExt::set_created(fs::FileTimes::new(), c);
-            // only the right to change attributes, and the flag that opens folders
-            let f = fs::File::options().access_mode(0x100).custom_flags(0x0200_0000).open(dst);
-            let _ = f.and_then(|f| f.set_times(t));
+            let _ = super::open_for_times(dst).and_then(|f| f.set_times(t));
         }
         if rights {
             crate::sys::copy_acl(src, dst)?;
