@@ -837,18 +837,6 @@ impl Files {
         for (n, l) in [(0, "MIME (Base64)"), (1, "UUE-Codierung"), (2, "XXE-Codierung")] {
             ui.radio_value(&mut self.kind, n, l);
         }
-        // ponytail: one file per coded text; the line and byte limits that cut it into parts are not built
-        let mut none = String::new();
-        for l in [tr(de, "Zeilen pro Datei:", "Lines per file:"), tr(de, "Bytes pro Datei:", "Bytes per file:")] {
-            ui.horizontal(|ui| {
-                ui.label(l);
-                ui.add_enabled(false, egui::TextEdit::singleline(&mut none).desired_width(120.0)).on_hover_text(tr(
-                    de,
-                    "Nicht gebaut: der Text geht in eine Datei",
-                    "Not built: the text goes into one file",
-                ));
-            });
-        }
     }
 
     fn decode_fields(&mut self, ui: &mut egui::Ui, de: bool, c: &mut FilesClicks) {
@@ -903,8 +891,8 @@ fn sum_label(ext: &str) -> Option<&'static str> {
 
 /// The name with the extension of `from` exchanged for that of `to`; a name without it stays as typed.
 fn swap_sum_ext(name: &str, from: Algo, to: Algo) -> String {
-    match name.strip_suffix(&format!(".{}", tools::sum_ext(from))) {
-        Some(base) => format!("{base}.{}", tools::sum_ext(to)),
+    match name.strip_suffix(&format!(".{}", from.extension())) {
+        Some(base) => format!("{base}.{}", to.extension()),
         None => name.to_string(),
     }
 }
@@ -965,7 +953,7 @@ impl SumWin {
             app.error(tr(de, "Ungültiger Name", "Invalid name"));
             return true;
         }
-        let jobs = self.sum_jobs(tools::sum_ext(algo), name);
+        let jobs = self.sum_jobs(algo.extension(), name);
         let outs: Vec<PathBuf> = jobs.iter().map(|j| self.dir.at(&j.0)).collect();
         if self.clashing(&outs) {
             app.error(tr(

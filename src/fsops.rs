@@ -1,5 +1,6 @@
 //! Everything that touches the disk: listings, drives, ZIP archives and the copy/move/delete worker.
 use crate::mech;
+use crate::pack::oe;
 use crate::raw::{self, At, Raw};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::OsString;
@@ -49,10 +50,6 @@ impl Entry {
             &self.short
         }
     }
-}
-
-fn oe<E: ToString>(e: E) -> io::Error {
-    io::Error::other(e.to_string())
 }
 
 pub(crate) fn stamp(t: SystemTime) -> (i64, String) {

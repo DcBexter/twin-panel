@@ -16,9 +16,6 @@ pub fn limit(key: &str, de: bool) -> Option<&'static str> {
             "Wechsellaufwerke erkennt Twin Panel nur unter Windows und Linux; ein * im Feld gilt für alle Laufwerke.",
             "Twin Panel recognises removable drives on Windows and Linux only; a * in the field stands for all drives.",
         )),
-        "operation.nach_updates_suchen" => {
-            Some(tr(de, "Twin Panel hat keinen Update-Dienst im Netz.", "Twin Panel has no update service on the net."))
-        }
         #[cfg(all(unix, not(target_os = "macos")))]
         "operation.bewege_symbol_in" if std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty()) => Some(tr(
             de,

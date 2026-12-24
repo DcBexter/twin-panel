@@ -591,27 +591,16 @@ const SYS_TABS: &[SysTab] = &[
     (
         "Netzwerk",
         "Network",
-        &[
-            (
-                "",
-                "",
-                &[
-                    // ponytail: the network providers are not read, these two rows show a dash
-                    ("net1", "Netzwerk 1", "Network 1"),
-                    ("net2", "Netzwerk 2", "Network 2"),
-                ],
-            ),
-            (
-                "Windows-Netzwerk",
-                "Windows network",
-                &[
-                    ("user", "Benutzername", "User name"),
-                    ("computer", "Computername", "Computer name"),
-                    ("workgroup", "Arbeitsgruppe", "Workgroup"),
-                    ("remark", "Bemerkung", "Remark"),
-                ],
-            ),
-        ],
+        &[(
+            "Windows-Netzwerk",
+            "Windows network",
+            &[
+                ("user", "Benutzername", "User name"),
+                ("computer", "Computername", "Computer name"),
+                ("workgroup", "Arbeitsgruppe", "Workgroup"),
+                ("remark", "Bemerkung", "Remark"),
+            ],
+        )],
     ),
 ];
 

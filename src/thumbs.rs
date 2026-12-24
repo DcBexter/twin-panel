@@ -589,22 +589,6 @@ pub fn conf_push(win: &mut conf::Win, key: &str, de: bool, rig: bool) -> bool {
             )
             .into();
         }
-        "plugins.wfx" => {
-            win.note = tr(
-                de,
-                "Dateisystem-Plugins lädt Twin Panel nicht; Server erreicht man über FTP (Strg+F).",
-                "Twin Panel loads no file system plugins; servers are reached by FTP (Ctrl+F).",
-            )
-            .into()
-        }
-        "plugins.laden" => {
-            win.note = tr(
-                de,
-                "Twin Panel lädt nichts aus dem Netz nach; Programme lassen sich unten eintragen.",
-                "Twin Panel downloads nothing; programs can be listed below.",
-            )
-            .into()
-        }
         _ => return false,
     }
     true

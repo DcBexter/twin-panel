@@ -2581,9 +2581,9 @@ fn options_button_bar_position_and_starter() {
     assert!(r.greyed("Vorsichtig schreiben auf (* = alle):"));
     r.click(Role::CheckBox, "Automatisch das passende Verfahren wählen", 0);
     assert!(!r.greyed("Vorsichtig schreiben auf (* = alle):"));
-    r.click(Role::TreeItem, "Erweiterungen", 0);
+    r.click(Role::TreeItem, "Tasten und Rückfragen", 0);
     let before = r.labels(Role::Label).len();
-    r.click(Role::Button, "Mehr Erweiterungen …", 0);
+    r.click(Role::Button, "Vorhandene …", 0);
     assert_eq!(r.labels(Role::Label).len(), before + 1);
     r.key(Key::Escape, NONE);
     assert!(r.calm());
@@ -3382,12 +3382,6 @@ fn own_menu_keys_history_and_dragging() {
     let own = win(&mut r).set.get("sprache.menuedatei").to_string();
     assert_eq!(wired::load_menu(&own).map(|m| m.len()), Some(MENUS.len()), "{own}");
     let _ = std::fs::remove_file(&own);
-    r.key(Key::Escape, NONE);
-
-    // a setting that cannot work here is greyed
-    r.app.conf_open("operation");
-    r.settle();
-    assert!(r.greyed("Auf neue Versionen prüfen"));
     r.key(Key::Escape, NONE);
 
     // Ctrl+F5 gets another command on the page "Tasten und Rückfragen"
@@ -4283,10 +4277,6 @@ fn thumbnails_their_store_and_viewer_programs() {
     // the page of the plugins: what is built in instead, and the table of viewer programs
     r.app.conf_open("plugins");
     r.settle();
-    last(&mut r, Role::Button, "Andere Dateisysteme …");
-    assert!(win(&r).note.contains("FTP"));
-    last(&mut r, Role::Button, "Mehr Erweiterungen …");
-    assert!(win(&r).note.contains("lädt nichts"));
     last(&mut r, Role::Button, "Liste zeigen …");
     assert!(
         matches!(&win(&r).front, Some(confx::Front::Pick { items, .. }) if items.contains(&"Bildgröße".to_string()))
