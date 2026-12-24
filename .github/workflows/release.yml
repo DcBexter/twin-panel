@@ -1,19 +1,17 @@
-# Hat die Version in Cargo.toml auf main noch keinen Tag: testen, Pakete bauen, Installation ausprobieren, taggen und
-# als GitHub-Release veröffentlichen.
+# Tag v*: testen, Pakete bauen, Installation ausprobieren, GitHub-Release veröffentlichen.
 # Von Hand gestartet: dasselbe ohne Release, die Pakete hängen als Artefakte am Lauf.
 # Die Schritte stehen in DcBexter/rust-bausteine, hier nur, was Twin Panel eigen ist.
 name: Release
 
 on:
   push:
-    branches: [main]
+    tags: ['v*']
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  # nacheinander: so sieht der zweite Lauf den Tag des ersten
   group: release-${{ github.ref }}
 
 jobs:
@@ -33,7 +31,7 @@ jobs:
     with:
       name: Twin Panel
       programm: twin-panel
-      einstellungen: TwinPanel\twin-panel.conf
+      einstellungen: TwinPanel
       deb-recommends: libarchive-tools, mesa-vulkan-drivers, xdg-utils, xdg-user-dirs, udisks2, libglib2.0-bin, gvfs, gvfs-backends, gvfs-fuse, libsecret-tools, pkexec | policykit-1, zenity, plocate
       rpm-recommends: bsdtar, xdg-utils, xdg-user-dirs, udisks2, gvfs, gvfs-smb, gvfs-fuse, libsecret, polkit, zenity, plocate
 
