@@ -693,11 +693,12 @@ impl Panel {
             return Ok(());
         }
         let plain = self.remote.is_none() && self.zip.is_none();
+        self.x.part = false;
         let mut v = match self.x.full.take().filter(|_| self.branch && plain) {
             Some(v) => v,
             None => {
                 let (v, cut) = self.read_source(hidden)?;
-                self.x.cut = cut;
+                (self.x.cut, self.x.part) = (cut, cut);
                 // names with a path: the rows are those of this view. They stay until all of it is read again
                 if cut && self.entries.iter().any(|e| e.name.contains(std::path::MAIN_SEPARATOR)) {
                     return Ok(());
@@ -872,7 +873,8 @@ fn first_files(dir: &Path, hidden: bool, wait: Duration) -> std::io::Result<(Vec
         start.elapsed() < wait
     };
     match fsops::list_branch(dir, hidden, fsops::BRANCH_FIRST, in_time) {
-        // what was read so far is fetched once more: this time the system knows it already
+        // what was read so far is fetched once more: a local drive has it in memory by now, a network drive may take
+        // as long as the first time
         Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {
             fsops::list_branch(dir, hidden, had.get(), |_| true).map(|v| (v, true))
         }
@@ -3620,7 +3622,10 @@ impl App {
         let (i, o, p, r, black) = (pass.i, &pass.o, &pass.p, pass.r, pass.black);
         if o.status {
             let pan = &self.panels[i];
-            let foot = mech::footer(&pan.entries, pass.de, o.size_foot, &o.fmt, o.count_dirs, pan.x.totals);
+            let mut foot = mech::footer(&pan.entries, pass.de, o.size_foot, &o.fmt, o.count_dirs, pan.x.totals);
+            if pan.branch && pan.x.part {
+                foot = format!("{} – {foot}", tr(pass.de, "Liste unvollständig", "List incomplete"));
+            }
             ctl(
                 ui,
                 Rect::from_min_max(pos2(list.left(), list.bottom()), pos2(list.right(), r.bottom() - 2.0)),

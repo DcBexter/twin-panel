@@ -639,9 +639,16 @@ fn a_big_branch_shows_its_first_files_and_then_all() {
         std::fs::create_dir(r.p(&format!("d{n:02}"))).unwrap();
         std::fs::write(r.p(&format!("d{n:02}/x.txt")), "x").unwrap();
     }
+    let part = |r: &Rig| r.labels(Role::Label).iter().any(|l| l.starts_with("Liste unvollständig – "));
+    r.app.reload();
+    // the rest is not read, as after "Abbrechen"
+    r.app.panels[0].x.cut = false;
+    r.settle();
+    assert!(part(&r), "{:?}", r.labels(Role::Label));
     r.app.reload();
     r.wait();
     assert_eq!(r.names(0).len(), 66);
+    assert!(!part(&r));
     let first = format!("d00{}x.txt", std::path::MAIN_SEPARATOR);
     r.on(&first);
     r.mark(&["4.txt", &first]);
