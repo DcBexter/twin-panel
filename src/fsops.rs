@@ -1767,11 +1767,16 @@ impl Job {
                 continue;
             };
             let to = dst.as_deref().filter(|d| d.exists());
+            let mut res = Ok(());
             if let Some((d, n)) = to.and_then(|d| Some((d.parent()?, d.file_name()?.to_str()?))) {
-                let _ = crate::tools::set_note(d, n, &text);
+                res = crate::tools::set_note(d, n, &text);
             }
-            if fs::symlink_metadata(&src).is_err() {
-                let _ = crate::tools::set_note(dir, name, "");
+            // a comment that did not arrive stays where it was
+            if res.is_ok() && fs::symlink_metadata(&src).is_err() {
+                res = crate::tools::set_note(dir, name, "");
+            }
+            if let Err(e) = res {
+                self.errors.push(format!("{}: {e}", src.display()));
             }
         }
     }
@@ -2747,6 +2752,15 @@ mod count_tests {
         run(Job::copy("m", vec![(base.join("one.txt"), base.join("to/moved.txt"))], true));
         assert_eq!(crate::tools::notes(&base.join("to"))["moved.txt"], "the one");
         assert!(crate::tools::notes(&base).is_empty() && !base.join("descript.ion").exists());
+        // a comment that cannot be written at the target is told of and stays with the source
+        fs::create_dir_all(base.join("no/descript.ion")).unwrap();
+        fs::write(base.join("n.txt"), "n").unwrap();
+        crate::tools::set_note(&base, "n.txt", "kept").unwrap();
+        let mut j = Job::copy("m", vec![(base.join("n.txt"), base.join("no/n.txt"))], true);
+        while !j.step(Duration::from_secs(20)) {}
+        assert!(j.errors.len() == 1 && base.join("no/n.txt").exists(), "{:?}", j.errors);
+        assert_eq!(crate::tools::notes(&base)["n.txt"], "kept");
+        crate::tools::set_note(&base, "n.txt", "").unwrap();
         run(Job::delete("d", vec![base.join("to/copy.txt")], false));
         assert_eq!(crate::tools::notes(&base.join("to")).len(), 1);
         fs::remove_dir_all(&base).unwrap();
