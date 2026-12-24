@@ -2203,9 +2203,6 @@ impl App {
 
     /// Delete the names with the dialog; inside an archive they are removed from it. F8 goes to the bin when the settings say so.
     fn delete(&mut self, to_bin: bool, a: usize, dir: &Path, names: Vec<String>) {
-        if names.is_empty() {
-            return;
-        }
         if let Some((zip, pre)) = self.panels[a].zip.clone() {
             return self.arc_delete(zip, pre, names);
         }
@@ -2281,7 +2278,7 @@ impl App {
 
     /// Counts the files, folders and bytes of the marked names in the background.
     fn calc_space(&mut self, names: &[String], dir: &Path) {
-        if names.is_empty() || self.in_zip() {
+        if self.in_zip() {
             return;
         }
         let (de, fmt) = (self.de, self.opts.fmt);
