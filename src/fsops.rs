@@ -17,7 +17,7 @@ use zip::write::SimpleFileOptions;
 mod filejob;
 pub(crate) use filejob::BARE;
 pub use filejob::{case_only, same_data, say, Way, APPEND, RESUME};
-use filejob::{Aid, Found, Made, Order, Ran, Worker};
+use filejob::{Found, Made, Order, Ran, Said, Worker};
 
 #[derive(Clone, Default)]
 pub struct Entry {
@@ -1228,6 +1228,28 @@ enum Over {
     Aside,
 }
 
+/// What the rule `rule` (see `Plan::over`) says about a target that exists, for a source of this size and time.
+fn over(rule: u8, src: (u64, Option<SystemTime>), dst: &Path) -> Over {
+    let Ok(dm) = fs::symlink_metadata(dst) else {
+        return Over::Ask;
+    };
+    let older = matches!((dm.modified(), src.1), (Ok(d), Some(s)) if d < s);
+    let write = match rule {
+        3 | 8 => older,
+        6 => src.0 > dm.len(),
+        7 => src.0 < dm.len(),
+        2 => false,
+        _ => true,
+    };
+    match rule {
+        0 => Over::Ask,
+        _ if !write => Over::Leave,
+        4 => Over::Name(free_name(dst)),
+        5 | 8 => Over::Aside,
+        _ => Over::Write,
+    }
+}
+
 /// The question a file calls for (its number for `Job::why`), and whether it is put. `over`: it is about
 /// overwriting, where nothing else is the matter.
 fn question(c: &JobConf, path: &Path, is_dir: bool, del: bool, [ro, hid, sys]: [bool; 3], over: bool) -> (u8, bool) {
@@ -1490,6 +1512,12 @@ impl Unpack {
         }
         set_unix_mode(dst, f.unix_mode());
         Ok(())
+    }
+
+    /// Size and time of an entry.
+    fn info(&self, index: usize) -> Option<(u64, Option<SystemTime>)> {
+        let f = self.zip.by_index_data(index).ok()?;
+        Some((f.size(), f.last_modified().and_then(zip_time)))
     }
 }
 
@@ -1872,65 +1900,23 @@ impl Job {
         self.add = add;
     }
 
-    /// Whether `path` may be replaced; `None` = the person is asked first. `set` = the window has decided already
-    /// (true = replace, false = leave): then only a protected file is asked about. A protected one is opened up.
-    fn may_as(&mut self, path: &Path, del: bool, set: Option<bool>) -> Option<bool> {
-        let yes = self.asked(path, del, set);
-        let [ro, _, hid, sys] = get_attrs(path);
-        if yes == Some(true) && (ro || hid || sys) && !path.is_dir() {
-            // such a file can not be written over as it is
-            let _ = set_attrs(path, [Some(false), None, Some(false), Some(false)]);
-        }
-        yes
+    /// What the job has been told so far.
+    fn said(&self) -> Said {
+        Said { conf: self.conf, plan: self.plan.clone(), all: self.all }
     }
 
-    /// As `may_as`, but the file stays as it is. With `del` the question is whether it is deleted for good.
+    /// Whether `path` may be replaced, or with `del` deleted for good; `None` = the person is asked first.
+    /// `set` as in `Said::may`.
     fn asked(&mut self, path: &Path, del: bool, set: Option<bool>) -> Option<bool> {
         let once = self.once.take();
-        let Ok(md) = fs::symlink_metadata(path) else {
-            return Some(true);
-        };
-        let [ro, _, hid, sys] = get_attrs(path);
-        let (mut c, free) = (self.conf, self.plan.hidsys && (ro || hid || sys));
-        if free {
-            (c.ask_readonly, c.ask_hidden) = (false, false);
-        }
         let again = !del && !self.twice.is_empty() && self.twice.get(&filejob::key(path)) == Some(&true);
-        let over = again || (!del && !free && c.ask_overwrite && set.is_none());
-        let (why, ask) = question(&c, path, md.is_dir(), del, [ro, hid, sys], over);
-        let all = self.all[why as usize].filter(|yes| !(again && *yes));
-        let yes = match set {
-            Some(false) => Some(false),
-            _ if ask => once.or(all),
-            _ => Some(true),
-        };
-        if yes.is_none() {
-            self.why = why;
-            self.ask = Some(path.to_path_buf());
-        }
-        yes
+        let yes = self.said().may(path, del, set, once, again);
+        self.or_ask(path, yes)
     }
 
-    /// What the window's rule says about a target that exists, for a source of this size and time.
-    fn over(&self, src: (u64, Option<SystemTime>), dst: &Path) -> Over {
-        let Ok(dm) = fs::symlink_metadata(dst) else {
-            return Over::Ask;
-        };
-        let older = matches!((dm.modified(), src.1), (Ok(d), Some(s)) if d < s);
-        let write = match self.plan.over {
-            3 | 8 => older,
-            6 => src.0 > dm.len(),
-            7 => src.0 < dm.len(),
-            2 => false,
-            _ => true,
-        };
-        match self.plan.over {
-            0 => Over::Ask,
-            _ if !write => Over::Leave,
-            4 => Over::Name(free_name(dst)),
-            5 | 8 => Over::Aside,
-            _ => Over::Write,
-        }
+    /// Puts the question where there is no answer yet.
+    fn or_ask<T>(&mut self, path: &Path, answer: Result<T, u8>) -> Option<T> {
+        answer.map_err(|why| (self.why, self.ask) = (why, Some(path.to_path_buf()))).ok()
     }
 
     /// Works for about `budget`; true when everything is finished.
@@ -1978,25 +1964,24 @@ impl Job {
     /// whatever has a target already, or is protected from being deleted, is looked at here, one by one.
     fn start_run(&mut self) -> bool {
         let quiet = self.what > 1 || (self.twice.is_empty() && !matches!(self.plan.over, 4..));
-        let aid = Aid { conf: self.conf, plan: self.plan.clone(), all: self.all, pack: self.pack.take() };
+        let said = self.said();
         let free = |t: &Task| match t {
             Task::Copy { dst, .. } => fs::symlink_metadata(dst).is_err(),
-            Task::Delete { path, trash } => *trash || aid.deletes(path),
-            Task::Extract { dst, .. } => aid.unpacks(dst),
-            Task::Folder { .. } | Task::FolderEnd { .. } => aid.pack.is_some(),
+            Task::Delete { path, trash } => *trash || said.deletes(path).is_some(),
+            Task::Extract { .. } | Task::Folder { .. } | Task::FolderEnd { .. } => self.pack.is_some(),
             t => t.place().is_some(),
         };
         // an answer is for the task in front alone
         let alone = std::mem::take(&mut self.alone) || self.once.is_some();
         if alone || !quiet || !self.tasks.front().is_some_and(free) {
-            self.pack = aid.pack;
             return false;
         }
         (self.cleared, self.refused) = (None, None);
         let n = self.tasks.iter().take(self.run_len.max(RUN)).take_while(|t| t.place().is_some()).count();
         let tasks: Vec<Task> = self.tasks.drain(..n).collect();
         self.ahead = n;
-        self.work.start(Task::Run, move |ctl| filejob::run(tasks, aid, ctl));
+        let pack = self.pack.take();
+        self.work.start(Task::Run, move |ctl| filejob::run(tasks, &said, pack, ctl));
         true
     }
 
@@ -2028,8 +2013,8 @@ impl Job {
     fn count_done(&mut self) {
         let did = std::mem::take(&mut *self.work.ctl.did.lock().unwrap_or_else(|e| e.into_inner()));
         self.ahead = self.ahead.saturating_sub(did.len());
-        for task in did {
-            self.settle(task, Ok(true), false);
+        for (task, skipped) in did {
+            self.settle(task, Ok(true), skipped);
         }
     }
 
@@ -2074,6 +2059,7 @@ impl Job {
                 }
                 self.settle(task, Ok(true), false)
             }
+            Ok(Made::Skipped) => self.settle(task, Ok(true), true),
             Ok(Made::Note(text)) => {
                 self.errors.push(format!("{}: {text}", self.current));
                 self.kept = true;
@@ -2190,16 +2176,10 @@ impl Job {
                 let md = fs::metadata(src).ok()?;
                 (Some(src.clone()), dst, (md.len(), md.modified().ok()))
             }
-            Task::Extract { index, dst } => (None, dst, self.zip_info(*index)?),
+            Task::Extract { index, dst } => (None, dst, self.pack.as_ref()?.info(*index)?),
             _ => return None,
         };
         Some(Box::new(crate::overask::Pair::new(src, dst.clone(), info)))
-    }
-
-    /// Size and time of an entry of the archive that is unpacked.
-    fn zip_info(&mut self, index: usize) -> Option<(u64, Option<SystemTime>)> {
-        let f = self.pack.as_ref()?.zip.by_index_data(index).ok()?;
-        Some((f.size(), f.last_modified().and_then(zip_time)))
     }
 
     /// false = waiting for an answer, run the task again later.
@@ -2249,7 +2229,7 @@ impl Job {
             return Ok(true);
         }
         let info = self.source_info(src, dst, &md, mv)?;
-        let (to, aside, set) = match self.over(info, dst) {
+        let (to, aside, set) = match over(self.plan.over, info, dst) {
             Over::Leave => (dst.to_path_buf(), false, Some(false)),
             Over::Name(p) => (p, false, None),
             Over::Aside => (dst.to_path_buf(), true, None),
@@ -2361,28 +2341,12 @@ impl Job {
         Ok(true)
     }
 
-    /// Whether the entry of this time and size may go to `dst`, and under which name: None = the person is
-    /// asked first, Some(None) = it is left out.
+    /// As `Said::unpacks`, with the answer to an open question; None = the person is asked first.
     fn may_unpack(&mut self, index: usize, dst: &Path) -> io::Result<Option<Option<PathBuf>>> {
-        if self.pack.as_ref().is_some_and(|p| through_link(&p.root, dst)) {
-            return Err(oe(LINKED));
-        }
-        let Ok(dm) = fs::symlink_metadata(dst) else { return Ok(Some(Some(dst.to_path_buf()))) };
-        if dm.is_dir() {
-            return Err(oe("a folder has this name already"));
-        }
-        let info = self.zip_info(index).unwrap_or_default();
-        let (to, forced) = match self.over(info, dst) {
-            Over::Leave => return Ok(Some(None)),
-            Over::Name(p) => (p, None),
-            Over::Aside => {
-                fs::rename(dst, free_name(dst))?;
-                (dst.to_path_buf(), None)
-            }
-            Over::Write => (dst.to_path_buf(), Some(true)),
-            Over::Ask => (dst.to_path_buf(), None),
-        };
-        Ok(self.may_as(&to, false, forced).map(|yes| yes.then_some(to)))
+        let (said, once) = (self.said(), self.once.take());
+        let pack = self.pack.as_ref().ok_or_else(|| oe(NOT_OPEN))?;
+        let to = said.unpacks(pack, index, dst, once)?;
+        Ok(self.or_ask(dst, to))
     }
 
     /// Unpacks one file: what has to be asked is asked here, the rest is done by the thread.
