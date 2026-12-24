@@ -1073,8 +1073,9 @@ impl App {
             }
             Cmd::SelRestore => {
                 let p = &mut self.panels[a];
+                let saved: HashSet<&String> = p.saved.iter().collect();
                 for e in &mut p.entries {
-                    e.selected = p.saved.contains(&e.name);
+                    e.selected = saved.contains(&e.name);
                 }
             }
             Cmd::SelToFile => self.selection_to_file(s),
