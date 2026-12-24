@@ -657,6 +657,9 @@ pub struct Cmp {
     /// font family (0 fixed ANSI, 1 fixed DOS, 2 variable) and size in points
     font: (usize, f32),
     font_ui: Option<(usize, f32)>,
+    /// how high the lines are drawn, and all of the window that is not lines
+    area_h: f32,
+    rest: f32,
     syncs: Vec<(usize, usize)>,
     cur: usize,
     side: usize,
@@ -728,6 +731,8 @@ impl Cmp {
             vertical: flag("cmp.layout", false),
             font,
             font_ui: None,
+            area_h: 0.0,
+            rest: 0.0,
             syncs: vec![],
             cur: 0,
             side: 0,
@@ -1605,10 +1610,12 @@ impl form::Tool for Cmp {
         if !sub {
             self.keys(ctx, de);
         }
-        let width = ctx.content_rect().width().clamp(944.0, 984.0) - 44.0;
+        let width = ctx.content_rect().width().clamp(944.0, 984.0 * app.opts.m.scale.max(1.0)) - 44.0;
         let esc = form::window(ctx, "cmp", tr(de, "Inhalte vergleichen", "Compare contents"), width, |ui| {
             self.body(ui, app, enter)
         });
+        // known from the first frame on; the lines then get what the rest leaves of the program's window
+        self.rest = ctx.memory(|m| m.area_rect(egui::Id::unique("cmp"))).map_or(0.0, |r| r.height()) - self.area_h;
         let mut keep = true;
         if ((esc && !sub) || std::mem::take(&mut self.close_req)) && self.guard(Pending::Close) {
             keep = false;
@@ -1753,50 +1760,69 @@ impl Cmp {
 
     /// The window's content: the fields and buttons, the panes, the strip, the status line.
     fn body(&mut self, ui: &mut egui::Ui, app: &mut App, enter: bool) {
-        let de = app.de;
         ui.spacing_mut().item_spacing = egui::Vec2::splat(rust_bausteine::look::step::XS);
-        let fw = (ui.available_width() - 62.0) / 2.0;
+        let scale = app.opts.m.scale.max(1.0);
+        let font = egui::TextStyle::Button.resolve(ui.style());
+        // how wide a button with this text is
+        let button = |t: &str| {
+            let text = ui.painter().layout_no_wrap(t.into(), font.clone(), Color32::PLACEHOLDER);
+            text.size().x + 2.0 * (ui.spacing().button_padding.x + 1.0) // look: with its border
+        };
+        // look: the two choosers and their distances; with a big font they and the arrows of the fields need more
+        let beside = if scale > 1.0 { 2.0 * (button(">>") + button("▼") - 20.0) + 12.0 } else { 62.0 };
+        let fw = (ui.available_width() - beside) / 2.0;
         self.path_row(ui, app, fw);
         let idle = self.work.is_none();
         let shown = self.loaded && !self.blocks.is_empty();
         if enter && self.paths.iter().all(|p| !p.trim().is_empty()) && self.guard(Pending::Reload) {
             self.compare(app);
         }
-        ui.horizontal(|ui| {
-            ui.vertical(|ui| {
-                self.action_row(ui, app, shown);
-                self.option_row(ui, app, idle);
-            });
-            ui.vertical(|ui| {
-                let before = (self.case, self.spaces, self.often, self.more);
-                ui.checkbox(&mut self.case, tr(de, "Groß und klein unterscheiden", "Tell capitals from small letters"));
-                ui.checkbox(
-                    &mut self.spaces,
-                    tr(de, "Mehrere Leerzeichen wie eins behandeln", "Treat several spaces like one"),
-                );
-                ui.checkbox(
-                    &mut self.often,
-                    tr(de, "Häufige Zeilen nicht zum Ausrichten nehmen", "Do not align by frequent lines"),
-                );
-                ui.menu_button(tr(de, "Weitere Regeln", "More rules"), |ui| {
-                    more::framed_boxes(ui);
-                    let names = [
-                        tr(de, "Leerzeichen ganz übergehen", "Pass over all spaces"),
-                        tr(de, "Leere Zeilen übergehen", "Pass over blank lines"),
-                        tr(de, "Zeilenenden beachten (CR LF / LF)", "Look at the line ends (CR LF / LF)"),
-                    ];
-                    for (on, name) in self.more.iter_mut().zip(names) {
-                        ui.checkbox(on, name);
-                    }
+        // look: the rules stand beside the buttons as long as the window is wide enough for the font
+        if ui.available_width() >= 900.0 * scale {
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    self.action_row(ui, app, shown);
+                    self.option_row(ui, app, idle);
                 });
-                if before != (self.case, self.spaces, self.often, self.more) {
-                    self.options_changed(app);
-                }
+                ui.vertical(|ui| self.rules(ui, app));
             });
-        });
+        } else {
+            self.action_row(ui, app, shown);
+            self.option_row(ui, app, idle);
+            ui.horizontal_wrapped(|ui| self.rules(ui, app));
+        }
         self.panes(ui);
         self.find_bar(ui, app);
         self.status_row(ui, app);
+    }
+
+    /// What counts as equal: the check boxes, and the menu with the others.
+    fn rules(&mut self, ui: &mut egui::Ui, app: &mut App) {
+        let de = app.de;
+        let before = (self.case, self.spaces, self.often, self.more);
+        ui.checkbox(&mut self.case, tr(de, "Groß und klein unterscheiden", "Tell capitals from small letters"));
+        ui.checkbox(
+            &mut self.spaces,
+            tr(de, "Mehrere Leerzeichen wie eins behandeln", "Treat several spaces like one"),
+        );
+        ui.checkbox(
+            &mut self.often,
+            tr(de, "Häufige Zeilen nicht zum Ausrichten nehmen", "Do not align by frequent lines"),
+        );
+        ui.menu_button(tr(de, "Weitere Regeln", "More rules"), |ui| {
+            more::framed_boxes(ui);
+            let names = [
+                tr(de, "Leerzeichen ganz übergehen", "Pass over all spaces"),
+                tr(de, "Leere Zeilen übergehen", "Pass over blank lines"),
+                tr(de, "Zeilenenden beachten (CR LF / LF)", "Look at the line ends (CR LF / LF)"),
+            ];
+            for (on, name) in self.more.iter_mut().zip(names) {
+                ui.checkbox(on, name);
+            }
+        });
+        if before != (self.case, self.spaces, self.often, self.more) {
+            self.options_changed(app);
+        }
     }
 
     /// The two file fields with their choosers.
@@ -1819,7 +1845,7 @@ impl Cmp {
     /// Compare, the jumps between differences, the font, the search buttons and the binary switch.
     fn action_row(&mut self, ui: &mut egui::Ui, app: &mut App, shown: bool) {
         let de = app.de;
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             if ui.button(tr(de, "Vergleichen", "Compare")).clicked() && self.guard(Pending::Reload) {
                 self.compare(app);
             }
@@ -1858,7 +1884,7 @@ impl Cmp {
     /// The edit mode, the extra-lines choice, the pairing of lines, the layout, saving and the encodings.
     fn option_row(&mut self, ui: &mut egui::Ui, app: &mut App, idle: bool) {
         let de = app.de;
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             let on = self.loaded && !self.binary;
             if ui.add_enabled(on, egui::Button::new(tr(de, "Editiermodus", "Edit mode")).selected(self.edit)).clicked()
             {
@@ -1939,7 +1965,8 @@ impl Cmp {
         let p = pal(ui);
         let screen = ui.ctx().content_rect().height();
         let h = (screen * 0.85 - 195.0 - if self.find.is_some() { 30.0 } else { 0.0 }).max(120.0);
-        let area_h = (h - (2.0 * rh + 8.0)).max(60.0);
+        let area_h = (h - (2.0 * rh + 8.0)).min(screen - self.rest - 2.0 * rust_bausteine::look::step::L).max(60.0);
+        self.area_h = area_h;
         let (hit, edit) = if self.vertical {
             let each = (area_h - 6.0) / 2.0;
             let (a, b) = self.area(ui, AreaSpec { id: "cmp-p0", both: false, side: 0, h: each, font: &font, rh, p });
@@ -2469,5 +2496,21 @@ mod tests {
         r.menu("Dateien", "Vergleich nach Inhalt...");
         settle(&mut r);
         assert_eq!(cmp_of(&mut r).status, "Die beiden Dateien haben den gleichen Inhalt!");
+    }
+
+    #[test]
+    fn the_window_fits_with_a_big_font() {
+        let mut r = Rig::plain("cmp-font", &[("one.txt", "a\nb\n"), ("two.txt", "a\nc\n")]);
+        r.app.run_line("cm_CompareFilesByContent");
+        for dpi in ["96", "120", "154"] {
+            r.dpi(dpi);
+            let screen = egui::Rect::from_min_size(Default::default(), r.size);
+            let whole = r.ctx.memory(|m| m.area_rect(egui::Id::unique("cmp"))).unwrap();
+            assert!(screen.contains_rect(whole), "{dpi} dpi: {whole:?}");
+            // beside the buttons there was so little room that a text had one letter in a line
+            let high = |name| r.find(Role::CheckBox, name, 0).unwrap().1.height();
+            let (line, long) = (high("Binär"), high("Häufige Zeilen nicht zum Ausrichten nehmen"));
+            assert!(long < 2.0 * line, "{dpi} dpi: {long} instead of {line}");
+        }
     }
 }
