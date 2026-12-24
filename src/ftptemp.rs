@@ -100,6 +100,26 @@ pub fn arc_clear(below: &Path) {
     }
 }
 
+/// A folder for copies out of archives or from servers whose changes nobody waits for. It goes with this value, after
+/// a crash with the next start of the program, and as long as this one runs no other start touches it.
+pub struct CopyDir(PathBuf);
+
+impl CopyDir {
+    pub fn new(at: Option<&Path>) -> io::Result<CopyDir> {
+        arc_dir(READ, at).map(CopyDir)
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for CopyDir {
+    fn drop(&mut self) {
+        arc_clear(&self.0);
+    }
+}
+
 /// One copy. It is cleaned up when this is dropped.
 pub struct Kept {
     pub local: PathBuf,
@@ -322,6 +342,30 @@ mod tests {
         assert_eq!(count(), 4);
         sweep(t.path(), std::time::Duration::ZERO);
         assert_eq!((count(), changed.exists(), again.exists()), (3, true, true));
+    }
+
+    #[test]
+    fn copies_of_a_window_go_with_it_or_with_the_next_start() {
+        let t = tempfile::tempdir().unwrap();
+        let copies = || {
+            let c = CopyDir::new(Some(t.path())).unwrap();
+            fs::create_dir(c.path().join("l")).unwrap();
+            fs::write(c.path().join("l/a.txt"), "secret").unwrap();
+            c
+        };
+        let count = || fs::read_dir(t.path()).unwrap().count();
+        // another start leaves what is in use alone, however old it is
+        let c = copies();
+        sweep(t.path(), std::time::Duration::ZERO);
+        assert!(c.path().join("l/a.txt").exists());
+        drop(c);
+        assert_eq!(count(), 0);
+        // a crash ends the lock, and nothing else happens
+        std::mem::forget(copies());
+        ARCS.lock().unwrap().retain(|(d, _)| !d.starts_with(t.path()));
+        assert_eq!(count(), 1);
+        sweep(t.path(), DAY);
+        assert_eq!(count(), 0);
     }
 
     #[test]

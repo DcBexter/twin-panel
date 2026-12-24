@@ -610,7 +610,7 @@ fn work(src: Src, o: CmpOpts, syncs: &[(usize, usize)], stop: &tools::Stop) -> i
 /// The files of a comparison that lie in an archive or on the server were copied here.
 struct Copies {
     /// goes with the window
-    _dir: tempfile::TempDir,
+    _dir: crate::ftptemp::CopyDir,
     /// which of the two sides is a copy
     side: [bool; 2],
 }
@@ -949,7 +949,7 @@ impl Cmp {
         app.with_places(&places.clone().map(|p| p.0), move |app: &mut App| {
             let side = [0, 1].map(|i| !places[i].0.is_dir());
             let get = move |desk: &mut crate::place::Desk| {
-                let dir = crate::ftptemp::private_dir("twin-panel-", None)?;
+                let dir = crate::ftptemp::CopyDir::new(None)?;
                 let mut src: [PathBuf; 2] = Default::default();
                 for (i, (p, rel)) in places.iter().enumerate() {
                     src[i] = match p {

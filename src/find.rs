@@ -1827,7 +1827,7 @@ fn with_files(app: &mut App, hits: Vec<Hit>, then: impl FnOnce(&mut App, Vec<Pat
         false => tr(app.de, "Herunterladen", "Download"),
     };
     let unpack = move |desk: &mut place::Desk| -> io::Result<_> {
-        let dir = crate::ftptemp::private_dir("twin-panel-", None)?;
+        let dir = crate::ftptemp::CopyDir::new(None)?;
         for (n, (place, names)) in packed.iter().enumerate() {
             // two archives can have the same name, and two folders files of the same name
             let mut to = dir.path().join((n + 1).to_string());

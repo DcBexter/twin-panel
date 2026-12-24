@@ -403,6 +403,11 @@ fn finds_in_an_archive_are_fed_and_copied() {
     let names: Vec<String> = r.names(0).iter().map(|n| n.replace('\\', "/")).collect();
     assert!(names.contains(&"n.txt".into()) && names.contains(&"deep/n.txt".into()), "{names:?}");
     assert!(r.app.panels[0].zip.is_none());
+    // no other start of the program touches the copies, and they go with this one
+    let copies = r.app.panels[0].dir.clone();
+    assert!(copies.ancestors().any(|d| d.join("state").is_file()), "{copies:?}");
+    drop(r);
+    assert!(!copies.exists());
 }
 
 #[test]

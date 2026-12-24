@@ -309,8 +309,8 @@ pub struct AppX {
     pub pack_names: Option<u8>,
     /// windows waiting behind the one they opened (the pack window behind the settings), the last on top
     pub back: Vec<Dlg>,
-    /// finds that lay in archives, unpacked for the panel or a program; they go with this one
-    pub unpacked: Vec<tempfile::TempDir>,
+    /// finds that lay in archives or on servers, copied for the panel or a program; they go with this one
+    pub unpacked: Vec<ftptemp::CopyDir>,
     pub sync_cd: bool,
     pub drives: super::drivelist::Drives,
     /// a folder change that must not open a tab or pull the other panel along
