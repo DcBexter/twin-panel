@@ -216,6 +216,18 @@ mod tests {
     }
 
     #[test]
+    fn the_button_beside_the_help_menu_opens_the_window_for_the_newer_version() {
+        let mut r = Rig::new("updates", &[]);
+        assert!(!r.sees(Role::Button, "Version 99.0.0 ist da"));
+        r.app.set.set_free(FOUND, "99.0.0");
+        r.settle();
+        r.click(Role::Button, "Version 99.0.0 ist da", 0);
+        assert!(r.sees(Role::Button, "Jetzt installieren"));
+        r.key(Key::Escape, NONE);
+        assert!(r.calm());
+    }
+
+    #[test]
     fn the_window_about_the_program_saves_the_look_at_start() {
         let mut r = Rig::new("updates", &[]);
         r.menu("Hilfe", "Über Twin Panel...");
