@@ -905,11 +905,17 @@ fn bar_file_row(ui: &mut egui::Ui, de: bool, file: &mut String, load: &mut bool)
 fn bar_look_row(ui: &mut egui::Ui, de: bool, ed: &mut Edit) {
     ui.horizontal(|ui| {
         ui.label(tr(de, "Aussehen:", "Appearance:"));
-        bar_field(ui, tr(de, "Größe:", "Size:"), &mut ed.nums[0], 40.0);
+        // look: room for two digits, also with a big font
+        let wide = 5.0 * ui.spacing().button_padding.x;
+        bar_field(ui, tr(de, "Größe:", "Size:"), &mut ed.nums[0], wide);
         ui.checkbox(&mut ed.on[0], tr(de, "XP-Stil", "XP style"));
         ui.checkbox(&mut ed.on[1], tr(de, "Flache Icons", "Flat icons"));
         ui.checkbox(&mut ed.on[2], tr(de, "Kleine Icons", "Small icons"));
-        ui.add_enabled_ui(ed.on[2], |ui| ui.add(egui::TextEdit::singleline(&mut ed.nums[1]).desired_width(40.0)));
+        // however little the boxes before it leave
+        ui.add_enabled_ui(ed.on[2], |ui| {
+            ui.set_min_width(ui.available_width().max(wide));
+            ui.add(egui::TextEdit::singleline(&mut ed.nums[1]).desired_width(wide))
+        });
     });
 }
 
@@ -1121,5 +1127,22 @@ mod tests {
         let got = file_read(other);
         assert!(got.len() == 2 && got[0].hit == Some(Cmd::MkDir) && got[0].tip == "Neu" && got[1].gap());
         assert_eq!(file_read("Buttoncount=100000\n").len(), MAX);
+    }
+
+    #[test]
+    fn the_size_fields_have_room_with_a_big_font() {
+        let mut r = crate::e2e::Rig::plain("bar-font", &[]);
+        r.app.run_line("cm_ButtonConfig");
+        let mut wide = vec![];
+        for dpi in ["96", "154"] {
+            r.dpi(dpi);
+            let edits = r
+                .nodes
+                .iter()
+                .filter(|n| n.1.role() == egui::Role::TextInput && matches!(n.1.value(), Some("24" | "16")));
+            wide.push(edits.filter_map(|n| n.1.bounds()).map(|b| b.width()).collect::<Vec<_>>());
+        }
+        assert_eq!((wide[0].len(), wide[1].len()), (2, 2), "{wide:?}");
+        assert!(wide[1][0] > wide[0][0] && wide[1][1] > wide[0][1], "{wide:?}");
     }
 }
