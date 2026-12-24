@@ -400,6 +400,35 @@ fn age(p: &Path, secs: u64) {
     f.set_modified(t).unwrap();
 }
 
+/// Runs a command line as the program does it.
+pub fn cmd(r: &mut Rig, line: &str) {
+    r.app.command(line);
+    r.settle();
+}
+
+/// Types a command line and sends it.
+pub fn typed(r: &mut Rig, line: &str) {
+    r.text(line);
+    r.key(Key::Enter, NONE);
+}
+
+/// Clicks the lowest control with these words: the one of the window in front, not of the button bar.
+fn last(r: &mut Rig, role: Role, label: &str) {
+    let b = *r.all(role, label).last().unwrap_or_else(|| panic!("no {role:?} {label:?}"));
+    r.act(b.0, Action::Click, None);
+}
+
+fn low(r: &mut Rig, label: &str) {
+    last(r, Role::Button, label);
+}
+
+fn win(r: &Rig) -> &conf::Win {
+    match &r.app.dlg {
+        Dlg::Options(w) => w,
+        _ => panic!("the settings are not open"),
+    }
+}
+
 #[test]
 fn a_dialog_bigger_than_the_window_can_be_used_whole() {
     let mut r = Rig::plain("smallwin", &[("a.txt", "a"), ("b.txt", "b")]);
@@ -2977,31 +3006,27 @@ fn named_commands_and_tab_locks() {
     let mut r = Rig::plain("named", &files);
     let base = r.base.clone();
     let home = base.file_name().unwrap().to_string_lossy().into_owned();
-    fn cmd(r: &mut Rig, line: &str) {
-        r.text(line);
-        r.key(Key::Enter, NONE);
-    }
 
     // list style and sorting by the name of the command; a command can name its side
-    cmd(&mut r, "cm_SrcShort");
+    typed(&mut r, "cm_SrcShort");
     assert_eq!(r.app.panels[0].mode, 1);
-    cmd(&mut r, "cm_SrcLong");
+    typed(&mut r, "cm_SrcLong");
     assert_eq!(r.app.panels[0].mode, 0);
     let before = (r.app.panels[0].sort, r.app.panels[1].sort);
-    cmd(&mut r, "cm_RightByExt");
+    typed(&mut r, "cm_RightByExt");
     assert_eq!((r.app.active, r.app.panels[0].sort), (0, before.0));
     assert_ne!(r.app.panels[1].sort, before.1);
-    cmd(&mut r, "cm_GoToFirstFile");
+    typed(&mut r, "cm_GoToFirstFile");
     assert_eq!(r.cur(0), "a.txt");
-    cmd(&mut r, "cm_CopySrcPathToClip");
+    typed(&mut r, "cm_CopySrcPathToClip");
     assert!(r.copied.last().unwrap().eq_ignore_ascii_case(&base.display().to_string()));
-    cmd(&mut r, "cm_Nothing");
+    typed(&mut r, "cm_Nothing");
     assert!(r.said().1.contains("Diesen Befehl gibt es nicht"));
-    cmd(&mut r, "cm_Register"); // what is not built says so
+    typed(&mut r, "cm_Register"); // what is not built says so
     assert_eq!(r.said().0, "Hinweis");
-    cmd(&mut r, "SELECTFILES *.txt");
+    typed(&mut r, "SELECTFILES *.txt");
     assert_eq!(r.marked(0), ["a.txt", "c.txt"]);
-    cmd(&mut r, "SAVESELECTION sel.lst");
+    typed(&mut r, "SAVESELECTION sel.lst");
     assert_eq!(r.read("sel.lst"), "a.txt\r\nc.txt\r\n");
     std::fs::remove_file(r.p("sel.lst")).unwrap();
     r.key(Key::R, CTRL);
@@ -3020,13 +3045,13 @@ fn named_commands_and_tab_locks() {
     // a locked tab keeps its folder: going elsewhere opens a tab; its star and its own name show
     let tabs = |r: &Rig| (r.app.tabs[0].len(), r.app.tab[0]);
     r.key(Key::T, CTRL);
-    cmd(&mut r, "cm_SetTabOptionPathLocked");
+    typed(&mut r, "cm_SetTabOptionPathLocked");
     assert_eq!(r.labels(Role::Tab), [home.clone(), format!("*{home}")]);
     r.go(0, "one");
     assert_eq!((tabs(&r), r.dir(0)), ((3, 2), r.p("one")));
     r.click(Role::Tab, &format!("*{home}"), 0);
     assert_eq!((tabs(&r), r.dir(0)), ((3, 1), base.clone()));
-    cmd(&mut r, "cm_RenameTab");
+    typed(&mut r, "cm_RenameTab");
     r.fill(0, "Mine");
     r.key(Key::Enter, NONE);
     assert_eq!(r.labels(Role::Tab), [home.as_str(), "*Mine", "one"]);
@@ -3049,13 +3074,13 @@ fn named_commands_and_tab_locks() {
 
     // closing all the others spares the locked one
     r.set("tabs.bestaetigen_von_alle", "0");
-    cmd(&mut r, "cm_CloseAllTabs");
+    typed(&mut r, "cm_CloseAllTabs");
     assert_eq!(tabs(&r), (2, 0));
     assert_eq!(r.labels(Role::Tab), [home.as_str(), "Mine"]);
     r.click(Role::Tab, "Mine", 0);
-    cmd(&mut r, "cm_SetTabOptionNormal");
+    typed(&mut r, "cm_SetTabOptionNormal");
     r.click(Role::Tab, &home, 0);
-    cmd(&mut r, "cm_CloseAllTabs");
+    typed(&mut r, "cm_CloseAllTabs");
     assert_eq!(tabs(&r), (0, 0));
 
     // tabs on several rows when the strip is full
@@ -3075,33 +3100,18 @@ fn own_columns_view_modes_and_rules() {
     let files =
         [("pics/a.jpg", "1"), ("pics/bb.jpg", "22222"), ("docs/x.txt", "x"), ("n.txt", "abc"), ("long-name.md", "z")];
     let mut r = Rig::plain("modes", &files);
-    fn cmd(r: &mut Rig, line: &str) {
-        r.text(line);
-        r.key(Key::Enter, NONE);
-    }
     // the OK of the small window in front of the settings; the settings' own OK is 92 wide
     fn front_ok(r: &mut Rig) {
         let ok = r.all(Role::Button, "OK").into_iter().find(|b| b.1.width() != 92.0).expect("the small window's OK");
         r.act(ok.0, Action::Click, None);
     }
-    // a button of the settings: the button bar above may carry the same words
-    fn low(r: &mut Rig, label: &str) {
-        let b = *r.all(Role::Button, label).last().unwrap_or_else(|| panic!("no button {label:?}"));
-        r.act(b.0, Action::Click, None);
-    }
-    fn win(r: &Rig) -> &conf::Win {
-        match &r.app.dlg {
-            Dlg::Options(w) => w,
-            _ => panic!("the settings are not open"),
-        }
-    }
 
     // without any, the command says where they are made
-    cmd(&mut r, "cm_SrcCustomView1");
+    typed(&mut r, "cm_SrcCustomView1");
     assert!(r.said().1.contains("Einstellungen - Spalten"));
 
     // a set of columns: the length of the name, and date with time
-    cmd(&mut r, "cm_CustomColumnDlg");
+    typed(&mut r, "cm_CustomColumnDlg");
     assert_eq!(win(&r).page, conf::page_of("spalten"));
     low(&mut r, "Bearbeiten");
     assert!(win(&r).note.contains("Erst einen Eintrag"));
@@ -3124,25 +3134,25 @@ fn own_columns_view_modes_and_rules() {
     assert_eq!(r.app.panels[0].list.views.sets.len(), 1);
 
     // the list shows them; a click on a column's head orders by it
-    cmd(&mut r, "cm_SrcCustomView1");
+    typed(&mut r, "cm_SrcCustomView1");
     assert_eq!(r.app.panels[0].mode, 4);
     assert!(r.sees(Role::ColumnHeader, "Länge des Namens") && r.sees(Role::ColumnHeader, "Datum und Zeit"));
     r.click(Role::ColumnHeader, "Länge des Namens", 0);
     assert_eq!(r.names(0), ["..", "docs", "pics", "n.txt", "long-name.md"]);
     r.click(Role::ColumnHeader, "Länge des Namens", 0);
     assert_eq!(r.names(0), ["..", "docs", "pics", "long-name.md", "n.txt"]);
-    cmd(&mut r, "cm_SrcSortByCol2");
+    typed(&mut r, "cm_SrcSortByCol2");
     assert_eq!(r.app.panels[0].sort, (10, false));
-    cmd(&mut r, "cm_SrcSortByCol1");
+    typed(&mut r, "cm_SrcSortByCol1");
     assert_eq!(r.app.panels[0].sort.0, 0);
-    cmd(&mut r, "cm_SrcLong");
+    typed(&mut r, "cm_SrcLong");
     assert_eq!(r.app.panels[0].mode, 0);
-    cmd(&mut r, "OPENCUSTOMVIEW maße");
+    typed(&mut r, "OPENCUSTOMVIEW maße");
     assert_eq!(r.app.panels[0].mode, 4);
-    cmd(&mut r, "cm_SrcLong");
+    typed(&mut r, "cm_SrcLong");
 
     // a view mode: these columns, biggest file last, a black tab with a picture
-    cmd(&mut r, "cm_SrcViewModeList");
+    typed(&mut r, "cm_SrcViewModeList");
     assert!(matches!(&r.app.dlg, Dlg::Choice { title, .. } if title == "Ansicht"));
     r.key(Key::Escape, NONE);
     r.app.conf_open("modus");
@@ -3167,14 +3177,14 @@ fn own_columns_view_modes_and_rules() {
     let want = ["Bilder", "6", "3", "", "-name", "1", "", "", "", "", "2"];
     assert_eq!(win(&r).set.recs("modes")[1], want.map(String::from));
     r.click(Role::Button, "OK", 0);
-    cmd(&mut r, "cm_SrcViewMode1");
+    typed(&mut r, "cm_SrcViewMode1");
     let p = &r.app.panels[0];
     assert_eq!((p.mode, p.sort, p.x.vmode, p.x.cols), (4, (2, false), 1, 0));
     assert_eq!(r.names(0), ["..", "docs", "pics", "long-name.md", "n.txt"]);
-    cmd(&mut r, "cm_SrcViewMode7");
+    typed(&mut r, "cm_SrcViewMode7");
     assert!(r.said().1.contains("Ansicht"));
-    cmd(&mut r, "cm_SrcViewMode0");
-    cmd(&mut r, "cm_SrcLong");
+    typed(&mut r, "cm_SrcViewMode0");
+    typed(&mut r, "cm_SrcLong");
     assert_eq!((r.app.panels[0].mode, r.app.panels[0].x.vmode), (0, 0));
 
     // a rule: folders with pictures get that mode
@@ -3200,7 +3210,7 @@ fn own_columns_view_modes_and_rules() {
     r.go(0, "pics");
     assert_eq!((r.app.panels[0].mode, r.app.panels[0].x.vmode), (4, 1));
     assert_eq!(r.names(0), ["..", "a.jpg", "bb.jpg"]);
-    cmd(&mut r, "cm_ToggleAutoViewModeSwitch");
+    typed(&mut r, "cm_ToggleAutoViewModeSwitch");
     assert!(!r.app.panels[0].list.views.auto);
 
     // deleting the columns leaves the mode with the list as it is
@@ -3227,16 +3237,6 @@ fn own_columns_view_modes_and_rules() {
 #[test]
 fn look_settings_reach_the_lists() {
     let mut r = Rig::plain("look", &[("a.txt", "1"), ("b.md", "22"), ("run.exe", ""), ("sub/x", "")]);
-    fn low(r: &mut Rig, label: &str) {
-        let b = *r.all(Role::Button, label).last().unwrap_or_else(|| panic!("no button {label:?}"));
-        r.act(b.0, Action::Click, None);
-    }
-    fn win(r: &Rig) -> &conf::Win {
-        match &r.app.dlg {
-            Dlg::Options(w) => w,
-            _ => panic!("the settings are not open"),
-        }
-    }
     // bigger icons make higher rows
     r.set("symbole.groesse", "32x32");
     assert_eq!((r.app.opts.m.icon, r.app.opts.m.row), (32.0, 33.0));
@@ -3288,19 +3288,11 @@ fn look_settings_reach_the_lists() {
 fn own_menu_keys_history_and_dragging() {
     let mut r =
         Rig::plain("wired", &[("a.txt", "1"), ("b.txt", "22"), ("c.txt", "333"), ("sub/deep/x", ""), ("to/", "")]);
-    fn low(r: &mut Rig, label: &str) {
-        let b = *r.all(Role::Button, label).last().unwrap_or_else(|| panic!("no button {label:?}"));
-        r.act(b.0, Action::Click, None);
-    }
     fn win(r: &mut Rig) -> &mut conf::Win {
         match &mut r.app.dlg {
             Dlg::Options(w) => w,
             _ => panic!("the settings are not open"),
         }
-    }
-    fn cmd(r: &mut Rig, line: &str) {
-        r.text(line);
-        r.key(Key::Enter, NONE);
     }
     /// Press at `from`, move to `to`; the button stays down.
     fn drag(r: &mut Rig, from: Pos2, to: Pos2) {
@@ -3385,7 +3377,7 @@ fn own_menu_keys_history_and_dragging() {
     // an alias stands for a command in the command line
     r.app.set.set_recs("alias", &[vec!["alle".to_string(), "cm_SelectAll".to_string()]]);
     r.app.opts_changed();
-    cmd(&mut r, "alle");
+    typed(&mut r, "alle");
     assert!(r.marked(0).contains(&"c.txt"));
     r.mark(&[]);
 
@@ -3397,10 +3389,10 @@ fn own_menu_keys_history_and_dragging() {
         let w = crate::form::state::<crate::lists::ListWin>(&mut r.app.dlg).expect("a list to choose from");
         w.rows.iter().map(|o| o.rsplit(SEP).next().unwrap_or("").to_string()).collect::<Vec<_>>()
     };
-    cmd(&mut r, "cm_DirectoryHistory");
+    typed(&mut r, "cm_DirectoryHistory");
     assert_eq!(options(&mut r)[..2], ["to", "deep"]);
     r.key(Key::Escape, NONE);
-    cmd(&mut r, "cm_DirectoryHistoryNoThinning");
+    typed(&mut r, "cm_DirectoryHistoryNoThinning");
     assert_eq!(options(&mut r)[..3], ["to", "deep", "sub"]);
     r.key(Key::Escape, NONE);
     assert!(r.app.x.often.iter().any(|o| o.0 == r.p("sub/deep") && o.1 == 1));
@@ -3920,11 +3912,6 @@ fn packers_and_the_pack_window() {
         ("tmp/", ""),
     ];
     let mut r = Rig::plain("arch", &files);
-    // the lowest control with these words: the one of the window in front
-    fn last(r: &mut Rig, role: Role, label: &str) {
-        let b = *r.all(role, label).last().unwrap_or_else(|| panic!("no {role:?} {label:?}"));
-        r.act(b.0, Action::Click, None);
-    }
     fn side(r: &mut Rig, i: usize) {
         if r.app.active != i {
             r.key(Key::Tab, NONE);
@@ -4162,16 +4149,6 @@ fn packers_and_the_pack_window() {
 fn thumbnails_their_store_and_viewer_programs() {
     let mut r = Rig::plain("thumbs", &[("in/note.txt", "hello\nworld\n"), ("out/", "")]);
     image::RgbaImage::new(40, 20).save(r.p("in/pic.png")).unwrap();
-    fn last(r: &mut Rig, role: Role, label: &str) {
-        let b = *r.all(role, label).last().unwrap_or_else(|| panic!("no {role:?} {label:?}"));
-        r.act(b.0, Action::Click, None);
-    }
-    fn win(r: &Rig) -> &conf::Win {
-        match &r.app.dlg {
-            Dlg::Options(w) => w,
-            _ => panic!("the settings are not open"),
-        }
-    }
     // frames until the thread that makes the pictures, or a program that was started, got there
     fn until(r: &mut Rig, what: &str, done: impl Fn(&Rig) -> bool) {
         let t = Instant::now();
@@ -4463,10 +4440,6 @@ fn buttons_of_ones_own_and_bar_files() {
 fn panes_trees_and_switches() {
     let mut r =
         Rig::plain("panes", &[("sub/deep/", ""), ("sub/x.txt", "x"), ("other/", ""), ("a.txt", "a"), ("b.txt", "b")]);
-    fn cmd(r: &mut Rig, line: &str) {
-        r.app.command(line);
-        r.settle();
-    }
     let width = |r: &Rig, i: usize| r.app.x.rects[i].map_or(0.0, |q| q.width());
     // a place on the line below the buttons that stand on it
     let line = |r: &Rig| {
@@ -4637,10 +4610,6 @@ fn ftp_further_commands() {
     ]);
     let mut r = Rig::plain("ftpmore", &[("down/", "")]);
     r.go(1, "down");
-    fn cmd(r: &mut Rig, line: &str) {
-        r.app.command(line);
-        r.settle();
-    }
     let log = r.p("ftp.log");
     let talk = || std::fs::read_to_string(&log).unwrap_or_default();
     let recs = |r: &Rig| r.app.set.recs("ftplist");

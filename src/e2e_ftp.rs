@@ -1,16 +1,11 @@
 //! Servers played through the whole program: questions about existing files, two servers at once, moving on a
 //! server, links, certificates, downloads by address. Every server is one of the tests' own on 127.0.0.1.
-use super::e2e::{Rig, ALT, CTRL, NONE};
+use super::e2e::{cmd, Rig, ALT, CTRL, NONE};
 use super::*;
 use egui::Role;
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
-
-fn cmd(r: &mut Rig, line: &str) {
-    r.app.command(line);
-    r.settle();
-}
 
 /// Connects the active panel over the quick connection.
 fn connect(r: &mut Rig, port: u16) {

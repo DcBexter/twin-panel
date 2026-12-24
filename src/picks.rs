@@ -996,11 +996,6 @@ mod tests {
     use egui::Role;
     use std::collections::HashSet;
 
-    fn cmd(r: &mut Rig, line: &str) {
-        r.app.command(line);
-        r.settle();
-    }
-
     /// Runs the frames until `done` holds: the facts come from a thread.
     fn wait_for(r: &mut Rig, done: impl Fn(&mut Rig) -> bool) {
         let t = std::time::Instant::now();

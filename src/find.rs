@@ -2964,11 +2964,6 @@ mod tests {
         assert_eq!(hits[0].arch, Some((r.p("pack.zip"), "in/n.txt".to_string())));
     }
 
-    fn cmd(r: &mut Rig, line: &str) {
-        r.text(line);
-        r.key(Key::Enter, NONE);
-    }
-
     fn win(r: &mut Rig) -> &mut Find {
         form::state::<Find>(&mut r.app.dlg).expect("the search window")
     }
@@ -3136,13 +3131,13 @@ mod tests {
         assert!(r.calm());
 
         // the search by its name
-        cmd(&mut r, "LOADSEARCH gross");
+        typed(&mut r, "LOADSEARCH gross");
         let base = r.base.display().to_string();
         assert!(win(&mut r).q.size_on && win(&mut r).q.dirs == base);
         r.click(Role::Button, "Suche starten", 0);
         assert_eq!(listed(&mut r), ["b.txt"]);
         r.key(Key::Escape, NONE);
-        cmd(&mut r, "LOADSEARCH");
+        typed(&mut r, "LOADSEARCH");
         assert_eq!(win(&mut r).q.pat, "");
         r.key(Key::Escape, NONE);
 
@@ -3158,12 +3153,12 @@ mod tests {
         assert_eq!(r.input(), ">Gross");
         r.click(Role::Button, "OK", 0);
         assert_eq!(r.marked(0), ["a.txt", "c.doc"]);
-        cmd(&mut r, "SELECTFILES >gross");
+        typed(&mut r, "SELECTFILES >gross");
         assert_eq!(r.marked(0), ["a.txt", "b.txt", "c.doc"]);
-        cmd(&mut r, "SELECTFILES >nix");
+        typed(&mut r, "SELECTFILES >nix");
         assert!(r.info().1.ends_with("Diesen Auswahltyp gibt es nicht."));
         r.key(Key::Enter, NONE);
-        cmd(&mut r, "SELECTFILES <(");
+        typed(&mut r, "SELECTFILES <(");
         assert!(r.info().1.starts_with("Fehler im regulären Ausdruck:"));
         r.key(Key::Enter, NONE);
 
@@ -3182,7 +3177,7 @@ mod tests {
 
         // a list of files from a file
         fs::write(r.p("list.txt"), format!("a.txt\r\n{}\r\n\r\ngone.txt\r\n", r.p("c.doc").display())).unwrap();
-        cmd(&mut r, "LOADLIST list.txt");
+        typed(&mut r, "LOADLIST list.txt");
         assert_eq!(r.names(0), ["..", "a.txt", "c.doc"]);
         r.key(Key::B, CTRL);
         assert_eq!(r.names(0).len(), 6);
