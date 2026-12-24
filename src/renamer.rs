@@ -740,31 +740,35 @@ fn path_key(p: &Path) -> String {
 
 /// The second, third ... file that gets a name already given to an earlier one gets a counter:
 /// `name-2.ext`. Names taken by a file of the list or outside it are skipped.
-fn number_dupes(items: &[Item], news: &mut [String]) {
+fn number_dupes(items: &[Item], news: &mut [String], in_use: &mut dyn FnMut(&Path, &str) -> bool) {
     let mut count: HashMap<String, usize> = HashMap::new();
     for (it, n) in items.iter().zip(news.iter()) {
         *count.entry(target_key(&it.dir, n)).or_default() += 1;
     }
     let mut taken: HashSet<String> = items.iter().map(|it| target_key(&it.dir, &it.name)).collect();
     taken.extend(count.keys().cloned());
-    let mut seen: HashSet<String> = HashSet::new();
+    // per name given more than once: the counter its next file starts with
+    let mut next: HashMap<String, usize> = HashMap::new();
     for (it, n) in items.iter().zip(news.iter_mut()) {
         let k = target_key(&it.dir, n);
-        if count[&k] < 2 || seen.insert(k) {
+        if count[&k] < 2 {
             continue;
         }
+        let Some(no) = next.get_mut(&k) else {
+            next.insert(k, 2);
+            continue;
+        };
         let (base, ext) = split_ext(n);
         let (base, ext) = (base.to_string(), ext.to_string());
-        let mut no = 2;
         loop {
             let cand = if ext.is_empty() { format!("{base}-{no}") } else { format!("{base}-{no}.{ext}") };
             let ck = target_key(&it.dir, &cand);
-            if !taken.contains(&ck) && !taken_name(&it.dir.at(&cand)) {
+            *no += 1;
+            if !taken.contains(&ck) && !in_use(&it.dir.at(&cand), &ck) {
                 taken.insert(ck);
                 *n = cand;
                 break;
             }
-            no += 1;
         }
     }
 }
@@ -826,37 +830,71 @@ pub struct Row {
     pub bad: Option<&'static str>,
 }
 
-/// What stands against the new name of file `i`, whose name changes.
+/// Lists shorter than this ask the disk for each name: that is quicker than reading a big folder.
+const FEW: usize = 20;
+
+/// The names (as `path_key`) in the folders the new names lead to, each folder read once: asking a network drive
+/// for every file at every key takes seconds. None = the folder cannot be read, the disk is asked for each name.
+/// `move_all` asks the disk again, so a name that came later stops the run and is never written over.
+#[derive(Default)]
+pub struct Taken(HashMap<PathBuf, Option<HashSet<String>>>);
+
+impl Taken {
+    /// `key`: the `path_key` of `p`.
+    fn has(&mut self, p: &Path, key: &str) -> bool {
+        let dir = p.parent().unwrap_or(p);
+        if !self.0.contains_key(dir) {
+            let names = match fs::read_dir(dir) {
+                Ok(d) => d.map(|e| e.map(|e| path_key(&e.path()))).collect::<io::Result<_>>().ok(),
+                Err(e) => (e.kind() == io::ErrorKind::NotFound).then(HashSet::new),
+            };
+            self.0.insert(dir.to_path_buf(), names);
+        }
+        match &self.0[dir] {
+            Some(names) => names.contains(key),
+            None => taken_name(p),
+        }
+    }
+}
+
+/// What stands against the new name of a file whose name changes. `under`: a folder it lies in is renamed too.
 fn clash(
     it: &Item,
-    new: &str,
-    i: usize,
-    count: &HashMap<String, usize>,
+    (new, key): (&str, &str),
+    under: bool,
+    count: &HashMap<&str, usize>,
     olds: &HashSet<String>,
-    renamed: &HashMap<PathBuf, usize>,
+    in_use: &mut dyn FnMut(&Path, &str) -> bool,
     de: bool,
 ) -> Option<&'static str> {
-    let key = target_key;
     if bad_name(new) {
         return Some(tr(de, "ungültiger Name", "invalid name"));
     }
     if it.dir.at(new).starts_with(it.path()) {
         return Some(tr(de, "läge in sich selbst", "would lie in itself"));
     }
-    if count[&key(&it.dir, new)] > 1 {
+    if count[key] > 1 {
         return Some(tr(de, "doppelt", "duplicate"));
     }
-    if key(&it.dir, new) != key(&it.dir, &it.name) && !olds.contains(&key(&it.dir, new)) && taken_name(&it.dir.at(new))
-    {
+    // the file's own old name is among them: only the case of its letters may change
+    if !olds.contains(key) && in_use(&it.dir.at(new), key) {
         return Some(tr(de, "Name schon vergeben", "name taken"));
     }
-    inside_renamed(renamed, &it.dir, i).then(|| tr(de, "Ordner wird auch umbenannt", "its folder is renamed too"))
+    under.then(|| tr(de, "Ordner wird auch umbenannt", "its folder is renamed too"))
 }
 
 /// The new names of the list with their clashes: two files with one name, a name that is taken
 /// by a file outside the list, an invalid name, a file whose folder is renamed in the same run.
 /// `manual` replaces the masks: line i is the new name of file i, an empty line keeps the name.
-pub fn plan(items: &[Item], rule: &Rule, manual: Option<&[String]>, clip: &str, de: bool) -> Vec<Row> {
+pub fn plan(
+    items: &[Item],
+    rule: &Rule,
+    manual: Option<&[String]>,
+    clip: &str,
+    de: bool,
+    taken: &mut Taken,
+) -> Vec<Row> {
+    let mut in_use = |p: &Path, key: &str| if items.len() < FEW { taken_name(p) } else { taken.has(p, key) };
     let mut news: Vec<String> = items
         .iter()
         .enumerate()
@@ -877,17 +915,17 @@ pub fn plan(items: &[Item], rule: &Rule, manual: Option<&[String]>, clip: &str, 
         })
         .collect();
     if rule.number_dupes {
-        number_dupes(items, &mut news);
+        number_dupes(items, &mut news, &mut in_use);
     }
-    let key = target_key;
-    let mut count: HashMap<String, usize> = HashMap::new();
-    for (it, n) in items.iter().zip(&news) {
-        *count.entry(key(&it.dir, n)).or_default() += 1;
+    let keys: Vec<String> = items.iter().zip(&news).map(|(it, n)| target_key(&it.dir, n)).collect();
+    let mut count: HashMap<&str, usize> = HashMap::new();
+    for k in &keys {
+        *count.entry(k).or_default() += 1;
     }
     let changed: Vec<bool> = items.iter().zip(&news).map(|(it, n)| *n != it.name).collect();
     // only a file whose name changes leaves its name in this run
     let olds: HashSet<String> =
-        items.iter().zip(&changed).filter(|(_, c)| **c).map(|(it, _)| key(&it.dir, &it.name)).collect();
+        items.iter().zip(&changed).filter(|(_, c)| **c).map(|(it, _)| target_key(&it.dir, &it.name)).collect();
     // the folders renamed in this run, by their old path, with their index in the list
     let renamed: HashMap<PathBuf, usize> =
         items.iter().enumerate().filter(|(j, o)| changed[*j] && o.is_dir).map(|(j, o)| (o.path(), j)).collect();
@@ -896,7 +934,8 @@ pub fn plan(items: &[Item], rule: &Rule, manual: Option<&[String]>, clip: &str, 
         .zip(&news)
         .enumerate()
         .map(|(i, (it, new))| {
-            let bad = changed[i].then(|| clash(it, new, i, &count, &olds, &renamed, de)).flatten();
+            let under = changed[i] && inside_renamed(&renamed, &it.dir, i);
+            let bad = changed[i].then(|| clash(it, (new, &keys[i]), under, &count, &olds, &mut in_use, de)).flatten();
             Row { new: new.clone(), bad }
         })
         .collect()
@@ -1402,6 +1441,8 @@ pub struct Renamer {
     ids: [egui::Id; 2],
     /// the new names for the rule, items and language they were worked out for
     cache: Option<RowCache>,
+    /// the names in the target folders, until files were renamed or the list is loaded again
+    taken: Taken,
     /// the masks when the clipboard was read last, and its text
     clip: (String, String),
     /// new names typed or loaded as a list, one per file in list order (None = the masks decide)
@@ -1452,7 +1493,7 @@ impl Ran {
                 }
             }
             (w.can_undo, w.status, w.quit) = (!self.runs.is_empty(), Some(self.status), self.quit);
-            w.cache = None;
+            (w.cache, w.taken) = (None, Taken::default());
             if let Some(lines) = self.result {
                 w.result = lines;
             }
@@ -1509,6 +1550,7 @@ impl Renamer {
             save: None,
             ids: [egui::Id::NULL; 2],
             cache: None,
+            taken: Taken::default(),
             clip: Default::default(),
             manual: None,
             list_win: None,
@@ -1532,7 +1574,8 @@ impl Renamer {
             if self.clip.0 != masks {
                 self.clip = (masks, super::clip::text_for(&[&self.rule.name, &self.rule.ext]));
             }
-            let rows = Rc::new(plan(&self.items, &self.rule, self.manual.as_deref(), &self.clip.1, de));
+            let (manual, taken) = (self.manual.as_deref(), &mut self.taken);
+            let rows = Rc::new(plan(&self.items, &self.rule, manual, &self.clip.1, de, taken));
             self.cache = Some((self.rule.clone(), self.items.clone(), self.manual.clone(), de, rows));
         }
         self.cache.as_ref().map_or_else(|| Rc::new(Vec::new()), |c| Rc::clone(&c.4))
@@ -1798,6 +1841,7 @@ impl Renamer {
             {
                 self.items.sort_by_key(|x| x.ord);
                 self.sel = None;
+                (self.cache, self.taken) = (None, Taken::default());
             }
             ui.add_space(step::M);
             // saved settings: the hint (does nothing), the defaults,
@@ -2359,6 +2403,10 @@ mod tests {
         Src { dir, name, mtime: stamp(), ms: None, size: 5, is_dir: false, index, total: 12, clip: "" }
     }
 
+    fn plan(items: &[Item], rule: &Rule, manual: Option<&[String]>, clip: &str, de: bool) -> Vec<Row> {
+        super::plan(items, rule, manual, clip, de, &mut Taken::default())
+    }
+
     fn move_all(pairs: &[(PathBuf, PathBuf)], back: bool) -> Result<(), Stopped> {
         super::move_all(pairs, back, true, &tools::Stop::default(), &Mutex::default())
     }
@@ -2862,6 +2910,33 @@ mod tests {
         r.key(Key::Escape, NONE);
         r.click(Role::Button, "Schließen", 0);
         assert!(r.calm());
+    }
+
+    #[test]
+    fn a_long_list_knows_the_names_in_the_folder() {
+        let d = std::env::temp_dir().join(format!("twin-renamer-taken-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        let b = d.to_str().unwrap().to_string();
+        let list: Vec<Item> = (0..FEW).map(|i| it(&b, &format!("{i}.txt"), i)).collect();
+        for i in &list {
+            fs::write(i.path(), "x").unwrap();
+        }
+        fs::write(d.join("Taken.txt"), "x").unwrap();
+        let mut names: Vec<String> = (1..=FEW).map(|i| format!("{i}.txt")).collect();
+        names[3] = "Taken.txt".into();
+        names[4] = "taken.TXT".into();
+        names[5] = "new/6.txt".into();
+        let mut taken = Taken::default();
+        let mut bad = |names: &[String]| -> Vec<usize> {
+            let rows = super::plan(&list, &Rule::default(), Some(names), "", true, &mut taken);
+            rows.iter().enumerate().filter(|(_, r)| r.bad.is_some()).map(|(i, _)| i).collect()
+        };
+        // 1.txt to 19.txt leave in the same run
+        assert_eq!(bad(&names), if cfg!(windows) { vec![3, 4] } else { vec![3] });
+        names[4] = "free.txt".into();
+        assert_eq!(bad(&names), [3], "a name in use is found once more without reading the folder again");
+        let _ = fs::remove_dir_all(&d);
     }
 
     /// A folder with files that hold their own name, and pairs of it: a chain, a swap, a new case, a subfolder.
