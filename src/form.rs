@@ -70,6 +70,7 @@ pub fn field(
     width: f32,
 ) -> egui::Response {
     ui.horizontal(|ui| {
+        // look: the arrow belongs to the field
         ui.spacing_mut().item_spacing.x = 2.0;
         let te = ui.add(egui::TextEdit::singleline(text).id_salt(id).desired_width(width - 22.0));
         more::describe(&te, name);
@@ -129,6 +130,7 @@ pub fn tabs(ui: &mut egui::Ui, cur: &mut usize, names: &[&str]) {
 
 /// A whole number in a text field, kept between `lo` and `hi`.
 pub fn number(ui: &mut egui::Ui, v: &mut u64, lo: u64, hi: u64, width: f32) -> egui::Response {
+    // look: no distance, a range
     ui.add_sized([width, ui.spacing().interact_size.y], egui::DragValue::new(v).range(lo..=hi).speed(0.1))
 }
 

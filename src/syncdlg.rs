@@ -9,6 +9,7 @@ use crate::more::Tip as _;
 use crate::place::{at, Desk, Haul, Piece, Place};
 use crate::raw::{self, Raw};
 use egui::{pos2, vec2, Align2, Color32, Sense};
+use rust_bausteine::look::{self, step};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::time::{Duration, UNIX_EPOCH};
 use std::{fs, io};
@@ -29,9 +30,6 @@ const DEL_L: u8 = 5;
 const MAX_FILES: usize = 200_000;
 /// the saved settings of the window: name, left folder, right folder, mask, the five boxes as 0 or 1
 const SETS: &str = "syncsets";
-const GREEN: Color32 = Color32::from_rgb(0, 128, 0);
-const BLUE: Color32 = Color32::from_rgb(0, 0, 255);
-const RED: Color32 = Color32::from_rgb(200, 0, 0);
 
 /// What the comparison looks at. The same folders and options give the same list.
 #[derive(Clone, Default)]
@@ -771,7 +769,7 @@ impl Run {
         if side_ui(ui, &mut self.cp_l, en_l, &labels.rl, &mut self.to_l, &hist[1], "sync-run-l") {
             c.open = Some(1);
         }
-        ui.add_space(4.0);
+        ui.add_space(step::XS);
         ui.add_enabled(w.del > 0, egui::Checkbox::new(&mut self.del, labels.del.as_str()));
         ui.add_enabled(w.del_l > 0, egui::Checkbox::new(&mut self.del_l, labels.del_l.as_str()));
         ui.add_enabled(
@@ -795,7 +793,7 @@ impl Run {
             );
         }
         if !self.err.is_empty() {
-            ui.colored_label(RED, self.err.as_str());
+            ui.colored_label(ui.visuals().error_fg_color, self.err.as_str());
         }
         more::buttons(ui, |ui| {
             c.go = more::push(ui, "OK");
@@ -875,7 +873,7 @@ fn side_ui(
     ui.add_enabled(en, egui::Checkbox::new(on, label));
     let mut open = false;
     ui.horizontal(|ui| {
-        ui.add_space(20.0);
+        ui.add_space(step::XL);
         ui.add_enabled_ui(*on && en, |ui| {
             form::field(ui, id, label, to, hist, 340.0);
             open = ui.button(">>").clicked();
@@ -1126,7 +1124,7 @@ impl SyncWin {
         ui.separator();
         self.list_ui(ui, f.de, f.fmt);
         if !self.err.is_empty() {
-            ui.colored_label(RED, self.err.as_str());
+            ui.colored_label(ui.visuals().error_fg_color, self.err.as_str());
         }
         ui.label(self.summary(f.de));
     }
@@ -1219,7 +1217,8 @@ impl SyncWin {
             let todo = self.done
                 && (0..self.rows.len())
                     .any(|i| self.shown(i) && matches!(self.rows[i].act, TO_R | TO_L | DEL_R | DEL_L));
-            if ui.add_enabled(todo, egui::Button::new(tr(de, "Synchronisieren...", "Synchronize..."))).clicked() {
+            let run = egui::Button::new(tr(de, "Synchronisieren...", "Synchronize..."));
+            if ui.add_enabled(todo, run.wrap_mode(egui::TextWrapMode::Extend)).clicked() {
                 acts.run = true;
             }
             if more::push(ui, tr(de, "Schließen", "Close")) {
@@ -1810,10 +1809,11 @@ fn group_title(ui: &mut egui::Ui, k: &Cols, p: &str) {
 
 /// The color of a row: green only on the left, blue only on the right, red when it is to be changed.
 fn row_color(x: &Row, ui: &egui::Ui) -> Color32 {
+    let pal = look::pal(ui);
     match (x.l.is_some(), x.r.is_some()) {
-        (true, false) => GREEN,
-        (false, true) => BLUE,
-        _ if x.act != EQ => RED,
+        (true, false) => pal.good,
+        (false, true) => pal.accent,
+        _ if x.act != EQ => pal.danger,
         _ => ui.visuals().text_color(),
     }
 }

@@ -457,11 +457,8 @@ fn pal(ui: &egui::Ui) -> Pal {
     Pal {
         same: more::other(13).unwrap_or(ui.visuals().text_color()),
         same_back: more::other(14),
-        diff: more::other(9).unwrap_or(if dark {
-            Color32::from_rgb(255, 120, 120)
-        } else {
-            Color32::from_rgb(190, 0, 0)
-        }),
+        diff: more::other(9).unwrap_or(ui.visuals().error_fg_color),
+        // look: stands out from the lines that are equal
         diff_back: more::other(15).unwrap_or(if dark { Color32::from_gray(70) } else { Color32::from_gray(222) }),
     }
 }
@@ -1757,7 +1754,7 @@ impl Cmp {
     /// The window's content: the fields and buttons, the panes, the strip, the status line.
     fn body(&mut self, ui: &mut egui::Ui, app: &mut App, enter: bool) {
         let de = app.de;
-        ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
+        ui.spacing_mut().item_spacing = egui::Vec2::splat(rust_bausteine::look::step::XS);
         let fw = (ui.available_width() - 62.0) / 2.0;
         self.path_row(ui, app, fw);
         let idle = self.work.is_none();

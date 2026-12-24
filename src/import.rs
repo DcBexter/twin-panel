@@ -8,6 +8,7 @@ use super::{
     startargs, tools, tr, wire, wired, App, Dlg, HashMap, Out, Path, PathBuf,
 };
 use crate::raw::At;
+use rust_bausteine::look::step;
 use std::fs;
 
 /// "1": the question at the start was answered.
@@ -1715,7 +1716,7 @@ impl Import {
             *read = more::push(ui, tr(de, "Lesen", "Read")) || r.lost_focus() && r.changed();
         });
         if !self.bad.is_empty() {
-            ui.colored_label(egui::Color32::RED, &self.bad);
+            ui.colored_label(ui.visuals().error_fg_color, &self.bad);
         }
         ui.separator();
         for (a, (d, e)) in AREAS.iter().enumerate() {
@@ -1783,7 +1784,7 @@ impl form::Tool for Report {
             more::title(ui, tr(de, "Übernommen", "Taken over"));
             self.done.iter().for_each(|l| _ = ui.label(l));
             if !self.lost.is_empty() {
-                ui.add_space(6.0);
+                ui.add_space(step::S);
                 more::title(ui, tr(de, "Nicht übernommen", "Not taken over"));
                 egui::ScrollArea::vertical().max_height(180.0).auto_shrink([false, true]).show(ui, |ui| {
                     self.lost.iter().for_each(|l| _ = ui.label(l));
@@ -1792,7 +1793,7 @@ impl form::Tool for Report {
             ui.separator();
             ui.label(format!("{} {}", tr(de, "Vorherige Einstellungen:", "Settings before:"), self.copy.display()));
             if !self.undone.is_empty() {
-                ui.colored_label(egui::Color32::RED, &self.undone);
+                ui.colored_label(ui.visuals().error_fg_color, &self.undone);
             }
             ui.separator();
             more::buttons(ui, |ui| {

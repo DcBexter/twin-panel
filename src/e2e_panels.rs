@@ -212,6 +212,7 @@ fn files_drop_on_folder_rows_path_parts_tabs_and_buttons() {
 }
 
 fn more_width(r: &Rig, s: &str) -> f32 {
+    // look: a test
     r.ctx.fonts_mut(|f| f.layout_no_wrap(s.to_string(), more::font(), Color32::BLACK).size().x)
 }
 
@@ -676,6 +677,7 @@ fn saved_searches_filter_and_colour() {
     r.set("farben.nach_typ", "1");
     let red = |r: &Rig, n: &str| {
         let e = r.app.panels[0].entries.iter().find(|e| e.name == n).unwrap();
+        // look: a test
         more::row_colors(&r.app.opts, 0, e, false).1 == egui::Color32::RED
     };
     assert!(red(&r, "big.txt") && !red(&r, "small.txt") && !red(&r, "sub"));
@@ -848,6 +850,7 @@ fn text_in_files_filters_colours_and_picks_views() {
     r.set(modes::AUTO, "1");
     let red = |r: &Rig| {
         let all = r.app.panels[0].entries.iter();
+        // look: a test
         let red = all.filter(|e| more::row_colors(&r.app.opts, 0, e, false).1 == egui::Color32::RED);
         red.map(|e| e.name.clone()).collect::<Vec<_>>()
     };

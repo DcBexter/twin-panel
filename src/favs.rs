@@ -5,6 +5,7 @@
 use super::{egui, marks, more, places, runas, tr, wire, wired, App, Dlg, Path};
 use crate::more::Tip as _;
 use crate::raw::{self, Raw};
+use rust_bausteine::look::step;
 use wired::MenuItem;
 
 pub type Fav = [String; 3];
@@ -313,7 +314,7 @@ fn edit_list(ui: &mut egui::Ui, ed: &mut Edit) {
         }
         let text = row_text(f);
         ui.horizontal(|ui| {
-            ui.add_space(deep as f32 * 18.0);
+            ui.add_space(deep as f32 * step::L);
             if ui.selectable_label(ed.pick == Some(n), text).clicked() {
                 ed.pick = Some(n);
                 ed.f = f.clone();

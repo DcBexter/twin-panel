@@ -6,6 +6,7 @@ use crate::more::Tip as _;
 use crate::raw::{self, At, Raw};
 use crate::{form, fsops, more, tools};
 use chrono::TimeZone;
+use rust_bausteine::look::step;
 use std::cell::RefCell;
 use std::collections::HashSet;
 use std::fmt::Write as _;
@@ -1590,7 +1591,7 @@ impl Renamer {
     /// The check boxes of the search: case, first only, extension, regex, substitution.
     fn search_options(&mut self, ui: &mut egui::Ui, de: bool) {
         ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 4.0;
+            ui.spacing_mut().item_spacing.x = step::XS;
             ui.checkbox(&mut self.rule.match_case, "^").tip(tr(
                 de,
                 "Groß und klein unterscheiden",
@@ -1653,7 +1654,7 @@ impl Renamer {
                 self.list_win =
                     Some((rows.iter().map(|r| r.new.as_str()).collect::<Vec<_>>().join("\n"), String::new()));
             }
-            ui.add_space(12.0);
+            ui.add_space(step::M);
             if ui
                 .button("⟲")
                 .tip(tr(de, "Liste neu laden: alte Reihenfolge", "Reload the list: original order"))
@@ -1662,7 +1663,7 @@ impl Renamer {
                 self.items.sort_by_key(|x| x.ord);
                 self.sel = None;
             }
-            ui.add_space(12.0);
+            ui.add_space(step::M);
             // saved settings: the hint (does nothing), the defaults,
             // the names, then save and delete. The box shows the entry in use again on the next frame.
             let names = saved_names(&app.set);

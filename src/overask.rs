@@ -1,6 +1,7 @@
 //! The questions of a running job: a target that exists (with both files side by side), a failure, and the rest.
 use super::{attrdlg, dialogs, egui, fsops, mech, more, thumbs, tr, App, Dlg, Path, PathBuf};
 use crate::raw::Raw;
+use rust_bausteine::look::step;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{mpsc, Arc};
 use std::time::SystemTime;
@@ -178,10 +179,10 @@ pub fn show(ui: &mut egui::Ui, de: bool, job: &mut fsops::Job, th: &thumbs::Conf
             Some(p) => {
                 p.pictures(ui.ctx(), th);
                 for n in 0..2 {
-                    ui.add_space(6.0);
+                    ui.add_space(step::S);
                     p.file(ui, de, n, fmt);
                 }
-                ui.add_space(6.0);
+                ui.add_space(step::S);
             }
             None => {
                 ui.add(egui::Label::new(path.text()).wrap());
@@ -237,7 +238,7 @@ fn more_answers(ui: &mut egui::Ui, de: bool, p: &mut Pair, got: &mut Option<Clic
 /// The field for another name and its button.
 fn new_name(ui: &mut egui::Ui, de: bool, p: &mut Pair, got: &mut Option<Click>) {
     ui.label(tr(de, "Neuer Name:", "New name:"));
-    let color = p.bad.then_some(egui::Color32::RED);
+    let color = p.bad.then_some(ui.visuals().error_fg_color);
     let te = ui.add(egui::TextEdit::singleline(&mut p.name).desired_width(240.0).text_color_opt(color));
     p.bad &= !te.changed();
     let enter = te.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));

@@ -8,6 +8,7 @@ use crate::raw::Raw;
 mod vault;
 #[cfg(all(unix, not(target_os = "macos")))]
 use super::keyring;
+use rust_bausteine::look::step;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering::Relaxed;
 use zeroize::{Zeroize, Zeroizing};
@@ -887,7 +888,7 @@ impl form::Tool for FolderName {
                 te.request_focus();
             }
             if !self.err.is_empty() {
-                ui.colored_label(egui::Color32::RED, self.err.as_str());
+                ui.colored_label(ui.visuals().error_fg_color, self.err.as_str());
             }
             more::buttons(ui, |ui| {
                 ok |= more::push(ui, "OK");
@@ -972,7 +973,7 @@ impl PassAsk {
         ui.label(format!("{label} {who}"));
         if self.failed {
             ui.colored_label(
-                egui::Color32::RED,
+                ui.visuals().error_fg_color,
                 tr(
                     de,
                     "Entsperren fehlgeschlagen. Erneut versuchen oder Serverpasswort eingeben.",
@@ -1437,7 +1438,7 @@ impl Details {
             ui.add(egui::TextEdit::singleline(&mut self.server).desired_width(w));
         });
         ui.horizontal(|ui| {
-            ui.add_space(4.0);
+            ui.add_space(step::XS);
             ui.checkbox(&mut self.e.ssl, "FTPS (TLS)").tip(tr(
                 de,
                 "Verschlüsselt. Wie TLS beginnt, steht unter \"Erweitert\".",
@@ -1485,7 +1486,7 @@ impl Details {
             }
         }
         ui.horizontal(|ui| {
-            ui.add_space(18.0);
+            ui.add_space(step::XL);
             proxy_row(ui, de, "ftp_proxy_pick", names, &mut self.e.proxy, self.use_proxy, f);
         });
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
@@ -1527,7 +1528,7 @@ impl Details {
             tr(de, "Verbindung mit einem Befehl offen halten", "Keep the connection open with a command"),
         );
         ui.horizontal(|ui| {
-            ui.add_space(18.0);
+            ui.add_space(step::XL);
             ui.label(tr(de, "Befehl:", "Command:"));
             ui.add_enabled_ui(self.e.keep, |ui| {
                 let mut cur = self.e.keep_cmd;
@@ -1647,7 +1648,7 @@ impl form::Tool for Details {
                 self.advanced(ui, de, &mut f);
             }
             if !self.err.is_empty() {
-                ui.colored_label(egui::Color32::RED, self.err.as_str());
+                ui.colored_label(ui.visuals().error_fg_color, self.err.as_str());
             }
             ui.horizontal(|ui| {
                 f.ok = ui.add(egui::Button::new("OK").min_size(egui::vec2(90.0, 23.0))).clicked();
@@ -1704,7 +1705,7 @@ impl form::Tool for Firewall {
                 ui.add(egui::TextEdit::singleline(&mut self.e.pass).password(true).desired_width(250.0));
             });
             if !self.err.is_empty() {
-                ui.colored_label(egui::Color32::RED, self.err.as_str());
+                ui.colored_label(ui.visuals().error_fg_color, self.err.as_str());
             }
             more::buttons(ui, |ui| {
                 ok |= more::push(ui, "OK");
@@ -1817,11 +1818,11 @@ impl form::Tool for Quick {
             ui.checkbox(&mut self.anon, tr(de, "Anonyme Verbindung", "Anonymous connection"));
             ui.checkbox(&mut self.proxy_on, tr(de, "Über einen Proxy verbinden", "Connect through a proxy"));
             ui.horizontal(|ui| {
-                ui.add_space(18.0);
+                ui.add_space(step::XL);
                 proxy_row(ui, de, "ftp_quick_proxy", &names, &mut self.proxy, self.proxy_on, &mut f);
             });
             if !self.err.is_empty() {
-                ui.colored_label(egui::Color32::RED, self.err.as_str());
+                ui.colored_label(ui.visuals().error_fg_color, self.err.as_str());
             }
             more::buttons(ui, |ui| {
                 ok |= more::push(ui, "OK");

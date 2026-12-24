@@ -96,8 +96,10 @@ fn ink_on(look: rtf::Look, ink: Color32) -> Color32 {
         (Some(c), Some(b)) if light(c).abs_diff(light(b)) > 60 => c,
         (_, Some(b)) => {
             if light(b) > 128 {
+                // look: the page of the file itself
                 Color32::BLACK
             } else {
+                // look: the page of the file itself
                 Color32::WHITE
             }
         }

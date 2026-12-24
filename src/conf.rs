@@ -7,6 +7,7 @@ use super::{
 };
 use crate::more::Tip as _;
 use crate::raw::{At, Raw};
+use rust_bausteine::look::{self, step};
 
 /// Every setting as text, by key; only what differs from the defaults is kept.
 #[derive(Clone, Default, PartialEq)]
@@ -199,6 +200,7 @@ pub fn look(s: &Settings) -> Look {
         back2: s.color("farben.hinter2").unwrap_or(back),
         mark: s.color("farben.markierung").unwrap_or(if more::pal().dark { rgb(255, 110, 100) } else { RED }),
         cursor: s.color("farben.cursor"),
+        // look: on the grey bar of the cursor
         cursor_text: s.color("farben.cursortext").unwrap_or(Color32::WHITE),
         inv_cursor: s.on("farben.benutze_invertierten_cursor"),
         inv_mark: s.on("farben.benutze_invertierte_markieru"),
@@ -478,6 +480,7 @@ pub fn cell(ui: &mut egui::Ui, r: Rect, id: (usize, usize), on: bool) -> egui::U
     }
     let mut c = ui.new_child(b);
     c.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+    // look: the parts of one control
     c.spacing_mut().item_spacing.x = 1.0;
     c
 }
@@ -592,16 +595,15 @@ pub fn find_id() -> egui::Id {
 /// The heading above page `n`, where a section of the list begins.
 fn section_head(ui: &mut egui::Ui, n: usize, section: (&str, &str), de: bool) {
     if !section.0.is_empty() {
-        ui.add_space(if n == 0 { 0.0 } else { 5.0 });
+        ui.add_space(if n == 0 { 0.0 } else { step::XS });
         ui.weak(tr(de, section.0, section.1));
-        ui.add_space(1.0);
     }
 }
 
 /// A row that is the heading of a group of controls, with less room above the first one.
 fn head_row(ui: &mut egui::Ui, c: &Ctl, first: bool, de: bool) {
-    ui.add_space(if first { 2.0 } else { 12.0 });
-    let ink = if ui.visuals().dark_mode { ui.visuals().hyperlink_color } else { more::BLUE };
+    ui.add_space(if first { 0.0 } else { step::M });
+    let ink = ui.visuals().hyperlink_color;
     ui.colored_label(ink, tr(de, c.de, c.en));
 }
 
@@ -609,7 +611,7 @@ fn head_row(ui: &mut egui::Ui, c: &Ctl, first: bool, de: bool) {
 fn page_row(ui: &mut egui::Ui, n: usize, name: &str, here: bool) -> bool {
     let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 18.0), Sense::hover());
     let resp = ctl(ui, row, ("page", n), Sense::click(), egui::Role::TreeItem, name);
-    let ink = if here { Color32::WHITE } else { more::pal().ink };
+    let ink = if here { ui.visuals().selection.stroke.color } else { more::pal().ink };
     if here || resp.hovered() {
         let fill = if here { ui.visuals().selection.bg_fill } else { more::pal().hot };
         ui.painter().rect_filled(row, 4.0, fill);
@@ -700,10 +702,9 @@ impl Win {
         let k = more::conf_scale().0;
         let screen = ctx.content_rect().size() / k - vec2(24.0, 24.0);
         let size = vec2(860.0, 660.0).min(screen).max(vec2(480.0, 320.0));
-        let frame =
-            egui::Frame::popup(&ctx.global_style()).inner_margin(12.0).corner_radius(8.0).fill(more::pal().chrome);
         let modal = egui::Modal::new(egui::Id::unique("options"))
-            .frame(frame)
+            .frame(more::paper(ctx))
+            // look: a light shade, the panels stay readable
             .backdrop_color(Color32::from_black_alpha(40))
             .show(ctx, |ui| {
                 more::title(ui, tr(de, "Einstellungen", "Options"));
@@ -864,9 +865,9 @@ impl Win {
     fn draw_controls(&mut self, ui: &mut egui::Ui, cv: &Canvas, de: bool, act: &mut Option<Act>) {
         let pg = &PAGES[self.page];
         ui.label(egui::RichText::new(tr(de, pg.de, pg.en)).size(small().size * 1.5));
-        ui.add_space(4.0);
+        ui.add_space(step::XS);
         egui::ScrollArea::vertical().id_salt(pg.id).auto_shrink(false).show(ui, |ui| {
-            ui.spacing_mut().item_spacing = vec2(8.0, 3.0);
+            ui.spacing_mut().item_spacing = vec2(step::S, step::XS);
             for (j, row) in rows(pg) {
                 let back = ui.painter().add(egui::Shape::Noop);
                 let from = ui.cursor().min;
@@ -908,7 +909,7 @@ impl Win {
                 ui.add_space(COLUMN + ui.spacing().item_spacing.x);
                 ui.add(egui::Label::new(egui::RichText::new(t).font(small()).weak()).wrap());
             });
-            ui.add_space(4.0);
+            ui.add_space(step::XS);
         }
     }
 
@@ -916,6 +917,7 @@ impl Win {
     fn draw_row(&mut self, ui: &mut egui::Ui, cv: &Canvas, row: &[Ctl], j: usize, de: bool, act: &mut Option<Act>) {
         let indent = if row[0].place == Place::Sub { 30.0 } else { 10.0 };
         ui.add_space(indent);
+        // look: counts the gaps, sets none
         let gaps = ui.spacing().item_spacing.x * (row.len() - 1) as f32;
         let room = ui.available_width() - gaps - 14.0;
         let mut wide: Vec<Option<f32>> = row.iter().map(|c| width(ui, c, de)).collect();
@@ -951,7 +953,7 @@ impl Win {
         match c.kind {
             Kind::Label => {
                 let (s, font) = self.label_text(c, de);
-                ui.painter().layout(s, font, Color32::BLACK, w).size().y.max(22.0)
+                ui.painter().layout(s, font, Color32::PLACEHOLDER, w).size().y.max(22.0)
             }
             Kind::Frame if c.key == "automodus.rahmen" => self.rules_height(),
             _ if tall(c) => c.size as f32,
@@ -1042,6 +1044,7 @@ impl Win {
         // nothing picked yet (the key to redefine)
         let shown = if v.is_empty() { "" } else { items[cur].trim() };
         let mut ui = cell(ui, sl.r, sl.id, sl.on);
+        // look: the box fills its cell
         ui.spacing_mut().interact_size.y = sl.r.height() - 2.0;
         let mut pick = None;
         let combo = egui::ComboBox::from_id_salt(c.key)
@@ -1078,7 +1081,9 @@ impl Win {
             b = b.disabled();
         }
         let mut ui = ui.new_child(b);
+        // look: the rows of a list touch each other
         (ui.spacing_mut().item_spacing.y, ui.spacing_mut().interact_size.y) = (0.0, 13.0);
+        // look: the rows of a list touch each other
         ui.spacing_mut().button_padding = vec2(2.0, 0.0);
         let mut pick = None;
         let items = self.items(c, sl.de);
@@ -1194,8 +1199,7 @@ impl Win {
                 if ui.add(egui::Button::new(tr(de, "Abbrechen", "Cancel")).min_size(size)).clicked() {
                     *act = Some(Act::Cancel);
                 }
-                let edge = Stroke::new(1.0, ui.visuals().selection.bg_fill);
-                if ui.add(egui::Button::new("OK").min_size(size).stroke(edge)).clicked() {
+                if look::main_button(ui, "OK").clicked() {
                     *act = Some(Act::Ok);
                 }
                 if !self.note.is_empty() {
@@ -1261,11 +1265,12 @@ fn width(ui: &egui::Ui, c: &Ctl, de: bool) -> Option<f32> {
         Kind::Label if s.is_empty() => return None,
         Kind::Label => 1.0,
         Kind::Check | Kind::Radio => sp.icon_width + sp.icon_spacing + 4.0,
+        // look: measures a button
         Kind::Push => 2.0 * sp.button_padding.x + 12.0,
         Kind::Frame if !tall(c) => return Some(24.0),
         _ => return Some(c.size as f32).filter(|w| *w > 0.0 && !tall(c)),
     };
-    Some((ui.painter().layout_no_wrap(s.into(), small(), Color32::BLACK).size().x + extra).ceil())
+    Some((ui.painter().layout_no_wrap(s.into(), small(), Color32::PLACEHOLDER).size().x + extra).ceil())
 }
 
 /// A part of the window with a flow of its own.
@@ -1296,9 +1301,9 @@ fn toolkit_look(ui: &mut egui::Ui, white: Color32) {
         *f = small();
     }
     let v = ui.visuals_mut();
-    more::framed(v);
     v.text_edit_bg_color = Some(white);
-    (v.selection.bg_fill, v.selection.stroke) = (rgb(0, 120, 215), Stroke::new(1.0, Color32::WHITE));
+    let look = look::pal_of(egui::Theme::from_dark_mode(v.dark_mode));
+    (v.selection.bg_fill, v.selection.stroke) = (look.accent, Stroke::new(1.0, look.on_accent));
 }
 
 /// Background and text colour of list row `n`.
