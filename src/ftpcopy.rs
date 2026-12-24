@@ -307,51 +307,34 @@ impl Flow<'_> {
     /// What to do with a file that exists: as the person said for all, else as they say now.
     /// One that this copy wrote itself is never replaced without a question of its own.
     fn clash(&mut self, mut c: Clash) -> io::Result<Step> {
-        let mut again = self.made.contains(&c.to.to_lowercase());
+        let again = self.made.contains(&c.to.to_lowercase());
         c.resume &= !again;
-        loop {
-            // lists give minutes only, so a difference below one is none
-            let newer = (c.new.time != 0 && c.old.time != 0).then(|| c.new.time > c.old.time + 60);
-            let answer = match (self.kit.rule, newer) {
-                // a piece of an earlier download is asked about in any case, unless it goes on
-                (Some(Rule::Resume), _) if c.resume => return Ok(Step::Resume),
-                (Some(Rule::Resume), _) if !c.part && c.old.size == c.new.size => return Ok(Step::Skip),
-                (Some(Rule::Over), _) if !c.part && !again => return Ok(Step::Over),
-                (Some(Rule::Skip), _) if !c.part => return Ok(Step::Skip),
-                (Some(Rule::Newer), Some(newer)) if !c.part && !again => {
-                    return Ok(if newer { Step::Over } else { Step::Skip })
-                }
-                _ => self.ask(&mut c)?,
-            };
-            let mut all = |on: bool, rule: Rule| {
-                if on {
-                    self.kit.rule = Some(rule);
-                }
-            };
-            match answer {
-                Answer::Over(on) => {
-                    all(on, Rule::Over);
-                    return Ok(Step::Over);
-                }
-                Answer::Skip(on) => {
-                    all(on, Rule::Skip);
-                    return Ok(Step::Skip);
-                }
-                Answer::Resume(on) => {
-                    all(on, Rule::Resume);
-                    return Ok(Step::Resume);
-                }
-                Answer::Newer => {
-                    all(true, Rule::Newer);
-                    again = false;
-                }
-                Answer::Rename(n) => return Ok(Step::Rename(n)),
-                Answer::Cancel => {
-                    self.stop.store(true, Relaxed);
-                    return Err(cancelled());
-                }
-            }
+        // lists give minutes only, so a difference below one is none
+        let newer = (c.new.time != 0 && c.old.time != 0).then(|| c.new.time > c.old.time + 60);
+        let by_time = |newer: bool| if newer { Step::Over } else { Step::Skip };
+        match (self.kit.rule, newer) {
+            // a piece of an earlier download is asked about in any case, unless it goes on
+            (Some(Rule::Resume), _) if c.resume => return Ok(Step::Resume),
+            (Some(Rule::Resume), _) if !c.part && c.old.size == c.new.size => return Ok(Step::Skip),
+            (Some(Rule::Over), _) if !c.part && !again => return Ok(Step::Over),
+            (Some(Rule::Skip), _) if !c.part => return Ok(Step::Skip),
+            (Some(Rule::Newer), Some(newer)) if !c.part && !again => return Ok(by_time(newer)),
+            _ => {}
         }
+        let (step, rule) = match self.ask(&mut c)? {
+            Answer::Over(all) => (Step::Over, all.then_some(Rule::Over)),
+            Answer::Skip(all) => (Step::Skip, all.then_some(Rule::Skip)),
+            Answer::Resume(all) => (Step::Resume, all.then_some(Rule::Resume)),
+            // the window only offers this where both times are known
+            Answer::Newer => (by_time(newer == Some(true)), Some(Rule::Newer)),
+            Answer::Rename(n) => (Step::Rename(n), None),
+            Answer::Cancel => {
+                self.stop.store(true, Relaxed);
+                return Err(cancelled());
+            }
+        };
+        self.kit.rule = rule.or(self.kit.rule);
+        Ok(step)
     }
 
     /// Puts the question to the window and waits for the answer.
