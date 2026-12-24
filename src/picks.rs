@@ -74,19 +74,22 @@ impl form::Tool for CmdPick {
         let (mut ok, mut cancel) = (enter, false);
         let down = ctx.input(|i| i.key_pressed(Key::ArrowDown));
         let up = ctx.input(|i| i.key_pressed(Key::ArrowUp));
-        let closed = form::window(ctx, "cmdpick", tr(de, "Befehl wählen", "Choose command"), 630.0, |ui| {
+        // the names need more room with a big font
+        let scale = app.opts.m.scale.max(1.0);
+        let (x, width) = (CMD_X * scale, 630.0 * scale);
+        let closed = form::window(ctx, "cmdpick", tr(de, "Befehl wählen", "Choose command"), width, |ui| {
             ui.horizontal_top(|ui| {
                 ui.vertical(|ui| {
                     ui.label(tr(de, "Kategorie:", "Category:"));
                     category_list(ui, de, &mut cat);
                 });
                 ui.vertical(|ui| {
-                    let (r, _) = ui.allocate_exact_size(vec2(CMD_X, 16.0), Sense::hover());
+                    let (r, _) = ui.allocate_exact_size(vec2(x, 16.0), Sense::hover());
                     let at = |x: f32| egui::Rect::from_min_size(r.min + vec2(x, 0.0), r.size());
                     ui.put(at(4.0), left(tr(de, "Befehl:", "Command:")));
-                    ui.put(at(CMD_X), left(tr(de, "Beschreibung:", "Description:")));
+                    ui.put(at(x), left(tr(de, "Beschreibung:", "Description:")));
                     arrow_step(&mut sel, &cmds, down, up);
-                    command_rows(ui, de, &lines, &mut sel, &mut ok);
+                    command_rows(ui, de, x, &lines, &mut sel, &mut ok);
                 });
             });
             ui.horizontal(|ui| {
@@ -144,7 +147,7 @@ fn arrow_step(sel: &mut Option<&'static str>, cmds: &[&'static str], down: bool,
     *sel = cmds.get(next).copied();
 }
 
-/// Where the description of a command starts in its row.
+/// Where the description of a command starts in its row, with a normal font.
 const CMD_X: f32 = 190.0;
 
 /// A label at the left edge of the place it is put in.
@@ -157,11 +160,11 @@ fn left(text: &str) -> impl egui::Widget + '_ {
     }
 }
 
-/// One command with its description.
-fn command_row(ui: &mut egui::Ui, de: bool, row: &Row, sel: &mut Option<&'static str>, ok: &mut bool) {
+/// One command with its description, which starts at `x`.
+fn command_row(ui: &mut egui::Ui, de: bool, x: f32, row: &Row, sel: &mut Option<&'static str>, ok: &mut bool) {
     let (name, de_t, en_t) = row;
     let r = ui.add(egui::Button::selectable(*sel == Some(*name), *name));
-    ui.put(r.rect.with_min_x(r.rect.left() + CMD_X - 4.0), left(tr(de, de_t, en_t)));
+    ui.put(r.rect.with_min_x(r.rect.left() + x - 4.0), left(tr(de, de_t, en_t)));
     if r.clicked() {
         *sel = Some(*name);
     }
@@ -172,7 +175,7 @@ fn command_row(ui: &mut egui::Ui, de: bool, row: &Row, sel: &mut Option<&'static
 }
 
 /// The rows of the command list: a click picks a command, a double click takes it.
-fn command_rows(ui: &mut egui::Ui, de: bool, lines: &[Line], sel: &mut Option<&'static str>, ok: &mut bool) {
+fn command_rows(ui: &mut egui::Ui, de: bool, x: f32, lines: &[Line], sel: &mut Option<&'static str>, ok: &mut bool) {
     more::sheet(ui, |ui| {
         let high = ui.spacing().interact_size.y;
         let area = egui::ScrollArea::vertical().id_salt("cmd_list").max_height(255.0).auto_shrink([false, false]);
@@ -185,7 +188,7 @@ fn command_rows(ui: &mut egui::Ui, de: bool, lines: &[Line], sel: &mut Option<&'
                         let line = egui::Stroke::new(1.0, more::pal().edge);
                         ui.painter().hline(r.x_range(), r.bottom() - 1.0, line);
                     }
-                    Line::Cmd(row) => command_row(ui, de, row, sel, ok),
+                    Line::Cmd(row) => command_row(ui, de, x, row, sel, ok),
                 }
             }
         })
@@ -1182,5 +1185,24 @@ mod tests {
         let w = VersionWin::new(&exe);
         assert!(w.strings.iter().any(|(k, v)| k == "ProductName" && !v.is_empty()), "{:?}", w.strings);
         assert!(w.size > 0 && w.details_rows(true).iter().any(|(_, v)| v.contains("Bytes")));
+    }
+
+    #[test]
+    fn command_names_end_before_their_description() {
+        let mut r = Rig::plain("cmdpick-font", &[]);
+        let rows = GROUPS.iter().flat_map(|g| g.2);
+        let row = rows.max_by_key(|r| r.0.len()).unwrap();
+        for dpi in ["96", "154", "192"] {
+            r.dpi(dpi);
+            cmd(&mut r, "cm_CommandBrowser");
+            r.fill(0, row.0);
+            let name = r.find(Role::Button, row.0, 0).unwrap().1;
+            let text = r.find(Role::Label, row.1, 0).unwrap().1;
+            let mut font = egui::TextStyle::Button.resolve(&r.ctx.global_style());
+            font.size *= r.app.opts.m.scale;
+            let wide = r.ctx.fonts_mut(|f| f.layout_no_wrap(row.0.into(), font, egui::Color32::BLACK).size().x);
+            assert!(name.left() + wide < text.left(), "{dpi} dpi: {name:?}, the description at {text:?}");
+            r.key(Key::Escape, NONE);
+        }
     }
 }
