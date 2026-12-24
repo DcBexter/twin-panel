@@ -40,6 +40,19 @@ Kopieren, vergleichen, synchronisieren, packen, umbenennen und FTP, alles auch �
 - **Datenschutz:** Alle Einstellungen und Listen bleiben auf dem eigenen Computer. Von selbst geht das Programm nur ins Internet, um bei GitHub nach Updates zu suchen. Das lässt sich unter **Hilfe → Über Twin Panel** abschalten. Alle anderen Verbindungen entstehen erst auf Wunsch: FTP, Netzlaufwerke und Downloads von einer Adresse.
 - **Entfernen:** in Windows unter **Einstellungen → Apps**, in Ubuntu und Debian mit `sudo apt remove twin-panel`, in Fedora mit `sudo dnf remove twin-panel`, in openSUSE mit `sudo zypper remove twin-panel`, sonst die Programmdatei löschen. Einstellungen, Listen und Vorschaubilder bleiben erhalten. Sie liegen alle in einem Ordner, der sich danach löschen lässt: `%APPDATA%\TwinPanel`, unter Linux `~/.config/twin-panel`. Nur Passwörter liegen unter Linux im Schlüsselbund des Systems, sofern es einen gibt.
 
+## Einblicke
+
+<table>
+<tr>
+<td width="50%" align="center"><img src="packaging/bild-vorschau.png" alt="Zwei Ordner nebeneinander: links Fotos als Vorschaubilder, rechts die Sicherung als Liste"><br><b>Zwei Ordner nebeneinander</b><br>Du siehst Quelle und Ziel zugleich, Fotos und Texte auf Wunsch als Vorschau.</td>
+<td width="50%" align="center"><img src="packaging/bild-abgleich.png" alt="Fenster „Ordner abgleichen“ mit gleichen, neuen und geänderten Dateien zweier Ordner"><br><b>Ordner abgleichen</b><br>Du siehst, was in der Sicherung fehlt oder älter ist, und bringst sie auf denselben Stand.</td>
+</tr>
+<tr>
+<td width="50%" align="center"><img src="packaging/bild-umbenennen.png" alt="Fenster „Mehrere umbenennen“ mit alten und neuen Namen der Kamerafotos"><br><b>Viele Dateien auf einmal umbenennen</b><br>Aus DSC04031 wird Norwegen 01. Die neuen Namen siehst du, bevor etwas passiert.</td>
+<td width="50%" align="center"><img src="packaging/bild-textvergleich.png" alt="Fenster „Inhalte vergleichen“ mit zwei Fassungen einer Packliste, Unterschiede rot"><br><b>Dateien vergleichen</b><br>Unterschiede zwischen zwei Fassungen sind farbig markiert, bis auf den einzelnen Buchstaben.</td>
+</tr>
+</table>
+
 ---
 
 [MIT-Lizenz](LICENSE) · [Lizenzen der Bibliotheken](../../releases/latest/download/LIZENZEN.txt) · [Fehler melden](../../issues) · [Sicherheitslücke melden](SECURITY.md) · [Mitentwickeln](CONTRIBUTING.md) · [Weitere Programme](https://dcbexter.github.io)
