@@ -107,7 +107,7 @@ pub fn draw(p: &egui::Painter, b: Rect, e: &Entry, m: &more::More, place: u8) ->
         let asked = (key(e, m, place), px);
         match s.known.get(&asked) {
             Some(Some(tex)) => {
-                let size = tex.size_vec2() / p.ctx().pixels_per_point();
+                let size = tex.resolution_vec2() / p.ctx().pixels_per_point();
                 let min = (b.center() - size / 2.0).round_to_pixels(p.ctx().pixels_per_point());
                 let at = Rect::from_min_size(min, size);
                 let whole = Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
