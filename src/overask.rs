@@ -272,6 +272,10 @@ pub fn working(app: &App) -> bool {
 
 /// The program is to end while jobs are under way: that needs a yes, for it ends them as well.
 pub fn leave(app: &mut App, ctx: &egui::Context) {
+    // the new version is starting and this one closes by itself: nothing asks and nothing is vetoed
+    if app.x.update.updater.replaced() {
+        return;
+    }
     if ctx.input(|i| i.viewport().close_requested()) && working(app) {
         ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         app.x.quit = true;

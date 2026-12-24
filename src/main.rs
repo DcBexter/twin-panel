@@ -1202,6 +1202,7 @@ impl App {
             app.ftps.extend(l.strip_prefix("ftp=").and_then(ftpdlg::Entry::parse));
         }
         app.conf_done();
+        update::set_german(app.de);
         app.start_state = ([0, 1].map(|i| app.panels[i].dir.clone()), [0, 1].map(|i| app.panels[i].mode));
         for p in &app.panels {
             app.last_dir.insert(current_drive(&p.dir, &app.drives), p.dir.clone());
@@ -1632,7 +1633,11 @@ impl App {
 
     fn keys(&mut self, ctx: &egui::Context) {
         let star = wired::num_star();
-        if !self.idle(ctx) || self.rename.is_some() || ctx.egui_wants_keyboard_input() {
+        if !self.idle(ctx)
+            || self.rename.is_some()
+            || self.x.update.updater.is_open()
+            || ctx.egui_wants_keyboard_input()
+        {
             return;
         }
         let events: Vec<egui::Event> = ctx.input_mut(|i| {
@@ -1987,10 +1992,11 @@ impl App {
             ),
             Cmd::Exit if overask::working(self) => self.x.quit = true,
             Cmd::Exit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
-            Cmd::About => self.tool(update::About::default()),
+            Cmd::About => self.x.update.updater.open_about(),
             Cmd::Keys => self.info(tr(de, "Tastatur", "Keyboard"), tr(de, KEYS_DE, KEYS_EN)),
             Cmd::Lang => {
                 self.de ^= true;
+                update::set_german(self.de);
                 self.save_conf();
             }
             _ => self.run_more(c, ctx),
@@ -2537,8 +2543,8 @@ impl App {
                 let ok = image::save_buffer(
                     &path,
                     img.as_raw(),
-                    img.size[0] as u32,
-                    img.size[1] as u32,
+                    img.resolution()[0] as u32,
+                    img.resolution()[1] as u32,
                     image::ExtendedColorType::Rgba8,
                 )
                 .is_ok();
@@ -4195,7 +4201,7 @@ impl eframe::App for App {
         self.work(&ctx);
         self.watch_frame(&ctx, ctx.input(|i| i.focused));
         self.looks_frame(&ctx);
-        self.update_frame(&ctx);
+        self.update_start(&ctx);
         self.import_frame();
         self.ftp_frame(&ctx);
         self.arc_frame(&ctx);
@@ -4206,6 +4212,7 @@ impl eframe::App for App {
         more::style(&ctx, &self.opts.m, true);
         self.dialogs(&ctx, had);
         self.transfers_ui(&ctx);
+        self.update_window(&ctx);
         overask::leave(self, &ctx);
         self.sep_quick(&ctx);
         self.view_wins(&ctx);

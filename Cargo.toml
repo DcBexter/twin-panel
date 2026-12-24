@@ -1,13 +1,14 @@
 [package]
 name = "twin-panel"
-version = "0.4.4"
+version = "0.4.5"
 edition = "2021"
 description = "Two-panel file manager"
 license = "MIT"
 repository = "https://github.com/DcBexter/twin-panel"
 
 [dependencies]
-eframe = "0.37"
+eframe = "0.38.1"
+egui-app-update = { git = "https://github.com/DcBexter/egui-app-update", tag = "v0.1.0" }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "bmp", "webp", "tiff", "tga", "pnm", "qoi", "ico"] }
 zip = { version = "9.3", default-features = false, features = ["deflate-flate2-zlib-rs", "chrono", "aes-crypto", "bzip2", "deflate64", "lzma", "ppmd", "xz", "zstd"] }
 flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }

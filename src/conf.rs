@@ -1317,6 +1317,7 @@ impl App {
         let mut s = set.clone();
         self.wired_apply(&mut s);
         self.de = s.get(LANG) == "1";
+        super::update::set_german(self.de);
         self.hidden = s.on(HIDDEN);
         s.set(LANG, "1");
         s.set(HIDDEN, "0");
