@@ -1909,10 +1909,12 @@ mod tests {
         assert_eq!((run(&mut j), p("d").exists(), p("out/keep").exists()), (None, false, true), "{:?}", j.err_text);
     }
 
-    /// Looks at the job until the thread has a run of its tasks, then no more: the thread goes on by itself.
+    /// Looks at the job until the thread has a run of its tasks, then no more: the thread goes on by itself. It can be
+    /// done with them within that very look; then only `run_len`, which the end of a run sets, tells of it.
     fn beside(j: &mut Job, ready: impl Fn() -> bool) {
-        while j.ahead == 0 {
-            assert!(!j.step(Duration::from_millis(1)) && j.ask.is_none(), "the window did it all");
+        while j.ahead == 0 && j.run_len == 0 {
+            let done = j.step(Duration::from_millis(1));
+            assert!((!done || j.run_len > 0) && j.ask.is_none(), "the window did it all");
         }
         let t = Instant::now();
         while !ready() {
