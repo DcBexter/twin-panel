@@ -5,6 +5,7 @@ use super::{
     admin, codec, egui, extra, form, fsops, mech, more, newnames, preselect, props, sys, tools, tr, App, Dlg, Out,
     Path, PathBuf,
 };
+use crate::more::Tip as _;
 use crate::raw::{At, Raw};
 use std::{fs, io};
 
@@ -206,7 +207,14 @@ impl form::Tool for FolderWin {
         let (mut ok, mut plus, mut cancel) = (enter, false, false);
         let closed =
             form::window(ctx, "folder", tr(de, "Neuer Ordner (Verzeichnis)", "New folder (directory)"), 380.0, |ui| {
-                let te = form::field(ui, "folder", &mut self.text, &hist, 350.0);
+                let te = form::field(
+                    ui,
+                    "folder",
+                    tr(de, "Name des Ordners", "Name of the folder"),
+                    &mut self.text,
+                    &hist,
+                    350.0,
+                );
                 if self.fresh {
                     te.request_focus();
                     preselect(ui.ctx(), te.id, self.text.chars().count());
@@ -224,11 +232,7 @@ impl form::Tool for FolderWin {
                     newnames::menu(ui, de, &mut self.text);
                     plus = ui
                         .button("±")
-                        .on_hover_text(tr(
-                            de,
-                            "In der Liste behalten oder daraus entfernen",
-                            "Keep in the list or take it out",
-                        ))
+                        .tip(tr(de, "In der Liste behalten oder daraus entfernen", "Keep in the list or take it out"))
                         .clicked();
                     more::at_end(ui, |ui| {
                         ok |= more::push(ui, "OK");
@@ -323,7 +327,14 @@ impl form::Tool for FileWin {
         let (mut ok, mut plus, mut cancel, mut tree) = (enter && !self.pick.is_open(), false, false, false);
         let closed = form::window(ctx, "newfile", tr(de, "Neue Datei bearbeiten", "Edit new file"), 380.0, |ui| {
             ui.label(tr(de, "Welche Datei bearbeiten:", "Which file to edit:"));
-            let te = form::field(ui, "newfile", &mut self.text, &hist, 350.0);
+            let te = form::field(
+                ui,
+                "newfile",
+                tr(de, "Welche Datei bearbeiten", "Which file to edit"),
+                &mut self.text,
+                &hist,
+                350.0,
+            );
             if self.fresh {
                 te.request_focus();
                 preselect(ui.ctx(), te.id, self.text.chars().count());
@@ -334,11 +345,7 @@ impl form::Tool for FileWin {
                 newnames::menu(ui, de, &mut self.text);
                 plus = ui
                     .button("±")
-                    .on_hover_text(tr(
-                        de,
-                        "In der Liste behalten oder daraus entfernen",
-                        "Keep in the list or take it out",
-                    ))
+                    .tip(tr(de, "In der Liste behalten oder daraus entfernen", "Keep in the list or take it out"))
                     .clicked();
                 tree = more::push(ui, tr(de, "Verzeichnisbaum", "Folder tree"));
                 more::at_end(ui, |ui| {
@@ -796,7 +803,7 @@ impl Files {
 
     fn split_fields(&mut self, ui: &mut egui::Ui, de: bool, name: &str, presets: &[String], c: &mut FilesClicks) {
         ui.label(format!("\"{name}\" {}", tr(de, "aufteilen, Größe der Teile:", "split, size of the parts:")));
-        form::field(ui, "split_size", &mut self.size, presets, 300.0);
+        form::field(ui, "split_size", tr(de, "Größe der Teile", "Size of the parts"), &mut self.size, presets, 300.0);
         c.tree = target_field(ui, de, &mut self.dst);
         ui.checkbox(
             &mut self.flag,
@@ -814,7 +821,7 @@ impl Files {
             ui.add(egui::TextEdit::singleline(&mut self.src).desired_width(300.0));
             c.take = ui
                 .add_enabled(has_other, egui::Button::new(">>"))
-                .on_hover_text(tr(
+                .tip(tr(
                     de,
                     "Die Datei unter dem Cursor im anderen Fenster",
                     "The file under the cursor in the other panel",
@@ -834,20 +841,8 @@ impl Files {
         c.tree = more::push(ui, tr(de, "Verzeichnisbaum", "Folder tree"));
         ui.separator();
         ui.label(tr(de, "Codieren als", "Encode as"));
-        for (n, l) in [(0, "MIME (Base64)"), (1, "UUE-Codierung"), (2, "XXE-Codierung")] {
+        for (n, l) in [(0, "MIME (Base64)"), (1, "UUE"), (2, "XXE")] {
             ui.radio_value(&mut self.kind, n, l);
-        }
-        // ponytail: one file per coded text; the line and byte limits that cut it into parts are not built
-        let mut none = String::new();
-        for l in [tr(de, "Zeilen pro Datei:", "Lines per file:"), tr(de, "Bytes pro Datei:", "Bytes per file:")] {
-            ui.horizontal(|ui| {
-                ui.label(l);
-                ui.add_enabled(false, egui::TextEdit::singleline(&mut none).desired_width(120.0)).on_hover_text(tr(
-                    de,
-                    "Nicht gebaut: der Text geht in eine Datei",
-                    "Not built: the text goes into one file",
-                ));
-            });
         }
     }
 
@@ -903,8 +898,8 @@ fn sum_label(ext: &str) -> Option<&'static str> {
 
 /// The name with the extension of `from` exchanged for that of `to`; a name without it stays as typed.
 fn swap_sum_ext(name: &str, from: Algo, to: Algo) -> String {
-    match name.strip_suffix(&format!(".{}", tools::sum_ext(from))) {
-        Some(base) => format!("{base}.{}", tools::sum_ext(to)),
+    match name.strip_suffix(&format!(".{}", from.extension())) {
+        Some(base) => format!("{base}.{}", to.extension()),
         None => name.to_string(),
     }
 }
@@ -965,7 +960,7 @@ impl SumWin {
             app.error(tr(de, "Ungültiger Name", "Invalid name"));
             return true;
         }
-        let jobs = self.sum_jobs(tools::sum_ext(algo), name);
+        let jobs = self.sum_jobs(algo.extension(), name);
         let outs: Vec<PathBuf> = jobs.iter().map(|j| self.dir.at(&j.0)).collect();
         if self.clashing(&outs) {
             app.error(tr(
@@ -1219,7 +1214,7 @@ impl form::Tool for CheckWin {
         let closed = form::window(ctx, "sumcheck", &title, 460.0, |ui| {
             let v = &self.v;
             let path = self.file.text();
-            ui.add(egui::Label::new(&path).truncate()).on_hover_text(&path);
+            ui.add(egui::Label::new(&path).truncate()).tip(&path);
             ui.label(format!(
                 "{} {}, {} {}, {} {}, {} {}",
                 tr(de, "OK:", "OK:"),
@@ -1243,8 +1238,7 @@ impl form::Tool for CheckWin {
                     |ui, range| {
                         for i in range {
                             let (m, name) = &v.rows[if only { self.errors[i] } else { i }];
-                            ui.add(egui::Label::new(format!("{} {name}", mark_text(de, *m))).truncate())
-                                .on_hover_text(name);
+                            ui.add(egui::Label::new(format!("{} {name}", mark_text(de, *m))).truncate()).tip(name);
                         }
                     },
                 )
@@ -1711,7 +1705,11 @@ impl AttrWin {
     fn flags_group(&mut self, ui: &mut egui::Ui, de: bool) {
         ui.group(|ui| {
             ui.set_min_width(ui.available_width());
-            ui.weak(tr(de, "grau = unverändert, Haken = setzen", "grey = unchanged, tick = set"));
+            ui.weak(tr(
+                de,
+                "– = unverändert, Haken = setzen, leer = entfernen",
+                "– = unchanged, tick = set, empty = clear",
+            ));
             // the rights say it all
             #[cfg(all(unix, not(target_os = "macos")))]
             self.rights.ui(ui, de, self.sub);
@@ -1733,12 +1731,12 @@ impl AttrWin {
                     ui.label(tr(de, "Datum:", "Date:"));
                     ui.add(
                         egui::TextEdit::singleline(&mut self.date)
-                            .hint_text("dd.mm.yyyy")
+                            .hint_text(tr(de, "TT.MM.JJJJ", "dd.mm.yyyy"))
                             .min_size(egui::vec2(130.0, 0.0)),
                     );
                     if ui
                         .button(">>")
-                        .on_hover_text(tr(de, "Datum und Zeit der ersten Datei", "Date and time of the first file"))
+                        .tip(tr(de, "Datum und Zeit der ersten Datei", "Date and time of the first file"))
                         .clicked()
                     {
                         c.act = Some(Act::Stamp);
@@ -1795,22 +1793,14 @@ impl AttrWin {
                     ui.add(egui::TextEdit::singleline(&mut row.value).desired_width(110.0));
                     if ui
                         .button(">>")
-                        .on_hover_text(tr(
-                            de,
-                            "Den Wert der ersten Datei übernehmen",
-                            "Take the value of the first file",
-                        ))
+                        .tip(tr(de, "Den Wert der ersten Datei übernehmen", "Take the value of the first file"))
                         .clicked()
                     {
                         c.take = Some(i);
                     }
                     if ui
                         .button("+")
-                        .on_hover_text(tr(
-                            de,
-                            "Noch eine Zeile für dieselbe Eigenschaft",
-                            "Another row for the same property",
-                        ))
+                        .tip(tr(de, "Noch eine Zeile für dieselbe Eigenschaft", "Another row for the same property"))
                         .clicked()
                     {
                         c.dup = Some(i);
@@ -2126,7 +2116,7 @@ mod tests {
         r.menu("Dateien", "Datei codieren...");
         r.click(Role::Button, "Abbrechen", 0);
         assert!(r.calm() && r.names(1).len() == 5);
-        for (kind, ext) in [("MIME (Base64)", "b64"), ("UUE-Codierung", "uue"), ("XXE-Codierung", "xxe")] {
+        for (kind, ext) in [("MIME (Base64)", "b64"), ("UUE", "uue"), ("XXE", "xxe")] {
             r.on("big.bin");
             r.menu("Dateien", "Datei codieren...");
             r.click(Role::RadioButton, kind, 0);

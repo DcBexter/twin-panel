@@ -243,6 +243,40 @@ pub fn shell_safe(s: &str) -> bool {
     !s.chars().any(|c| c.is_control() || "\"%$`!^".contains(c) || (!cfg!(windows) && c == '\\'))
 }
 
+/// Puts a `shell_safe` path where one of `marks` stands in a command line, or at the end when none does. It gets
+/// quotes unless the mark stands between some already: a second pair would end those, and what follows a "&" in the
+/// name would run as a command.
+pub fn put_path(line: &str, marks: &[&str], path: &str) -> String {
+    let (mut out, mut rest) = (String::new(), line);
+    let (mut open, mut hit) = (None, false);
+    while let Some(c) = rest.chars().next() {
+        if let Some(mark) = marks.iter().find(|m| rest.starts_with(**m)) {
+            hit = true;
+            match open {
+                None => out += &format!("\"{path}\""),
+                Some('"') => out += path,
+                Some(_) => out += &path.replace('\'', r"'\''"),
+            }
+            rest = &rest[mark.len()..];
+            continue;
+        }
+        // only the shells outside Windows know single quotes
+        if c == '"' || (c == '\'' && !cfg!(windows)) {
+            open = match open {
+                None => Some(c),
+                Some(q) if q == c => None,
+                other => other,
+            };
+        }
+        out.push(c);
+        rest = &rest[c.len_utf8()..];
+    }
+    if !hit {
+        out += &format!(" \"{path}\"");
+    }
+    out.trim().to_string()
+}
+
 impl App {
     // ----- folder tree, quick view, tabs -----
 
@@ -297,7 +331,7 @@ impl App {
         // a tab locked with folder changes allowed starts again in its own folder
         let back = self.set.on("tabs.zurueck_zum_gesperrten");
         let p = &mut self.panels[i];
-        if back && p.x.lock == 2 && p.x.base.is_dir() && p.zip.is_none() && p.remote.is_none() {
+        if back && p.x.lock == 2 && fsops::there(&p.x.base) && p.zip.is_none() && p.remote.is_none() {
             p.dir = p.x.base.clone();
         }
         self.reload();
@@ -594,7 +628,7 @@ impl App {
     fn conf_tab_line(&mut self, k: &str, side: usize, v: &str) {
         match k {
             "tab0" | "tab1" => {
-                if Path::new(v).is_dir() {
+                if fsops::worth_a_try(Path::new(v)) {
                     self.tabs[side].push(Panel { dir: v.into(), hist: vec![v.into()], ..Default::default() });
                 }
             }

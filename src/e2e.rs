@@ -21,6 +21,8 @@ pub struct Rig {
     pub frame: eframe::Frame,
     pub app: App,
     pub base: PathBuf,
+    /// of the window
+    pub size: egui::Vec2,
     pub nodes: Vec<(NodeId, Node)>,
     /// texts the program put on the clipboard
     pub copied: Vec<String>,
@@ -66,8 +68,16 @@ impl Rig {
         app.goto(0, base.clone(), None, None);
         app.goto(1, base.clone(), None, None);
         app.x.update.begun = true; // no look for updates on the web, its answer would change the settings mid-test
-        let mut r =
-            Rig { ctx, frame: eframe::Frame::_new_kittest(), app, base, nodes: vec![], copied: vec![], closed: false };
+        let mut r = Rig {
+            ctx,
+            frame: eframe::Frame::_new_kittest(),
+            app,
+            base,
+            size: vec2(1084.0, 761.0),
+            nodes: vec![],
+            copied: vec![],
+            closed: false,
+        };
         r.settle();
         r
     }
@@ -79,7 +89,7 @@ impl Rig {
     pub fn run(&mut self, mut events: Vec<Event>, modifiers: M) {
         events.insert(0, Event::ModifiersChanged(modifiers));
         let input = egui::RawInput {
-            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1084.0, 761.0))),
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size)),
             events,
             focused: true,
             ..Default::default()
@@ -390,8 +400,27 @@ fn age(p: &Path, secs: u64) {
     f.set_modified(t).unwrap();
 }
 
-/// Run alone with cargo test --release large_folder_timing -- --ignored --nocapture.
+#[test]
+fn a_dialog_bigger_than_the_window_can_be_used_whole() {
+    let mut r = Rig::plain("smallwin", &[("a.txt", "a"), ("b.txt", "b")]);
+    r.size = vec2(640.0, 360.0);
+    for open in [Cmd::Diff, Cmd::Sync] {
+        r.app.todo.push(open);
+        // the list of the second one takes some frames to its full height
+        (0..8).for_each(|_| r.settle());
+        assert!(!r.calm());
+        let (_, close) = r.find(Role::Button, "Schließen", 0).unwrap();
+        // where the layer of the dialog draws it
+        let layer = r.ctx.memory(|m| m.top_modal_layer()).unwrap();
+        let close = r.ctx.layer_transform_to_global(layer).unwrap() * close;
+        assert!(Rect::from_min_size(Pos2::ZERO, r.size).contains_rect(close), "{close:?}");
+        r.mouse(close.center(), PointerButton::Primary, 1);
+        assert!(r.calm());
+    }
+}
+
 /// Deterministic data and warm frames keep disk and window creation out of these timings.
+/// Run alone with cargo test --release large_folder_timing -- --ignored --nocapture.
 #[test]
 #[ignore = "local timing, not a pass/fail performance threshold"]
 fn large_folder_timing() {
@@ -1229,7 +1258,7 @@ fn search_and_viewer() {
     r.wait();
     let (title, text) = r.info();
     assert_eq!(title, "Speicherbedarf");
-    assert!(text.contains("2 Dateien") && text.contains("22 Bytes"), "{text}");
+    assert!(text.contains("2 Datei(en)") && text.contains("22 Bytes"), "{text}");
     r.key(Key::Escape, NONE);
     assert!(r.calm());
     r.menu("Dateien", "Speicherbedarf ermitteln...");
@@ -1312,7 +1341,7 @@ fn command_line() {
     assert_eq!(r.dir(0), base);
 
     // the list of earlier commands
-    r.click(Role::Button, "Drop Down Button", 2);
+    r.click(Role::Button, "Liste öffnen", 2);
     assert!(r.popup());
     r.click(Role::Button, "cd sub", 0);
     assert!(!r.popup());
@@ -1456,9 +1485,9 @@ fn windows_tools_and_language() {
     // leaving
     r.key(Key::F4, ALT);
     assert!(std::mem::take(&mut r.closed));
-    r.click(Role::Button, "Alt+F4 Exit", 0);
+    r.click(Role::Button, "Alt+F4 Beenden", 0);
     assert!(std::mem::take(&mut r.closed));
-    r.menu("Dateien", "Exit");
+    r.menu("Dateien", "Beenden");
     assert!(r.closed);
 }
 
@@ -1590,7 +1619,7 @@ fn attributes_archive_test_and_compare() {
     // attributes and date of one file: a box is grey (unchanged), one tick sets, one more clears
     r.on("one.txt");
     r.menu("Dateien", "Dateiattribute ändern...");
-    assert!(r.sees(Role::Label, "grau = unverändert, Haken = setzen"));
+    assert!(r.sees(Role::Label, "– = unverändert, Haken = setzen, leer = entfernen"));
     // Linux has the write right of the owner instead of a read-only flag, and three fields for rights and owner
     let (flag, lock, first) =
         if cfg!(all(unix, not(target_os = "macos"))) { ("schreiben", 2, 3) } else { ("r  schreibgeschützt", 1, 0) };
@@ -1788,7 +1817,7 @@ fn split_combine_encode_decode() {
     r.menu("Dateien", "Datei codieren...");
     r.click(Role::Button, "Abbrechen", 0);
     assert!(r.calm() && r.names(1).len() == 5);
-    for (kind, ext) in [("MIME (Base64)", "b64"), ("UUE-Codierung", "uue"), ("XXE-Codierung", "xxe")] {
+    for (kind, ext) in [("MIME (Base64)", "b64"), ("UUE", "uue"), ("XXE", "xxe")] {
         r.on("big.bin");
         r.menu("Dateien", "Datei codieren...");
         r.click(Role::RadioButton, kind, 0);
@@ -2129,7 +2158,7 @@ fn tree_window_and_hotlist() {
     r.click(Role::Button, "Schließen", 0);
     assert!(r.calm());
     r.go(0, "tb");
-    r.menu("Befehle", "Verzeichnisliste");
+    r.menu("Befehle", "Ordnerfavoriten");
     assert!(r.sees(Role::Button, "Aktuelles Verzeichnis hinzufügen"));
     r.click(Role::Button, &here.display().to_string(), 0);
     assert!(r.calm());
@@ -2581,9 +2610,9 @@ fn options_button_bar_position_and_starter() {
     assert!(r.greyed("Vorsichtig schreiben auf (* = alle):"));
     r.click(Role::CheckBox, "Automatisch das passende Verfahren wählen", 0);
     assert!(!r.greyed("Vorsichtig schreiben auf (* = alle):"));
-    r.click(Role::TreeItem, "Erweiterungen", 0);
+    r.click(Role::TreeItem, "Tasten und Rückfragen", 0);
     let before = r.labels(Role::Label).len();
-    r.click(Role::Button, "Mehr Erweiterungen …", 0);
+    r.click(Role::Button, "Vorhandene …", 0);
     assert_eq!(r.labels(Role::Label).len(), before + 1);
     r.key(Key::Escape, NONE);
     assert!(r.calm());
@@ -3002,6 +3031,17 @@ fn settings_survive_a_restart() {
     assert!(again.bars == r.app.bars && again.bars[0].len() == 3 && again.bars[1].len() == bars::standard(1).len() + 1);
     assert_eq!((&again.hot, &again.starts), (&r.app.hot, &r.app.starts));
     assert_eq!(again.ftps, r.app.ftps);
+
+    // clearing the history leaves neither a folder nor a typed word, on the other tabs and in the file neither
+    r.go(0, "");
+    crate::form::remember(&mut r.app.set, "find.name", "secret words");
+    assert!(!r.app.x.often.is_empty() && r.app.panels[0].hist.len() > 1);
+    let mut win = crate::conf::Win::new(r.app.set.clone(), 0);
+    r.app.conf_push(&mut win, "verlauf.verlauf_loeschen");
+    assert_eq!(win.note, "The history is cleared.");
+    assert!(r.app.x.often.is_empty() && crate::form::history(&r.app.set, "find.name").is_empty());
+    assert!(r.app.panels.iter().chain(r.app.tabs.iter().flatten()).all(|p| p.hist == [p.dir.clone()]));
+    assert!(!std::fs::read_to_string(folder::usual().unwrap()).unwrap().contains("secret words"));
     match old {
         Some(v) => std::env::set_var("APPDATA", v),
         None => std::env::remove_var("APPDATA"),
@@ -3382,12 +3422,6 @@ fn own_menu_keys_history_and_dragging() {
     let own = win(&mut r).set.get("sprache.menuedatei").to_string();
     assert_eq!(wired::load_menu(&own).map(|m| m.len()), Some(MENUS.len()), "{own}");
     let _ = std::fs::remove_file(&own);
-    r.key(Key::Escape, NONE);
-
-    // a setting that cannot work here is greyed
-    r.app.conf_open("operation");
-    r.settle();
-    assert!(r.greyed("Auf neue Versionen prüfen"));
     r.key(Key::Escape, NONE);
 
     // Ctrl+F5 gets another command on the page "Tasten und Rückfragen"
@@ -4283,10 +4317,6 @@ fn thumbnails_their_store_and_viewer_programs() {
     // the page of the plugins: what is built in instead, and the table of viewer programs
     r.app.conf_open("plugins");
     r.settle();
-    last(&mut r, Role::Button, "Andere Dateisysteme …");
-    assert!(win(&r).note.contains("FTP"));
-    last(&mut r, Role::Button, "Mehr Erweiterungen …");
-    assert!(win(&r).note.contains("lädt nichts"));
     last(&mut r, Role::Button, "Liste zeigen …");
     assert!(
         matches!(&win(&r).front, Some(confx::Front::Pick { items, .. }) if items.contains(&"Bildgröße".to_string()))

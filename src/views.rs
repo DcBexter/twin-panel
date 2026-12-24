@@ -4,6 +4,7 @@ use super::{
     Align2, Arc, Cmd, Color32, Duration, Entry, FontId, HashMap, Opts, Panel, Path, PathBuf, Rect, Sense, Stroke,
     StrokeKind, Tree, RED,
 };
+use crate::more::Tip as _;
 use crate::raw::{At, Raw};
 use egui::Role;
 use std::fmt::Debug;
@@ -180,7 +181,7 @@ pub fn drive_buttons(
         dnd::zone(b, dnd::Zone::Drive(d.clone()));
         drive_btn_paint(p, b, name == cur || resp.hovered(), &caption, opts);
         if caption != name {
-            resp.clone().on_hover_text(&name);
+            resp.clone().tip(&name);
         }
         super::drivelist::right_click(&resp, key, d);
         if resp.clicked() {
@@ -335,13 +336,17 @@ fn spawn_maker() -> (mpsc::Sender<Job>, mpsc::Receiver<Done>) {
     let (tx, jobs) = mpsc::channel::<Job>();
     let (out, rx) = mpsc::channel();
     std::thread::spawn(move || {
-        for (key, conf, turn) in jobs {
+        let mut todo: Vec<Job> = Vec::new();
+        // what was asked for last is in view now; what was scrolled past waits
+        while let Some((key, conf, turn)) = todo.pop().or_else(|| jobs.recv().ok()) {
             // a broken picture must not end the thread
             let got =
                 std::panic::catch_unwind(|| thumbs::make(&key.0, key.1, conf.as_deref())).unwrap_or(thumbs::Got::None);
             if out.send((key, got, turn)).is_err() {
                 break;
             }
+            let new: Vec<Job> = jobs.try_iter().collect();
+            todo.extend(new.into_iter().rev());
         }
     });
     (tx, rx)

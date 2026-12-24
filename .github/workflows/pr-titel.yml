@@ -1,0 +1,27 @@
+# Der PR-Titel wird zum Commit auf main und bestimmt dort die nächste Version (tools/version.sh).
+name: PR-Titel
+
+on:
+  pull_request:
+    types: [opened, edited, reopened]
+
+permissions: {}
+
+concurrency:
+  group: pr-titel-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  title:
+    name: Art der Änderung
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - env:
+          TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          kinds='feat|fix|perf|refactor|docs|test|build|ci|chore|style|revert'
+          if ! printf '%s\n' "$TITLE" | grep -qE "^($kinds)(\([^)]*\))?!?: ."; then
+            echo "::error::Der Titel braucht vorn die Art der Änderung, zum Beispiel \"fix: Kopieren auf volle Datenträger\". Erlaubt: $kinds"
+            exit 1
+          fi

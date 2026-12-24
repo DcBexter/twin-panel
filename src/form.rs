@@ -60,11 +60,19 @@ pub fn window(ctx: &egui::Context, id: &str, title: &str, width: f32, body: impl
         .should_close()
 }
 
-/// A text field with the list of its earlier entries behind the arrow.
-pub fn field(ui: &mut egui::Ui, id: &str, text: &mut String, hist: &[String], width: f32) -> egui::Response {
+/// A text field with the list of its earlier entries behind the arrow. `name` is what a screen reader calls it.
+pub fn field(
+    ui: &mut egui::Ui,
+    id: &str,
+    name: &str,
+    text: &mut String,
+    hist: &[String],
+    width: f32,
+) -> egui::Response {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 2.0;
         let te = ui.add(egui::TextEdit::singleline(text).id_salt(id).desired_width(width - 22.0));
+        more::describe(&te, name);
         ui.add_enabled_ui(!hist.is_empty(), |ui| {
             ui.menu_button("▼", |ui| {
                 ui.set_max_width(width.max(240.0));

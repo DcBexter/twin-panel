@@ -10,10 +10,12 @@ Strg+\  Hauptverzeichnis
 Strg+Links / Strg+Rechts  Ordner unter dem Cursor im anderen Fenster zeigen
 Alt+Links / Alt+Rechts  zurück / vorwärts
 Alt+Ab  besuchte Ordner      Alt+Umschalt+Ab  alle besuchten Ordner
-In diesen Listen: tippen sucht      Entf  entfernen      Strg+Enter  in neuem Tab
+In diesen Listen: tippen  sucht einen Ordner
+In diesen Listen: Entf  nimmt den Eintrag aus der Liste
+In diesen Listen: Strg+Enter  öffnet den Ordner in einem neuen Tab
 Alt+F1 / Alt+F2  Laufwerk links / rechts wählen
 Alt+F11 / Alt+F12  Pfadzeile links / rechts
-Strg+D  Verzeichnismenü      Alt+F10  Verzeichnisbaum zum Wechseln
+Strg+D  Ordnerfavoriten      Alt+F10  Verzeichnisbaum zum Wechseln
 Strg+I  ins andere Fenster wechseln
 Strg+U  Fenster tauschen      Strg+Umschalt+U  samt Tabs tauschen
 F2, Strg+R  neu einlesen

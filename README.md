@@ -2,7 +2,7 @@
 
 <p align="center">
 <a href="../../releases/latest"><img src="https://img.shields.io/github/v/release/DcBexter/twin-panel?label=Version" alt="Version"></a>
-<a href="../../actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/DcBexter/twin-panel/ci.yml?branch=main&amp;label=Build" alt="Build"></a>
+<a href="../../actions/workflows/release.yml"><img src="https://img.shields.io/github/actions/workflow/status/DcBexter/twin-panel/release.yml?branch=main&amp;label=Build" alt="Build"></a>
 <a href="../../actions/workflows/github-code-scanning/codeql"><img src="https://img.shields.io/github/actions/workflow/status/DcBexter/twin-panel/github-code-scanning%2Fcodeql?label=Sicherheit" alt="Sicherheit"></a>
 <a href="../../releases"><img src="https://img.shields.io/github/downloads/DcBexter/twin-panel/total?label=Downloads" alt="Downloads"></a>
 <a href="https://ko-fi.com/DcBexter"><img src="https://img.shields.io/badge/Ko--fi-unterst%C3%BCtzen-FF5E5B?logo=kofi&amp;logoColor=white" alt="Ko-fi"></a>
@@ -37,7 +37,7 @@ Kopieren, vergleichen, synchronisieren, packen, umbenennen und FTP, alles auch �
 ## Gut zu wissen
 
 - **Updates:** Gibt es eine neue Version, erscheint oben rechts ein blauer Knopf. Macht sie Probleme, führt **Hilfe → Andere Version installieren** zu jeder früheren zurück.
-- **Datenschutz:** Alle Einstellungen und Listen bleiben auf dem eigenen Computer. Ins Internet geht das Programm nur für FTP-Verbindungen und um bei GitHub nach Updates zu suchen. Die Suche lässt sich unter **Hilfe → Über Twin Panel** abschalten.
+- **Datenschutz:** Alle Einstellungen und Listen bleiben auf dem eigenen Computer. Von selbst geht das Programm nur ins Internet, um bei GitHub nach Updates zu suchen. Das lässt sich unter **Hilfe → Über Twin Panel** abschalten. Alle anderen Verbindungen entstehen erst auf Wunsch: FTP, Netzlaufwerke und Downloads von einer Adresse.
 - **Entfernen:** in Windows unter **Einstellungen → Apps**, in Ubuntu und Debian mit `sudo apt remove twin-panel`, in Fedora mit `sudo dnf remove twin-panel`, in openSUSE mit `sudo zypper remove twin-panel`, sonst die Programmdatei löschen. Einstellungen, Listen und Vorschaubilder bleiben erhalten. Sie liegen alle in einem Ordner, der sich danach löschen lässt: `%APPDATA%\TwinPanel`, unter Linux `~/.config/twin-panel`. Nur Passwörter liegen unter Linux im Schlüsselbund des Systems, sofern es einen gibt.
 
 ---

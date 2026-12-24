@@ -50,6 +50,10 @@ impl App {
     /// Side `i` goes to a place of the history.
     pub fn go_spot(&mut self, i: usize, spot: &Path) {
         let text = spot.text();
+        let again = spot.to_path_buf();
+        if self.waits_for(spot, move |app| app.go_spot(i, &again)) {
+            return;
+        }
         if is_address(&text) {
             ftpdlg::open_address(self, &text, Some(i));
         } else if spot.is_dir() {
@@ -78,6 +82,10 @@ impl App {
             None => self.panels[i].dir.clone(),
         };
         let p = plain(&typed_path(&base, text));
+        let again = text.to_string();
+        if self.waits_for(&p, move |app| app.open_place(i, &again)) {
+            return;
+        }
         if p.is_dir() {
             return self.goto(i, p, None, None);
         }

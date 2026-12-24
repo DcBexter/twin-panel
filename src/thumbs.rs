@@ -141,9 +141,9 @@ pub fn viewer_line(s: &conf::Settings, name: &str, path: &Path) -> Option<String
         return None;
     }
     let r = s.recs("viewers").into_iter().find(|r| r.len() > 1 && !r[1].trim().is_empty() && ends(&r[0], name))?;
-    let (file, params) = (format!("\"{}\"", path.display()), r.get(2).map_or("", |p| p.trim()));
-    let args = if params.contains("%F") { params.replace("%F", &file) } else { format!("{params} {file}") };
-    Some(format!("\"{}\" {}", r[1].trim(), args.trim()))
+    let params = r.get(2).map_or("", |p| p.trim());
+    let args = crate::extra::put_path(params, &["%F"], &path.display().to_string());
+    Some(format!("\"{}\" {args}", r[1].trim()))
 }
 
 /// The longer side of a picture in the list, which is what the store and the makers count in.
@@ -588,22 +588,6 @@ pub fn conf_push(win: &mut conf::Win, key: &str, de: bool, rig: bool) -> bool {
                 "For columns of your own, tips and thumbnails; plugins add none.",
             )
             .into();
-        }
-        "plugins.wfx" => {
-            win.note = tr(
-                de,
-                "Dateisystem-Plugins lädt Twin Panel nicht; Server erreicht man über FTP (Strg+F).",
-                "Twin Panel loads no file system plugins; servers are reached by FTP (Ctrl+F).",
-            )
-            .into()
-        }
-        "plugins.laden" => {
-            win.note = tr(
-                de,
-                "Twin Panel lädt nichts aus dem Netz nach; Programme lassen sich unten eintragen.",
-                "Twin Panel downloads nothing; programs can be listed below.",
-            )
-            .into()
         }
         _ => return false,
     }

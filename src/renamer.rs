@@ -2,6 +2,7 @@
 //! counter, saved settings, the list of files, the run with its undo and the result list.
 //! `new_name` reads the masks for one file; the window draws the list and calls the engine.
 use super::{conf, ctl, egui, pos2, props, tr, App, HashMap, Panel, Path, PathBuf, Rect, RED};
+use crate::more::Tip as _;
 use crate::raw::{self, At, Raw};
 use crate::{form, fsops, more, tools};
 use chrono::TimeZone;
@@ -1520,7 +1521,7 @@ impl Renamer {
 
     /// The name mask: its field, the placeholder buttons and the plugin menu. Returns the field's id.
     fn name_mask(&mut self, ui: &mut egui::Ui, de: bool, hist: &[String], edits: &mut MaskEdits) -> egui::Id {
-        let id = form::field(ui, "renames.name", &mut self.rule.name, hist, 192.0).id;
+        let id = form::field(ui, "renames.name", tr(de, "Neuer Name", "New name"), &mut self.rule.name, hist, 192.0).id;
         egui::Grid::new("renames.keys.name").num_columns(2).spacing([4.0, 3.0]).show(ui, |ui| {
             if key_btn(ui, "[N] Name") {
                 edits.ins.push((0, "[N]".into()));
@@ -1549,7 +1550,7 @@ impl Renamer {
 
     /// The extension mask: its field and the placeholder buttons. Returns the field's id.
     fn ext_mask(&mut self, ui: &mut egui::Ui, de: bool, hist: &[String], edits: &mut MaskEdits) -> egui::Id {
-        let id = form::field(ui, "renames.ext", &mut self.rule.ext, hist, 88.0).id;
+        let id = form::field(ui, "renames.ext", tr(de, "Erweiterung", "Extension"), &mut self.rule.ext, hist, 88.0).id;
         if key_btn(ui, tr(de, "[E] Erw.", "[E] Ext.")) {
             edits.ins.push((1, "[E]".into()));
         }
@@ -1567,10 +1568,17 @@ impl Renamer {
     fn search(&mut self, ui: &mut egui::Ui, de: bool, hf: &[String], hr: &[String]) {
         egui::Grid::new("renames.search").num_columns(2).spacing([4.0, 3.0]).show(ui, |ui| {
             ui.label(tr(de, "Suchen nach:", "Search for:"));
-            form::field(ui, "renames.find", &mut self.rule.find, hf, 170.0);
+            form::field(ui, "renames.find", tr(de, "Suchen nach", "Search for"), &mut self.rule.find, hf, 170.0);
             ui.end_row();
             ui.label(tr(de, "Ersetzen durch:", "Replace with:"));
-            form::field(ui, "renames.replace", &mut self.rule.replace, hr, 170.0);
+            form::field(
+                ui,
+                "renames.replace",
+                tr(de, "Ersetzen durch", "Replace with"),
+                &mut self.rule.replace,
+                hr,
+                170.0,
+            );
             ui.end_row();
         });
         self.search_options(ui, de);
@@ -1583,27 +1591,27 @@ impl Renamer {
     fn search_options(&mut self, ui: &mut egui::Ui, de: bool) {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
-            ui.checkbox(&mut self.rule.match_case, "^").on_hover_text(tr(
+            ui.checkbox(&mut self.rule.match_case, "^").tip(tr(
                 de,
                 "Groß und klein unterscheiden",
                 "Tell capitals from small letters",
             ));
-            ui.checkbox(&mut self.rule.once, "1x").on_hover_text(tr(
+            ui.checkbox(&mut self.rule.once, "1x").tip(tr(
                 de,
                 "Nur das erste Vorkommen ersetzen",
                 "Replace only the first match",
             ));
-            ui.checkbox(&mut self.rule.in_ext, "[E]").on_hover_text(tr(
+            ui.checkbox(&mut self.rule.in_ext, "[E]").tip(tr(
                 de,
                 "Die Suche gilt auch für die Erweiterung",
                 "The search works in the extension too",
             ));
-            ui.checkbox(&mut self.rule.regex, "RegEx").on_hover_text(tr(
+            ui.checkbox(&mut self.rule.regex, "RegEx").tip(tr(
                 de,
                 "Suchen mit regulären Ausdrücken, $1 für Gruppen",
                 "Regular expressions, $1 for groups",
             ));
-            ui.add_enabled(self.rule.regex, egui::Checkbox::new(&mut self.rule.subst, "Subst.")).on_hover_text(tr(
+            ui.add_enabled(self.rule.regex, egui::Checkbox::new(&mut self.rule.subst, "Subst.")).tip(tr(
                 de,
                 "Nur den gefundenen Teil ersetzen, sonst den ganzen Namen",
                 "Replace only the found part, else the whole name",
@@ -1635,12 +1643,11 @@ impl Renamer {
         let de = app.de;
         let mut act = Act::None;
         ui.horizontal(|ui| {
-            ui.checkbox(&mut self.rule.number_dupes, tr(de, "Doppelte nummerieren", "Number duplicates"))
-                .on_hover_text(tr(
-                    de,
-                    "Gleiche neue Namen bekommen -2, -3 ... vor der Erweiterung",
-                    "Equal new names get -2, -3 ... before the extension",
-                ));
+            ui.checkbox(&mut self.rule.number_dupes, tr(de, "Doppelte nummerieren", "Number duplicates")).tip(tr(
+                de,
+                "Gleiche neue Namen bekommen -2, -3 ... vor der Erweiterung",
+                "Equal new names get -2, -3 ... before the extension",
+            ));
             if ui.button(tr(de, "Namenliste", "Name list")).clicked() {
                 let rows = self.rows(de);
                 self.list_win =
@@ -1649,7 +1656,7 @@ impl Renamer {
             ui.add_space(12.0);
             if ui
                 .button("⟲")
-                .on_hover_text(tr(de, "Liste neu laden: alte Reihenfolge", "Reload the list: original order"))
+                .tip(tr(de, "Liste neu laden: alte Reihenfolge", "Reload the list: original order"))
                 .clicked()
             {
                 self.items.sort_by_key(|x| x.ord);
@@ -1670,7 +1677,7 @@ impl Renamer {
             if chosen {
                 self.saved_choice(app, &names, cur, save_at);
             }
-            if ui.button("?").on_hover_text(tr(de, "Platzhalter erklären", "Explain the placeholders")).clicked() {
+            if ui.button("?").tip(tr(de, "Platzhalter erklären", "Explain the placeholders")).clicked() {
                 act = Act::Help;
             }
         });
@@ -1842,7 +1849,7 @@ impl Renamer {
         if ui.add_enabled(start_ok, egui::Button::new("Start!")).clicked() {
             act = Act::Start;
         }
-        if ui.button("↶").on_hover_text(tr(de, "Masken zurücksetzen", "Reset the masks")).clicked() {
+        if ui.button("↶").tip(tr(de, "Masken zurücksetzen", "Reset the masks")).clicked() {
             self.rule = Rule::default();
         }
         act
@@ -1882,7 +1889,7 @@ impl Renamer {
                 load = ui.button(tr(de, "Laden", "Load")).clicked();
                 edit = ui
                     .button(tr(de, "Im Editor", "In the editor"))
-                    .on_hover_text(tr(
+                    .tip(tr(
                         de,
                         "Öffnet die Liste im Editor. Dort speichern, dann hier \"Laden\".",
                         "Opens the list in the editor. Save it there, then \"Load\" here.",

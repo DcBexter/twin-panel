@@ -2,6 +2,7 @@
 //! multi-rename window, "<5-10>test[C]" stands for several names at once.
 use super::renamer::{made_name, Rule, Src};
 use super::{egui, tr, wire, Path};
+use crate::more::Tip as _;
 use regex::{Captures, Regex};
 use std::sync::LazyLock;
 
@@ -146,7 +147,7 @@ pub fn menu(ui: &mut egui::Ui, de: bool, text: &mut String) {
         }
     })
     .response
-    .on_hover_text(tr(de, "Platzhalter einfügen", "Insert a placeholder"));
+    .tip(tr(de, "Platzhalter einfügen", "Insert a placeholder"));
 }
 
 #[cfg(test)]

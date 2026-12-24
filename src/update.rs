@@ -354,8 +354,8 @@ impl App {
 
     /// Looks for an update once after the start, unseen, and takes in what it found.
     pub fn update_frame(&mut self, ctx: &egui::Context) {
-        // the tests never go to the internet
-        if self.shot.is_some() || cfg!(test) {
+        // the tests never go to the internet, and what someone built from the source is not offered the released program
+        if self.shot.is_some() || cfg!(test) || VERSION == "0.0.0" {
             return;
         }
         let now = chrono::Utc::now().timestamp();
@@ -936,7 +936,7 @@ mod tests {
         // the window says what is new, in all the versions between
         let new = |v: &str, notes: &str| Release { notes: notes.into(), ..old(v) };
         let all =
-            vec![new("99.0.0", "## Neu in 99\n- **Suche:** schneller"), new("98.0.0", "Text"), new("0.0.1", "alt")];
+            vec![new("99.0.0", "## Neu in 99\n- **Suche:** schneller"), new("98.0.0", "Text"), new("0.0.0", "alt")];
         r.app.tool(Fresh("99.0.0".into(), News::of(all, true)));
         r.settle();
         for t in ["Neu in 99", "Suche: schneller", "Neu in 98.0.0", "Text"] {

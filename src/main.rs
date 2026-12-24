@@ -253,7 +253,7 @@ const MENUS: &[(&str, &str, &[Item])] = &[
             ("Erzeuge Prüfsummen...", "Create checksums...", "", Some(Cmd::SumMake)),
             ("Verifiziere Prüfsummen", "Verify checksums", "", Some(Cmd::SumCheck)),
             SEP,
-            ("Exit", "Exit", "Alt+F4", Some(Cmd::Exit)),
+            ("Beenden", "Exit", "Alt+F4", Some(Cmd::Exit)),
         ],
     ),
     (
@@ -294,7 +294,7 @@ const MENUS: &[(&str, &str, &[Item])] = &[
             ("Name des Datenträgers...", "Name of the drive...", "", Some(Cmd::VolLabel)),
             ("System-Information...", "System information...", "", Some(Cmd::SysInfo)),
             ("Ordner abgleichen...", "Match folders...", "", Some(Cmd::Sync)),
-            ("Verzeichnisliste", "Directory hotlist", "Strg+D", Some(Cmd::Hotlist)),
+            ("Ordnerfavoriten", "Folder favourites", "Strg+D", Some(Cmd::Hotlist)),
             ("Zurück", "Go back", "Alt+Pfeil links", Some(Cmd::Back)),
             SEP,
             ("Kommandozeilenfenster öffnen", "Open command prompt window", "", Some(Cmd::Shell)),
@@ -341,11 +341,16 @@ const MENUS: &[(&str, &str, &[Item])] = &[
             ("Kurz", "Brief", "Strg+F1", Some(Cmd::Mode(1))),
             ("Lang", "Full", "Strg+F2", Some(Cmd::Mode(0))),
             ("Kommentare", "Comments", "Strg+Umschalt+F2", Some(Cmd::Mode(2))),
-            ("Verzeichnisbaum", "Tree", "Strg+F8", Some(Cmd::Tree)),
+            ("Verzeichnisbaum", "Folder tree", "Strg+F8", Some(Cmd::Tree)),
             ("Vorschaubilder", "Thumbnails", "Strg+Umschalt+F1", Some(Cmd::Mode(3))),
             ("Schnellansicht", "Quick view", "Strg+Q", Some(Cmd::Quick)),
             ("Vertikale Anordnung", "Vertical arrangement", "", Some(Cmd::Vertical)),
-            ("Verzeichnisbaum daneben", "Tree beside the lists", "Strg+Umschalt+F8", Some(Cmd::X(cmds::X::Sep(3)))),
+            (
+                "Verzeichnisbaum daneben",
+                "Folder tree beside the lists",
+                "Strg+Umschalt+F8",
+                Some(Cmd::X(cmds::X::Sep(3))),
+            ),
             SEP,
             ("Eigene Spalten...", "Columns of your own...", "Umschalt+F1", Some(Cmd::X(cmds::X::View(0)))),
             ("Ansichtsmodus...", "View mode...", "", Some(Cmd::X(cmds::X::VMode(100)))),
@@ -435,7 +440,7 @@ const TOOLS: &[Tool] = &[
     (1, Some(Cmd::Mode(1)), "Kurz", "Brief"),
     (2, Some(Cmd::Mode(0)), "Lang", "Full"),
     (3, Some(Cmd::Mode(3)), "Vorschaubilder", "Thumbnails"),
-    (4, Some(Cmd::Tree), "Verzeichnisbaum", "Tree"),
+    (4, Some(Cmd::Tree), "Verzeichnisbaum", "Folder tree"),
     GAP,
     (5, Some(Cmd::Branch), "Zweigansicht", "Branch view"),
     GAP,
@@ -476,7 +481,7 @@ const FKEYS: &[(&str, &str, Cmd)] = &[
     ("F6 Bewegen", "F6 Move", Cmd::Move),
     ("F7 Neuer Ordner", "F7 New Folder", Cmd::MkDir),
     ("F8 Löschen", "F8 Delete", Cmd::Delete),
-    ("Alt+F4 Exit", "Alt+F4 Exit", Cmd::Exit),
+    ("Alt+F4 Beenden", "Alt+F4 Exit", Cmd::Exit),
 ];
 
 const CMDS_DE: &str = include_str!("cmds_de.txt");
@@ -918,6 +923,34 @@ struct Busy {
     rx: mpsc::Receiver<Out>,
 }
 
+/// A message with the errors of the system in the window's language, and without their numbers.
+fn own_words(text: &str, de: bool) -> String {
+    const MARK: &str = " (os error ";
+    let mut out = text.to_string();
+    while let Some((at, code)) = out.find(MARK).and_then(|at| Some((at, out[at + MARK.len()..].split(')').next()?))) {
+        let end = at + MARK.len() + code.len() + 1;
+        let code = code.parse().unwrap_or(0);
+        let said = std::io::Error::from_raw_os_error(code).to_string();
+        let own = match code {
+            2 => tr(de, "Die Datei oder der Ordner wurde nicht gefunden.", "The file or folder was not found."),
+            3 if cfg!(windows) => tr(de, "Der Ordner wurde nicht gefunden.", "The folder was not found."),
+            5 if cfg!(windows) => tr(de, "Der Zugriff wurde verweigert.", "Access was denied."),
+            13 if cfg!(unix) => tr(de, "Der Zugriff wurde verweigert.", "Access was denied."),
+            32 if cfg!(windows) => {
+                tr(de, "Ein anderes Programm benutzt die Datei gerade.", "Another program is using the file.")
+            }
+            _ => "",
+        };
+        // the whole sentence of the system goes, where this program has its own
+        let end = end.min(out.len());
+        match out[..end].rfind(&said).filter(|_| !own.is_empty()) {
+            Some(from) => out.replace_range(from..end, own),
+            None => out.replace_range(at..end, ""),
+        }
+    }
+    out
+}
+
 /// What such a thread hands back.
 enum Out {
     /// title, text (empty = say nothing), reread the panels
@@ -1142,8 +1175,8 @@ impl App {
                 match line.split_once('=') {
                     Some(("lang", v)) => de = v != "en",
                     Some(("hidden", v)) => hidden = v == "1",
-                    Some(("left", v)) if raw::path(v).is_dir() => dirs[0] = raw::path(v),
-                    Some(("right", v)) if raw::path(v).is_dir() => dirs[1] = raw::path(v),
+                    Some(("left", v)) if fsops::worth_a_try(&raw::path(v)) => dirs[0] = raw::path(v),
+                    Some(("right", v)) if fsops::worth_a_try(&raw::path(v)) => dirs[1] = raw::path(v),
                     Some((k, v)) => more.push((k.into(), v.into())),
                     None => {}
                 }
@@ -1255,7 +1288,7 @@ impl App {
             ) + &self.conf_extra();
             folder::save(&p, &s)?;
             if let Some(p) = startargs::SERVERS.get() {
-                std::fs::write(p, self.servers_text())?;
+                folder::save(p, &self.servers_text())?;
             }
         } else {
             return Err(std::io::Error::other("No settings directory"));
@@ -1265,7 +1298,7 @@ impl App {
     }
 
     fn info(&mut self, title: &str, text: impl ToString) {
-        self.dlg = Dlg::Info { title: title.into(), text: text.to_string() };
+        self.dlg = Dlg::Info { title: title.into(), text: own_words(&text.to_string(), self.de) };
     }
 
     fn error(&mut self, e: impl ToString) {
@@ -1289,8 +1322,9 @@ impl App {
     fn reload(&mut self) {
         self.drives = fsops::drives();
         let hidden = self.hidden;
-        for p in &mut self.panels {
-            while p.load(hidden, None).is_err() {
+        for i in 0..2 {
+            while self.answers(i) && self.panels[i].load(hidden, None).is_err() {
+                let p = &mut self.panels[i];
                 // the connection is gone: back to the local folder
                 if p.remote.take().is_some() {
                     continue;
@@ -1319,6 +1353,12 @@ impl App {
         remote: Option<(String, String)>,
         focus: Option<&str>,
     ) {
+        if remote.is_none() {
+            let (d, z, f) = (dir.clone(), zip.clone(), focus.map(str::to_string));
+            if self.waits_for(&dir, move |app| app.goto(i, d, z, f.as_deref())) {
+                return;
+            }
+        }
         self.goto_hook(i, &dir);
         let hidden = self.hidden;
         let p = &mut self.panels[i];
@@ -1963,6 +2003,7 @@ impl App {
                 self.tabs.swap(0, 1);
                 self.tab.swap(0, 1);
                 self.quick = self.quick.map(|q| 1 - q);
+                self.x.watch.swap();
                 self.active = o;
                 self.save_conf();
             }
@@ -2180,9 +2221,9 @@ impl App {
             let text = format!(
                 "{} {}, {} {}\n{} Bytes ({})",
                 all.0,
-                tr(de, "Dateien", "files"),
+                tr(de, "Datei(en)", "file(s)"),
                 all.1,
-                tr(de, "Verzeichnisse", "folders"),
+                tr(de, "Verzeichnis(se)", "folder(s)"),
                 mech::thousands(all.2, &fmt),
                 mech::size_k(all.2, &fmt)
             );
@@ -2757,7 +2798,8 @@ impl App {
         self.complete(ui, &te, cmd);
         let drop = Rect::from_min_max(pos2(cmd.right() - 19.0, cmd.top() + 1.0), cmd.max - vec2(1.0, 1.0));
         chevron(&p, drop.center());
-        let resp = ctl(ui, drop, "cmdhist", Sense::click(), egui::Role::Button, "Drop Down Button");
+        let resp =
+            ctl(ui, drop, "cmdhist", Sense::click(), egui::Role::Button, tr(self.de, "Liste öffnen", "Open list"));
         self.cmd_hist_menu(&resp);
     }
 
@@ -2889,6 +2931,14 @@ impl App {
         more::list_font(true);
         let (mut hit, name_rect) = self.list_body(ui, &pass, &geo, &mut todo);
         more::list_font(false);
+        if self.x.watch.is_away(i) && self.panels[i].entries.is_empty() {
+            let text = tr(
+                pass.de,
+                "Kein Zugriff auf den Netzwerkordner. Er wird gelesen, sobald er erreichbar ist.",
+                "No access to the network folder. It is read as soon as it can be reached.",
+            );
+            ui.put(geo.list.shrink(24.0), egui::Label::new(text).wrap());
+        }
         // Shift+click marks the rows from the cursor to the clicked row, and does nothing else
         if let Some((row, mark, open)) = hit.as_mut().filter(|_| ui.input(|inp| inp.modifiers.shift)) {
             self.mark_span(i, self.panels[i].cursor, *row);
@@ -2944,7 +2994,7 @@ impl App {
 
     /// The folder last seen on drive `d`, or its root when the settings say so.
     fn drive_dir(&self, d: &Path) -> PathBuf {
-        let last = self.last_dir.get(&drive_name(d)).filter(|l| !self.opts.root_on_drive && l.is_dir());
+        let last = self.last_dir.get(&drive_name(d)).filter(|l| !self.opts.root_on_drive && fsops::there(l));
         last.map_or_else(|| d.to_path_buf(), Clone::clone)
     }
 
@@ -3051,7 +3101,15 @@ impl App {
         chevron(p, pos2(combo.right() - 10.0, combo.center().y));
         let resp = ctl(ui, combo, ("drive", i), Sense::click(), egui::Role::ComboBox, &format!("[-{drive}-]"));
         let drop = Rect::from_min_max(pos2(combo.right() - 16.0, combo.top() + 1.0), combo.max - vec2(1.0, 1.0));
-        let resp = resp | ctl(ui, drop, ("drivedrop", i), Sense::click(), egui::Role::Button, "Drop Down Button");
+        let resp = resp
+            | ctl(
+                ui,
+                drop,
+                ("drivedrop", i),
+                Sense::click(),
+                egui::Role::Button,
+                tr(self.de, "Liste öffnen", "Open list"),
+            );
         self.drive_menu(&resp, i);
         self.drive_readers(ui, combo.left_bottom(), resp.id, i);
         self.free_space(ui, pass, b, combo.right());
@@ -3070,13 +3128,14 @@ impl App {
     /// Linux: a button for every drive that is not mounted; true = one was chosen.
     #[cfg(all(unix, not(target_os = "macos")))]
     fn mount_buttons(&mut self, ui: &mut egui::Ui, i: usize, free: Vec<disks::Block>) -> bool {
+        use more::Tip as _;
         let de = self.de;
         let mut picked = false;
         for b in free {
             let name = if b.label.is_empty() { &b.dev } else { &b.label };
             let size = mech::size_text(b.size, self.opts.size_fmt, &self.opts.fmt);
             let verb = tr(de, "Einbinden", "Mount");
-            if ui.button(format!("{verb}: {name}  {size}")).on_hover_text(&b.dev).clicked() {
+            if ui.button(format!("{verb}: {name}  {size}")).tip(&b.dev).clicked() {
                 self.disk_mount(i, b);
                 picked = true;
             }
@@ -3087,13 +3146,14 @@ impl App {
     /// Linux: a button to eject or disconnect every drive that can be taken away; true = one was chosen.
     #[cfg(all(unix, not(target_os = "macos")))]
     fn unmount_buttons(&mut self, ui: &mut egui::Ui, gone: Vec<PathBuf>) -> bool {
+        use more::Tip as _;
         let de = self.de;
         let mut picked = false;
         for d in gone {
             let name = drive_caption(&d.display().to_string());
             let eject = sys::removable(&d) || sys::optical(&d);
             let verb = if eject { tr(de, "Auswerfen", "Eject") } else { tr(de, "Trennen", "Disconnect") };
-            if ui.button(format!("{verb}: {name}")).on_hover_text(d.display().to_string()).clicked() {
+            if ui.button(format!("{verb}: {name}")).tip(d.display().to_string()).clicked() {
                 self.disk_unmount(&d, eject);
                 picked = true;
             }
@@ -4260,6 +4320,7 @@ fn setup(ctx: &egui::Context) {
         s.spacing.interact_size.y = 17.0;
     });
     ctx.style_mut_of(egui::Theme::Light, |s| {
+        s.visuals.hyperlink_color = more::BLUE;
         s.visuals.widgets.noninteractive.fg_stroke.color = Color32::BLACK;
         s.visuals.widgets.inactive.fg_stroke.color = Color32::BLACK;
     });
@@ -4328,7 +4389,7 @@ fn main() -> eframe::Result {
         ftptemp::sweep(&std::env::temp_dir(), ftptemp::DAY);
     }
     viewport = saved_position(viewport, &conf);
-    let mut options = eframe::NativeOptions::default();
+    let mut options = eframe::NativeOptions { wgpu_options: graphics(), ..Default::default() };
     #[cfg(windows)]
     wired::watch_num_star(&mut options);
     if let Some(path) = &shot {
@@ -4360,6 +4421,22 @@ fn main() -> eframe::Result {
     arcwin::cleanup();
     pack::cleanup();
     done
+}
+
+/// Lists and text need little of the graphics card. The defaults are those of a game: they wake the fast card of a
+/// laptop and reserve memory in blocks of 64 and 128 MB. WGPU_POWER_PREF still chooses the card.
+fn graphics() -> eframe::WgpuConfiguration {
+    use eframe::egui_wgpu::{WgpuSetup, WgpuSetupCreateNew};
+    use eframe::wgpu::{MemoryHints, PowerPreference};
+    let mut setup = WgpuSetupCreateNew::without_display_handle();
+    setup.power_preference = PowerPreference::from_env().unwrap_or(PowerPreference::LowPower);
+    let device = setup.device_descriptor;
+    setup.device_descriptor = Arc::new(move |card| {
+        let mut wanted = device(card);
+        wanted.memory_hints = MemoryHints::MemoryUsage;
+        wanted
+    });
+    eframe::WgpuConfiguration { wgpu_setup: WgpuSetup::CreateNew(setup), ..Default::default() }
 }
 
 fn run_window(options: eframe::NativeOptions, app: eframe::AppCreator<'_>) -> eframe::Result {
@@ -4462,6 +4539,16 @@ mod e2e_viewer;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn errors_speak_the_language_of_the_window() {
+        let e = std::io::Error::from_raw_os_error(2);
+        let text = format!("a.txt: {e}\nb.txt: {e}\nc.txt: strange (os error 99999)");
+        let lost = "Die Datei oder der Ordner wurde nicht gefunden.";
+        assert_eq!(own_words(&text, true), format!("a.txt: {lost}\nb.txt: {lost}\nc.txt: strange"));
+        assert_eq!(own_words("cut off (os error 5", false), "cut off");
+        assert_eq!(own_words("nothing to do", true), "nothing to do");
+    }
 
     /// Runs the real window code without a window: keys go in, files on disk come out.
     #[test]

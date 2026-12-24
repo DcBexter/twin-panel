@@ -2,6 +2,7 @@
 //! server. Each panel and each tab has its own; copies of a tab share one.
 use super::{extra, ftp, ftpdlg, mpsc, tools, tr, App, Arc, Busy, Dlg, Duration, Entry, Instant, Mutex, Out, Panel};
 use ftp::{split_path, Ftp, Item, Login};
+use std::collections::HashSet;
 use std::io;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
@@ -189,14 +190,14 @@ impl Panel {
 
     /// What is marked (or under the cursor) as the server listed it.
     pub fn picked(&self) -> Vec<Item> {
-        let names = self.targets();
+        let names: HashSet<String> = self.targets().into_iter().collect();
         self.listed.iter().filter(|i| names.contains(&i.name)).cloned().collect()
     }
 
     /// What is marked, as the server listed it.
     pub fn marked_far(&self) -> impl Iterator<Item = Item> + '_ {
-        let on = |i: &&Item| self.entries.iter().any(|e| e.selected && e.name == i.name);
-        self.listed.iter().filter(on).cloned()
+        let on: HashSet<&str> = self.entries.iter().filter(|e| e.selected).map(|e| e.name.as_str()).collect();
+        self.listed.iter().filter(move |i| on.contains(i.name.as_str())).cloned()
     }
 
     /// Lets go of the server; the panel shows its folder of this computer again.

@@ -214,7 +214,7 @@ pub fn open(app: &mut App) {
 impl Win {
     fn body(&mut self, ui: &mut egui::Ui, de: bool, hist: &[String]) {
         ui.label(tr(de, "Adresse, zum Beispiel smb://server/freigabe:", "Address, for example smb://server/share:"));
-        form::field(ui, "net", &mut self.l.addr, hist, 380.0);
+        form::field(ui, "net", tr(de, "Adresse", "Address"), &mut self.l.addr, hist, 380.0);
         ui.checkbox(&mut self.l.anon, tr(de, "Als Gast, ohne Anmeldung", "As a guest, without a login"));
         ui.add_enabled_ui(!self.l.anon, |ui| {
             egui::Grid::new("net_login").num_columns(2).show(ui, |ui| {

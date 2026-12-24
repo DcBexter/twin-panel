@@ -16,9 +16,6 @@ pub fn limit(key: &str, de: bool) -> Option<&'static str> {
             "Wechsellaufwerke erkennt Twin Panel nur unter Windows und Linux; ein * im Feld gilt für alle Laufwerke.",
             "Twin Panel recognises removable drives on Windows and Linux only; a * in the field stands for all drives.",
         )),
-        "operation.nach_updates_suchen" => {
-            Some(tr(de, "Twin Panel hat keinen Update-Dienst im Netz.", "Twin Panel has no update service on the net."))
-        }
         #[cfg(all(unix, not(target_os = "macos")))]
         "operation.bewege_symbol_in" if std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty()) => Some(tr(
             de,
@@ -671,7 +668,7 @@ pub fn often_count(often: &mut Vec<(PathBuf, u32)>, dir: &Path, max: usize) {
 }
 
 /// `s` in at most `max` characters, the middle left out.
-fn shorten(s: &str, max: usize) -> String {
+pub fn shorten(s: &str, max: usize) -> String {
     let n = s.chars().count();
     if n <= max.max(8) {
         return s.to_string();
@@ -818,6 +815,10 @@ impl App {
         // a typed absolute folder (or one with ~ or %VAR%) or a server is opened, as if "cd" stood before it
         let typed = places::typed_path(&dir, line);
         let whole = line.starts_with(['~', '%']) || Path::new(line.trim_matches('"')).is_absolute();
+        let again = line.to_string();
+        if whole && self.waits_for(&typed, move |app| app.run_line(&again)) {
+            return;
+        }
         if (whole && typed.is_dir()) || places::is_address(line) {
             return self.open_place(a, line);
         }
@@ -1004,7 +1005,7 @@ impl App {
     }
 
     /// Forgets the often used folders, in memory and in their file.
-    fn clear_often(&mut self, win: &mut Win, de: bool) {
+    pub fn clear_often(&mut self, win: &mut Win, de: bool) {
         self.x.often.clear();
         if let Some(f) = often_file(&win.set).filter(|f| f.exists()) {
             let _ = often_write(&f, &[]);

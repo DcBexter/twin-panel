@@ -1,6 +1,7 @@
 //! The windows with a list to pick from: folders visited, tabs, command lines. Typing narrows the list, Del takes an
 //! entry off it.
 use super::{egui, form, more, tr, wired, App, Key, PathBuf};
+use crate::more::Tip as _;
 use std::collections::HashSet;
 
 enum Of {
@@ -136,8 +137,17 @@ impl ListWin {
     /// One row per hit; a double click takes it.
     fn hit_rows(&mut self, ui: &mut egui::Ui, hits: &[usize], act: &mut Option<Act>) {
         for n in hits {
-            let row = egui::Button::selectable(*n == self.cur, &self.rows[*n]).truncate();
-            let r = ui.add(row.min_size(egui::vec2(ui.available_width(), 0.0)));
+            // of a long path both ends tell more than the start alone
+            let (text, room) = (&self.rows[*n], ui.available_width() - 2.0 * ui.spacing().button_padding.x);
+            let font = egui::TextStyle::Button.resolve(ui.style());
+            let full = ui.painter().layout_no_wrap(text.clone(), font, egui::Color32::BLACK).size().x;
+            let fit = (text.chars().count() as f32 * room / full.max(1.0)) as usize;
+            let short = if full > room { wired::shorten(text, fit.saturating_sub(2)) } else { text.clone() };
+            let row = egui::Button::selectable(*n == self.cur, short).truncate();
+            let mut r = ui.add(row.min_size(egui::vec2(ui.available_width(), 0.0)));
+            if full > room {
+                r = r.tip(text);
+            }
             if r.clicked() {
                 self.cur = *n;
             }
