@@ -148,7 +148,7 @@ pub fn zip_cp(zip: &Path) -> Option<u32> {
 }
 
 /// The name of an entry: as the archive says, or its bytes read in the code page `cp`.
-pub fn zname<R: Read>(f: &zip::read::ZipFile<'_, R>, cp: Option<u32>) -> Option<String> {
+pub fn zname(f: &zip::read::ZipFileEntry<'_>, cp: Option<u32>) -> Option<String> {
     match cp {
         Some(cp) if !f.name_raw().is_ascii() => Some(
             crate::sys::decode(cp, f.name_raw()).unwrap_or_else(|| String::from_utf8_lossy(f.name_raw()).into_owned()),
@@ -191,17 +191,21 @@ fn filtered(only: &str, rel: &Path, is_dir: bool) -> bool {
     !only.is_empty() && !is_dir && !rel.file_name().is_some_and(|n| mech::wild(only, &n.to_string_lossy()))
 }
 
-fn open_zip(zip: &Path) -> io::Result<zip::ZipArchive<fs::File>> {
+/// An open ZIP file. What its directory tells of an entry comes from `by_index_data`, which reads nothing;
+/// `by_index_raw` goes to the entry itself, which takes minutes for a big archive on a network drive.
+type Zip = zip::ZipArchive<io::BufReader<fs::File>>;
+
+fn open_zip(zip: &Path) -> io::Result<Zip> {
     // other formats are read through their copy (see pack.rs)
-    zip::ZipArchive::new(fs::File::open(crate::pack::resolve(zip)?)?).map_err(oe)
+    zip::ZipArchive::new(io::BufReader::new(fs::File::open(crate::pack::resolve(zip)?)?)).map_err(oe)
 }
 
 /// One entry for reading, with the password typed for the archive where it is locked.
 fn entry<'a>(
-    ar: &'a mut zip::ZipArchive<fs::File>,
+    ar: &'a mut Zip,
     i: usize,
     pw: Option<&str>,
-) -> io::Result<zip::read::ZipFile<'a, fs::File>> {
+) -> io::Result<zip::read::ZipFile<'a, io::BufReader<fs::File>>> {
     use zip::result::ZipError as E;
     match pw {
         Some(p) => ar.by_index_decrypt(i, p.as_bytes()),
@@ -217,14 +221,14 @@ fn entry<'a>(
 /// Whether a ZIP file holds locked entries and nobody typed a password for it yet.
 pub fn zip_locked(zip: &Path) -> bool {
     crate::pack::pass(zip).is_none()
-        && open_zip(zip).is_ok_and(|mut ar| (0..ar.len()).any(|i| ar.by_index_raw(i).is_ok_and(|f| f.encrypted())))
+        && open_zip(zip).is_ok_and(|ar| (0..ar.len()).any(|i| ar.by_index_data(i).is_ok_and(|f| f.encrypted())))
 }
 
 /// Whether the password opens the archive: its first locked file is read to the end, which checks it.
 // ponytail: that file is read whole; a huge first file makes the answer wait
 pub fn zip_pass_ok(zip: &Path, pw: &str) -> bool {
     let Ok(mut ar) = open_zip(zip) else { return false };
-    let Some(i) = (0..ar.len()).find(|i| ar.by_index_raw(*i).is_ok_and(|f| f.encrypted() && !f.is_dir())) else {
+    let Some(i) = (0..ar.len()).find(|i| ar.by_index_data(*i).is_ok_and(|f| f.encrypted() && !f.is_dir())) else {
         return true;
     };
     entry(&mut ar, i, Some(pw)).is_ok_and(|mut f| io::copy(&mut f, &mut io::sink()).is_ok())
@@ -245,8 +249,8 @@ fn zip_time(d: zip::DateTime) -> Option<SystemTime> {
 
 /// The time of the newest entry in a ZIP file.
 pub fn zip_newest(zip: &Path) -> Option<SystemTime> {
-    let mut ar = zip::ZipArchive::new(fs::File::open(zip).ok()?).ok()?;
-    (0..ar.len()).filter_map(|i| ar.by_index_raw(i).ok()?.last_modified().and_then(zip_time)).max()
+    let ar = zip::ZipArchive::new(io::BufReader::new(fs::File::open(zip).ok()?)).ok()?;
+    (0..ar.len()).filter_map(|i| ar.by_index_data(i).ok()?.last_modified().and_then(zip_time)).max()
 }
 
 /// Whether a name can be written with the letters of the DOS code page of Western Europe alone.
@@ -289,13 +293,13 @@ fn named(
 
 /// Every name in an archive, and whether it is a folder.
 pub fn zip_names(zip: &Path) -> io::Result<Vec<(String, bool)>> {
-    let mut ar = open_zip(zip)?;
+    let ar = open_zip(zip)?;
     let cp = zip_cp(zip);
-    let one = |ar: &mut zip::ZipArchive<fs::File>, i| {
-        let f = ar.by_index_raw(i).ok()?;
+    let one = |i| {
+        let f = ar.by_index_data(i).ok()?;
         Some((zname(&f, cp)?, f.is_dir()))
     };
-    Ok((0..ar.len()).filter_map(|i| one(&mut ar, i)).collect())
+    Ok((0..ar.len()).filter_map(one).collect())
 }
 
 /// Where the bytes of each file lie in a ZIP file that only stores them, and how many there are.
@@ -391,12 +395,12 @@ fn entry_time(d: zip::DateTime) -> (i64, String) {
 
 /// The same, or with `branch` every file below `prefix`, named by its path from there with `/`, as in the archive.
 pub fn list_packed(zip: &Path, prefix: &str, branch: bool) -> io::Result<Vec<Entry>> {
-    let mut ar = open_zip(zip)?;
+    let ar = open_zip(zip)?;
     let mut out: Vec<Entry> = Vec::new();
     let mut dirs = HashSet::new();
     let cp = zip_cp(zip);
     for i in 0..ar.len() {
-        let Ok(f) = ar.by_index_raw(i) else { continue };
+        let Ok(f) = ar.by_index_data(i) else { continue };
         let Some(name) = zname(&f, cp) else { continue };
         let name = name.replace('\\', "/");
         let Some(rest) = name.strip_prefix(prefix) else {
@@ -466,7 +470,7 @@ pub fn read_head(path: &Path, inner: Option<&str>, max: u64) -> io::Result<Vec<u
     match inner {
         Some(name) => {
             let mut ar = open_zip(path)?;
-            let idx = place_of(&mut ar, zip_cp(path), name).ok_or_else(|| oe("not found in archive"))?;
+            let idx = place_of(&ar, zip_cp(path), name).ok_or_else(|| oe("not found in archive"))?;
             entry(&mut ar, idx, crate::pack::pass(path).as_deref())?.take(max).read_to_end(&mut buf)?;
         }
         None => {
@@ -478,25 +482,24 @@ pub fn read_head(path: &Path, inner: Option<&str>, max: u64) -> io::Result<Vec<u
 
 /// What a file in an archive is known by: its check sum and size.
 pub fn entry_mark(arc: &Path, name: &str) -> Option<(u32, u64)> {
-    let mut ar = open_zip(arc).ok()?;
-    let i = place_of(&mut ar, zip_cp(arc), name)?;
-    let f = ar.by_index_raw(i).ok()?;
+    let ar = open_zip(arc).ok()?;
+    let f = ar.by_index_data(place_of(&ar, zip_cp(arc), name)?).ok()?;
     Some((f.crc32(), f.size()))
 }
 
 /// Unpacks the file `name` of an archive into the folder `dir`, without its folders; the new file comes back.
 pub fn take_out(arc: &Path, name: &str, dir: &Path, stop: &AtomicBool) -> io::Result<PathBuf> {
     let mut ar = open_zip(arc)?;
-    let i = place_of(&mut ar, zip_cp(arc), name).ok_or_else(|| oe("not found in archive"))?;
+    let i = place_of(&ar, zip_cp(arc), name).ok_or_else(|| oe("not found in archive"))?;
     let leaf = safe_rel(name.rsplit('/').next().unwrap_or(name)).ok_or_else(|| oe(name))?;
     let to = dir.join(leaf);
     unpack_entry(&mut ar, i, crate::pack::pass(arc).as_deref(), &to, false, stop).map(|()| to)
 }
 
 /// The place of an entry in a ZIP file by the name the list shows.
-fn place_of(ar: &mut zip::ZipArchive<fs::File>, cp: Option<u32>, name: &str) -> Option<usize> {
+fn place_of(ar: &Zip, cp: Option<u32>, name: &str) -> Option<usize> {
     (0..ar.len())
-        .find(|i| ar.by_index_raw(*i).ok().and_then(|f| zname(&f, cp)).is_some_and(|n| n.replace('\\', "/") == name))
+        .find(|i| ar.by_index_data(*i).ok().and_then(|f| zname(&f, cp)).is_some_and(|n| n.replace('\\', "/") == name))
 }
 
 pub fn walk(p: &Path, f: &mut dyn FnMut(&Path, bool)) {
@@ -793,7 +796,7 @@ pub fn test_zip(zip: &Path, stop: &AtomicBool) -> io::Result<(usize, Vec<String>
             Ok(f) if f.is_dir() => {}
             Ok(mut f) => {
                 n += 1;
-                let name = zname(&f, zip_cp(zip)).unwrap_or_default();
+                let name = zname(&f.entry(), zip_cp(zip)).unwrap_or_default();
                 let got = io::copy(&mut crate::pack::Halt(&mut f, stop), &mut io::sink());
                 if let Err(e) = crate::pack::or_stopped(stop, got) {
                     bad.push(format!("{name}: {e}"));
@@ -1412,16 +1415,15 @@ const BIG: u64 = 4 << 20;
 /// Unpacks one entry: into a new file beside `dst`, which takes its name once it is whole.
 /// `broken`: a file whose data is damaged stays as far as it came.
 fn unpack_entry(
-    ar: &mut zip::ZipArchive<fs::File>,
+    ar: &mut Zip,
     i: usize,
     pass: Option<&str>,
     dst: &Path,
     broken: bool,
     stop: &AtomicBool,
 ) -> io::Result<()> {
-    let raw = ar.by_index_raw(i).map_err(oe)?;
+    let raw = ar.by_index_data(i).map_err(oe)?;
     let (mode, size) = (raw.unix_mode(), raw.size());
-    drop(raw);
     let f = entry(ar, i, pass)?;
     let when = f.last_modified().and_then(zip_time);
     let dir = dst.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
@@ -1528,7 +1530,7 @@ pub struct Job {
     cleared: Option<(PathBuf, bool)>,
     /// what the administrator could do about the failure that is asked about
     refused: Option<crate::admin::Op>,
-    zipr: Option<zip::ZipArchive<fs::File>>,
+    zipr: Option<Zip>,
     /// how many files were left out so far
     pub left_out: usize,
     pub zopt: ZipOpt,
@@ -1633,7 +1635,7 @@ impl Job {
     ) -> io::Result<Job> {
         let (only, paths, cp) = (plan.only.clone(), plan.paths, plan.cp.or_else(|| zip_cp(zip)));
         let mut job = Job { what: 4, plan, ..Default::default() };
-        let mut ar = open_zip(zip)?;
+        let ar = open_zip(zip)?;
         job.zip_at = crate::pack::resolve(zip)?;
         job.zopt.pass = crate::pack::pass(zip).unwrap_or_default();
         job.unpack_root = Some(dst.to_path_buf());
@@ -1645,7 +1647,7 @@ impl Job {
         let mut seen = HashSet::new();
         let names: Option<HashSet<&str>> = names.map(|n| n.iter().map(String::as_str).collect());
         for i in 0..ar.len() {
-            let Some((f, name)) = ar.by_index_raw(i).ok().and_then(|f| zname(&f, cp).map(|n| (f, n))) else {
+            let Some((f, name)) = ar.by_index_data(i).ok().and_then(|f| zname(&f, cp).map(|n| (f, n))) else {
                 left += 1;
                 continue;
             };
@@ -2099,7 +2101,7 @@ impl Job {
 
     /// Size and time of an entry of the archive that is unpacked.
     fn zip_info(&mut self, index: usize) -> Option<(u64, Option<SystemTime>)> {
-        let f = self.zipr.as_mut()?.by_index_raw(index).ok()?;
+        let f = self.zipr.as_ref()?.by_index_data(index).ok()?;
         Some((f.size(), f.last_modified().and_then(zip_time)))
     }
 
@@ -2132,7 +2134,7 @@ impl Job {
             Task::Link { index, dst } => self.run_link(*index, dst),
             Task::Folder { index, dst } => self.run_folder(*index, dst),
             Task::FolderEnd { index, dst } => {
-                let f = self.zipr.as_mut().ok_or_else(|| oe("archive not open"))?.by_index_raw(*index).map_err(oe)?;
+                let f = self.zipr.as_ref().ok_or_else(|| oe("archive not open"))?.by_index_data(*index).map_err(oe)?;
                 if let Some(t) = f.last_modified().and_then(zip_time) {
                     let _ = set_mtime(dst, t);
                 }
@@ -2309,7 +2311,7 @@ impl Job {
         let pass = Some(self.zopt.pass.clone()).filter(|p| !p.is_empty());
         let broken = self.conf.keep_broken;
         let ar = self.zipr.as_mut().ok_or_else(|| oe("archive not open"))?;
-        let size = ar.by_index_raw(index).map_err(oe)?.size();
+        let size = ar.by_index_data(index).map_err(oe)?.size();
         if let Some(s) = &mut self.size {
             s.0 += size;
         }
@@ -2318,7 +2320,7 @@ impl Job {
         }
         let zip = self.zip_at.clone();
         self.work.start(Task::Extract { index, dst: dst.clone() }, move |ctl| {
-            let mut ar = zip::ZipArchive::new(fs::File::open(zip)?).map_err(oe)?;
+            let mut ar = open_zip(&zip)?;
             unpack_entry(&mut ar, index, pass.as_deref(), &dst, broken, &ctl.stop).map(|()| Made::Done)
         });
         Ok(true)
