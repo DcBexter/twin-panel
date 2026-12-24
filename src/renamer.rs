@@ -1407,7 +1407,6 @@ const MORE: [(&str, &str, &str); 24] = [
 ];
 /// columns of the list: where each one starts, from the left edge
 const COL: [f32; 6] = [0.0, 170.0, 210.0, 380.0, 440.0, 580.0];
-const ROW: f32 = 18.0;
 /// columns of the list whose text is right-aligned
 const RIGHT_COL: [bool; 6] = [false, false, false, true, false, false];
 
@@ -1910,7 +1909,8 @@ impl Renamer {
         let rows = self.rows(de);
         let w = ui.available_width();
         let painter = ui.painter().clone();
-        let (hdr, click) = ui.allocate_exact_size(egui::vec2(w, ROW), egui::Sense::click());
+        let high = row_height(ui);
+        let (hdr, click) = ui.allocate_exact_size(egui::vec2(w, high), egui::Sense::click());
         if let (true, Some(at)) = (click.clicked(), click.interact_pointer_pos()) {
             self.sort((0..COL.len()).rfind(|c| at.x >= hdr.left() + COL[*c]).unwrap_or(0));
         }
@@ -1930,13 +1930,13 @@ impl Renamer {
         }
         // as high as the files need, as far as the program's window has room beside the rest of this one
         let room = ui.ctx().content_rect().height() - self.rest - 2.0 * step::L;
-        let h = room.min(self.items.len() as f32 * ROW).max(100.0);
+        let h = room.min(self.items.len() as f32 * high).max(100.0);
         self.list_h = h;
         let items = &self.items;
         let sel = &mut self.sel;
         // at once, not a little more each frame
         let area = egui::ScrollArea::vertical().min_scrolled_height(h).max_height(h);
-        area.auto_shrink([false, false]).show_rows(ui, ROW, items.len(), |ui, range| {
+        area.auto_shrink([false, false]).show_rows(ui, high, items.len(), |ui, range| {
             for i in range {
                 list_row(ui, w, sel, i, &items[i], &rows[i], text_col);
             }
@@ -2237,6 +2237,11 @@ impl form::Tool for Renamer {
     }
 }
 
+/// The height of a list row: it follows the font like the rows on a `more::sheet`, but lies closer.
+fn row_height(ui: &egui::Ui) -> f32 {
+    ui.text_style_height(&egui::TextStyle::Body).ceil().max(18.0)
+}
+
 /// Paints one cell of a list row: column `i` of the row `rect`, `w` wide at most, with the text `t`.
 fn cell(p: &egui::Painter, rect: Rect, w: f32, i: usize, t: &str, font: &egui::FontId, color: egui::Color32) {
     let x0 = rect.left() + COL[i];
@@ -2258,7 +2263,7 @@ fn list_row(
     text_col: egui::Color32,
 ) {
     let label = if row.new == it.name { it.name.clone() } else { format!("{} -> {}", it.name, row.new) };
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(w, ROW), egui::Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(w, row_height(ui)), egui::Sense::hover());
     let resp = ctl(ui, rect, ("renamer.row", i), egui::Sense::click(), egui::Role::ListBoxOption, &label);
     let p = ui.painter().clone();
     if *sel == Some(i) {
@@ -3062,7 +3067,7 @@ mod tests {
         r.mark(&files.iter().map(String::as_str).collect::<Vec<_>>());
         r.key(Key::M, CTRL);
         r.fill(0, "x[N]");
-        for (size, dpi, rows) in [((1084.0, 761.0), "96", 21), ((900.0, 600.0), "96", 12), ((1084.0, 761.0), "154", 9)]
+        for (size, dpi, rows) in [((1084.0, 761.0), "96", 21), ((900.0, 600.0), "96", 12), ((1084.0, 761.0), "154", 6)]
         {
             r.size = size.into();
             r.app.set.load("schrift.punkte_pro_zoll", "1");
@@ -3071,6 +3076,8 @@ mod tests {
             r.settle();
             let seen = r.labels(Role::ListBoxOption).iter().filter(|l| l.contains(" -> ")).count();
             assert!(seen >= rows, "{size:?}, {dpi} dpi: {seen} rows");
+            let row = r.find(Role::ListBoxOption, "f11.txt -> xf11.txt", 0).unwrap().1.height();
+            assert!(if dpi == "96" { row == 18.0 } else { row >= 27.0 }, "{dpi} dpi: rows {row} high");
             let last = r.find(Role::Button, "Schließen", 0).unwrap().1;
             assert!(last.bottom() < size.1 - step::L, "{size:?}, {dpi} dpi: the buttons are at {last:?}");
         }
