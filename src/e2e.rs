@@ -576,7 +576,8 @@ fn navigation() {
     r.click(Role::Button, if cfg!(windows) { "\\" } else { "/" }, 0);
     assert_eq!((r.app.active, r.dir(0)), (0, root.clone()));
 
-    // folder history
+    // folder history, wide enough for any temp folder
+    r.set("verlauf.breite", "2000");
     r.click(Role::Button, "Verlauf", 0);
     assert!(r.popup());
     r.click(Role::Button, &sub.display().to_string(), 0);

@@ -832,12 +832,19 @@ fn locked_tabs_close_after_a_question() {
     for d in ["a", "b"] {
         run(&mut r, "cm_OpenNewTab");
         r.go(0, d);
+        r.app.panels[0].x.title = format!("title {d}"); // without one the title is the folder too
     }
     run(&mut r, "cm_ToggleLockCurrentTab");
     r.app.tab_switch(0, 0);
     run(&mut r, "cm_SrcTabsList 1");
-    let dir = r.p("a").display().to_string();
-    assert!(r.nodes.iter().any(|n| n.1.label().is_some_and(|l| l.eq_ignore_ascii_case(&dir))), "folders, not titles");
+    // the list leaves out the middle of a long path
+    let dir = r.p("a").display().to_string().to_lowercase();
+    let is_dir = |l: &&str| match l.to_lowercase().split_once('…') {
+        Some((head, tail)) => head.len() > 3 && tail.len() > 3 && dir.starts_with(head) && dir.ends_with(tail),
+        None => l.to_lowercase() == dir,
+    };
+    let rows = r.labels(Role::Button);
+    assert!(rows.iter().any(is_dir), "folders, not titles: {rows:?}");
     r.key(Key::Escape, NONE);
     run(&mut r, "cm_CloseAllTabs 3");
     assert_eq!(r.app.tabs[0].len(), 3);
