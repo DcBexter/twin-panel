@@ -381,10 +381,13 @@ impl Lister<'_> {
     /// One file of the listing, when its name passes the filter.
     fn file(&mut self, src: &Path, dst: &Path, name: &str, len: u64) {
         if self.filter.files.is_empty() || mech::wild(&self.filter.files, name) {
-            self.found.bytes += len;
             self.found.tasks.push(match self.way {
                 Way::Delete => Task::Delete { path: src.to_path_buf(), trash: false },
-                way => Task::Copy { src: src.to_path_buf(), dst: dst.to_path_buf(), mv: way == Way::Move },
+                way => {
+                    // only what is copied or moved is counted off byte by byte
+                    self.found.bytes += len;
+                    Task::Copy { src: src.to_path_buf(), dst: dst.to_path_buf(), mv: way == Way::Move }
+                }
             });
         }
     }

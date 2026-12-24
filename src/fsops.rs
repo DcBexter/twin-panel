@@ -2721,7 +2721,9 @@ mod count_tests {
         assert_eq!(j.size, Some((8000, 8000)));
         let mut j = Job::delete("d", vec![base.join("to/counted")], false);
         (j.conf.precount, j.conf.ask_nonempty) = (true, false);
-        assert_eq!(run(j).found, Some((2, 2, 8000)));
+        let j = run(j);
+        // deleting moves no bytes: it goes by steps, and the window names what was counted
+        assert_eq!((j.found, j.size, j.progress()), (Some((2, 2, 8000)), None, 1.0));
         // room that is short is asked about; "skip" copies nothing
         let mut j = Job::copy("c", vec![(base.join("one.txt"), base.join("to/one.txt"))], false);
         j.tasks.push_front(Task::Space(base.join("to")));
