@@ -16,7 +16,7 @@ concurrency:
 
 jobs:
   version:
-    uses: DcBexter/rust-bausteine/.github/workflows/rust-vorbereiten.yml@af0d94923e9943b56c35e2b5b119b5ac95abd965
+    uses: DcBexter/rust-bausteine/.github/workflows/rust-vorbereiten.yml@21d785c2b3d96f4b89257c66343b893584480d46 # v0.4.1
 
   # neben dem Bauen statt davor, mit dem Zwischenspeicher der CI
   test:
@@ -27,7 +27,7 @@ jobs:
   pakete:
     needs: version
     if: needs.version.outputs.bauen == 'true'
-    uses: DcBexter/rust-bausteine/.github/workflows/rust-pakete.yml@af0d94923e9943b56c35e2b5b119b5ac95abd965
+    uses: DcBexter/rust-bausteine/.github/workflows/rust-pakete.yml@21d785c2b3d96f4b89257c66343b893584480d46 # v0.4.1
     with:
       name: Twin Panel
       programm: twin-panel
@@ -39,7 +39,7 @@ jobs:
     needs: [version, test, pakete]
     permissions:
       contents: write
-    uses: DcBexter/rust-bausteine/.github/workflows/rust-release.yml@af0d94923e9943b56c35e2b5b119b5ac95abd965
+    uses: DcBexter/rust-bausteine/.github/workflows/rust-release.yml@21d785c2b3d96f4b89257c66343b893584480d46 # v0.4.1
     with:
       name: Twin Panel
       tag: ${{ needs.version.outputs.tag }}

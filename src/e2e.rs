@@ -871,7 +871,7 @@ fn copy_move_rename_delete() {
     r.key(Key::Enter, NONE);
     r.click(Role::Button, "Alle", 0);
     r.wait();
-    assert!(r.calm());
+    assert!(r.calm(), "a window is open: {:?}", r.labels(Role::Label));
     assert_eq!(r.read("b/one.txt"), "HELLO3");
 
     // F6: move, and rename by giving a name
