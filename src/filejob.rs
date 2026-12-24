@@ -1863,6 +1863,18 @@ mod tests {
         assert_eq!(go("|*.txt", "3"), "/ b.bak deep/ deep/tmp/ only/ only/f.bin tmp/");
     }
 
+    /// Makes `at` a link to the folder `dir`, on Windows one that needs no special rights.
+    fn link_to(dir: &Path, at: &Path) {
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(dir, at).unwrap();
+        #[cfg(windows)]
+        assert!(crate::sys::quiet(Command::new("cmd").args(["/c", "mklink", "/J"]).arg(at).arg(dir))
+            .stdout(std::process::Stdio::null())
+            .status()
+            .unwrap()
+            .success());
+    }
+
     #[test]
     fn deleting_asks_about_what_is_protected_and_stops_at_links() {
         let t = tempfile::tempdir().unwrap();
@@ -1891,16 +1903,7 @@ mod tests {
         std::fs::create_dir_all(p("d")).unwrap();
         std::fs::create_dir_all(p("out")).unwrap();
         write(p("out/keep"), "k").unwrap();
-        #[cfg(unix)]
-        std::os::unix::fs::symlink(p("out"), p("d/link")).unwrap();
-        #[cfg(windows)]
-        assert!(crate::sys::quiet(
-            Command::new("cmd").args(["/c", "mklink", "/J"]).arg(p("d").join("link")).arg(p("out"))
-        )
-        .stdout(std::process::Stdio::null())
-        .status()
-        .unwrap()
-        .success());
+        link_to(&p("out"), &p("d").join("link"));
         let mut j = del();
         j.conf.ask_nonempty = false;
         assert_eq!((run(&mut j), p("d").exists(), p("out/keep").exists()), (None, false, true), "{:?}", j.err_text);
@@ -2046,6 +2049,32 @@ mod tests {
             assert_eq!((run(&mut j), &j.errors), (None, &vec![]));
             assert_eq!((p("d").exists(), j.left_out), (!yes, if yes { 0 } else { N + 1 }));
             assert!(j.work.started < 8, "{} threads", j.work.started);
+        }
+    }
+
+    /// A link in the target folder leads nothing of the archive out of it, neither to a free place nor over a file.
+    #[test]
+    fn unpacking_never_writes_through_a_link() {
+        let t = tempfile::tempdir().unwrap();
+        let p = |n: &str| t.path().join(n);
+        for d in ["s/sub", "to", "out"] {
+            std::fs::create_dir_all(p(d)).unwrap();
+        }
+        for n in ["s/new", "s/old", "s/sub/deep"] {
+            write(p(n), "from the archive").unwrap();
+        }
+        crate::fsops::zip_up(&[p("s")], &p("s.zip"), 6);
+        write(p("out/old"), "mine").unwrap();
+        link_to(&p("out"), &p("to").join("s"));
+        // rule 1: everything is replaced
+        let plan = Plan { over: 1, paths: true, ..Default::default() };
+        let mut j = Job::unpack_plan("t", &p("s.zip"), "", None, &p("to"), plan).unwrap();
+        assert_eq!(run(&mut j), None);
+        assert_eq!((names(&p("out")), read(p("out/old")).unwrap()), (vec!["old".to_string()], b"mine".to_vec()));
+        assert!(j.errors.iter().all(|e| e.ends_with(LINKED)), "{:?}", j.errors);
+        for n in ["new", "old", "sub"] {
+            let at = p("to").join("s").join(n).display().to_string();
+            assert!(j.errors.iter().any(|e| e.starts_with(&at)), "{n}: {:?}", j.errors);
         }
     }
 
