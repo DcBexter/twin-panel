@@ -1779,6 +1779,7 @@ impl Cmp {
                     tr(de, "Häufige Zeilen nicht zum Ausrichten nehmen", "Do not align by frequent lines"),
                 );
                 ui.menu_button(tr(de, "Weitere Regeln", "More rules"), |ui| {
+                    more::framed_boxes(ui);
                     let names = [
                         tr(de, "Leerzeichen ganz übergehen", "Pass over all spaces"),
                         tr(de, "Leere Zeilen übergehen", "Pass over blank lines"),

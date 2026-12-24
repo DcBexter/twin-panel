@@ -1039,6 +1039,7 @@ pub struct Find {
 /// A "+" with the properties to tick; `list` holds their English names with "," between them.
 fn prop_menu(ui: &mut egui::Ui, de: bool, list: &mut String, text_only: bool) {
     let r = ui.menu_button("+", |ui| {
+        more::framed_boxes(ui);
         egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| prop_checks(ui, de, list, text_only));
     });
     r.response.tip(tr(de, "Eigenschaften wählen", "Choose properties"));

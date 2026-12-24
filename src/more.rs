@@ -1209,6 +1209,12 @@ fn crumb_list(ui: &egui::Ui, c: &Crumb, side: usize, rows: &[String]) -> (Option
     (go, area.response.rect)
 }
 
+/// Gives the check boxes in a menu their border back. egui takes it away there, which leaves white on white.
+pub fn framed_boxes(ui: &mut egui::Ui) {
+    let style = ui.ctx().style_of(ui.theme());
+    ui.visuals_mut().widgets.inactive.bg_stroke = style.visuals.widgets.inactive.bg_stroke;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1217,6 +1223,22 @@ mod tests {
     #[test]
     fn distances_and_colours_come_from_the_shared_look() {
         look::check::sources(concat!(env!("CARGO_MANIFEST_DIR"), "/src"));
+    }
+
+    /// egui takes the border of a check box away in menus.
+    #[test]
+    fn check_boxes_in_a_menu_have_their_border() {
+        let ctx = egui::Context::default();
+        look::set_up(&ctx, look::Density::Compact);
+        let mut widths = [0.0; 2];
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            egui::containers::menu::menu_style(ui.style_mut());
+            widths[0] = ui.visuals().widgets.inactive.bg_stroke.width;
+            framed_boxes(ui);
+            widths[1] = ui.visuals().widgets.inactive.bg_stroke.width;
+        });
+        out.textures_delta.clear();
+        assert!(widths[0] == 0.0 && widths[1] > 0.0, "{widths:?}");
     }
 
     #[test]
