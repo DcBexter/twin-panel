@@ -292,10 +292,12 @@ mod tests {
         renamer::store(&mut r.app.set, "neu", &renamer::Rule { name: "x[N]".into(), ..Default::default() });
         r.on("a.txt");
         cmd(&mut r, "MULTIRENAME ==neu");
+        r.wait();
         assert!(r.calm() && r.has("xa.txt") && !r.has("a.txt"), "{:?}", r.names(0));
         // "=" renames and leaves the window open; settings that are missing rename nothing
         r.on("b.txt");
         cmd(&mut r, "MULTIRENAME =neu");
+        r.wait();
         assert!(matches!(r.app.dlg, Dlg::Tool(_)) && r.has("xb.txt"));
         r.key(Key::Escape, NONE);
         r.on("xb.txt");

@@ -1727,6 +1727,7 @@ fn multi_rename_and_comments() {
     r.fill(1, "[E]");
     assert!(r.sees(Role::ListBoxOption, "one.txt -> doc1.txt") && r.sees(Role::ListBoxOption, "two.txt -> doc2.txt"));
     r.click(Role::Button, "Start!", 0);
+    r.wait();
     assert!(matches!(r.app.dlg, Dlg::Tool(_)), "the window stays open after Start!");
     r.click(Role::Button, "Schließen", 0);
     assert!(r.calm());
@@ -2288,6 +2289,7 @@ fn branch_view_and_background_queue() {
     r.fill(0, "g[N]");
     assert!(r.sees(Role::ListBoxOption, "f.txt -> gf.txt"), "{:?}", r.labels(Role::ListBoxOption));
     r.click(Role::Button, "Start!", 0);
+    r.wait();
     r.click(Role::Button, "Schließen", 0);
     assert!(r.calm());
     assert!(r.has("src/x/deep/gf.txt") && !r.has("src/x/deep/f.txt") && !r.has("src/gf.txt"));
