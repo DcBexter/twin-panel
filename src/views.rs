@@ -9,6 +9,7 @@ use crate::raw::{At, Raw};
 use egui::Role;
 use std::fmt::Debug;
 use std::hash::Hash;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 /// File types shown as pictures (thumbnails, viewer).
 pub const PIC_EXT: [&str; 15] =
@@ -249,21 +250,31 @@ pub enum Kept {
     Text(String),
 }
 
-/// A picture to make: the file, its size and its time, the settings (None for the quick view) and the settings' turn.
-type Job = (Thumb, Option<Arc<thumbs::Conf>>, u32);
-/// A made picture with the turn it was asked in.
-type Done = (Thumb, thumbs::Got, u32);
+/// The pass of the window that asked for a picture last. It also tells apart two orders for the same picture.
+type Seen = Arc<AtomicU64>;
+/// A picture to make: the file, its size and its time, the settings (None for the quick view) and when it was in view.
+type Job = (Thumb, Option<Arc<thumbs::Conf>>, Seen);
+/// A made picture; None = it went out of view before its turn came.
+type Done = (Thumb, Option<thumbs::Got>, Seen);
+
+/// The passes of the window so far: what is in view was asked for in this one or the one before.
+fn pass(ctx: &egui::Context) -> u64 {
+    ctx.cumulative_pass_nr_for(egui::ViewportId::ROOT)
+}
+
+fn in_view(seen: &Seen, now: u64) -> bool {
+    seen.load(Relaxed) + 1 >= now
+}
 
 /// Small pictures of files, made in a thread of their own.
 #[derive(Default)]
 pub struct Pics {
-    map: HashMap<Thumb, Option<Kept>>,
+    map: HashMap<Thumb, (Option<Kept>, Seen)>,
     tx: Option<mpsc::Sender<Job>>,
     rx: Option<mpsc::Receiver<Done>>,
     pending: usize,
-    /// the settings the kept pictures were made with, and how often they changed
+    /// the settings the kept pictures were made with
     conf: Arc<thumbs::Conf>,
-    turn: u32,
 }
 
 impl Pics {
@@ -279,39 +290,51 @@ impl Pics {
     ) -> Option<Kept> {
         self.take_done(ctx);
         if let Some(c) = conf.filter(|c| **c != *self.conf) {
-            (self.conf, self.turn) = (Arc::new(c.clone()), self.turn + 1);
+            self.conf = Arc::new(c.clone());
             self.map.clear();
         }
         if self.pending > 0 {
             ctx.request_repaint_after(Duration::from_millis(100));
         }
         let key = (path.to_path_buf(), size, mtime);
-        if let Some(t) = self.map.get(&key) {
+        let now = pass(ctx);
+        if let Some((t, seen)) = self.map.get(&key) {
+            seen.store(now, Relaxed);
             return t.clone();
         }
-        // ponytail: everything is dropped once 500 pictures are kept; a least-recently-used list if folders get bigger
+        // ponytail: all that is out of view is dropped once 500 pictures are kept; a least-recently-used list if folders get bigger
         if self.map.len() > 500 {
-            self.map.clear();
+            self.map.retain(|_, (_, seen)| in_view(seen, now));
         }
         if self.tx.is_none() {
-            let (tx, rx) = spawn_maker();
+            let (tx, rx) = spawn_maker(ctx.clone());
             (self.tx, self.rx) = (Some(tx), Some(rx));
         }
-        let job = (key.clone(), conf.map(|_| self.conf.clone()), self.turn);
+        let seen = Arc::new(AtomicU64::new(now));
+        let job = (key.clone(), conf.map(|_| self.conf.clone()), seen.clone());
         if self.tx.as_ref().is_some_and(|tx| tx.send(job).is_ok()) {
             self.pending += 1;
         }
-        self.map.insert(key, None);
+        self.map.insert(key, (None, seen));
         None
     }
 
-    /// Takes in the pictures made since the last frame; ones made with settings that changed meanwhile are not kept.
+    /// Takes in the pictures made since the last frame. One that is no longer waited for is not kept: the settings
+    /// changed meanwhile, or it was dropped or forgotten.
     fn take_done(&mut self, ctx: &egui::Context) {
         let Some(rx) = &self.rx else {
             return;
         };
-        while let Ok((key, got, turn)) = rx.try_recv() {
+        while let Ok((key, got, seen)) = rx.try_recv() {
             self.pending = self.pending.saturating_sub(1);
+            if !self.map.get(&key).is_some_and(|k| Arc::ptr_eq(&k.1, &seen)) {
+                continue;
+            }
+            let Some(got) = got else {
+                // asked for again when it is in view
+                self.map.remove(&key);
+                continue;
+            };
             let kept = match got {
                 thumbs::Got::Pic(im, dims) => {
                     Some(Kept::Pic(ctx.load_texture(key.0.display().to_string(), im, Default::default()), dims))
@@ -319,9 +342,7 @@ impl Pics {
                 thumbs::Got::Text(t) => Some(Kept::Text(t)),
                 thumbs::Got::None => None,
             };
-            if turn == self.turn {
-                self.map.insert(key, kept);
-            }
+            self.map.insert(key, (kept, seen));
         }
     }
 
@@ -332,17 +353,17 @@ impl Pics {
 }
 
 /// The thread that makes pictures: jobs come in, the made pictures go out.
-fn spawn_maker() -> (mpsc::Sender<Job>, mpsc::Receiver<Done>) {
+fn spawn_maker(ctx: egui::Context) -> (mpsc::Sender<Job>, mpsc::Receiver<Done>) {
     let (tx, jobs) = mpsc::channel::<Job>();
     let (out, rx) = mpsc::channel();
     std::thread::spawn(move || {
         let mut todo: Vec<Job> = Vec::new();
-        // what was asked for last is in view now; what was scrolled past waits
-        while let Some((key, conf, turn)) = todo.pop().or_else(|| jobs.recv().ok()) {
+        // what was asked for last comes first; what was scrolled past or left is not made
+        while let Some((key, conf, seen)) = todo.pop().or_else(|| jobs.recv().ok()) {
             // a broken picture must not end the thread
-            let got =
-                std::panic::catch_unwind(|| thumbs::make(&key.0, key.1, conf.as_deref())).unwrap_or(thumbs::Got::None);
-            if out.send((key, got, turn)).is_err() {
+            let make = || thumbs::make(&key.0, key.1, conf.as_deref());
+            let got = in_view(&seen, pass(&ctx)).then(|| std::panic::catch_unwind(make).unwrap_or(thumbs::Got::None));
+            if out.send((key, got, seen)).is_err() {
                 break;
             }
             let new: Vec<Job> = jobs.try_iter().collect();
@@ -768,4 +789,55 @@ pub fn tree_ui(
         scrollbar(ui, p, track, (key, "scroll"), &mut tree.top, Extent { total: len, vis, horizontal: false });
     }
     (click, toggle)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// One pass of the window in which `names` are in view; how many of them are kept or waited for already.
+    fn show(ctx: &egui::Context, pics: &mut Pics, names: &[PathBuf]) -> usize {
+        let mut known = 0;
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            for n in names {
+                known += pics.map.contains_key(&(n.clone(), 64, 0)) as usize;
+                pics.get(ui.ctx(), n, 64, 0, None);
+            }
+        });
+        out.textures_delta.clear();
+        known
+    }
+
+    #[test]
+    fn only_thumbnails_in_view_are_made_and_kept() {
+        let dir = std::env::temp_dir().join(format!("twin-panel-pics-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // big enough to keep the thread busy while the rest is asked for and left
+        image::RgbImage::new(5000, 5000).save(dir.join("big.png")).unwrap();
+        let names = |a: usize, b: usize| (a..b).map(|n| dir.join(format!("{n}.png"))).collect::<Vec<_>>();
+        let (ctx, mut pics) = (egui::Context::default(), Pics::default());
+        show(&ctx, &mut pics, &[dir.join("big.png")]);
+        show(&ctx, &mut pics, &names(0, 50));
+        for _ in 0..3 {
+            show(&ctx, &mut pics, &[]);
+        }
+        let t = std::time::Instant::now();
+        while pics.pending > 0 {
+            assert!(t.elapsed() < Duration::from_secs(60));
+            std::thread::sleep(Duration::from_millis(5));
+            pics.take_done(&ctx);
+        }
+        assert!(pics.map.len() <= 1, "{} of a folder that was left", pics.map.len());
+
+        // what is in view stays, however much is scrolled past beside it
+        let view = names(0, 10);
+        show(&ctx, &mut pics, &view);
+        for n in 1..20 {
+            let mut all = view.clone();
+            all.extend(names(n * 100, n * 100 + 100));
+            assert_eq!(show(&ctx, &mut pics, &all), 10);
+            assert!(pics.map.len() <= 611, "{}", pics.map.len());
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }
