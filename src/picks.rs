@@ -330,8 +330,10 @@ impl form::Tool for TreeWin {
         let tree = &mut self.tree;
         let closed = form::window(ctx, "treewin", tr(de, "Verzeichnisbaum", "Folder tree"), 440.0, |ui| {
             tree_top_row(ui, de, have_es, &mut drive, &mut every, &items);
-            let (rect, _) = ui.allocate_exact_size(vec2(403.0, 289.0), Sense::hover());
+            let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 289.0), Sense::hover());
             let p = ui.painter().clone();
+            let (paper, edge) = (more::pal().paper, egui::Stroke::new(1.0, more::pal().edge));
+            p.rect(rect, 0.0, paper, edge, egui::StrokeKind::Outside);
             let (click, toggle) = views::tree_ui(
                 ui,
                 &p,
@@ -904,11 +906,16 @@ fn field(strings: &[(String, String)], key: &str) -> String {
     strings.iter().find(|(n, _)| n == key).map(|x| x.1.clone()).unwrap_or_default()
 }
 
-/// Bytes as "10,2 MB (10.704.608 bytes)" in the German style, else with the English separators.
+/// Bytes as "10,2 MB (10.704.608 Bytes)" in the German style, else with the English separators; small ones alone.
 fn size_text(n: u64, de: bool) -> String {
     let mb = format!("{:.1}", n as f64 / 1e6).replace('.', if de { "," } else { "." });
     let f = mech::Fmt { thousands: if de { '.' } else { ',' }, ..mech::Fmt::default() };
-    format!("{mb} MB ({} bytes)", mech::thousands(n, &f))
+    let bytes = format!("{} {}", mech::thousands(n, &f), tr(de, "Bytes", "bytes"));
+    if n < 100_000 {
+        bytes
+    } else {
+        format!("{mb} MB ({bytes})")
+    }
 }
 
 /// A time as "dd.mm.yyyy hh:mm:ss"; "–" when the system does not know it.
@@ -1177,7 +1184,7 @@ mod tests {
         r.settle();
         assert!(r.sees(Role::Label, "Ort:"));
         assert_eq!(form::state::<VersionWin>(&mut r.app.dlg).unwrap().size, 5);
-        assert!(size_text(5, true).ends_with("(5 bytes)"));
+        assert_eq!((size_text(5, true), size_text(5, false)), ("5 Bytes".into(), "5 bytes".into()));
         if cfg!(windows) {
             r.click(Role::Button, "Details", 0);
             assert!(r.sees(Role::Label, "Typ"));
@@ -1193,6 +1200,6 @@ mod tests {
             PathBuf::from(std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into())).join("notepad.exe");
         let w = VersionWin::new(&exe);
         assert!(w.strings.iter().any(|(k, v)| k == "ProductName" && !v.is_empty()), "{:?}", w.strings);
-        assert!(w.size > 0 && w.details_rows(true).iter().any(|(_, v)| v.contains("bytes")));
+        assert!(w.size > 0 && w.details_rows(true).iter().any(|(_, v)| v.contains("Bytes")));
     }
 }

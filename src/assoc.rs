@@ -1,6 +1,6 @@
 //! File associations: the system's ("Verknüpfen") and the program's own ("Eigene Dateizuordnungen").
 //! The system's file types go through `Store` (the registry on Windows, the xdg files on Linux, a
-//! stand-in in the tests). The program's own list is `Settings::recs("assoc")`; Enter and "Öffnen mit..."
+//! stand-in in the tests). The program's own list is `Settings::recs("assoc")`; Enter and "Öffnen mit …"
 //! look into it before the system's way.
 #[cfg(all(unix, not(target_os = "macos")))]
 use super::apps;
@@ -230,7 +230,7 @@ pub fn open_internal(app: &mut App, dir: &Path, name: &str) -> bool {
     true
 }
 
-/// "Öffnen mit...": the program's own actions for the file as a choice (those of the first matching
+/// "Öffnen mit …": the program's own actions for the file as a choice (those of the first matching
 /// entry, or of all of them when the box is on), the system's window last. False when no entry takes
 /// the file or the name is unsafe for a command line: the caller shows the system's window.
 pub fn open_with(app: &mut App, dir: &Path, name: &str) -> bool {
@@ -253,7 +253,7 @@ pub fn open_with(app: &mut App, dir: &Path, name: &str) -> bool {
     }
     let de = app.de;
     let n = lines.len();
-    opts.push(tr(de, "Mit dem System-Dialog...", "With the system's dialog...").to_string());
+    opts.push(tr(de, "Mit dem System-Dialog …", "With the system's dialog …").to_string());
     let (dir, title) = (dir.to_path_buf(), tr(de, "Öffnen mit", "Open with").to_string());
     app.choose(&title, opts, move |app, i| {
         if i < n {
@@ -573,7 +573,7 @@ impl Assoc {
             if ui
                 .add_enabled(
                     ready && !self.sel.is_empty(),
-                    egui::Button::new(tr(de, "Typ bearbeiten...", "Edit type...")),
+                    egui::Button::new(tr(de, "Typ bearbeiten …", "Edit type …")),
                 )
                 .clicked()
             {
@@ -800,10 +800,10 @@ impl TypeEdit {
 
     /// The buttons for the list of the actions.
     fn verb_buttons(&self, ui: &mut egui::Ui, has: bool, de: bool, act: &mut Option<Act>) {
-        if ui.button(tr(de, "Neu...", "New...")).clicked() {
+        if ui.button(tr(de, "Neu …", "New …")).clicked() {
             *act = Some(Act::New);
         }
-        if ui.add_enabled(has, egui::Button::new(tr(de, "Bearbeiten...", "Edit..."))).clicked() {
+        if ui.add_enabled(has, egui::Button::new(tr(de, "Bearbeiten …", "Edit …"))).clicked() {
             *act = Some(Act::Edit);
         }
         if more::push_if(ui, has, tr(de, "Löschen", "Delete")) {
@@ -1149,7 +1149,7 @@ impl Internal {
                 "File types (sort with Ctrl+Up/Down, change with <Space>):",
             ));
             ui.horizontal_top(|ui| {
-                self.list_box(ui, rows);
+                self.list_box(ui, rows, de);
                 self.side_buttons(ui, de, act);
             });
             ui.checkbox(
@@ -1164,10 +1164,13 @@ impl Internal {
     }
 
     /// The list of the entries in a box of fixed size.
-    fn list_box(&mut self, ui: &mut egui::Ui, rows: &[String]) {
+    fn list_box(&mut self, ui: &mut egui::Ui, rows: &[String], de: bool) {
         ui.allocate_ui_with_layout(egui::vec2(355.0, 260.0), egui::Layout::top_down(egui::Align::LEFT), |ui| {
             more::sheet(ui, |ui| {
                 let h = ui.spacing().interact_size.y;
+                if rows.is_empty() {
+                    ui.weak(tr(de, "Noch keine Einträge.", "No entries yet."));
+                }
                 egui::ScrollArea::vertical().id_salt("assoc.rules").auto_shrink([false, false]).show_rows(
                     ui,
                     h,
@@ -1188,10 +1191,10 @@ impl Internal {
     fn side_buttons(&self, ui: &mut egui::Ui, de: bool, act: &mut Option<Act>) {
         ui.vertical(|ui| {
             let has = !self.rows.is_empty();
-            if ui.button(tr(de, "Hinzufügen..", "Add..")).clicked() {
+            if more::push(ui, tr(de, "Hinzufügen …", "Add …")) {
                 *act = Some(Act::Add);
             }
-            if ui.add_enabled(has, egui::Button::new(tr(de, "Bearbeiten..", "Edit.."))).clicked() {
+            if more::push_if(ui, has, tr(de, "Bearbeiten …", "Edit …")) {
                 *act = Some(Act::Edit);
             }
             if more::push_if(ui, has, tr(de, "Löschen", "Delete")) {
@@ -1683,8 +1686,8 @@ mod tests {
         let mut r = Rig::plain("assoc_type", &[("a.txt", "x")]);
         r.app.tool(Assoc::new(Box::new(m.clone()), ".txt"));
         loaded(&mut r);
-        press(&mut r, "Typ bearbeiten...");
-        press(&mut r, "Neu...");
+        press(&mut r, "Typ bearbeiten …");
+        press(&mut r, "Neu …");
         r.fill(0, "print");
         r.fill(1, "notepad /p \"%1\"");
         press(&mut r, "OK");
@@ -1698,10 +1701,10 @@ mod tests {
     fn internal_window_adds_an_entry_and_opens_with_it() {
         let mut r = Rig::plain("assoc_internal", &[("a.md", "x")]);
         cmd(&mut r, "cm_InternalAssociate");
-        press(&mut r, "Hinzufügen..");
+        press(&mut r, "Hinzufügen …");
         r.fill(0, "*.md");
         press(&mut r, "OK");
-        press(&mut r, "Neu...");
+        press(&mut r, "Neu …");
         r.fill(0, "open");
         r.fill(1, "write \"%1\"");
         press(&mut r, "OK");

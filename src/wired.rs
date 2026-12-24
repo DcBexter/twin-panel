@@ -668,7 +668,7 @@ pub fn often_count(often: &mut Vec<(PathBuf, u32)>, dir: &Path, max: usize) {
 }
 
 /// `s` in at most `max` characters, the middle left out.
-fn shorten(s: &str, max: usize) -> String {
+pub fn shorten(s: &str, max: usize) -> String {
     let n = s.chars().count();
     if n <= max.max(8) {
         return s.to_string();

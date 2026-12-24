@@ -180,6 +180,9 @@ impl Win {
             | "automodus.modus" => Some(rule()),
             "" if !c.on && self.page == 8 => Some(own_mode()),
             "" if !c.on && self.page == 9 => Some(rule()),
+            "spalten.bearbeiten" | "spalten.kopieren" | "spalten.loeschen" => {
+                Some(self.sel[0] < self.set.recs("cols").len())
+            }
             _ => self.wired_live(c),
         }
     }

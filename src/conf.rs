@@ -1081,8 +1081,12 @@ impl Win {
         (ui.spacing_mut().item_spacing.y, ui.spacing_mut().interact_size.y) = (0.0, 13.0);
         ui.spacing_mut().button_padding = vec2(2.0, 0.0);
         let mut pick = None;
+        let items = self.items(c, sl.de);
+        if items.iter().all(String::is_empty) {
+            ui.weak(tr(sl.de, "Noch keine Einträge.", "No entries yet."));
+        }
         egui::ScrollArea::vertical().show(&mut ui, |ui| {
-            for (n, it) in self.items(c, sl.de).into_iter().enumerate().filter(|(_, it)| !it.is_empty()) {
+            for (n, it) in items.into_iter().enumerate().filter(|(_, it)| !it.is_empty()) {
                 if ui.selectable_label(cur == Some(n), it).clicked() {
                     pick = Some(n);
                 }

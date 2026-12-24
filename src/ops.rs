@@ -478,8 +478,8 @@ pub fn job_scope(de: bool, job: &Job) -> Option<String> {
     let (files, dirs, bytes) = job.found?;
     Some(format!(
         "{files} {}, {dirs} {}, {}",
-        tr(de, "Dateien", "files"),
-        tr(de, "Verzeichnisse", "folders"),
+        tr(de, "Datei(en)", "file(s)"),
+        tr(de, "Verzeichnis(se)", "folder(s)"),
         mb(bytes)
     ))
 }

@@ -601,6 +601,9 @@ fn list_rows(ui: &mut egui::Ui, v: &mut ListView) {
     let list = v.list;
     more::sheet(ui, |ui| {
         ui.set_width(341.0);
+        if list.is_empty() {
+            ui.weak(tr(v.de, "Noch keine Einträge.", "No entries yet."));
+        }
         egui::ScrollArea::vertical().max_height(300.0).auto_shrink(false).show(ui, |ui| {
             for i in rows(list) {
                 list_row(ui, v, i);

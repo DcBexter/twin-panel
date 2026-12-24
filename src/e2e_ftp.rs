@@ -774,7 +774,7 @@ fn rights_and_space_of_what_is_marked_on_the_server() {
     r.app.todo.push(Cmd::CalcSpace);
     r.settle();
     r.wait();
-    assert!(r.said().1.starts_with("2 Dateien, 1 Verzeichnisse\n8 Bytes"));
+    assert!(r.said().1.starts_with("2 Datei(en), 1 Verzeichnis(se)\n8 Bytes"));
     r.menu("Netz", "Befehl an den Server...");
     r.fill(0, "OPTS X");
     r.key(Key::Enter, NONE);

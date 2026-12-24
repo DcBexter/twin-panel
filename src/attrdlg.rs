@@ -841,7 +841,7 @@ impl Files {
         c.tree = more::push(ui, tr(de, "Verzeichnisbaum", "Folder tree"));
         ui.separator();
         ui.label(tr(de, "Codieren als", "Encode as"));
-        for (n, l) in [(0, "MIME (Base64)"), (1, "UUE-Codierung"), (2, "XXE-Codierung")] {
+        for (n, l) in [(0, "MIME (Base64)"), (1, "UUE"), (2, "XXE")] {
             ui.radio_value(&mut self.kind, n, l);
         }
     }
@@ -1705,7 +1705,11 @@ impl AttrWin {
     fn flags_group(&mut self, ui: &mut egui::Ui, de: bool) {
         ui.group(|ui| {
             ui.set_min_width(ui.available_width());
-            ui.weak(tr(de, "grau = unverändert, Haken = setzen", "grey = unchanged, tick = set"));
+            ui.weak(tr(
+                de,
+                "– = unverändert, Haken = setzen, leer = entfernen",
+                "– = unchanged, tick = set, empty = clear",
+            ));
             // the rights say it all
             #[cfg(all(unix, not(target_os = "macos")))]
             self.rights.ui(ui, de, self.sub);
@@ -1727,7 +1731,7 @@ impl AttrWin {
                     ui.label(tr(de, "Datum:", "Date:"));
                     ui.add(
                         egui::TextEdit::singleline(&mut self.date)
-                            .hint_text("dd.mm.yyyy")
+                            .hint_text(tr(de, "TT.MM.JJJJ", "dd.mm.yyyy"))
                             .min_size(egui::vec2(130.0, 0.0)),
                     );
                     if ui
@@ -2112,7 +2116,7 @@ mod tests {
         r.menu("Dateien", "Datei codieren...");
         r.click(Role::Button, "Abbrechen", 0);
         assert!(r.calm() && r.names(1).len() == 5);
-        for (kind, ext) in [("MIME (Base64)", "b64"), ("UUE-Codierung", "uue"), ("XXE-Codierung", "xxe")] {
+        for (kind, ext) in [("MIME (Base64)", "b64"), ("UUE", "uue"), ("XXE", "xxe")] {
             r.on("big.bin");
             r.menu("Dateien", "Datei codieren...");
             r.click(Role::RadioButton, kind, 0);

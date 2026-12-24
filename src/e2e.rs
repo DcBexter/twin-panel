@@ -1258,7 +1258,7 @@ fn search_and_viewer() {
     r.wait();
     let (title, text) = r.info();
     assert_eq!(title, "Speicherbedarf");
-    assert!(text.contains("2 Dateien") && text.contains("22 Bytes"), "{text}");
+    assert!(text.contains("2 Datei(en)") && text.contains("22 Bytes"), "{text}");
     r.key(Key::Escape, NONE);
     assert!(r.calm());
     r.menu("Dateien", "Speicherbedarf ermitteln...");
@@ -1485,9 +1485,9 @@ fn windows_tools_and_language() {
     // leaving
     r.key(Key::F4, ALT);
     assert!(std::mem::take(&mut r.closed));
-    r.click(Role::Button, "Alt+F4 Exit", 0);
+    r.click(Role::Button, "Alt+F4 Beenden", 0);
     assert!(std::mem::take(&mut r.closed));
-    r.menu("Dateien", "Exit");
+    r.menu("Dateien", "Beenden");
     assert!(r.closed);
 }
 
@@ -1619,7 +1619,7 @@ fn attributes_archive_test_and_compare() {
     // attributes and date of one file: a box is grey (unchanged), one tick sets, one more clears
     r.on("one.txt");
     r.menu("Dateien", "Dateiattribute ändern...");
-    assert!(r.sees(Role::Label, "grau = unverändert, Haken = setzen"));
+    assert!(r.sees(Role::Label, "– = unverändert, Haken = setzen, leer = entfernen"));
     // Linux has the write right of the owner instead of a read-only flag, and three fields for rights and owner
     let (flag, lock, first) =
         if cfg!(all(unix, not(target_os = "macos"))) { ("schreiben", 2, 3) } else { ("r  schreibgeschützt", 1, 0) };
@@ -1817,7 +1817,7 @@ fn split_combine_encode_decode() {
     r.menu("Dateien", "Datei codieren...");
     r.click(Role::Button, "Abbrechen", 0);
     assert!(r.calm() && r.names(1).len() == 5);
-    for (kind, ext) in [("MIME (Base64)", "b64"), ("UUE-Codierung", "uue"), ("XXE-Codierung", "xxe")] {
+    for (kind, ext) in [("MIME (Base64)", "b64"), ("UUE", "uue"), ("XXE", "xxe")] {
         r.on("big.bin");
         r.menu("Dateien", "Datei codieren...");
         r.click(Role::RadioButton, kind, 0);

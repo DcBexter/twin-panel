@@ -253,7 +253,7 @@ const MENUS: &[(&str, &str, &[Item])] = &[
             ("Erzeuge Prüfsummen...", "Create checksums...", "", Some(Cmd::SumMake)),
             ("Verifiziere Prüfsummen", "Verify checksums", "", Some(Cmd::SumCheck)),
             SEP,
-            ("Exit", "Exit", "Alt+F4", Some(Cmd::Exit)),
+            ("Beenden", "Exit", "Alt+F4", Some(Cmd::Exit)),
         ],
     ),
     (
@@ -481,7 +481,7 @@ const FKEYS: &[(&str, &str, Cmd)] = &[
     ("F6 Bewegen", "F6 Move", Cmd::Move),
     ("F7 Neuer Ordner", "F7 New Folder", Cmd::MkDir),
     ("F8 Löschen", "F8 Delete", Cmd::Delete),
-    ("Alt+F4 Exit", "Alt+F4 Exit", Cmd::Exit),
+    ("Alt+F4 Beenden", "Alt+F4 Exit", Cmd::Exit),
 ];
 
 const CMDS_DE: &str = include_str!("cmds_de.txt");
@@ -923,6 +923,34 @@ struct Busy {
     rx: mpsc::Receiver<Out>,
 }
 
+/// A message with the errors of the system in the window's language, and without their numbers.
+fn own_words(text: &str, de: bool) -> String {
+    const MARK: &str = " (os error ";
+    let mut out = text.to_string();
+    while let Some((at, code)) = out.find(MARK).and_then(|at| Some((at, out[at + MARK.len()..].split(')').next()?))) {
+        let end = at + MARK.len() + code.len() + 1;
+        let code = code.parse().unwrap_or(0);
+        let said = std::io::Error::from_raw_os_error(code).to_string();
+        let own = match code {
+            2 => tr(de, "Die Datei oder der Ordner wurde nicht gefunden.", "The file or folder was not found."),
+            3 if cfg!(windows) => tr(de, "Der Ordner wurde nicht gefunden.", "The folder was not found."),
+            5 if cfg!(windows) => tr(de, "Der Zugriff wurde verweigert.", "Access was denied."),
+            13 if cfg!(unix) => tr(de, "Der Zugriff wurde verweigert.", "Access was denied."),
+            32 if cfg!(windows) => {
+                tr(de, "Ein anderes Programm benutzt die Datei gerade.", "Another program is using the file.")
+            }
+            _ => "",
+        };
+        // the whole sentence of the system goes, where this program has its own
+        let end = end.min(out.len());
+        match out[..end].rfind(&said).filter(|_| !own.is_empty()) {
+            Some(from) => out.replace_range(from..end, own),
+            None => out.replace_range(at..end, ""),
+        }
+    }
+    out
+}
+
 /// What such a thread hands back.
 enum Out {
     /// title, text (empty = say nothing), reread the panels
@@ -1270,7 +1298,7 @@ impl App {
     }
 
     fn info(&mut self, title: &str, text: impl ToString) {
-        self.dlg = Dlg::Info { title: title.into(), text: text.to_string() };
+        self.dlg = Dlg::Info { title: title.into(), text: own_words(&text.to_string(), self.de) };
     }
 
     fn error(&mut self, e: impl ToString) {
@@ -2193,9 +2221,9 @@ impl App {
             let text = format!(
                 "{} {}, {} {}\n{} Bytes ({})",
                 all.0,
-                tr(de, "Dateien", "files"),
+                tr(de, "Datei(en)", "file(s)"),
                 all.1,
-                tr(de, "Verzeichnisse", "folders"),
+                tr(de, "Verzeichnis(se)", "folder(s)"),
                 mech::thousands(all.2, &fmt),
                 mech::size_k(all.2, &fmt)
             );
@@ -4292,6 +4320,7 @@ fn setup(ctx: &egui::Context) {
         s.spacing.interact_size.y = 17.0;
     });
     ctx.style_mut_of(egui::Theme::Light, |s| {
+        s.visuals.hyperlink_color = more::BLUE;
         s.visuals.widgets.noninteractive.fg_stroke.color = Color32::BLACK;
         s.visuals.widgets.inactive.fg_stroke.color = Color32::BLACK;
     });
@@ -4510,6 +4539,16 @@ mod e2e_viewer;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn errors_speak_the_language_of_the_window() {
+        let e = std::io::Error::from_raw_os_error(2);
+        let text = format!("a.txt: {e}\nb.txt: {e}\nc.txt: strange (os error 99999)");
+        let lost = "Die Datei oder der Ordner wurde nicht gefunden.";
+        assert_eq!(own_words(&text, true), format!("a.txt: {lost}\nb.txt: {lost}\nc.txt: strange"));
+        assert_eq!(own_words("cut off (os error 5", false), "cut off");
+        assert_eq!(own_words("nothing to do", true), "nothing to do");
+    }
 
     /// Runs the real window code without a window: keys go in, files on disk come out.
     #[test]

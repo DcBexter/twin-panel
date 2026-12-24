@@ -1060,7 +1060,7 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     ("verlauf.verlauf_zeigen", "26"),
     ("verlauf.verzeichnisverlauf_ausduenne", "1"),
     ("viewer.editor", "notepad.exe"),
-    ("viewer.extern", "none"),
+    ("viewer.extern", ""),
     ("viewer.plugins_ftp_geaenderte", "0"),
     ("viewer.taste_intern", "1"),
     ("viewer.terminal", ""),
