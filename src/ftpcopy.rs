@@ -1184,7 +1184,7 @@ fn clash_files(ui: &mut egui::Ui, de: bool, c: &Clash, fmt: &mech::Fmt) {
         ui.label(side(s));
     }
     if !c.why.is_empty() {
-        ui.colored_label(egui::Color32::RED, c.why);
+        ui.colored_label(ui.visuals().error_fg_color, c.why);
     }
 }
 

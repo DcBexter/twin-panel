@@ -101,6 +101,7 @@ use eframe::egui::{
 };
 use fsops::{Entry, Job};
 use icons::{icon, icon_at};
+use rust_bausteine::look;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -2605,6 +2606,7 @@ impl App {
         let scale = ui.ctx().pixels_per_point() as f64;
         egui::MenuBar::new().ui(ui, |ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
+            // look: as wide as the menu bar of Windows
             ui.spacing_mut().button_padding.x = 6.5;
             ui.ctx().accesskit_node_builder(ui.unique_id(), |n| {
                 n.set_role(egui::Role::MenuBar);
@@ -3513,6 +3515,7 @@ impl App {
                     rr,
                     egui::TextEdit::singleline(buf)
                         .id(egui::Id::unique("rename"))
+                        // look: a name is changed in its row
                         .margin(egui::Margin::symmetric(2, 1))
                         .desired_width(f32::INFINITY),
                 );
@@ -4089,7 +4092,9 @@ fn paint_menu_cell(
     } else if frame && pic.is_some() && hovered {
         // a raised edge: light above and left, dark below and right
         let e = b.expand(1.0);
+        // look: light falls on a raised edge
         p.line_segment([e.left_bottom(), e.left_top()], Stroke::new(1.0, Color32::WHITE));
+        // look: light falls on a raised edge
         p.line_segment([e.left_top(), e.right_top()], Stroke::new(1.0, Color32::WHITE));
         p.line_segment([e.right_top(), e.right_bottom()], Stroke::new(1.0, rgb(110, 110, 110)));
         p.line_segment([e.right_bottom(), e.left_bottom()], Stroke::new(1.0, rgb(110, 110, 110)));
@@ -4304,6 +4309,8 @@ impl eframe::App for App {
 }
 
 fn setup(ctx: &egui::Context) {
+    look::set_up(ctx, look::Density::Compact);
+    more::keep_widgets(ctx);
     more::set_fonts(ctx, None);
     ctx.set_theme(egui::Theme::Light);
     // one wheel notch = 3 rows
@@ -4314,13 +4321,10 @@ fn setup(ctx: &egui::Context) {
                 font.size = 12.0;
             }
         }
-        s.spacing.button_padding = vec2(6.0, 1.0);
-        s.spacing.interact_size.y = 17.0;
-    });
-    ctx.style_mut_of(egui::Theme::Light, |s| {
-        s.visuals.hyperlink_color = more::BLUE;
-        s.visuals.widgets.noninteractive.fg_stroke.color = Color32::BLACK;
-        s.visuals.widgets.inactive.fg_stroke.color = Color32::BLACK;
+        // look: the main window is as dense as the lists in it
+        (s.spacing.button_padding, s.spacing.interact_size.y) = (vec2(6.0, 1.0), 17.0);
+        // a path or an error in a dialog can be copied
+        s.interaction.selectable_labels = true;
     });
 }
 

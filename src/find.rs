@@ -9,6 +9,7 @@ use crate::place::Place;
 use crate::raw::{self, At, Raw};
 use chrono::Datelike;
 use regex::{Regex, RegexBuilder};
+use rust_bausteine::look::step;
 use std::collections::BTreeSet;
 use std::io::Read as _;
 use std::sync::atomic::{AtomicBool, AtomicUsize};
@@ -1342,7 +1343,7 @@ impl Find {
         let q = &mut self.q;
         ui.horizontal(|ui| {
             ui.checkbox(&mut q.regex, "RegEx");
-            ui.add_space(24.0);
+            ui.add_space(step::XL);
             let marked = egui::Checkbox::new(&mut q.only_marked, tr(de, "Nur im Markierten", "Only in what is marked"));
             ui.add_enabled(!self.marked.is_empty(), marked);
         });
@@ -1351,6 +1352,7 @@ impl Find {
             ui.checkbox(&mut q.archives, tr(de, "Auch in Archiven", "In archives too"));
         });
         ui.horizontal(|ui| {
+            // look: below the fields of the rows above
             ui.add_space(84.0);
             ui.label(tr(de, "Unterordner:", "Subfolders:"));
             let levels = tr(de, "Ebene(n)", "level(s)");
@@ -1508,13 +1510,13 @@ impl Find {
         ui.checkbox(&mut q.dup, tr(de, "Doppelte Dateien finden", "Find files that exist twice"));
         ui.add_enabled_ui(q.dup, |ui| {
             ui.horizontal(|ui| {
-                ui.add_space(18.0);
+                ui.add_space(step::XL);
                 ui.checkbox(&mut q.dup_name, tr(de, "gleicher Name", "same name"));
                 ui.checkbox(&mut q.dup_size, tr(de, "gleiche Größe", "same size"));
                 ui.checkbox(&mut q.dup_content, tr(de, "mit demselben Inhalt", "with the same content"));
             });
             ui.horizontal(|ui| {
-                ui.add_space(18.0);
+                ui.add_space(step::XL);
                 ui.checkbox(&mut q.dup_fields, tr(de, "mit derselben Angabe:", "with the same detail:"));
                 ui.add_enabled_ui(q.dup_fields, |ui| {
                     prop_menu(ui, de, &mut q.dup_props, false);
@@ -1528,7 +1530,7 @@ impl Find {
         let q = &mut self.q;
         ui.horizontal(|ui| {
             ui.checkbox(&mut q.rules_on, tr(de, "Nach Angaben suchen", "Search by details"));
-            ui.add_space(16.0);
+            ui.add_space(step::L);
             ui.label(tr(de, "Kombinieren mit:", "Combine with:"));
             ui.radio_value(&mut q.any, false, tr(de, "alle müssen zutreffen", "all must hold"));
             ui.radio_value(&mut q.any, true, tr(de, "eine genügt", "one is enough"));
@@ -1629,6 +1631,7 @@ impl Find {
     fn results_nav(&mut self, ui: &mut egui::Ui, de: bool, running: bool) {
         ui.horizontal(|ui| {
             ui.label(tr(de, "Suchergebnisse:", "Search results:"));
+            // look: away from the text, the buttons belong to the list
             ui.add_space(120.0);
             let old = ui.add_enabled(!running && !self.older.is_empty(), egui::Button::new("<")).tip(tr(
                 de,

@@ -140,7 +140,7 @@ impl ListWin {
             // of a long path both ends tell more than the start alone
             let (text, room) = (&self.rows[*n], ui.available_width() - 2.0 * ui.spacing().button_padding.x);
             let font = egui::TextStyle::Button.resolve(ui.style());
-            let full = ui.painter().layout_no_wrap(text.clone(), font, egui::Color32::BLACK).size().x;
+            let full = ui.painter().layout_no_wrap(text.clone(), font, egui::Color32::PLACEHOLDER).size().x;
             let fit = (text.chars().count() as f32 * room / full.max(1.0)) as usize;
             let short = if full > room { wired::shorten(text, fit.saturating_sub(2)) } else { text.clone() };
             let row = egui::Button::selectable(*n == self.cur, short).truncate();

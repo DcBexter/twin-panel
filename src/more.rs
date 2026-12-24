@@ -4,6 +4,7 @@ use super::{
     Panel, Path, PathBuf, Rect, Stroke, StrokeKind, Tree,
 };
 use crate::raw::{At, Raw};
+use rust_bausteine::look::{self, step};
 use std::cell::RefCell;
 use std::io::{Read, Seek};
 
@@ -176,11 +177,7 @@ fn family(n: usize) -> egui::FontFamily {
 
 /// Registers the fonts of the settings; every family exists from the start, so a `FontId` naming one is always valid.
 pub fn set_fonts(ctx: &egui::Context, m: Option<&More>) {
-    let mut fonts = egui::FontDefinitions::default();
-    if let Ok(b) = std::fs::read("C:\\Windows\\Fonts\\segoeui.ttf") {
-        fonts.font_data.insert("ui".into(), Arc::new(egui::FontData::from_owned(b)));
-        fonts.families.entry(egui::FontFamily::Proportional).or_default().insert(0, "ui".into());
-    }
+    let mut fonts = look::fonts();
     let base = fonts.families.get(&egui::FontFamily::Proportional).cloned().unwrap_or_default();
     let mono = fonts.families.get(&egui::FontFamily::Monospace).cloned().unwrap_or_default();
     // 4 and 5 are the viewer's fixed-width fonts
@@ -209,19 +206,22 @@ pub fn set_fonts(ctx: &egui::Context, m: Option<&More>) {
 
 /// The style of the dialogs (true) or of the main window (false): the font and its size.
 pub fn style(ctx: &egui::Context, m: &More, on: bool) {
-    let (fam, size) =
-        if on { (family(2), 12.0 * m.scale) } else { (family(1), m.fonts[1].as_ref().map_or(12.0, |f| px(f.2))) };
-    let k = size / 12.0;
+    let (fam, size) = if on {
+        (family(2), DIALOG.text * m.scale)
+    } else {
+        (family(1), m.fonts[1].as_ref().map_or(12.0, |f| px(f.2)))
+    };
+    let k = size / if on { DIALOG.text } else { 12.0 };
     ctx.all_styles_mut(|s| {
         for (ts, font) in s.text_styles.iter_mut() {
             if !matches!(ts, egui::TextStyle::Heading | egui::TextStyle::Monospace) {
                 *font = FontId::new(size, fam.clone());
             }
         }
-        // the main window is dense like the lists in it; the dialogs leave room around what is clicked
+        // look: the main window is as dense as the lists in it
         let sp = &mut s.spacing;
         (sp.interact_size.y, sp.button_padding, sp.item_spacing) = if on {
-            ((22.0 * k).round(), vec2(10.0 * k, 3.0 * k), vec2(8.0 * k, 4.0 * k))
+            ((DIALOG.height * k).round(), vec2(DIALOG.inside, step::XS) * k, DIALOG.between * k)
         } else {
             ((17.0 * k).round(), vec2(6.0, 1.0), vec2(8.0, 3.0))
         };
@@ -229,46 +229,20 @@ pub fn style(ctx: &egui::Context, m: &More, on: bool) {
     });
 }
 
-/// Buttons, fields and lists of the dialogs: white with a thin edge, blue under the mouse. The main window has flat ones.
+/// Buttons, fields and lists: those of the shared look in the dialogs, flat ones in the main window.
 fn widgets(v: &mut egui::Visuals, on: bool) {
-    let std = if v.dark_mode { egui::Visuals::dark() } else { egui::Visuals::light() };
-    let ink = v.widgets.inactive.fg_stroke;
-    (v.widgets.inactive, v.widgets.hovered) = (std.widgets.inactive, std.widgets.hovered);
-    (v.widgets.active, v.widgets.open) = (std.widgets.active, std.widgets.open);
-    (v.widgets.inactive.fg_stroke, v.text_edit_bg_color) = (ink, std.text_edit_bg_color);
-    // the labels are as easy to read as the buttons
+    if let Some(w) = WIDGETS.with_borrow(|w| w[usize::from(v.dark_mode)].clone()) {
+        v.widgets = w;
+    }
+    // the settings may name another colour for the text
     v.widgets.noninteractive.fg_stroke.color = pal().ink;
-    if on {
-        framed(v);
+    if !on {
+        (v.widgets.inactive.weak_bg_fill, v.widgets.inactive.bg_stroke) = (Color32::TRANSPARENT, Stroke::NONE);
     }
 }
 
-/// The look of `widgets` for one style.
-pub fn framed(v: &mut egui::Visuals) {
-    let looks = if v.dark_mode {
-        [
-            (rgb(56, 56, 56), rgb(96, 96, 96)),
-            (rgb(66, 76, 88), rgb(80, 150, 215)),
-            (rgb(48, 84, 120), rgb(110, 175, 235)),
-        ]
-    } else {
-        v.text_edit_bg_color = Some(Color32::WHITE);
-        [
-            (rgb(253, 253, 253), rgb(200, 200, 200)),
-            (rgb(224, 238, 249), rgb(0, 120, 212)),
-            (rgb(204, 228, 247), rgb(0, 84, 153)),
-        ]
-    };
-    let w = &mut v.widgets;
-    let states = [(&mut w.inactive, looks[0]), (&mut w.hovered, looks[1]), (&mut w.active, looks[2])];
-    for (s, (fill, edge)) in states.into_iter().chain([(&mut w.open, (looks[0].0, looks[1].1))]) {
-        (s.weak_bg_fill, s.bg_fill, s.bg_stroke) = (fill, fill, Stroke::new(1.0, edge));
-        (s.corner_radius, s.expansion) = (3.0.into(), 0.0);
-    }
-}
-
-/// Headings on light ground.
-pub const BLUE: Color32 = rgb(0, 84, 153);
+/// What the dialogs are drawn with.
+const DIALOG: look::Sizes = look::Density::Compact.sizes();
 
 /// What a screen reader says about a control beside its name.
 pub fn describe(r: &egui::Response, text: &str) {
@@ -305,6 +279,7 @@ pub fn modal(ctx: &egui::Context, id: &str) -> egui::Modal {
     // as big as it turned out in the frame before
     let size = ctx.memory(|m| m.area_rect(id)).map_or(egui::Vec2::ZERO, |r| r.size());
     let k = (screen.size() / size.max(egui::Vec2::splat(1.0))).min_elem().min(1.0);
+    // look: a light shade, the panels stay readable
     let shade = Color32::from_black_alpha(40);
     ctx.set_transform_layer(area.layer(), egui::emath::TSTransform::new(screen.center().to_vec2() * (1.0 - k), k));
     let modal = egui::Modal::new(id).frame(paper(ctx)).area(area);
@@ -319,7 +294,8 @@ pub fn modal(ctx: &egui::Context, id: &str) -> egui::Modal {
 
 /// The same frame for a window beside the work.
 pub fn paper(ctx: &egui::Context) -> egui::Frame {
-    egui::Frame::popup(&ctx.global_style()).inner_margin(12.0).corner_radius(8.0).fill(pal().chrome)
+    // look: the corners, no distance
+    egui::Frame::popup(&ctx.global_style()).inner_margin(step::M).corner_radius(8.0).fill(pal().chrome)
 }
 
 /// The title bar of a dialog, as wide as its frame, with a cross that closes it.
@@ -333,6 +309,7 @@ pub fn title(ui: &mut egui::Ui, text: impl Into<egui::WidgetText>) {
         let round = egui::CornerRadius { ne: 8, ..Default::default() };
         ui.painter().rect_filled(r.shrink2(vec2(0.5, 0.0)), round, rgb(196, 43, 28));
     }
+    // look: the cross on the red of Windows
     let line = Stroke::new(1.0, if hot { Color32::WHITE } else { pal().ink });
     let c = r.center();
     ui.painter().line_segment([c - vec2(4.5, 4.5), c + vec2(4.5, 4.5)], line);
@@ -356,13 +333,14 @@ pub fn head(ui: &mut egui::Ui, text: impl Into<egui::WidgetText>) -> Rect {
     // a child of its own: it reaches into the margin and must not make the frame grow
     let mut line = ui.new_child(egui::UiBuilder::new().max_rect(row).layout(layout));
     line.add(egui::Label::new(text).selectable(false).truncate());
+    // look: what is left of the bar below the margin
     ui.add_space(23.0);
     bar
 }
 
 /// The row of buttons that ends a dialog, at its right end and a little apart from what stands above it.
 pub fn buttons<R>(ui: &mut egui::Ui, body: impl FnOnce(&mut egui::Ui) -> R) -> R {
-    ui.add_space(6.0);
+    ui.add_space(step::S);
     ui.horizontal(|ui| at_end(ui, body)).inner
 }
 
@@ -372,6 +350,7 @@ pub fn at_end<R>(ui: &mut egui::Ui, body: impl FnOnce(&mut egui::Ui) -> R) -> R 
     // as wide as it was the last time; where that is not known yet, the frame is laid out once more
     let wide = ui.data(|d| d.get_temp::<f32>(id));
     if !ui.is_sizing_pass() {
+        // look: the rest of the row, half a point less for rounding
         ui.add_space((ui.available_width() - wide.unwrap_or(f32::INFINITY) - 0.5).max(0.0));
     }
     let r = ui.scope(|ui| ui.horizontal(body).inner);
@@ -390,15 +369,16 @@ pub fn sheet<R>(ui: &mut egui::Ui, body: impl FnOnce(&mut egui::Ui) -> R) -> R {
     let list = |ui: &mut egui::Ui| {
         let row = (ui.text_style_height(&egui::TextStyle::Body) + 4.0).max(20.0);
         let s = ui.spacing_mut();
-        (s.item_spacing.y, s.interact_size.y, s.button_padding) = (0.0, row, vec2(5.0, 1.0));
+        // look: the rows of a list touch each other
+        (s.item_spacing.y, s.interact_size.y, s.button_padding) = (0.0, row, vec2(step::XS, 1.0));
         ui.with_layout(egui::Layout::top_down_justified(egui::Align::LEFT), body).inner
     };
-    egui::Frame::new().fill(p.paper).stroke(Stroke::new(1.0, p.edge)).inner_margin(3.0).show(ui, list).inner
+    egui::Frame::new().fill(p.paper).stroke(Stroke::new(1.0, p.edge)).inner_margin(step::XS).show(ui, list).inner
 }
 
 /// The ground under the heads of a list's columns, on its sheet.
 pub fn heads(ui: &egui::Ui, r: Rect) {
-    ui.painter().rect_filled(r.expand2(vec2(3.0, 0.0)).with_min_y(r.top() - 3.0), 0.0, pal().soft);
+    ui.painter().rect_filled(r.expand2(vec2(step::XS, 0.0)).with_min_y(r.top() - step::XS), 0.0, pal().soft);
 }
 
 /// A button that ends a dialog or starts its work: all of them are equally big. True = clicked.
@@ -407,16 +387,21 @@ pub fn push(ui: &mut egui::Ui, text: &str) -> bool {
 }
 
 pub fn push_if(ui: &mut egui::Ui, on: bool, text: &str) -> bool {
-    let size = vec2(8.8 * ui.spacing().button_padding.x, 0.0);
-    let mut b = egui::Button::new(text).min_size(size);
-    if on && ["OK", "Ja", "Yes", "Übernehmen", "Take over"].contains(&text) {
-        b = b.stroke(Stroke::new(1.0, rgb(0, 120, 212)));
-    }
+    let main = ["OK", "Ja", "Yes", "Übernehmen", "Take over"].contains(&text);
+    let draw = if main { look::main_button } else { look::button };
     // the row keeps the text in the middle, also below other things
-    ui.horizontal(|ui| ui.add_enabled(on, b).clicked()).inner
+    ui.horizontal(|ui| ui.add_enabled_ui(on, |ui| draw(ui, text).clicked()).inner).inner
+}
+
+/// Keeps the widgets of the shared look: `style` changes those in use with every frame.
+pub fn keep_widgets(ctx: &egui::Context) {
+    let of = |t| Some(ctx.style_of(t).visuals.widgets.clone());
+    WIDGETS.set([of(egui::Theme::Light), of(egui::Theme::Dark)]);
 }
 
 thread_local! {
+    /// light and dark
+    static WIDGETS: RefCell<[Option<egui::style::Widgets>; 2]> = const { RefCell::new([None, None]) };
     static TREE_ALL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// The user's picture library: the texture and how many icons it holds.
     static LIB: RefCell<Option<(egui::TextureHandle, usize)>> = const { RefCell::new(None) };
@@ -445,29 +430,28 @@ pub struct Pal {
 
 const LIGHT: Pal = Pal {
     dark: false,
-    chrome: rgb(240, 240, 240),
-    edge: rgb(160, 160, 160),
-    soft: rgb(229, 229, 229),
-    hot: rgb(204, 232, 255),
-    hot_edge: rgb(153, 209, 255),
-    sorted: rgb(188, 220, 244),
-    paper: Color32::WHITE,
-    ink: Color32::BLACK,
-    bar: [(rgb(153, 180, 209), Color32::BLACK), (rgb(191, 205, 219), Color32::BLACK)],
+    chrome: look::LIGHT.back,
+    edge: rgb(170, 173, 180),
+    soft: look::LIGHT.line,
+    hot: look::LIGHT.selected,
+    hot_edge: look::LIGHT.accent,
+    sorted: look::LIGHT.selected,
+    paper: look::LIGHT.field,
+    ink: look::LIGHT.text,
+    bar: [(rgb(153, 188, 225), look::LIGHT.text), (look::LIGHT.line, look::LIGHT.text)],
 };
 
-/// estimated: the dark colours are this program's choice
 const DARK: Pal = Pal {
     dark: true,
-    chrome: rgb(43, 43, 43),
-    edge: rgb(96, 96, 96),
-    soft: rgb(62, 62, 62),
-    hot: rgb(38, 66, 98),
-    hot_edge: rgb(64, 112, 164),
-    sorted: rgb(52, 84, 120),
-    paper: rgb(25, 25, 25),
-    ink: rgb(224, 224, 224),
-    bar: [(rgb(46, 74, 110), rgb(240, 240, 240)), (rgb(56, 60, 68), rgb(200, 200, 200))],
+    chrome: look::DARK.back,
+    edge: rgb(92, 95, 102),
+    soft: look::DARK.line,
+    hot: look::DARK.selected,
+    hot_edge: look::DARK.accent,
+    sorted: look::DARK.selected,
+    paper: look::DARK.field,
+    ink: look::DARK.text,
+    bar: [(rgb(44, 86, 138), look::DARK.text), (look::DARK.line, look::DARK.text)],
 };
 
 thread_local! {
@@ -789,6 +773,7 @@ pub fn overlay(p: &egui::Painter, b: Rect, e: &Entry, m: &More) {
     if m.overlay && (linked || (!e.is_dir && matches!(ext.as_str(), "lnk" | "url" | "desktop"))) {
         let k = b.width() / 16.0;
         let box_ = Rect::from_min_size(b.left_bottom() + vec2(0.0, -7.0 * k), vec2(7.0 * k, 7.0 * k));
+        // look: a sheet of paper
         p.rect(box_, 0.0, Color32::WHITE, Stroke::new(1.0, rgb(110, 110, 110)), StrokeKind::Inside);
         let (a, z) = (box_.left_bottom() + vec2(2.0, -2.0) * k, box_.right_top() + vec2(-2.0, 2.0) * k);
         p.line_segment([a, z], Stroke::new(1.2, rgb(40, 90, 190)));
@@ -802,6 +787,7 @@ pub fn overlay(p: &egui::Painter, b: Rect, e: &Entry, m: &More) {
 /// The raised edge of a button or column head: light above and left, dark below and right.
 pub fn raise(p: &egui::Painter, r: Rect) {
     let (light, dark) =
+        // look: light falls on a raised edge
         (Stroke::new(1.0, if pal().dark { pal().soft } else { Color32::WHITE }), Stroke::new(1.0, pal().edge));
     p.hline(r.x_range(), r.top() + 0.5, light);
     p.vline(r.left() + 0.5, r.y_range(), light);
@@ -962,6 +948,7 @@ fn table_cell(ui: &mut egui::Ui, kind: u8, cell: &mut String, width: f32) {
     match kind {
         1 => {
             ui.horizontal(|ui| {
+                // look: the colour of a type before one is picked
                 let mut c = conf::parse_color(cell).unwrap_or(Color32::BLACK);
                 if egui::color_picker::color_edit_button_srgba(ui, &mut c, egui::color_picker::Alpha::Opaque).changed()
                 {
@@ -1226,6 +1213,11 @@ fn crumb_list(ui: &egui::Ui, c: &Crumb, side: usize, rows: &[String]) -> (Option
 mod tests {
     use super::*;
     use crate::*;
+
+    #[test]
+    fn distances_and_colours_come_from_the_shared_look() {
+        look::check::sources(concat!(env!("CARGO_MANIFEST_DIR"), "/src"));
+    }
 
     #[test]
     fn defaults_keep_the_list_as_it_was() {

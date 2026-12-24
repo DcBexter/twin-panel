@@ -10,6 +10,7 @@ use super::{conf, egui, extra, form, mech, more, sys, tr, App};
 use crate::form::Tool;
 use crate::more::Tip as _;
 use crate::raw::At;
+use rust_bausteine::look::step;
 #[cfg(windows)]
 use std::collections::BTreeSet;
 use std::io;
@@ -518,7 +519,7 @@ impl Assoc {
             });
         });
         if !self.msg.is_empty() {
-            ui.colored_label(egui::Color32::RED, self.msg.as_str());
+            ui.colored_label(ui.visuals().error_fg_color, self.msg.as_str());
         }
     }
 
@@ -583,7 +584,7 @@ impl Assoc {
             if more::push_if(ui, ready, tr(de, "Löschen", "Delete")) {
                 *act = Some(Act::Del);
             }
-            ui.add_space(20.0);
+            ui.add_space(step::XL);
             if more::push_if(ui, ready, "OK") || (enter && ready) {
                 *act = Some(Act::Ok);
             }
@@ -743,7 +744,7 @@ impl TypeEdit {
             });
         });
         if !self.msg.is_empty() {
-            ui.colored_label(egui::Color32::RED, self.msg.as_str());
+            ui.colored_label(ui.visuals().error_fg_color, self.msg.as_str());
         }
     }
 
@@ -885,7 +886,7 @@ impl TypeEdit {
                 }
             });
             if !v.msg.is_empty() {
-                ui.colored_label(egui::Color32::RED, v.msg.as_str());
+                ui.colored_label(ui.visuals().error_fg_color, v.msg.as_str());
             }
             more::buttons(ui, |ui| {
                 if more::push(ui, "OK") || enter {
@@ -1034,7 +1035,7 @@ impl Internal {
             ));
             form::field(ui, "assoc.pat", tr(de, "Dateiart", "File type"), &mut text, &hist, 360.0);
             if !msg.is_empty() {
-                ui.colored_label(egui::Color32::RED, msg.as_str());
+                ui.colored_label(ui.visuals().error_fg_color, msg.as_str());
             }
             more::buttons(ui, |ui| {
                 ok = more::push(ui, "OK") || enter;
@@ -1200,7 +1201,7 @@ impl Internal {
             if more::push_if(ui, has, tr(de, "Löschen", "Delete")) {
                 *act = Some(Act::Del);
             }
-            ui.add_space(24.0);
+            ui.add_space(step::XL);
             if more::push(ui, "OK") {
                 *act = Some(Act::Ok);
             }

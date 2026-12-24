@@ -3349,10 +3349,12 @@ fn look_settings_reach_the_lists() {
     assert!(!more::pal().dark);
     r.set("farben.dunkel", "1");
     r.settle();
+    // look: a test
     assert!(more::pal().dark && r.app.opts.look.back == more::pal().paper && more::pal().paper != Color32::WHITE);
     r.text("cm_DisableDarkMode");
     r.key(Key::Enter, NONE);
     r.settle();
+    // look: a test
     assert!(!more::pal().dark && r.app.opts.look.back == Color32::WHITE);
     // "other colours": the background of the active side's path line, and the tips
     r.set("farben.andere_farbe", "21=#00ff00,27=#010203");

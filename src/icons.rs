@@ -104,6 +104,7 @@ const GRN: Color32 = rgb(56, 160, 60);
 const BLU: Color32 = rgb(60, 110, 200);
 const SKY: Color32 = rgb(150, 200, 240);
 const INK: Color32 = rgb(80, 80, 80);
+// look: a colour of the pictures
 const WHT: Color32 = Color32::WHITE;
 const GRY: Color32 = rgb(150, 150, 150);
 const CRM: Color32 = rgb(214, 60, 50);
