@@ -869,6 +869,9 @@ impl Win {
         ui.add_space(step::XS);
         egui::ScrollArea::vertical().id_salt(pg.id).auto_shrink(false).show(ui, |ui| {
             ui.spacing_mut().item_spacing = vec2(step::S, step::XS);
+            // what is scrolled out of sight must not lie over the buttons
+            let p = ui.painter().clone();
+            let cv = &Canvas { p: &p, ..*cv };
             for (j, row) in rows(pg) {
                 let back = ui.painter().add(egui::Shape::Noop);
                 let from = ui.cursor().min;
@@ -1554,5 +1557,28 @@ mod tests {
             high.push((button("OK"), button("Abbrechen")));
         }
         assert_eq!(high[0], high[1]);
+    }
+
+    #[test]
+    fn a_long_list_does_not_lie_over_the_buttons() {
+        let mut r = Rig::plain("conf-over", &[]);
+        r.size = vec2(700.0, 500.0);
+        open(&mut r, "ignorier");
+        let ok = r.find(Role::Button, "OK", 0).unwrap().1;
+        let screen = Rect::from_min_size(egui::Pos2::ZERO, r.size);
+        let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+        let (app, frame) = (&mut r.app, &mut r.frame);
+        let mut out = r.ctx.run_ui(input, |ui| eframe::App::ui(app, ui, frame));
+        out.textures_delta.clear();
+        let rects = out.shapes.iter().filter_map(|s| match &s.shape {
+            egui::Shape::Rect(q) => Some((q.rect, s.clip_rect)),
+            _ => None,
+        });
+        let rects: Vec<_> = rects.collect();
+        // the settings come after the shade over the main window; the list is higher than it has room for
+        let shade = rects.iter().rposition(|q| q.0 == screen).unwrap();
+        let high = rects[shade + 1..].iter().filter(|q| q.0.height() > 200.0 && q.0.bottom() > ok.top());
+        let seen: Vec<Rect> = high.map(|q| q.0.intersect(q.1)).collect();
+        assert!(!seen.is_empty() && seen.iter().all(|r| r.bottom() < ok.top()), "{ok:?}: {seen:?}");
     }
 }
