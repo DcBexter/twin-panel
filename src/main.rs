@@ -4443,6 +4443,8 @@ fn main() -> eframe::Result {
                 app.x.osdrag = osdrag::Sys::new(cc);
             }
             apply_args(&mut app, &args, page, search);
+            app.look(&cc.egui_ctx);
+            title_bar(cc);
             startargs::apply(&mut app, &start);
             app.x.first = first || updated;
             if app.x.first {
@@ -4461,11 +4463,25 @@ fn main() -> eframe::Result {
     done
 }
 
+/// Gives the title bar the colours of the program before the window shows: set later, Windows may keep it half dark.
+fn title_bar(cc: &eframe::CreationContext<'_>) {
+    use winit::window::Theme;
+    let theme = match cc.egui_ctx.options(|o| o.theme_preference) {
+        egui::ThemePreference::Dark => Some(Theme::Dark),
+        egui::ThemePreference::Light => Some(Theme::Light),
+        egui::ThemePreference::System => None,
+    };
+    if let Some(window) = cc.winit_window() {
+        window.set_theme(theme);
+    }
+}
+
 fn run_window(options: eframe::NativeOptions, app: eframe::AppCreator<'_>) -> eframe::Result {
     #[cfg(all(unix, not(target_os = "macos")))]
     if wldrag::must_be_first() {
         return wldrag::run_first("Twin Panel", options, app);
     }
+    #[cfg(windows)]
     let viewport = options.viewport.clone();
     let mut app = Some(app);
     let done = eframe::run_native("Twin Panel", options, Box::new(|cc| app.take().ok_or("opened once")?(cc)));
