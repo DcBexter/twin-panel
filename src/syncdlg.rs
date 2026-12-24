@@ -460,19 +460,16 @@ pub enum Next {
     Behind,
 }
 
-/// The folders above `to` that do not exist yet, topmost first (no duplicates).
-fn missing(to: &Path, out: &mut Vec<PathBuf>) {
+/// The folders above `to` that do not exist yet, topmost first. `seen` holds the folders looked at already: they are
+/// there or in `out`, and so are the ones above them.
+fn missing(to: &Path, seen: &mut HashSet<PathBuf>, out: &mut Vec<PathBuf>) {
     let mut chain = Vec::new();
     let mut p = to.parent();
-    while let Some(d) = p.filter(|d| !d.exists()) {
+    while let Some(d) = p.filter(|d| seen.insert(d.to_path_buf()) && !d.exists()) {
         chain.push(d.to_path_buf());
         p = d.parent();
     }
-    for d in chain.into_iter().rev() {
-        if !out.contains(&d) {
-            out.push(d);
-        }
-    }
+    out.extend(chain.into_iter().rev());
 }
 
 /// The target of a copy as typed: created when missing; a file in its place is refused.
@@ -594,9 +591,9 @@ impl Run {
         if items.is_empty() && dels.is_empty() {
             return None;
         }
-        let mut dirs = Vec::new();
+        let (mut seen, mut dirs) = (HashSet::new(), Vec::new());
         for (_, to) in &items {
-            missing(to, &mut dirs);
+            missing(to, &mut seen, &mut dirs);
         }
         let mut job = Job::copy(tr(app.de, "Ordner abgleichen", "Match folders"), items, false);
         // the folders the copies need come first, topmost first
