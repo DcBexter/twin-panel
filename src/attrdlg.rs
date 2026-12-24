@@ -5,6 +5,7 @@ use super::{
     admin, codec, egui, extra, form, fsops, mech, more, newnames, preselect, props, sys, tools, tr, App, Dlg, Out,
     Path, PathBuf,
 };
+use crate::more::Tip as _;
 use crate::raw::{At, Raw};
 use std::{fs, io};
 
@@ -206,7 +207,14 @@ impl form::Tool for FolderWin {
         let (mut ok, mut plus, mut cancel) = (enter, false, false);
         let closed =
             form::window(ctx, "folder", tr(de, "Neuer Ordner (Verzeichnis)", "New folder (directory)"), 380.0, |ui| {
-                let te = form::field(ui, "folder", &mut self.text, &hist, 350.0);
+                let te = form::field(
+                    ui,
+                    "folder",
+                    tr(de, "Name des Ordners", "Name of the folder"),
+                    &mut self.text,
+                    &hist,
+                    350.0,
+                );
                 if self.fresh {
                     te.request_focus();
                     preselect(ui.ctx(), te.id, self.text.chars().count());
@@ -224,11 +232,7 @@ impl form::Tool for FolderWin {
                     newnames::menu(ui, de, &mut self.text);
                     plus = ui
                         .button("±")
-                        .on_hover_text(tr(
-                            de,
-                            "In der Liste behalten oder daraus entfernen",
-                            "Keep in the list or take it out",
-                        ))
+                        .tip(tr(de, "In der Liste behalten oder daraus entfernen", "Keep in the list or take it out"))
                         .clicked();
                     more::at_end(ui, |ui| {
                         ok |= more::push(ui, "OK");
@@ -323,7 +327,14 @@ impl form::Tool for FileWin {
         let (mut ok, mut plus, mut cancel, mut tree) = (enter && !self.pick.is_open(), false, false, false);
         let closed = form::window(ctx, "newfile", tr(de, "Neue Datei bearbeiten", "Edit new file"), 380.0, |ui| {
             ui.label(tr(de, "Welche Datei bearbeiten:", "Which file to edit:"));
-            let te = form::field(ui, "newfile", &mut self.text, &hist, 350.0);
+            let te = form::field(
+                ui,
+                "newfile",
+                tr(de, "Welche Datei bearbeiten", "Which file to edit"),
+                &mut self.text,
+                &hist,
+                350.0,
+            );
             if self.fresh {
                 te.request_focus();
                 preselect(ui.ctx(), te.id, self.text.chars().count());
@@ -334,11 +345,7 @@ impl form::Tool for FileWin {
                 newnames::menu(ui, de, &mut self.text);
                 plus = ui
                     .button("±")
-                    .on_hover_text(tr(
-                        de,
-                        "In der Liste behalten oder daraus entfernen",
-                        "Keep in the list or take it out",
-                    ))
+                    .tip(tr(de, "In der Liste behalten oder daraus entfernen", "Keep in the list or take it out"))
                     .clicked();
                 tree = more::push(ui, tr(de, "Verzeichnisbaum", "Folder tree"));
                 more::at_end(ui, |ui| {
@@ -796,7 +803,7 @@ impl Files {
 
     fn split_fields(&mut self, ui: &mut egui::Ui, de: bool, name: &str, presets: &[String], c: &mut FilesClicks) {
         ui.label(format!("\"{name}\" {}", tr(de, "aufteilen, Größe der Teile:", "split, size of the parts:")));
-        form::field(ui, "split_size", &mut self.size, presets, 300.0);
+        form::field(ui, "split_size", tr(de, "Größe der Teile", "Size of the parts"), &mut self.size, presets, 300.0);
         c.tree = target_field(ui, de, &mut self.dst);
         ui.checkbox(
             &mut self.flag,
@@ -814,7 +821,7 @@ impl Files {
             ui.add(egui::TextEdit::singleline(&mut self.src).desired_width(300.0));
             c.take = ui
                 .add_enabled(has_other, egui::Button::new(">>"))
-                .on_hover_text(tr(
+                .tip(tr(
                     de,
                     "Die Datei unter dem Cursor im anderen Fenster",
                     "The file under the cursor in the other panel",
@@ -1207,7 +1214,7 @@ impl form::Tool for CheckWin {
         let closed = form::window(ctx, "sumcheck", &title, 460.0, |ui| {
             let v = &self.v;
             let path = self.file.text();
-            ui.add(egui::Label::new(&path).truncate()).on_hover_text(&path);
+            ui.add(egui::Label::new(&path).truncate()).tip(&path);
             ui.label(format!(
                 "{} {}, {} {}, {} {}, {} {}",
                 tr(de, "OK:", "OK:"),
@@ -1231,8 +1238,7 @@ impl form::Tool for CheckWin {
                     |ui, range| {
                         for i in range {
                             let (m, name) = &v.rows[if only { self.errors[i] } else { i }];
-                            ui.add(egui::Label::new(format!("{} {name}", mark_text(de, *m))).truncate())
-                                .on_hover_text(name);
+                            ui.add(egui::Label::new(format!("{} {name}", mark_text(de, *m))).truncate()).tip(name);
                         }
                     },
                 )
@@ -1726,7 +1732,7 @@ impl AttrWin {
                     );
                     if ui
                         .button(">>")
-                        .on_hover_text(tr(de, "Datum und Zeit der ersten Datei", "Date and time of the first file"))
+                        .tip(tr(de, "Datum und Zeit der ersten Datei", "Date and time of the first file"))
                         .clicked()
                     {
                         c.act = Some(Act::Stamp);
@@ -1783,22 +1789,14 @@ impl AttrWin {
                     ui.add(egui::TextEdit::singleline(&mut row.value).desired_width(110.0));
                     if ui
                         .button(">>")
-                        .on_hover_text(tr(
-                            de,
-                            "Den Wert der ersten Datei übernehmen",
-                            "Take the value of the first file",
-                        ))
+                        .tip(tr(de, "Den Wert der ersten Datei übernehmen", "Take the value of the first file"))
                         .clicked()
                     {
                         c.take = Some(i);
                     }
                     if ui
                         .button("+")
-                        .on_hover_text(tr(
-                            de,
-                            "Noch eine Zeile für dieselbe Eigenschaft",
-                            "Another row for the same property",
-                        ))
+                        .tip(tr(de, "Noch eine Zeile für dieselbe Eigenschaft", "Another row for the same property"))
                         .clicked()
                     {
                         c.dup = Some(i);

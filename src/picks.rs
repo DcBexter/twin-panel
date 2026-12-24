@@ -5,6 +5,7 @@ use super::{
     drive_index, egui, form, fsops, mech, ops, sys, tr, vec2, views, App, Arc, Duration, Key, Mutex, Path, PathBuf,
     Sense, Tree, ROW,
 };
+use crate::more::Tip as _;
 use crate::picks_data::{Row, GROUPS};
 use crate::raw::{At, Raw};
 use std::process::Command;
@@ -420,7 +421,7 @@ fn tree_top_row(ui: &mut egui::Ui, de: bool, have_es: bool, drive: &mut usize, e
         if !have_es {
             let name = if cfg!(windows) { "Everything (es.exe)" } else { ops::FAST };
             let text = tr(de, "ist auf diesem System nicht zu finden.", "is not found on this system.");
-            box_.on_disabled_hover_text(format!("{name} {text}"));
+            box_.tip_off(format!("{name} {text}"));
         }
     });
 }

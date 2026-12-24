@@ -3,6 +3,7 @@ use super::{
     conf, egui, fsops, more, sys, tools, tr, vec2, views, App, Color32, Dlg, FontId, Key, Path, PathBuf, Rect, Sense,
     Stroke, VIEW_MAX,
 };
+use crate::more::Tip as _;
 use crate::raw::{At, Raw};
 use page::Enc;
 use std::borrow::Cow;
@@ -1797,7 +1798,7 @@ fn font_rows(ui: &mut egui::Ui, de: bool, d: &mut Draft) {
                 _ => String::new(),
             };
             ui.label(shown);
-            if ui.button("...").on_hover_text(tr(de, "Schrift wählen", "Pick a font")).clicked() {
+            if ui.button("...").tip(tr(de, "Schrift wählen", "Pick a font")).clicked() {
                 let files = more::font_files();
                 let now = d.fonts[n].split('\t').next().unwrap_or("").to_string();
                 let pick = files.iter().position(|x| x.1 == now);

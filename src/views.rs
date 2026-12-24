@@ -4,6 +4,7 @@ use super::{
     Align2, Arc, Cmd, Color32, Duration, Entry, FontId, HashMap, Opts, Panel, Path, PathBuf, Rect, Sense, Stroke,
     StrokeKind, Tree, RED,
 };
+use crate::more::Tip as _;
 use crate::raw::{At, Raw};
 use egui::Role;
 use std::fmt::Debug;
@@ -180,7 +181,7 @@ pub fn drive_buttons(
         dnd::zone(b, dnd::Zone::Drive(d.clone()));
         drive_btn_paint(p, b, name == cur || resp.hovered(), &caption, opts);
         if caption != name {
-            resp.clone().on_hover_text(&name);
+            resp.clone().tip(&name);
         }
         super::drivelist::right_click(&resp, key, d);
         if resp.clicked() {

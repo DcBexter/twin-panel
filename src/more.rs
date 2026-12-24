@@ -270,6 +270,30 @@ pub fn framed(v: &mut egui::Visuals) {
 /// Headings on light ground.
 pub const BLUE: Color32 = rgb(0, 84, 153);
 
+/// What a screen reader says about a control beside its name.
+pub fn describe(r: &egui::Response, text: &str) {
+    r.ctx.accesskit_node_builder(r.id, |n| n.set_description(text));
+}
+
+/// Hover texts that screen readers say too; a symbol on a button means nothing to them.
+pub trait Tip {
+    fn tip(self, text: impl AsRef<str>) -> egui::Response;
+    /// the same for a control that is greyed
+    fn tip_off(self, text: impl AsRef<str>) -> egui::Response;
+}
+
+impl Tip for egui::Response {
+    fn tip(self, text: impl AsRef<str>) -> egui::Response {
+        describe(&self, text.as_ref());
+        self.on_hover_text(text.as_ref())
+    }
+
+    fn tip_off(self, text: impl AsRef<str>) -> egui::Response {
+        describe(&self, text.as_ref());
+        self.on_disabled_hover_text(text.as_ref())
+    }
+}
+
 /// The frame every dialog is shown in: room at the edges and the panels behind it only a little darker.
 /// One that is bigger than the window is drawn smaller, so that all of it can be seen and used.
 pub fn modal(ctx: &egui::Context, id: &str) -> egui::Modal {
@@ -485,7 +509,7 @@ fn palette(m: &More, dark: bool) -> Pal {
 pub fn hint(resp: egui::Response, t: &str) -> egui::Response {
     let [ink, fill, edge] = [27, 28, 29].map(other);
     if ink.or(fill).or(edge).is_none() {
-        return resp.on_hover_text(t);
+        return resp.tip(t);
     }
     let mut frame = egui::Frame::popup(&resp.ctx.global_style());
     frame.fill = fill.unwrap_or(frame.fill);

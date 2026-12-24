@@ -5,6 +5,7 @@ use super::{
     cmpdlg, conf, egui, extra, form, fsops, mech, more, pack, place, tools, tr, viewer, App, Dlg, Job, Ordering, Path,
     PathBuf,
 };
+use crate::more::Tip as _;
 use crate::place::{at, Desk, Haul, Piece, Place};
 use crate::raw::{self, Raw};
 use egui::{pos2, vec2, Align2, Color32, Sense};
@@ -876,7 +877,7 @@ fn side_ui(
     ui.horizontal(|ui| {
         ui.add_space(20.0);
         ui.add_enabled_ui(*on && en, |ui| {
-            form::field(ui, id, to, hist, 340.0);
+            form::field(ui, id, label, to, hist, 340.0);
             open = ui.button(">>").clicked();
         });
     });
@@ -1133,21 +1134,21 @@ impl SyncWin {
     /// The folder row: the saved settings, the left folder, the mask, the right folder.
     fn folder_row(&mut self, ui: &mut egui::Ui, acts: &mut Acts, f: &MainFrame) {
         let star = ui.menu_button("⭐", |ui| saved_menu(ui, acts, f.de, f.sets));
-        star.response.on_hover_text(tr(f.de, "Gespeicherte Einstellungen", "Saved settings"));
-        form::field(ui, "sync-l", &mut self.l, &f.hist[0], 200.0);
-        if ui.button(">>").on_hover_text(tr(f.de, "Ordner wählen", "Choose a folder")).clicked() {
+        star.response.tip(tr(f.de, "Gespeicherte Einstellungen", "Saved settings"));
+        form::field(ui, "sync-l", tr(f.de, "Linker Ordner", "Left folder"), &mut self.l, &f.hist[0], 200.0);
+        if ui.button(">>").tip(tr(f.de, "Ordner wählen", "Choose a folder")).clicked() {
             acts.pick = Some(0);
         }
-        form::field(ui, "sync-mask", &mut self.mask, &f.hist[2], 100.0);
+        form::field(ui, "sync-mask", tr(f.de, "Dateifilter", "File filter"), &mut self.mask, &f.hist[2], 100.0);
         if ui
             .button("1x")
-            .on_hover_text(tr(f.de, "Ordner links und rechts tauschen", "Swap the left and right folders"))
+            .tip(tr(f.de, "Ordner links und rechts tauschen", "Swap the left and right folders"))
             .clicked()
         {
             acts.swap = true;
         }
-        form::field(ui, "sync-r", &mut self.r, &f.hist[1], 200.0);
-        if ui.button(">>").on_hover_text(tr(f.de, "Ordner wählen", "Choose a folder")).clicked() {
+        form::field(ui, "sync-r", tr(f.de, "Rechter Ordner", "Right folder"), &mut self.r, &f.hist[1], 200.0);
+        if ui.button(">>").tip(tr(f.de, "Ordner wählen", "Choose a folder")).clicked() {
             acts.pick = Some(1);
         }
     }
@@ -1177,7 +1178,7 @@ impl SyncWin {
             ui.checkbox(&mut self.content, tr(de, "nach Inhalt", "by content"));
             ui.checkbox(&mut self.nodate, tr(de, "Zeit nicht beachten", "Take no notice of the time"));
             ui.label(tr(de, "Ordner-Filter:", "Folder filter:"));
-            form::field(ui, "sync-dirs", &mut self.dirs, &[], 150.0).on_hover_text(tr(
+            form::field(ui, "sync-dirs", tr(de, "Ordner-Filter", "Folder filter"), &mut self.dirs, &[], 150.0).tip(tr(
                 de,
                 "Nur Ordner mit diesem Namen (Platzhalter), wie der Dateifilter",
                 "Only folders with this name (wildcards), like the file filter",
@@ -1197,11 +1198,7 @@ impl SyncWin {
                     (tr(de, "Nach links kopieren", "Copy to the left"), "←"),
                 ];
                 for (k, (hint, s)) in names.into_iter().enumerate() {
-                    if ui
-                        .add_sized([32.0, 22.0], egui::Button::new(s).selected(self.show[k]))
-                        .on_hover_text(hint)
-                        .clicked()
-                    {
+                    if ui.add_sized([32.0, 22.0], egui::Button::new(s).selected(self.show[k])).tip(hint).clicked() {
                         self.show[k] = !self.show[k];
                     }
                 }

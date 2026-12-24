@@ -5,6 +5,7 @@ use super::{
     Arc, Cmd, Color32, Dlg, FontId, HashMap, Key, ListOpts, Opts, Ordering, Panel, Rect, Sense, Stroke, StrokeKind,
     UiBuilder, RED,
 };
+use crate::more::Tip as _;
 use crate::raw::{At, Raw};
 
 /// Every setting as text, by key; only what differs from the defaults is kept.
@@ -932,7 +933,8 @@ impl Win {
             // a setting that cannot work here is greyed and says why under the mouse
             let why = wired::limit(c.key, de);
             let on = why.is_none() && self.usable_in(row, n);
-            self.draw_kind(ui, cv, c, &Slot { r, id: (self.page, j + n), on, de }, act);
+            let name = row[..n].iter().rev().map(|k| tr(de, k.de, k.en)).find(|t| !t.is_empty()).unwrap_or("");
+            self.draw_kind(ui, cv, c, &Slot { r, id: (self.page, j + n), on, de, name }, act);
             if let Some(t) = why {
                 more::hint(ctl(ui, r, ("limit", j + n), Sense::hover(), egui::Role::Label, t), t);
             }
@@ -1011,9 +1013,11 @@ impl Win {
         let list: Vec<&str> = own.as_ref().map_or(to.split('|').collect(), |o| o.iter().map(String::as_str).collect());
         let mut ui = cell(ui, sl.r, sl.id, sl.on);
         let field = egui::TextEdit::singleline(&mut s).char_limit(2000).align(egui::Align2::LEFT_CENTER);
-        let changed = ui.add_sized(vec2(sl.r.width() - 18.0, sl.r.height()), field).changed();
+        let field = ui.add_sized(vec2(sl.r.width() - 18.0, sl.r.height()), field);
+        more::describe(&field, sl.name);
+        let changed = field.changed();
         let b = ui.add_sized(vec2(17.0, sl.r.height()), egui::Button::new(""));
-        b.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, sl.on, "Drop Down Button"));
+        b.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, sl.on, tr(sl.de, "Liste öffnen", "Open list")));
         chevron(ui.painter(), b.rect.center());
         let mut pick = None;
         egui::Popup::menu(&b).show(|ui| {
@@ -1054,6 +1058,7 @@ impl Win {
                 }
             });
         combo.response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, sl.on, shown));
+        more::describe(&combo.response, sl.name);
         match pick {
             Some(17) if color => self.mix = Some((c.key, parse_color(&v).unwrap_or(cv.white))),
             Some(n) => self.put(c.key, n.to_string()),
@@ -1094,7 +1099,9 @@ impl Win {
             .char_limit(2000)
             .align(egui::Align2::LEFT_CENTER)
             .hint_text(Win::wired_hint(c.key, sl.de));
-        if cell(ui, sl.r, sl.id, sl.on).add_sized(sl.r.size(), field).changed() {
+        let field = cell(ui, sl.r, sl.id, sl.on).add_sized(sl.r.size(), field);
+        more::describe(&field, sl.name);
+        if field.changed() {
             self.put(c.key, s);
         }
     }
@@ -1189,7 +1196,7 @@ impl Win {
                 }
                 if !self.note.is_empty() {
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                        ui.add(egui::Label::new(&self.note).truncate()).on_hover_text(&self.note);
+                        ui.add(egui::Label::new(&self.note).truncate()).tip(&self.note);
                     });
                 }
             });
@@ -1275,6 +1282,8 @@ struct Slot {
     id: (usize, usize),
     on: bool,
     de: bool,
+    /// the text in front of it, for screen readers
+    name: &'static str,
 }
 
 /// The toolkit's look for the window: white fields with a thin edge, blue under the mouse.

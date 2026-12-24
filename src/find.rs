@@ -4,6 +4,7 @@ use super::{
     tr, vec2, viewer, App, Arc, AtomicU8, Dlg, Entry, HashMap, Key, Mutex, Ordering, Path, PathBuf,
 };
 use crate::ftpcopy::Kit;
+use crate::more::Tip as _;
 use crate::place::Place;
 use crate::raw::{self, At, Raw};
 use chrono::Datelike;
@@ -1037,7 +1038,7 @@ fn prop_menu(ui: &mut egui::Ui, de: bool, list: &mut String, text_only: bool) {
     let r = ui.menu_button("+", |ui| {
         egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| prop_checks(ui, de, list, text_only));
     });
-    r.response.on_hover_text(tr(de, "Eigenschaften wählen", "Choose properties"));
+    r.response.tip(tr(de, "Eigenschaften wählen", "Choose properties"));
 }
 
 /// One check box per property; the list keeps the ticked ones in their order.
@@ -1321,7 +1322,7 @@ impl Find {
         let q = &mut self.q;
         egui::Grid::new("find_top").num_columns(2).show(ui, |ui| {
             ui.label(tr(de, "Suchen nach:", "Search for:"));
-            let te = form::field(ui, "find_pat", &mut q.pat, &hist[0], 380.0);
+            let te = form::field(ui, "find_pat", tr(de, "Suchen nach", "Search for"), &mut q.pat, &hist[0], 380.0);
             if std::mem::take(&mut self.fresh) {
                 te.request_focus();
             }
@@ -1368,7 +1369,10 @@ impl Find {
         ui.horizontal(|ui| {
             ui.checkbox(&mut q.text_on, tr(de, "Text suchen:", "Find text:"));
             ui.add_enabled_ui(q.text_on, |ui| {
-                if form::field(ui, "find_text", &mut q.text, &hist[2], 366.0).lost_focus() && enter {
+                if form::field(ui, "find_text", tr(de, "Text suchen", "Find text"), &mut q.text, &hist[2], 366.0)
+                    .lost_focus()
+                    && enter
+                {
                     *act = Act::Start;
                 }
             });
@@ -1425,12 +1429,18 @@ impl Find {
             }
             ui.add_enabled_ui(q.date_on, |ui| {
                 ui.horizontal(|ui| {
-                    ui.add(egui::TextEdit::singleline(&mut q.from).id_salt("find_from").desired_width(110.0))
-                        .on_hover_text(tr(de, "von (TT.MM.JJJJ)", "from (DD.MM.YYYY)"));
+                    ui.add(egui::TextEdit::singleline(&mut q.from).id_salt("find_from").desired_width(110.0)).tip(tr(
+                        de,
+                        "von (TT.MM.JJJJ)",
+                        "from (DD.MM.YYYY)",
+                    ));
                     day_menu(ui, de, &mut q.from);
                     ui.label(tr(de, "und", "and"));
-                    ui.add(egui::TextEdit::singleline(&mut q.to).id_salt("find_to").desired_width(110.0))
-                        .on_hover_text(tr(de, "bis (TT.MM.JJJJ)", "to (DD.MM.YYYY)"));
+                    ui.add(egui::TextEdit::singleline(&mut q.to).id_salt("find_to").desired_width(110.0)).tip(tr(
+                        de,
+                        "bis (TT.MM.JJJJ)",
+                        "to (DD.MM.YYYY)",
+                    ));
                     day_menu(ui, de, &mut q.to);
                 });
             });
@@ -1618,12 +1628,12 @@ impl Find {
         ui.horizontal(|ui| {
             ui.label(tr(de, "Suchergebnisse:", "Search results:"));
             ui.add_space(120.0);
-            let old = ui.add_enabled(!running && !self.older.is_empty(), egui::Button::new("<")).on_hover_text(tr(
+            let old = ui.add_enabled(!running && !self.older.is_empty(), egui::Button::new("<")).tip(tr(
                 de,
                 "Vorherige Ergebnisliste",
                 "Previous result list",
             ));
-            let new = ui.add_enabled(!running && !self.newer.is_empty(), egui::Button::new(">")).on_hover_text(tr(
+            let new = ui.add_enabled(!running && !self.newer.is_empty(), egui::Button::new(">")).tip(tr(
                 de,
                 "Nächste Ergebnisliste",
                 "Next result list",
@@ -1855,10 +1865,10 @@ fn drive_buttons(ui: &mut egui::Ui, de: bool, list: &mut [(PathBuf, String, bool
 fn dirs_row(ui: &mut egui::Ui, de: bool, dirs: &mut String, locked: bool, hist: &[String], enter: bool, act: &mut Act) {
     ui.add_enabled_ui(!locked, |ui| {
         ui.horizontal(|ui| {
-            if form::field(ui, "find_dirs", dirs, hist, 262.0).lost_focus() && enter {
+            if form::field(ui, "find_dirs", tr(de, "Suchen in", "Search in"), dirs, hist, 262.0).lost_focus() && enter {
                 *act = Act::Start;
             }
-            if ui.button(">>").on_hover_text(tr(de, "Verzeichnisbaum", "Directory tree")).clicked() {
+            if ui.button(">>").tip(tr(de, "Verzeichnisbaum", "Folder tree")).clicked() {
                 *act = Act::Tree;
             }
             if ui.button(tr(de, "Laufwerke", "Drives")).clicked() {
@@ -2482,7 +2492,7 @@ impl form::Tool for Group {
                 "Dateiart angeben, z.B. *.txt, oder RegEx mit '<' am Anfang: <(a|b)",
                 "Specify file type, e.g. *.txt, or a RegEx with '<' in front: <(a|b)",
             ));
-            let te = form::field(ui, "group_pat", &mut self.pat, &hist, 388.0);
+            let te = form::field(ui, "group_pat", tr(de, "Dateiart", "File type"), &mut self.pat, &hist, 388.0);
             if std::mem::take(&mut self.fresh) {
                 te.request_focus();
                 preselect(ui.ctx(), te.id, self.pat.chars().count());

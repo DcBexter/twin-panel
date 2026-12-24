@@ -8,6 +8,7 @@ use super::apps;
 use super::fsops;
 use super::{conf, egui, extra, form, mech, more, sys, tr, App};
 use crate::form::Tool;
+use crate::more::Tip as _;
 use crate::raw::At;
 #[cfg(windows)]
 use std::collections::BTreeSet;
@@ -538,7 +539,7 @@ impl Assoc {
                 }
             })
             .response
-            .on_hover_text(tr(de, "Bekannte Endungen", "Known extensions"));
+            .tip(tr(de, "Bekannte Endungen", "Known extensions"));
     }
 
     /// The list of types, in a box of fixed size.
@@ -768,11 +769,7 @@ impl TypeEdit {
         if let Some(v) = self.t.verbs.get_mut(self.sel) {
             ui.add(egui::TextEdit::singleline(&mut v.cmd).desired_width(230.0));
         }
-        if ui
-            .add_enabled(has, egui::Button::new(">>"))
-            .on_hover_text(tr(de, "Programm wählen", "Choose a program"))
-            .clicked()
-        {
+        if ui.add_enabled(has, egui::Button::new(">>")).tip(tr(de, "Programm wählen", "Choose a program")).clicked() {
             *act = Some(Act::Pick);
         }
         if self.sys {
@@ -883,7 +880,7 @@ impl TypeEdit {
             ui.label(tr(de, "Befehl:", "Command:"));
             ui.horizontal(|ui| {
                 ui.add(egui::TextEdit::singleline(&mut v.cmd).desired_width(300.0));
-                if ui.button(">>").on_hover_text(tr(de, "Programm wählen", "Choose a program")).clicked() {
+                if ui.button(">>").tip(tr(de, "Programm wählen", "Choose a program")).clicked() {
                     pick = true;
                 }
             });
@@ -1035,7 +1032,7 @@ impl Internal {
                 "Dateiart angeben, z.B. *.txt, oder RegEx mit '<' am Anfang:",
                 "File type, e.g. *.txt, or a regular expression starting with '<':",
             ));
-            form::field(ui, "assoc.pat", &mut text, &hist, 360.0);
+            form::field(ui, "assoc.pat", tr(de, "Dateiart", "File type"), &mut text, &hist, 360.0);
             if !msg.is_empty() {
                 ui.colored_label(egui::Color32::RED, msg.as_str());
             }

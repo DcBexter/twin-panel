@@ -4,6 +4,7 @@ use super::{
     params::{sw, sw_on},
     preselect, sys, tr, App, Dlg, Out, Path, PathBuf,
 };
+use crate::more::Tip as _;
 use crate::raw::{At, Raw};
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, Mutex};
@@ -740,7 +741,7 @@ impl CopyWin {
     fn target_row(&mut self, ui: &mut egui::Ui, view: &CopyView, c: &mut CopyClicks) {
         let de = view.de;
         ui.horizontal(|ui| {
-            let te = form::field(ui, "copy.to", &mut self.target, &view.list, 470.0);
+            let te = form::field(ui, "copy.to", tr(de, "Ziel", "Target"), &mut self.target, &view.list, 470.0);
             if view.fresh {
                 te.request_focus();
                 preselect(ui.ctx(), te.id, self.target.chars().count());
@@ -749,7 +750,7 @@ impl CopyWin {
             c.keep_to |= !view.link
                 && ui
                     .add_enabled(!view.remote, egui::Button::new("+ F7"))
-                    .on_hover_text(tr(
+                    .tip(tr(
                         de,
                         "Ziel dauerhaft oben in der Liste halten (nochmal: entfernen)",
                         "Keep the target at the top of the list (again: remove)",
@@ -762,7 +763,7 @@ impl CopyWin {
     fn type_rows(&mut self, ui: &mut egui::Ui, view: &CopyView, c: &mut CopyClicks) {
         let de = view.de;
         ui.horizontal(|ui| {
-            ui.label(tr(de, "Nur Dateien dieses Typs:", "Only files of this type:")).on_hover_text(tr(
+            ui.label(tr(de, "Nur Dateien dieses Typs:", "Only files of this type:")).tip(tr(
                 de,
                 "Zum Beispiel: *.txt *.doc\nOhne bestimmte Dateien und Ordner: *.* | *.bak temp\\\nOhne leere Ordner: *.* | **\\",
                 "For example: *.txt *.doc\nWithout some files and folders: *.* | *.bak temp\\\nWithout empty folders: *.* | **\\",
@@ -770,10 +771,17 @@ impl CopyWin {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| ui.label(view.count_text.as_str()));
         });
         ui.horizontal(|ui| {
-            form::field(ui, "copy.type", &mut self.only, &view.types, 470.0);
+            form::field(
+                ui,
+                "copy.type",
+                tr(de, "Nur diese Dateien", "Only these files"),
+                &mut self.only,
+                &view.types,
+                470.0,
+            );
             c.keep_type |= ui
                 .button("+ F8")
-                .on_hover_text(tr(
+                .tip(tr(
                     de,
                     "Typ dauerhaft oben in der Liste halten (nochmal: entfernen)",
                     "Keep the type at the top of the list (again: remove)",
@@ -834,7 +842,7 @@ impl CopyWin {
             form::combo(ui, "copy.over", &mut self.over, view.labels, 400.0);
             c.pin |= ui
                 .button("📌")
-                .on_hover_text(tr(
+                .tip(tr(
                     de,
                     "Diese Wahl als Vorgabe für den nächsten Kopiervorgang merken",
                     "Keep this choice as the default for the next copy",
@@ -842,7 +850,7 @@ impl CopyWin {
                 .clicked();
             c.save |= ui
                 .button("💾")
-                .on_hover_text(tr(de, "Die Optionen als Vorgabe speichern", "Save the options as the default"))
+                .tip(tr(de, "Die Optionen als Vorgabe speichern", "Save the options as the default"))
                 .clicked();
         });
         ui.add_enabled(
@@ -1106,7 +1114,7 @@ impl UnpackWin {
         };
         ui.label(format!("{what} {}", tr(de, "entpacken nach:", "unpack to:")));
         ui.horizontal(|ui| {
-            let te = form::field(ui, "unpack.to", &mut self.to, to_hist, 440.0);
+            let te = form::field(ui, "unpack.to", tr(de, "Entpacken nach", "Unpack to"), &mut self.to, to_hist, 440.0);
             if fresh {
                 te.request_focus();
                 preselect(ui.ctx(), te.id, self.to.chars().count());
@@ -1114,7 +1122,14 @@ impl UnpackWin {
         });
         ui.horizontal(|ui| {
             ui.label(tr(de, "Zu entpackende Dateien:", "Files to unpack:"));
-            form::field(ui, "unpack.only", &mut self.only, only_hist, 300.0);
+            form::field(
+                ui,
+                "unpack.only",
+                tr(de, "Zu entpackende Dateien", "Files to unpack"),
+                &mut self.only,
+                only_hist,
+                300.0,
+            );
         });
         let labels: Vec<&str> = ENC.iter().map(|e| e.0).collect();
         ui.horizontal(|ui| {
@@ -1420,14 +1435,14 @@ fn transfer_controls(ui: &mut egui::Ui, de: bool, q: &mut Queues, pick: &mut Pic
         let queue_controls = left == 0 || pick.sel < q.bg.len();
         if ui
             .add_enabled(queue_controls, egui::Button::new("+"))
-            .on_hover_text(tr(de, "Den gewählten Transfer nach vorn", "Move the selected transfer up"))
+            .tip(tr(de, "Den gewählten Transfer nach vorn", "Move the selected transfer up"))
             .clicked()
         {
             pick.move_to = Some(-1i32);
         }
         if ui
             .add_enabled(queue_controls, egui::Button::new("-"))
-            .on_hover_text(tr(de, "Den gewählten Transfer nach hinten", "Move the selected transfer down"))
+            .tip(tr(de, "Den gewählten Transfer nach hinten", "Move the selected transfer down"))
             .clicked()
         {
             pick.move_to = Some(1);

@@ -4,6 +4,7 @@
 #![cfg(all(unix, not(target_os = "macos")))]
 
 use super::{clip, egui, form, lnx, mech, more, tr, App, Cmd};
+use crate::more::Tip as _;
 use crate::raw::{At, Raw};
 use std::collections::{BTreeMap, HashSet};
 use std::ffi::OsString;
@@ -940,7 +941,7 @@ impl With {
             self.group_head(ui, n, de);
             let first = n == 0 && self.fit > 0;
             let usual = if first { tr(de, "  (Standard)", "  (default)") } else { "" };
-            let r = ui.selectable_label(self.sel == Some(n), format!("{}{usual}", p.name)).on_hover_text(&p.exec);
+            let r = ui.selectable_label(self.sel == Some(n), format!("{}{usual}", p.name)).tip(&p.exec);
             if r.clicked() {
                 self.sel = Some(n);
                 self.line.clear();

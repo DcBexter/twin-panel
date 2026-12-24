@@ -3,6 +3,7 @@
 //! An entry is `[title, command, folder]`. The title alone says what it is: `-` a line, `-Name` opens a
 //! submenu, `--` closes it. A `&` marks the letter that picks the entry.
 use super::{egui, marks, more, places, runas, tr, wire, wired, App, Dlg, Path};
+use crate::more::Tip as _;
 use crate::raw::{self, Raw};
 use wired::MenuItem;
 
@@ -291,7 +292,7 @@ fn hot_row(ui: &mut egui::Ui, f: &Fav) -> bool {
     let sub = opens(f);
     let text = if sub { format!("{}  ›", plain(&f[0][1..])) } else { plain(&f[0]) };
     let resp = ui.add_sized([ui.available_width(), 22.0], egui::Button::selectable(false, text).right_text(""));
-    let resp = if sub { resp } else { resp.on_hover_text(&f[1]) };
+    let resp = if sub { resp } else { resp.tip(&f[1]) };
     resp.clicked()
 }
 

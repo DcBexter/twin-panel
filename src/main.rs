@@ -2770,7 +2770,8 @@ impl App {
         self.complete(ui, &te, cmd);
         let drop = Rect::from_min_max(pos2(cmd.right() - 19.0, cmd.top() + 1.0), cmd.max - vec2(1.0, 1.0));
         chevron(&p, drop.center());
-        let resp = ctl(ui, drop, "cmdhist", Sense::click(), egui::Role::Button, "Drop Down Button");
+        let resp =
+            ctl(ui, drop, "cmdhist", Sense::click(), egui::Role::Button, tr(self.de, "Liste öffnen", "Open list"));
         self.cmd_hist_menu(&resp);
     }
 
@@ -3072,7 +3073,15 @@ impl App {
         chevron(p, pos2(combo.right() - 10.0, combo.center().y));
         let resp = ctl(ui, combo, ("drive", i), Sense::click(), egui::Role::ComboBox, &format!("[-{drive}-]"));
         let drop = Rect::from_min_max(pos2(combo.right() - 16.0, combo.top() + 1.0), combo.max - vec2(1.0, 1.0));
-        let resp = resp | ctl(ui, drop, ("drivedrop", i), Sense::click(), egui::Role::Button, "Drop Down Button");
+        let resp = resp
+            | ctl(
+                ui,
+                drop,
+                ("drivedrop", i),
+                Sense::click(),
+                egui::Role::Button,
+                tr(self.de, "Liste öffnen", "Open list"),
+            );
         self.drive_menu(&resp, i);
         self.drive_readers(ui, combo.left_bottom(), resp.id, i);
         self.free_space(ui, pass, b, combo.right());
@@ -3091,13 +3100,14 @@ impl App {
     /// Linux: a button for every drive that is not mounted; true = one was chosen.
     #[cfg(all(unix, not(target_os = "macos")))]
     fn mount_buttons(&mut self, ui: &mut egui::Ui, i: usize, free: Vec<disks::Block>) -> bool {
+        use more::Tip as _;
         let de = self.de;
         let mut picked = false;
         for b in free {
             let name = if b.label.is_empty() { &b.dev } else { &b.label };
             let size = mech::size_text(b.size, self.opts.size_fmt, &self.opts.fmt);
             let verb = tr(de, "Einbinden", "Mount");
-            if ui.button(format!("{verb}: {name}  {size}")).on_hover_text(&b.dev).clicked() {
+            if ui.button(format!("{verb}: {name}  {size}")).tip(&b.dev).clicked() {
                 self.disk_mount(i, b);
                 picked = true;
             }
@@ -3108,13 +3118,14 @@ impl App {
     /// Linux: a button to eject or disconnect every drive that can be taken away; true = one was chosen.
     #[cfg(all(unix, not(target_os = "macos")))]
     fn unmount_buttons(&mut self, ui: &mut egui::Ui, gone: Vec<PathBuf>) -> bool {
+        use more::Tip as _;
         let de = self.de;
         let mut picked = false;
         for d in gone {
             let name = drive_caption(&d.display().to_string());
             let eject = sys::removable(&d) || sys::optical(&d);
             let verb = if eject { tr(de, "Auswerfen", "Eject") } else { tr(de, "Trennen", "Disconnect") };
-            if ui.button(format!("{verb}: {name}")).on_hover_text(d.display().to_string()).clicked() {
+            if ui.button(format!("{verb}: {name}")).tip(d.display().to_string()).clicked() {
                 self.disk_unmount(&d, eject);
                 picked = true;
             }

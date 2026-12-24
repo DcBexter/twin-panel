@@ -4,6 +4,7 @@ use super::{
     Align2, App, Ask, Cmd, Color32, Dlg, FontId, HashMap, Path, PathBuf, Pos2, Rect, Sense, Stroke, StrokeKind, Tool,
     GAP, SIDE, TOOLS,
 };
+use crate::more::Tip as _;
 use crate::raw::Raw;
 use std::{fs, io};
 
@@ -888,7 +889,7 @@ fn bar_file_row(ui: &mut egui::Ui, de: bool, file: &mut String, load: &mut bool)
         bar_field(ui, "Symbolleiste:", file, 330.0);
         *load = ui
             .button(">>")
-            .on_hover_text(tr(
+            .tip(tr(
                 de,
                 "Diese Datei laden (leer: die Bar steht in den Einstellungen)",
                 "Load this file (empty: the bar is kept in the settings)",

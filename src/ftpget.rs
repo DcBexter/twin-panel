@@ -465,7 +465,7 @@ impl form::Tool for GetOne {
         let title = tr(de, "Von Adresse herunterladen", "Download from an address");
         let closed = form::window(ctx, "geturl", title, 480.0, |ui| {
             ui.label(tr(de, "Adresse (http, https, ftp, ftps):", "Address (http, https, ftp, ftps):"));
-            let te = form::field(ui, "get_url", &mut self.url, &hist, 460.0);
+            let te = form::field(ui, "get_url", tr(de, "Adresse", "Address"), &mut self.url, &hist, 460.0);
             if self.url.is_empty() {
                 te.request_focus();
             }

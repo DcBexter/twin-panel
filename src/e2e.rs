@@ -1341,7 +1341,7 @@ fn command_line() {
     assert_eq!(r.dir(0), base);
 
     // the list of earlier commands
-    r.click(Role::Button, "Drop Down Button", 2);
+    r.click(Role::Button, "Liste öffnen", 2);
     assert!(r.popup());
     r.click(Role::Button, "cd sub", 0);
     assert!(!r.popup());
