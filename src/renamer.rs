@@ -1986,9 +1986,12 @@ impl Renamer {
         let color = if red { RED } else { ui.visuals().text_color() };
         let mut act = Act::None;
         ui.horizontal(|ui| {
-            ui.add(egui::Label::new(egui::RichText::new(text).color(color)).truncate());
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                // the buttons first: the text gets what they leave
                 act = self.buttons(ui, de, start_ok);
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.add(egui::Label::new(egui::RichText::new(text).color(color)).truncate());
+                });
             });
         });
         act
@@ -3087,6 +3090,8 @@ mod tests {
             let button = |name| at(Role::Button, name);
             assert!(!button("[C] Zähler").intersects(button("Weitere ...")), "{dpi} dpi: the placeholders");
             assert!(!button("[hms] Zeit").intersects(button("[=?] Plugin")), "{dpi} dpi: the placeholders");
+            let text = at(Role::Label, "Rot: ungültiger, doppelter oder schon vergebener Name.");
+            assert!(!text.intersects(button("↶")), "{dpi} dpi: the text at {text:?}");
         }
     }
 }
