@@ -478,7 +478,7 @@ impl CopyWin {
             return false;
         }
         // a folder cannot go into its own subfolder
-        if let Some((s, d)) = items.iter().find(|(s, d)| s.is_dir() && d.starts_with(s) && d != s) {
+        if let Some((s, d)) = items.iter().find(|(s, d)| d.starts_with(s) && d != s && s.is_dir()) {
             let text = into_itself_text(app.de, s, d);
             app.info(tr(app.de, "Kopieren", "Copy"), &text);
             return true;

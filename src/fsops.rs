@@ -53,8 +53,11 @@ impl Entry {
 }
 
 pub(crate) fn stamp(t: SystemTime) -> (i64, String) {
+    use chrono::{Datelike, Timelike};
     let d: chrono::DateTime<chrono::Local> = t.into();
-    (d.timestamp(), d.format("%d.%m.%Y %H:%M").to_string())
+    // every file of a folder comes through here, and chrono reads its pattern anew each time
+    let text = format!("{:02}.{:02}.{:04} {:02}:{:02}", d.day(), d.month(), d.year(), d.hour(), d.minute());
+    (d.timestamp(), text)
 }
 
 /// Time stamp of a local date and time as archives and servers give it; 0 when there is no such moment.

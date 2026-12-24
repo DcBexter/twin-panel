@@ -1312,8 +1312,9 @@ fn apply_sizes(app: &mut App, a: usize, dir: &Path, sizes: Vec<(String, u64)>) {
     if p.dir.as_path() != dir {
         return;
     }
+    let sizes: HashMap<String, u64> = sizes.into_iter().collect();
     for e in &mut p.entries {
-        if let Some((_, s)) = sizes.iter().find(|s| s.0 == e.name) {
+        if let Some(s) = sizes.get(&e.name) {
             (e.size, e.sized) = (*s, true);
         }
     }
@@ -1391,8 +1392,9 @@ impl App {
             let (de, en) = (["Name", "Größe", "Datum", "Attribute"], ["Name", "Size", "Date", "Attributes"]);
             out.push(line(if self.de { de } else { en }));
         }
+        let rows: HashMap<&str, &Entry> = p.entries.iter().map(|e| (e.name.as_str(), e)).collect();
         for n in p.targets() {
-            let row = p.entries.iter().find(|e| e.name == n);
+            let row = rows.get(n.as_str());
             let size = row.map_or(String::new(), |e| e.size.to_string());
             let (date, attr) = row.map_or(("", ""), |e| (&e.date, &e.attr));
             out.push(line([&format!("{base}{n}"), &size, date, attr]));
