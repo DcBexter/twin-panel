@@ -3,8 +3,8 @@
 #[cfg(windows)]
 use super::wide;
 use super::{
-    copy_link, count_until, dir_mode, free_name, get_attrs, mech, oe, persist_new, same_dev, set_attrs, set_mtime,
-    special, vol_info,
+    copy_link, count_until, dir_mode, free_name, get_attrs, mech, oe, persist_new, question, same_dev, set_attrs,
+    set_mtime, special, through_link, vol_info, Unpack,
 };
 use super::{
     fs, io, AtomicBool, Duration, HashSet, Instant, JobConf, OsString, Path, PathBuf, Plan, Read, SystemTime, Task,
@@ -119,6 +119,42 @@ pub(super) enum Made {
 pub(super) struct Ran {
     pub last: Option<(Task, io::Result<Made>)>,
     pub rest: Vec<Task>,
+    /// the archive goes back to the job
+    pub pack: Option<Unpack>,
+}
+
+/// What a run of many tasks has to know.
+pub(super) struct Aid {
+    pub conf: JobConf,
+    pub plan: Plan,
+    /// the "all" answers of the job
+    pub all: [Option<bool>; 9],
+    pub pack: Option<Unpack>,
+}
+
+impl Aid {
+    /// Whether this can be deleted for good without a question: a file or a link that is not protected, or whose
+    /// kind the person has agreed to. Of a folder the job lists first what is in it.
+    pub fn deletes(&self, p: &Path) -> bool {
+        let ask = |on| on && !self.plan.hidsys;
+        let c =
+            JobConf { ask_readonly: ask(self.conf.ask_readonly), ask_hidden: ask(self.conf.ask_hidden), ..self.conf };
+        if (c.shell_del && cfg!(windows)) || !fs::symlink_metadata(p).is_ok_and(|m| !m.is_dir()) {
+            return false;
+        }
+        let [ro, _, hid, sys] = get_attrs(p);
+        let (why, ask) = question(&c, p, false, true, [ro, hid, sys], false);
+        !ask || self.all[why as usize] == Some(true)
+    }
+
+    /// Whether a file of the archive finds its place free, and not through a link.
+    pub fn unpacks(&self, dst: &Path) -> bool {
+        self.pack.as_ref().is_some_and(|p| !through_link(&p.root, dst)) && free(dst)
+    }
+}
+
+fn free(dst: &Path) -> bool {
+    fs::symlink_metadata(dst).is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
 }
 
 /// The thread of a job. Dropping it ends the work and waits a moment, so that a half-written file is gone by then.
@@ -413,28 +449,33 @@ pub(super) fn sum(paths: &[PathBuf], ctl: &Ctl) -> io::Result<Made> {
 
 /// Works off tasks that need no answer from the person, in their order. It stops at the first one that does, or
 /// that fails: the window goes on from there. Between two looks of the window hundreds of small files fit in.
-pub(super) fn run(tasks: Vec<Task>, conf: &JobConf, plan: &Plan, ctl: &Ctl) -> io::Result<Made> {
+pub(super) fn run(tasks: Vec<Task>, mut aid: Aid, ctl: &Ctl) -> io::Result<Made> {
     let mut all = tasks.into_iter();
-    let mut last = None;
-    while let Some(task) = all.next() {
+    let (mut last, mut rest) = (None, vec![]);
+    for task in all.by_ref() {
         if let (Some(p), Ok(mut at)) = (task.place(), ctl.at.lock()) {
             *at = p.to_path_buf();
         }
-        match ctl.go().map_or_else(|e| Some(Err(e)), |()| plain(&task, conf, plan, ctl)) {
+        match ctl.go().map_or_else(|e| Some(Err(e)), |()| plain(&task, &mut aid, ctl)) {
             Some(Ok(Made::Done)) => ctl.did.lock().unwrap_or_else(|e| e.into_inner()).push(task),
             Some(res) => {
                 last = Some((task, res));
                 break;
             }
-            None => return Ok(Made::Ran(Box::new(Ran { last, rest: std::iter::once(task).chain(all).collect() }))),
+            None => {
+                rest.push(task);
+                break;
+            }
         }
     }
-    Ok(Made::Ran(Box::new(Ran { last, rest: all.collect() })))
+    rest.extend(all);
+    Ok(Made::Ran(Box::new(Ran { last, rest, pack: aid.pack })))
 }
 
 /// One task of such a run; none = the window has to look at it.
-fn plain(task: &Task, conf: &JobConf, plan: &Plan, ctl: &Ctl) -> Option<io::Result<Made>> {
+fn plain(task: &Task, aid: &mut Aid, ctl: &Ctl) -> Option<io::Result<Made>> {
     let done = |r: io::Result<()>| Some(r.map(|()| Made::Done));
+    let (conf, plan) = (&aid.conf, &aid.plan);
     match task {
         Task::MkDir(p) => done(fs::create_dir_all(p)),
         Task::DirLike { src, dst } => done(new_dir(src, dst)),
@@ -442,8 +483,7 @@ fn plain(task: &Task, conf: &JobConf, plan: &Plan, ctl: &Ctl) -> Option<io::Resu
         // a folder that is not empty may be one where something was left out
         Task::RmDir(p) => rmdir(p).ok().map(|()| Ok(Made::Done)),
         Task::Copy { src, dst, mv } => {
-            let free = fs::symlink_metadata(dst).is_err_and(|e| e.kind() == io::ErrorKind::NotFound);
-            if !free || (plan.skip_unread && fs::File::open(src).is_err()) {
+            if !free(dst) || (plan.skip_unread && fs::File::open(src).is_err()) {
                 return None;
             }
             let len = match fs::symlink_metadata(src) {
@@ -452,6 +492,14 @@ fn plain(task: &Task, conf: &JobConf, plan: &Plan, ctl: &Ctl) -> Option<io::Resu
             };
             Some(make(&Order::new((src, dst), *mv, len, conf, plan), ctl))
         }
+        Task::Delete { path, trash: true } => done(bin(path)),
+        Task::Delete { path, .. } => aid.deletes(path).then(|| unlink(path).map(|()| Made::Done)),
+        Task::Extract { index, dst } if aid.unpacks(dst) => {
+            let broken = conf.keep_broken;
+            aid.pack.as_mut().and_then(|p| done(p.file(*index, dst, broken, ctl)))
+        }
+        Task::Folder { index, dst } => aid.pack.as_mut().and_then(|p| done(p.folder(*index, dst))),
+        Task::FolderEnd { index, dst } => aid.pack.as_ref().and_then(|p| done(p.folder_end(*index, dst))),
         _ => None,
     }
 }
@@ -1018,6 +1066,15 @@ fn gone(src: &Path) -> Made {
         Err(e) if e.kind() != io::ErrorKind::NotFound => Made::Left(e),
         _ => Made::Done,
     }
+}
+
+/// Puts a file or folder into the recycle bin. Where that does not work it stays where it is.
+pub(super) fn bin(p: &Path) -> io::Result<()> {
+    trash::delete(p).map_err(|e| match e.to_string() {
+        // the shell's reasons all name it: no bin on a network drive, the file is too big or lies too deep
+        s if s.contains("Recycle Bin") => oe(NO_BIN),
+        s => oe(s),
+    })
 }
 
 /// Removes a file or a link (never what it points to), on Windows also a write-protected one.
@@ -1777,6 +1834,79 @@ mod tests {
         let mut j = del();
         j.conf.ask_nonempty = false;
         assert_eq!((run(&mut j), p("d").exists(), p("out/keep").exists()), (None, false, true), "{:?}", j.err_text);
+    }
+
+    /// Looks at the job until the thread has a run of its tasks, then no more: the thread goes on by itself.
+    fn beside(j: &mut Job, ready: impl Fn() -> bool) {
+        while j.ahead == 0 {
+            assert!(!j.step(Duration::from_millis(1)) && j.ask.is_none(), "the window did it all");
+        }
+        let t = Instant::now();
+        while !ready() {
+            assert!(t.elapsed() < Duration::from_secs(20), "nothing goes on beside the window");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn many_are_deleted_beside_the_window_and_protected_ones_asked_about() {
+        let t = tempfile::tempdir().unwrap();
+        let p = |n: &str| t.path().join(n);
+        let make = |locked: &[&str]| {
+            std::fs::create_dir_all(p("d/sub")).unwrap();
+            (0..60).for_each(|i| write(p(&format!("d/sub/{i}")), "x").unwrap());
+            for n in locked {
+                write(p(n), "x").unwrap();
+                set_attrs(&p(n), [Some(true), None, None, None]).unwrap();
+            }
+            let mut j = Job::delete("t", vec![p("d")], false);
+            j.conf.ask_nonempty = false;
+            j
+        };
+        let mut j = make(&[]);
+        beside(&mut j, || !p("d").exists());
+        assert_eq!((run(&mut j), j.errors.len(), j.done()), (None, 0, j.total));
+        // a yes is for one file, "all" for every one that is protected in the same way
+        let mut j = make(&["d/sub/ro1", "d/sub/ro2", "d/sub/ro3"]);
+        assert_eq!(run(&mut j), Some(4));
+        let first = j.ask.clone().unwrap();
+        j.answer(true, false);
+        assert_eq!(run(&mut j), Some(4));
+        assert!(!first.exists() && j.ask.as_ref().is_some_and(|a| *a != first && a.exists()));
+        j.answer(true, true);
+        assert_eq!((run(&mut j), p("d").exists()), (None, false));
+    }
+
+    #[test]
+    fn an_archive_is_unpacked_beside_the_window() {
+        let t = tempfile::tempdir().unwrap();
+        let p = |n: &str| t.path().join(n);
+        std::fs::create_dir_all(p("s/sub")).unwrap();
+        (0..60).for_each(|i| write(p(&format!("s/sub/{i}")), format!("text {i}")).unwrap());
+        let old = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+        set_mtime(&p("s/sub"), old).unwrap();
+        crate::fsops::zip_up(&[p("s")], &p("s.zip"), 6);
+        let unpack = |to: &str| Job::unpack("t", &p("s.zip"), "", None, &p(to)).unwrap();
+        let mut j = unpack("a");
+        beside(&mut j, || read_dir(p("a/s/sub")).is_ok_and(|d| d.count() == 60));
+        assert_eq!((run(&mut j), j.errors.len(), j.done()), (None, 0, j.total));
+        assert!(j.size.is_some_and(|(done, all)| done == all && all > 0));
+        // the folder gets its time once its files are in it
+        assert_eq!(std::fs::metadata(p("a/s/sub")).unwrap().modified().unwrap(), old);
+        // what is in the way is asked about, the others go on
+        std::fs::create_dir_all(p("b/s/sub")).unwrap();
+        write(p("b/s/sub/30"), "mine").unwrap();
+        write(p("b/s/sub/40"), "mine").unwrap();
+        let mut j = unpack("b");
+        assert_eq!(run(&mut j), Some(0));
+        let first = j.ask.clone().unwrap();
+        j.answer(true, false);
+        assert_eq!(run(&mut j), Some(0));
+        let second = j.ask.clone().unwrap();
+        assert!(first != second && read(&first).unwrap().starts_with(b"text"));
+        j.answer(false, false);
+        assert_eq!((run(&mut j), read(&second).unwrap(), j.left_out), (None, b"mine".to_vec(), 1));
+        assert_eq!(names(&p("b/s/sub")).len(), 60);
     }
 
     #[test]
