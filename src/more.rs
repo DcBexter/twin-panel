@@ -230,6 +230,16 @@ pub fn style(ctx: &egui::Context, m: &More, on: bool) {
     });
 }
 
+/// The fonts and controls of `s` as many times as big. For a window that is drawn bigger as a whole: what is in it
+/// must not have grown before.
+pub fn grow(s: &mut egui::Style, by: f32) {
+    s.text_styles.values_mut().for_each(|f| f.size *= by);
+    let sp = &mut s.spacing;
+    sp.interact_size.y *= by;
+    sp.button_padding *= by;
+    sp.item_spacing *= by;
+}
+
 /// Buttons, fields and lists: those of the shared look in the dialogs, flat ones in the main window.
 fn widgets(v: &mut egui::Visuals, on: bool) {
     if let Some(w) = WIDGETS.with_borrow(|w| w[usize::from(v.dark_mode)].clone()) {

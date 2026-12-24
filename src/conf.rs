@@ -707,6 +707,7 @@ impl Win {
             // look: a light shade, the panels stay readable
             .backdrop_color(Color32::from_black_alpha(40))
             .show(ctx, |ui| {
+                more::grow(ui.style_mut(), 1.0 / k);
                 more::title(ui, tr(de, "Einstellungen", "Options"));
                 let (win, _) = ui.allocate_exact_size(size - vec2(24.0, 55.0), Sense::hover());
                 self.draw(ui, win, de, &mut act);
@@ -1199,9 +1200,14 @@ impl Win {
                 if ui.add(egui::Button::new(tr(de, "Abbrechen", "Cancel")).min_size(size)).clicked() {
                     *act = Some(Act::Cancel);
                 }
+                // this button is drawn with the style of the context, not with that of the window
+                let (ctx, theme) = (ui.ctx().clone(), ui.theme());
+                let whole = ctx.style_of(theme);
+                ctx.style_mut_of(theme, |s| more::grow(s, 1.0 / more::conf_scale().0));
                 if look::main_button(ui, "OK").clicked() {
                     *act = Some(Act::Ok);
                 }
+                ctx.set_style_of(theme, whole);
                 if !self.note.is_empty() {
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                         ui.add(egui::Label::new(&self.note).truncate()).tip(&self.note);
@@ -1453,6 +1459,8 @@ fn add_ignored(win: &mut Win, pan: &Panel, with_path: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::e2e::Rig;
+    use egui::Role;
 
     #[test]
     fn tables_fit_together() {
@@ -1527,5 +1535,24 @@ mod tests {
         for c in controls().filter(|c| !c.key.is_empty() && !DEPS.iter().any(|d| d.0 == c.key && d.1.is_empty())) {
             assert_eq!(usable(&d, c.key, c.on), c.on, "{}", c.key);
         }
+    }
+
+    fn open(r: &mut Rig, page: &str) {
+        r.app.conf_open(page);
+        r.settle();
+    }
+
+    /// The window is drawn bigger as a whole: inside of it everything keeps the size it has with a normal font.
+    #[test]
+    fn a_big_font_makes_the_controls_bigger_once() {
+        let mut r = Rig::plain("conf-font", &[]);
+        let mut high = vec![];
+        for dpi in ["96", "154"] {
+            r.dpi(dpi);
+            open(&mut r, "layout");
+            let button = |name| r.find(Role::Button, name, 0).unwrap().1.height().round();
+            high.push((button("OK"), button("Abbrechen")));
+        }
+        assert_eq!(high[0], high[1]);
     }
 }

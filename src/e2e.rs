@@ -363,6 +363,14 @@ impl Rig {
         }
     }
 
+    /// The dialogs with a font of this many dots per inch, 96 is the normal one.
+    pub fn dpi(&mut self, dpi: &str) {
+        self.app.set.load("schrift.punkte_pro_zoll", "1");
+        self.app.set.load("schrift.dpi", dpi);
+        self.app.opts_changed();
+        self.settle();
+    }
+
     /// One setting, as if picked in the settings window and applied (a set-up shortcut; the window has its own check).
     pub fn set(&mut self, k: &str, v: &str) {
         self.app.set.set(k, v);
