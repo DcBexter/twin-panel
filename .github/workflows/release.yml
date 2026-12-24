@@ -38,7 +38,7 @@ jobs:
       programm: twin-panel
       version: ${{ needs.version.outputs.version }}
       einstellungen: TwinPanel
-      deb-recommends: libarchive-tools, mesa-vulkan-drivers, xdg-utils, xdg-user-dirs, udisks2, libglib2.0-bin, gvfs, gvfs-backends, gvfs-fuse, libsecret-tools, pkexec | policykit-1, zenity, plocate
+      deb-recommends: libarchive-tools, xdg-utils, xdg-user-dirs, udisks2, libglib2.0-bin, gvfs, gvfs-backends, gvfs-fuse, libsecret-tools, pkexec | policykit-1, zenity, plocate
       rpm-recommends: bsdtar, xdg-utils, xdg-user-dirs, udisks2, gvfs, gvfs-smb, gvfs-fuse, libsecret, polkit, zenity, plocate
 
   release:
