@@ -229,7 +229,7 @@ mod tests {
 
     #[test]
     fn the_window_about_the_program_saves_the_look_at_start() {
-        let mut r = Rig::new("updates", &[]);
+        let mut r = Rig::new("about", &[]);
         r.menu("Hilfe", "Über Twin Panel...");
         assert!(r.sees(Role::Label, &format!("Version {}", PROGRAM.version)));
         r.click(Role::CheckBox, "Beim Start nach Updates suchen (höchstens alle 6 Stunden)", 0);
