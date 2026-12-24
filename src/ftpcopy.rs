@@ -5,7 +5,7 @@ use super::{egui, Path, PathBuf};
 use crate::raw::Raw;
 use ftp::{split_path, Item};
 use std::cell::Cell;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
@@ -106,6 +106,8 @@ pub struct Flow<'a> {
     pub errs: Vec<String>,
     /// the target folders on the server, as far as this copy has seen them
     here: HashMap<String, Vec<Item>>,
+    /// the targets written so far, in small letters: "A" and "a" of a server can be one file at the target
+    made: HashSet<String>,
 }
 
 /// Reads or writes for a copy: counts for the display, keeps to the speed limit and ends when the copy is stopped.
@@ -251,7 +253,16 @@ impl<T: Seek> Seek for Meter<'_, T> {
 
 impl Kit {
     pub fn flow<'a>(self, stop: &'a tools::Stop, note: &'a Mutex<String>) -> Flow<'a> {
-        Flow { kit: self, stop, note, done: Cell::new(0), total: 0, errs: vec![], here: HashMap::new() }
+        Flow {
+            kit: self,
+            stop,
+            note,
+            done: Cell::new(0),
+            total: 0,
+            errs: vec![],
+            here: HashMap::new(),
+            made: HashSet::new(),
+        }
     }
 }
 
@@ -294,7 +305,10 @@ impl Flow<'_> {
     }
 
     /// What to do with a file that exists: as the person said for all, else as they say now.
+    /// One that this copy wrote itself is never replaced without a question of its own.
     fn clash(&mut self, mut c: Clash) -> io::Result<Step> {
+        let mut again = self.made.contains(&c.to.to_lowercase());
+        c.resume &= !again;
         loop {
             // lists give minutes only, so a difference below one is none
             let newer = (c.new.time != 0 && c.old.time != 0).then(|| c.new.time > c.old.time + 60);
@@ -302,9 +316,11 @@ impl Flow<'_> {
                 // a piece of an earlier download is asked about in any case, unless it goes on
                 (Some(Rule::Resume), _) if c.resume => return Ok(Step::Resume),
                 (Some(Rule::Resume), _) if !c.part && c.old.size == c.new.size => return Ok(Step::Skip),
-                (Some(Rule::Over), _) if !c.part => return Ok(Step::Over),
+                (Some(Rule::Over), _) if !c.part && !again => return Ok(Step::Over),
                 (Some(Rule::Skip), _) if !c.part => return Ok(Step::Skip),
-                (Some(Rule::Newer), Some(newer)) if !c.part => return Ok(if newer { Step::Over } else { Step::Skip }),
+                (Some(Rule::Newer), Some(newer)) if !c.part && !again => {
+                    return Ok(if newer { Step::Over } else { Step::Skip })
+                }
                 _ => self.ask(&mut c)?,
             };
             let mut all = |on: bool, rule: Rule| {
@@ -325,7 +341,10 @@ impl Flow<'_> {
                     all(on, Rule::Resume);
                     return Ok(Step::Resume);
                 }
-                Answer::Newer => all(true, Rule::Newer),
+                Answer::Newer => {
+                    all(true, Rule::Newer);
+                    again = false;
+                }
                 Answer::Rename(n) => return Ok(Step::Rename(n)),
                 Answer::Cancel => {
                     self.stop.store(true, Relaxed);
@@ -483,6 +502,9 @@ impl Flow<'_> {
             }
         });
         let res = finish(res, &file, &to, time);
+        if res.is_ok() {
+            self.made.insert(to.display().to_string().to_lowercase());
+        }
         wire::log(4, res.is_err() as usize, &format!("FTP download: {from} -> {}", to.display()));
         res.map(|_| Some(got))
     }
@@ -733,6 +755,7 @@ impl Flow<'_> {
         let (dir, name) = split_path(&to);
         match (&res, self.here.get_mut(dir)) {
             (Ok(_), Some(v)) => {
+                self.made.insert(to.to_lowercase());
                 v.retain(|i| i.name != name);
                 v.push(Item { name: name.into(), size: new.size, mtime: new.time, ..Default::default() });
             }
