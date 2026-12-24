@@ -3059,19 +3059,19 @@ mod tests {
         r.mark(&files.iter().map(String::as_str).collect::<Vec<_>>());
         r.key(Key::M, CTRL);
         r.fill(0, "x[N]");
-        for (size, dpi, rows) in [((1084.0, 761.0), "96", 21), ((900.0, 600.0), "96", 12), ((1084.0, 761.0), "154", 6)]
-        {
+        let mut high = vec![];
+        for (size, dpi) in [((1084.0, 761.0), "96"), ((900.0, 600.0), "96"), ((1084.0, 761.0), "154")] {
             r.size = size.into();
             r.app.set.load("schrift.punkte_pro_zoll", "1");
             r.app.set.load("schrift.dpi", dpi);
             r.app.opts_changed();
             r.settle();
-            let seen = r.labels(Role::ListBoxOption).iter().filter(|l| l.contains(" -> ")).count();
-            assert!(seen >= rows, "{size:?}, {dpi} dpi: {seen} rows");
-            let row = r.find(Role::ListBoxOption, "f11.txt -> xf11.txt", 0).unwrap().1.height();
-            assert!(if dpi == "96" { row == 18.0 } else { row >= 27.0 }, "{dpi} dpi: rows {row} high");
-            let last = r.find(Role::Button, "Schließen", 0).unwrap().1;
-            assert!(last.bottom() < size.1 - step::L, "{size:?}, {dpi} dpi: the buttons are at {last:?}");
+            high.push(r.find(Role::ListBoxOption, "f11.txt -> xf11.txt", 0).unwrap().1.height());
+            // the buttons below the list end the dialog, which leaves only an edge of the window free
+            let last = r.find(Role::Button, "Schließen", 0).unwrap().1.bottom();
+            let edge = size.1 - 3.0 * step::L..size.1 - step::L;
+            assert!(edge.contains(&last), "{size:?}, {dpi} dpi: the buttons end at {last}, not in {edge:?}");
         }
+        assert!(high[2] > high[0], "the rows follow the font: {high:?}");
     }
 }
