@@ -16,7 +16,8 @@ pub const PROGRAM: Program = Program {
     name: "Twin Panel",
     about: ABOUT,
     repo: REPO,
-    version: env!("CARGO_PKG_VERSION"),
+    // the number comes in when a release is built; to the library 0.0.0 has nothing newer, the tests want to see it
+    version: if cfg!(test) { "1.0.0" } else { env!("CARGO_PKG_VERSION") },
     licence: include_str!("../LICENSE"),
     exe: "Twin-Panel.exe",
     tar_gz: "Twin-Panel-Linux-x86_64.tar.gz",
@@ -103,7 +104,7 @@ impl App {
     pub fn update_start(&mut self, ctx: &egui::Context) {
         // the tests never go to the internet, with --shot nothing is changed, and what someone built from the source
         // is not offered the released program
-        if self.x.update.begun || self.shot.is_some() || cfg!(test) || cfg!(debug_assertions) {
+        if self.x.update.begun || self.shot.is_some() || cfg!(test) || PROGRAM.version == "0.0.0" {
             return;
         }
         self.x.update.begun = true;

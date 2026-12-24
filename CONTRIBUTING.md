@@ -23,7 +23,12 @@ Für Bilder der Oberfläche: `twin-panel --screenshot bild.png`, wahlweise mit `
 
 ## Release
 
-1. `version` in `Cargo.toml` erhöhen, `cargo check` ausführen (aktualisiert `Cargo.lock`), die Neuerungen in `packaging/neuerungen.md` unter „## Neu in X.Y.Z“ beschreiben, per PR nach `main` bringen.
-2. Auf dem neuen Stand von `main`: `git tag vX.Y.Z` und `git push origin vX.Y.Z`.
+Änderungen sammeln sich auf `main`. Ein Release entsteht nur auf Zuruf, dabei vergibt der Ablauf die Nummer und den Tag:
 
-`release.yml` testet, baut, installiert und entfernt jedes Paket (Windows, Ubuntu, Debian, Fedora, openSUSE) und veröffentlicht. Installierte Programme bieten die neue Version danach von selbst an. Von Hand gestartet macht der Workflow dasselbe ohne Veröffentlichung, sinnvoll nach Änderungen an `packaging/`: `gh workflow run release.yml --ref <Branch>`.
+```
+gh workflow run release.yml -f veroeffentlichen=true
+```
+
+Was für die Nummer und die Neuerungen in den PR gehört, steht in [AGENTS.md](AGENTS.md) und gilt für alle.
+
+`release.yml` testet, baut, installiert und entfernt jedes Paket (Windows, Ubuntu, Debian, Fedora, openSUSE) und veröffentlicht. Installierte Programme bieten die neue Version danach von selbst an. Ohne `veroeffentlichen` macht der Workflow dasselbe, ohne etwas zu veröffentlichen, sinnvoll nach Änderungen an `packaging/`: `gh workflow run release.yml --ref <Branch>`. Selbst gebaute Programme tragen die Nummer 0.0.0 und suchen nicht von allein nach Updates.

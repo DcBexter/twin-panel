@@ -1,12 +1,15 @@
-# Tag v*: testen, Pakete bauen, Installation ausprobieren, GitHub-Release veröffentlichen.
-# Von Hand gestartet: dasselbe ohne Release, die Pakete hängen als Artefakte am Lauf.
+# Nur von Hand: testen, Pakete bauen, Installation ausprobieren. Die Pakete hängen als Artefakte am Lauf.
+# Mit veroeffentlichen=true danach auch die Nummer vergeben, taggen und als GitHub-Release veröffentlichen.
 # Die Schritte stehen in DcBexter/rust-bausteine, hier nur, was Twin Panel eigen ist.
 name: Release
 
 on:
-  push:
-    tags: ['v*']
   workflow_dispatch:
+    inputs:
+      veroeffentlichen:
+        description: Neue Version veröffentlichen
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -16,7 +19,9 @@ concurrency:
 
 jobs:
   version:
-    uses: DcBexter/rust-bausteine/.github/workflows/rust-vorbereiten.yml@83a850dd3178a643d11cce13c0116996c7c9a208 # v0.4.2
+    uses: DcBexter/rust-bausteine/.github/workflows/rust-vorbereiten.yml@13ecd634e42159b1c568ba8ece73ef5cbe7f5f8d # v0.4.4
+    with:
+      veroeffentlichen: ${{ inputs.veroeffentlichen }}
 
   # neben dem Bauen statt davor, mit dem Zwischenspeicher der CI
   test:
@@ -27,10 +32,11 @@ jobs:
   pakete:
     needs: version
     if: needs.version.outputs.bauen == 'true'
-    uses: DcBexter/rust-bausteine/.github/workflows/rust-pakete.yml@83a850dd3178a643d11cce13c0116996c7c9a208 # v0.4.2
+    uses: DcBexter/rust-bausteine/.github/workflows/rust-pakete.yml@13ecd634e42159b1c568ba8ece73ef5cbe7f5f8d # v0.4.4
     with:
       name: Twin Panel
       programm: twin-panel
+      version: ${{ needs.version.outputs.version }}
       einstellungen: TwinPanel
       deb-recommends: libarchive-tools, mesa-vulkan-drivers, xdg-utils, xdg-user-dirs, udisks2, libglib2.0-bin, gvfs, gvfs-backends, gvfs-fuse, libsecret-tools, pkexec | policykit-1, zenity, plocate
       rpm-recommends: bsdtar, xdg-utils, xdg-user-dirs, udisks2, gvfs, gvfs-smb, gvfs-fuse, libsecret, polkit, zenity, plocate
@@ -39,7 +45,17 @@ jobs:
     needs: [version, test, pakete]
     permissions:
       contents: write
-    uses: DcBexter/rust-bausteine/.github/workflows/rust-release.yml@83a850dd3178a643d11cce13c0116996c7c9a208 # v0.4.2
+    uses: DcBexter/rust-bausteine/.github/workflows/rust-release.yml@13ecd634e42159b1c568ba8ece73ef5cbe7f5f8d # v0.4.4
     with:
       name: Twin Panel
+      tag: ${{ needs.version.outputs.tag }}
+
+  aufraeumen:
+    needs: [version, release]
+    permissions:
+      contents: write
+      pull-requests: write
+      actions: write
+    uses: DcBexter/rust-bausteine/.github/workflows/rust-aufraeumen.yml@13ecd634e42159b1c568ba8ece73ef5cbe7f5f8d # v0.4.4
+    with:
       tag: ${{ needs.version.outputs.tag }}
