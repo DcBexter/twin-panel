@@ -164,8 +164,8 @@ impl App {
         }
         // saved before the start, so that the new version reads the latest state
         self.save_conf();
-        if is_newer(folder::SINCE, &version) && self.shot.is_none() {
-            if let Err(e) = folder::leave() {
+        if is_newer(folder::JSON, &version) && self.shot.is_none() {
+            if let Err(e) = folder::leave(&version) {
                 let text = "Die frühere Version findet die Einstellungen nicht:";
                 self.error(format!("{} {e}", tr(de, text, "The earlier version does not find the settings:")));
             }

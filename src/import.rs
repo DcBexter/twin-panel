@@ -1620,7 +1620,7 @@ impl App {
         self.try_save_conf()?;
         let own = conf_path().ok_or(std::io::ErrorKind::NotFound)?;
         let now = chrono::Local::now().format("%Y-%m-%d_%H%M%S");
-        let copy = own.with_file_name(format!("twin-panel_{now}.conf"));
+        let copy = own.with_file_name(format!("twin-panel_{now}.json"));
         fs::copy(&own, &copy)?;
         // the servers can have a file of their own
         if let Some(f) = startargs::SERVERS.get() {
