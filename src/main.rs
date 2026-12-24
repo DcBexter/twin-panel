@@ -4333,7 +4333,7 @@ fn main() -> eframe::Result {
         ftptemp::sweep(&std::env::temp_dir(), ftptemp::DAY);
     }
     viewport = saved_position(viewport, &conf);
-    let mut options = eframe::NativeOptions::default();
+    let mut options = eframe::NativeOptions { wgpu_options: graphics(), ..Default::default() };
     #[cfg(windows)]
     wired::watch_num_star(&mut options);
     if let Some(path) = &shot {
@@ -4365,6 +4365,22 @@ fn main() -> eframe::Result {
     arcwin::cleanup();
     pack::cleanup();
     done
+}
+
+/// Lists and text need little of the graphics card. The defaults are those of a game: they wake the fast card of a
+/// laptop and reserve memory in blocks of 64 and 128 MB. WGPU_POWER_PREF still chooses the card.
+fn graphics() -> eframe::WgpuConfiguration {
+    use eframe::egui_wgpu::{WgpuSetup, WgpuSetupCreateNew};
+    use eframe::wgpu::{MemoryHints, PowerPreference};
+    let mut setup = WgpuSetupCreateNew::without_display_handle();
+    setup.power_preference = PowerPreference::from_env().unwrap_or(PowerPreference::LowPower);
+    let device = setup.device_descriptor;
+    setup.device_descriptor = Arc::new(move |card| {
+        let mut wanted = device(card);
+        wanted.memory_hints = MemoryHints::MemoryUsage;
+        wanted
+    });
+    eframe::WgpuConfiguration { wgpu_setup: WgpuSetup::CreateNew(setup), ..Default::default() }
 }
 
 fn run_window(options: eframe::NativeOptions, app: eframe::AppCreator<'_>) -> eframe::Result {
