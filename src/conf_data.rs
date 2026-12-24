@@ -160,7 +160,7 @@ pub const PAGES: &[Page] = &[
         label("", "Ordner sortieren:", "Sort folders:"),
         radio("ansicht.sortieren_von_verzeichnissen", "0", "stets nach Namen", "always by name").next(),
         radio("ansicht.sortieren_von_verzeichnissen", "1", "genau wie Dateien", "just like files").next(),
-        head("Ordnerbaum", "Folder tree"),
+        head("Verzeichnisbaum", "Folder tree"),
         check("ansicht.immer_vollstaendigen_verzeic", "Beim Öffnen sofort alle Ebenen einlesen", "Read all levels at once when it opens"),
         check("ansicht.baum_eingabe_druecken", "Enter zeigt den Ordner auf der anderen Seite", "Enter shows the folder on the other side"),
         head("Hinweise unter der Maus", "Hints under the mouse"),

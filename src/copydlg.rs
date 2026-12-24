@@ -817,7 +817,7 @@ impl CopyWin {
             if view.f2 && !link && !remote {
                 c.queue = true;
             }
-            c.pick |= more::push(ui, tr(de, "Verzeichnisbaum", "Directory tree"));
+            c.pick |= more::push(ui, tr(de, "Verzeichnisbaum", "Folder tree"));
             c.cancel |= more::push(ui, tr(de, "Abbrechen", "Cancel"));
             if ui.button(tr(de, "Optionen >>", "Options >>")).clicked() {
                 self.open = !self.open;
@@ -1137,7 +1137,7 @@ impl UnpackWin {
         more::buttons(ui, |ui| {
             c.ok |= more::push(ui, "OK");
             c.queue |= more::push(ui, tr(de, "F2 Einreihen", "F2 Queue"));
-            c.pick |= more::push(ui, tr(de, "Verzeichnisbaum", "Directory tree"));
+            c.pick |= more::push(ui, tr(de, "Verzeichnisbaum", "Folder tree"));
             c.cancel |= more::push(ui, tr(de, "Abbrechen", "Cancel"));
         });
     }

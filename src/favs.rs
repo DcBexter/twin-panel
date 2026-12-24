@@ -148,7 +148,7 @@ impl App {
         let (mut back, mut add, mut edit) = (false, false, false);
         let r = more::modal(ctx, "hot").show(ctx, |ui| {
             ui.set_width(540.0);
-            more::title(ui, tr(de, "Verzeichnis-Favoriten", "Directory hotlist"));
+            more::title(ui, tr(de, "Ordnerfavoriten", "Folder favourites"));
             if let Some(n) = *at {
                 back = ui.button(format!("‹  {}", plain(&self.hot[n][0][1..]))).clicked();
             }
@@ -213,7 +213,7 @@ impl App {
             more::title(
                 ui,
                 if ed.hot {
-                    tr(de, "Verzeichnis-Favoriten ändern", "Change directory hotlist")
+                    tr(de, "Ordnerfavoriten ändern", "Change folder favourites")
                 } else {
                     tr(de, "Starter-Menü ändern", "Change Start menu")
                 },

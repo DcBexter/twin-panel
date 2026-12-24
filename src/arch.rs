@@ -574,7 +574,7 @@ fn pack_buttons(
 ) {
     *go |= more::push(ui, "OK");
     *queue |= more::push(ui, tr(de, "F2 Einreihen", "F2 Queue"));
-    *tree = more::push(ui, tr(de, "Verzeichnisbaum", "Tree"));
+    *tree = more::push(ui, tr(de, "Verzeichnisbaum", "Folder tree"));
     *keep &= !more::push(ui, tr(de, "Abbrechen", "Cancel"));
     if more::push(ui, tr(de, "Hilfe", "Help")) {
         d.note = tr(

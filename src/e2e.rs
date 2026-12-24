@@ -2129,7 +2129,7 @@ fn tree_window_and_hotlist() {
     r.click(Role::Button, "Schließen", 0);
     assert!(r.calm());
     r.go(0, "tb");
-    r.menu("Befehle", "Verzeichnisliste");
+    r.menu("Befehle", "Ordnerfavoriten");
     assert!(r.sees(Role::Button, "Aktuelles Verzeichnis hinzufügen"));
     r.click(Role::Button, &here.display().to_string(), 0);
     assert!(r.calm());

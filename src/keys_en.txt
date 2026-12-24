@@ -13,7 +13,7 @@ Alt+Down  visited folders      Alt+Shift+Down  all visited folders
 In these lists: type to search      Del  remove      Ctrl+Enter  in a new tab
 Alt+F1 / Alt+F2  choose drive left / right
 Alt+F11 / Alt+F12  path line left / right
-Ctrl+D  directory menu      Alt+F10  tree to change folder
+Ctrl+D  folder favourites      Alt+F10  tree to change folder
 Ctrl+I  switch to the other panel
 Ctrl+U  exchange panels      Ctrl+Shift+U  exchange with their tabs
 F2, Ctrl+R  reread

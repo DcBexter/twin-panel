@@ -266,7 +266,7 @@ impl TreeWin {
         let n = s.found.lock().map_or(0, |f| f.len());
         let paused = s.pause.load(Relaxed);
         let (mut toggle, mut abort) = (false, false);
-        let closed = form::window(ctx, "treescan", tr(de, "Verzeichnisbaum", "Directory tree"), 300.0, |ui| {
+        let closed = form::window(ctx, "treescan", tr(de, "Verzeichnisbaum", "Folder tree"), 300.0, |ui| {
             ui.label(format!("{} {n}", tr(de, "Verzeichnisse gelesen:", "Folders read:")));
             more::buttons(ui, |ui| {
                 toggle = ui.button(if paused { tr(de, "Weiter", "Resume") } else { "Pause" }).clicked();
@@ -327,7 +327,7 @@ impl form::Tool for TreeWin {
         let have_es = self.have_es;
         let typing = ctx.memory(|m| m.focused().is_some());
         let tree = &mut self.tree;
-        let closed = form::window(ctx, "treewin", tr(de, "Verzeichnisbaum", "Directory tree"), 440.0, |ui| {
+        let closed = form::window(ctx, "treewin", tr(de, "Verzeichnisbaum", "Folder tree"), 440.0, |ui| {
             tree_top_row(ui, de, have_es, &mut drive, &mut every, &items);
             let (rect, _) = ui.allocate_exact_size(vec2(403.0, 289.0), Sense::hover());
             let p = ui.painter().clone();
