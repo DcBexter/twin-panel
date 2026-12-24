@@ -181,7 +181,7 @@ query! {
     hex: bool = false,
     not: bool = false,
     /// ANSI, DOS, UTF-16, UTF-8, office files, the properties named in `text_props`
-    enc: [bool; 6] = [true, false, false, false, false, false],
+    enc: [bool; 6] = [true, false, false, true, false, false],
     /// English names of properties with "," between them
     text_props: String = String::new(),
     date_on: bool = false,
@@ -568,11 +568,13 @@ impl Job {
         }
         let e = self.q.enc;
         let has = |s: String| self.has_part(&s, first, last);
+        let plain = self.q.text.is_ascii() && !self.q.text_regex && !self.q.words;
         // no box ticked reads like the first one
         ((e[0] || !e.contains(&true)) && has(sys::decode(0, b).unwrap_or_else(|| tools::plain_dec(b, false))))
             || (e[1] && has(sys::decode(1, b).unwrap_or_else(|| tools::plain_dec(b, true))))
             || (e[2] && has(utf16(b)))
-            || (e[3] && has(String::from_utf8_lossy(b).into_owned()))
+            // plain letters look the same in both: they were not there
+            || (e[3] && !(e[0] && plain) && has(String::from_utf8_lossy(b).into_owned()))
     }
 }
 
@@ -2819,6 +2821,8 @@ mod tests {
         assert_eq!(found(&enc(3, "grüsse"), &root), Vec::<String>::new());
         assert_eq!(found(&enc(3, "GRÜßE"), &root), ["utf8.txt"]);
         assert!(found(&enc(0, "Grüße"), &root).is_empty());
+        // as the window comes up, both are found
+        assert_eq!(found(&text("Grüße"), &root), ["utf8.txt"]);
         // office files: the text between the tags, paragraphs apart
         assert_eq!(found(&enc(4, "Vertrag"), &root), ["brief.docx"]);
         assert_eq!(found(&enc(4, "Ende & aus"), &root), ["brief.docx"]);
