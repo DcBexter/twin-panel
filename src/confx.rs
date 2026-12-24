@@ -1,6 +1,7 @@
 //! The settings pages that keep lists of the user's own (columns, view modes, rules for them),
 //! and the small windows in front of the settings: a line of text, a choice, a file, a set of columns.
 use super::{conf, conf_data, egui, fsops, modes, more, text, tr, vec2, viewer, Align2, Key, Path, PathBuf, Rect};
+use crate::more::Tip as _;
 use crate::raw::{At, Raw};
 use conf::Win;
 use conf_data::{Ctl, PAGES};
@@ -179,6 +180,9 @@ impl Win {
             | "automodus.modus" => Some(rule()),
             "" if !c.on && self.page == 8 => Some(own_mode()),
             "" if !c.on && self.page == 9 => Some(rule()),
+            "spalten.bearbeiten" | "spalten.kopieren" | "spalten.loeschen" => {
+                Some(self.sel[0] < self.set.recs("cols").len())
+            }
             _ => self.wired_live(c),
         }
     }
@@ -663,7 +667,7 @@ fn column_content(ui: &mut egui::Ui, de: bool, n: usize, c: &mut ColRow) {
             "Angaben in eckigen Klammern, z. B. [Größe] vom [Datum]",
             "Fields in brackets, for example [Size] of [Date]",
         );
-        ui.add(egui::TextEdit::singleline(&mut c.3).char_limit(200).desired_width(200.0)).on_hover_text(hint);
+        ui.add(egui::TextEdit::singleline(&mut c.3).char_limit(200).desired_width(200.0)).tip(hint);
     }
 }
 

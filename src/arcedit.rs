@@ -380,7 +380,7 @@ impl Work<'_> {
             pack::stopped(self.stop)?;
             let f = ar.by_index_raw(i).map_err(oe)?;
             locked |= f.encrypted();
-            let name = fsops::zname(&f, cp).ok_or_else(|| bad("ZIP"))?;
+            let name = fsops::zname(&f.entry(), cp).ok_or_else(|| bad("ZIP"))?;
             let dir = if f.is_dir() { "/" } else { "" };
             match self.plan.fate(&clean_name(&name).unwrap_or(name)) {
                 Fate::Keep => w.raw_copy_file(f).map_err(oe)?,

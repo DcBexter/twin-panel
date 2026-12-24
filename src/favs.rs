@@ -3,6 +3,7 @@
 //! An entry is `[title, command, folder]`. The title alone says what it is: `-` a line, `-Name` opens a
 //! submenu, `--` closes it. A `&` marks the letter that picks the entry.
 use super::{egui, marks, more, places, runas, tr, wire, wired, App, Dlg, Path};
+use crate::more::Tip as _;
 use crate::raw::{self, Raw};
 use wired::MenuItem;
 
@@ -148,7 +149,7 @@ impl App {
         let (mut back, mut add, mut edit) = (false, false, false);
         let r = more::modal(ctx, "hot").show(ctx, |ui| {
             ui.set_width(540.0);
-            more::title(ui, tr(de, "Verzeichnis-Favoriten", "Directory hotlist"));
+            more::title(ui, tr(de, "Ordnerfavoriten", "Folder favourites"));
             if let Some(n) = *at {
                 back = ui.button(format!("‹  {}", plain(&self.hot[n][0][1..]))).clicked();
             }
@@ -213,7 +214,7 @@ impl App {
             more::title(
                 ui,
                 if ed.hot {
-                    tr(de, "Verzeichnis-Favoriten ändern", "Change directory hotlist")
+                    tr(de, "Ordnerfavoriten ändern", "Change folder favourites")
                 } else {
                     tr(de, "Starter-Menü ändern", "Change Start menu")
                 },
@@ -291,7 +292,7 @@ fn hot_row(ui: &mut egui::Ui, f: &Fav) -> bool {
     let sub = opens(f);
     let text = if sub { format!("{}  ›", plain(&f[0][1..])) } else { plain(&f[0]) };
     let resp = ui.add_sized([ui.available_width(), 22.0], egui::Button::selectable(false, text).right_text(""));
-    let resp = if sub { resp } else { resp.on_hover_text(&f[1]) };
+    let resp = if sub { resp } else { resp.tip(&f[1]) };
     resp.clicked()
 }
 

@@ -206,8 +206,8 @@ impl App {
             errs.truncate(5);
             let text = format!(
                 "{files} {}, {dirs} {}\n{} Bytes ({})\n{}",
-                tr(de, "Dateien", "files"),
-                tr(de, "Verzeichnisse", "folders"),
+                tr(de, "Datei(en)", "file(s)"),
+                tr(de, "Verzeichnis(se)", "folder(s)"),
                 mech::thousands(bytes, &fmt),
                 mech::size_k(bytes, &fmt),
                 errs.join("\n")

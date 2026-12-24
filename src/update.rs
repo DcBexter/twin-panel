@@ -101,8 +101,9 @@ fn renew_icon(exe: &std::path::Path) {
 impl App {
     /// Once after the start: the icon is renewed, the files of an update go and the look for a newer version begins.
     pub fn update_start(&mut self, ctx: &egui::Context) {
-        // the tests never go to the internet, and with --shot nothing is changed
-        if self.x.update.begun || self.shot.is_some() || cfg!(test) {
+        // the tests never go to the internet, with --shot nothing is changed, and what someone built from the source
+        // is not offered the released program
+        if self.x.update.begun || self.shot.is_some() || cfg!(test) || PROGRAM.version == "0.0.0" {
             return;
         }
         self.x.update.begun = true;

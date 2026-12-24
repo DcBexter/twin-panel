@@ -2,13 +2,10 @@
 name: CI
 
 on:
-  push:
-    branches: [main]
-    paths-ignore: ['**.md', 'LICENSE']
   # ohne paths-ignore: main verlangt beide Prüfungen, sonst hinge ein PR nur mit Doku fest
   pull_request:
   workflow_dispatch:
-  # release.yml lässt vor jeder Version dieselben Prüfungen laufen
+  # auf main ruft release.yml dieselben Prüfungen auf, sonst liefen sie dort doppelt
   workflow_call:
 
 permissions:
@@ -40,8 +37,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: cargo fmt --check
+      - name: Format und Versionszählung
         if: runner.os == 'Linux'
+        run: cargo fmt --check && sh tools/version_test.sh
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}

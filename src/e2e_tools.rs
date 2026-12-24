@@ -116,19 +116,23 @@ fn sync_with_an_archive() {
     assert_eq!(todo(&mut r), [row("both.txt", 1)]);
     r.click(Role::Button, "Synchronisieren...", 0);
     r.click(Role::Button, "Hintergrund", 0);
+    // the list of the folder tells when the archive is replaced; an archive that is open could not be
+    let stamp = |r: &Rig| {
+        let mut list = std::fs::read_dir(&r.base).unwrap().flatten();
+        list.find(|e| e.file_name() == "a.zip").and_then(|e| e.metadata().ok()?.modified().ok())
+    };
+    let before = stamp(&r);
     r.key(Key::Enter, NONE);
     assert!(r.app.busy.is_none() && r.app.x.checks_bg.len() == 1 && r.app.bg_open);
-    let read = |r: &Rig| {
-        let mut zip = zip::ZipArchive::new(std::fs::File::open(r.p("a.zip")).unwrap()).unwrap();
-        let text = std::io::read_to_string(zip.by_name("both.txt").unwrap()).unwrap();
-        text
-    };
     let t = Instant::now();
-    while read(&r) != "third" {
+    while stamp(&r).is_none_or(|now| Some(now) == before) {
         assert!(t.elapsed() < Duration::from_secs(20), "the run behind never came");
         std::thread::sleep(Duration::from_millis(10));
         r.run(vec![], NONE);
     }
+    let mut zip = zip::ZipArchive::new(std::fs::File::open(r.p("a.zip")).unwrap()).unwrap();
+    assert_eq!(std::io::read_to_string(zip.by_name("both.txt").unwrap()).unwrap(), "third");
+    drop(zip);
     r.click(Role::Button, "Vergleichen", 0);
     r.wait();
     assert_eq!(todo(&mut r), []);

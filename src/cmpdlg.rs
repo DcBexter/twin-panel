@@ -2,6 +2,7 @@
 //! the differences marked, a binary view, editing with a safe save, and a set of options.
 use super::{find, form, ftpdlg, pack, sys, tr, App, Dlg, Path, PathBuf};
 use crate::more;
+use crate::more::Tip as _;
 use crate::place::{at, Place};
 use crate::raw::{self, Raw};
 use crate::tools::{self, CmpOpts, DiffRow};
@@ -1607,7 +1608,7 @@ impl form::Tool for Cmp {
         if !sub {
             self.keys(ctx, de);
         }
-        let width = ctx.content_rect().width().min(960.0) - 20.0;
+        let width = ctx.content_rect().width().clamp(944.0, 984.0) - 44.0;
         let esc = form::window(ctx, "cmp", tr(de, "Inhalte vergleichen", "Compare contents"), width, |ui| {
             self.body(ui, app, enter)
         });
@@ -1806,12 +1807,12 @@ impl Cmp {
         let (hl, hr) = (form::history(&app.set, HIST[0]), form::history(&app.set, HIST[1]));
         let choose = tr(de, "Datei wählen", "Choose a file");
         ui.horizontal(|ui| {
-            form::field(ui, "cmp-left", &mut self.paths[0], &hl, fw);
-            if ui.add_sized([25.0, 21.0], egui::Button::new(">>")).on_hover_text(choose).clicked() {
+            form::field(ui, "cmp-left", tr(de, "Linke Datei", "Left file"), &mut self.paths[0], &hl, fw);
+            if ui.add_sized([25.0, 21.0], egui::Button::new(">>")).tip(choose).clicked() {
                 self.chooser_at(app, 0);
             }
-            form::field(ui, "cmp-right", &mut self.paths[1], &hr, fw);
-            if ui.add_sized([25.0, 21.0], egui::Button::new(">>")).on_hover_text(choose).clicked() {
+            form::field(ui, "cmp-right", tr(de, "Rechte Datei", "Right file"), &mut self.paths[1], &hr, fw);
+            if ui.add_sized([25.0, 21.0], egui::Button::new(">>")).tip(choose).clicked() {
                 self.chooser_at(app, 1);
             }
         });
@@ -1849,7 +1850,7 @@ impl Cmp {
             } else {
                 ("🔎", tr(de, "Im rechten Fenster suchen", "Search the right pane"))
             };
-            if ui.add_sized([25.0, 21.0], egui::Button::new(icon)).on_hover_text(tip).clicked() {
+            if ui.add_sized([25.0, 21.0], egui::Button::new(icon)).tip(tip).clicked() {
                 let text = self.find.take().map(|f| f.1).unwrap_or_default();
                 self.find = Some((s, text));
             }
@@ -1894,17 +1895,17 @@ impl Cmp {
                 "Die Zeilen unter dem Cursor beider Fenster paaren",
                 "Pair the lines under the cursor of both panes",
             );
-            if ui.add_enabled(self.loaded && idle, egui::Button::new("Sync: 1")).on_hover_text(tip).clicked() {
+            if ui.add_enabled(self.loaded && idle, egui::Button::new("Sync: 1")).tip(tip).clicked() {
                 self.sync(de);
             }
             let tip = tr(de, "Nebeneinander / untereinander", "Side by side / one above the other");
-            if ui.button("⇆").on_hover_text(tip).clicked() {
+            if ui.button("⇆").tip(tip).clicked() {
                 self.vertical = !self.vertical;
                 self.persist(app);
             }
             let unsaved = idle && self.dirty.iter().any(|d| *d);
             let tip = tr(de, "Geänderte Dateien speichern", "Save the changed files");
-            if ui.add_enabled(unsaved, egui::Button::new("💾")).on_hover_text(tip).clicked() {
+            if ui.add_enabled(unsaved, egui::Button::new("💾")).tip(tip).clicked() {
                 self.save(app, false);
             }
             self.encoding_menu(ui, app, de);

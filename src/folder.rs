@@ -76,8 +76,12 @@ pub fn save(file: &Path, text: &str) -> io::Result<()> {
         part.persist(&file).map_err(|e| e.error)?;
         Ok(())
     };
-    // no new file is allowed there, but this one may be written
-    whole().or_else(|_| fs::write(&file, text))
+    whole().or_else(|e| match e.kind() {
+        // no new file is allowed there, but this one may be written
+        io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem => fs::write(&file, text),
+        // a full disk would leave an empty file
+        _ => Err(e),
+    })
 }
 
 /// The folder belongs to the person alone.

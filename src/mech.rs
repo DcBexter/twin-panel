@@ -4,7 +4,7 @@ use crate::raw::Raw;
 use std::cmp::Ordering;
 
 /// Copy blocks in kBytes: small files on the same disk and on another one, then big files likewise.
-pub const COPY_BLOCKS: [u32; 4] = [32, 32, 10240, 64];
+pub const COPY_BLOCKS: [u32; 4] = [1024, 1024, 10240, 1024];
 /// The direct I/O threshold applies to the selected block, not just file length.
 pub const DIRECT_MIN: [u64; 2] = [10 << 20, 256 << 10];
 pub const HISTORY_MAX: usize = 200;

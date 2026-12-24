@@ -265,10 +265,6 @@ pub fn hash_file(path: &Path, algo: Algo, stop: &Stop) -> io::Result<String> {
     }
 }
 
-pub fn sum_ext(algo: Algo) -> &'static str {
-    algo.extension()
-}
-
 /// How a checksum file is written: the Windows way (CRLF, "\" in names) or the Unix way (LF, "/"),
 /// and the names in UTF-8 or in the ANSI set, where what the set lacks becomes "?".
 #[derive(Clone, Copy, Default, Debug)]
@@ -1189,7 +1185,7 @@ mod tests {
         let names = s(&["a.txt", "sub"]);
         let unix = SumOpt { unix: true, utf8: true, overwrite: false };
         for algo in [Algo::Crc32, Algo::Sha256] {
-            let out = d.join(format!("sums.{}", sum_ext(algo)));
+            let out = d.join(format!("sums.{}", algo.extension()));
             assert_eq!(checksum_create(&d, &names, algo, &out, unix, &st).unwrap(), 2);
             let text = fs::read_to_string(&out).unwrap();
             match algo {

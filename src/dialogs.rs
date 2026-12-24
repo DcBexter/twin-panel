@@ -157,7 +157,7 @@ impl App {
         let hidden = self.hidden;
         let (mut go, mut open) = (enter, true);
         let r = more::modal(ctx, "cdtree").show(ctx, |ui| {
-            more::title(ui, tr(de, "Verzeichnisbaum", "Directory tree"));
+            more::title(ui, tr(de, "Verzeichnisbaum", "Folder tree"));
             let (rect, _) = ui.allocate_exact_size(vec2(440.0, 22.0 * ROW), Sense::hover());
             let p = ui.painter().clone();
             let (click, toggle) = views::tree_ui(

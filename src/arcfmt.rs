@@ -1,6 +1,6 @@
 //! The compressed formats the crates read and write: XZ, BZIP2 and ZSTD, alone or around a TAR file,
 //! and 7z with its passwords. Packing and reading stay streams, so memory does not grow with the archive.
-use crate::pack::{self, tar_read, Kind, Out};
+use crate::pack::{self, oe, tar_read, Kind, Out};
 use crate::raw::Raw;
 use sevenz_rust2::{ArchiveEntry, ArchiveWriter, EncoderConfiguration, SourceReader};
 use std::fs;
@@ -13,10 +13,6 @@ use std::time::SystemTime;
 /// The most memory one XZ block may ask the decoder for, in KiB (256 MiB): a bomb with a huge
 /// dictionary is refused instead of eating the memory.
 const XZ_MEM_KB: u32 = 256 * 1024;
-
-fn oe(e: impl ToString) -> io::Error {
-    io::Error::other(e.to_string())
-}
 
 /// A decoder for the stream format `kind` names; gzip, XZ, BZIP2 or ZSTD. A plain TAR file is read as it is.
 pub fn decoder<'a>(kind: Kind, r: impl Read + 'a) -> io::Result<Box<dyn Read + 'a>> {

@@ -386,7 +386,7 @@ NoDelete=behalte_defekte_dateien OpenPartial=oeffne_partielle_zip zip7z=7z zipnt
 Zip83Name=benutze_8_3 ZipUnicode=unicode InternalzipTemp=temp
 Packer|packer|ARJ=arj LHA=lha RAR=rar UC2=uc2 ACE=ace ARJlongnames=uebergebe_lange_dateinamen \
 InternalUnarj=benutze_wenn_moeglich_4 InternalUnlzh=benutze_wenn_moeglich_3 InternalUnrar=benutze_wenn_moeglich_2 \
-InternalUnace=benutze_wenn_moeglich LinuxCompatible=erzeuge_tar_archive ZIPlikeDirectory=gepackte_dateien_wie \
+LinuxCompatible=erzeuge_tar_archive ZIPlikeDirectory=gepackte_dateien_wie \
 ZipSetDateToNewest=archiv_datum_das
 Packer|7zip|7zip=packer 7zInternal=benutze_internen_7 7zPreferPlugin=7_zip_plugin 7zSolid=solides_archiv_erstellen \
 7ZencryptNames=auch_namen_verschluesseln

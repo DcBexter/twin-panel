@@ -3,6 +3,7 @@ use super::{
     conf, egui, fsops, more, sys, tools, tr, vec2, views, App, Color32, Dlg, FontId, Key, Path, PathBuf, Rect, Sense,
     Stroke, VIEW_MAX,
 };
+use crate::more::Tip as _;
 use crate::raw::{At, Raw};
 use page::Enc;
 use std::borrow::Cow;
@@ -1747,7 +1748,7 @@ fn font_chooser(ui: &mut egui::Ui, de: bool, d: &mut Draft) {
 }
 
 /// The page "Allgemeines": the views at start, the fonts, the widths and the line of a search hit.
-fn general_page(ui: &mut egui::Ui, de: bool, d: &mut Draft, not_here: &str) {
+fn general_page(ui: &mut egui::Ui, de: bool, d: &mut Draft) {
     let auto = tr(de, "Automatisch", "Automatic");
     d.radios(
         ui,
@@ -1764,8 +1765,6 @@ fn general_page(ui: &mut egui::Ui, de: bool, d: &mut Draft, not_here: &str) {
     ui.group(|ui| {
         ui.label(tr(de, "Schriftart", "Font"));
         font_rows(ui, de, d);
-        let old = tr(de, "Bitmap-Schriften von Windows", "Bitmap fonts of Windows");
-        ui.add_enabled(false, egui::Checkbox::new(&mut false, old)).on_disabled_hover_text(not_here);
     });
     ui.group(|ui| {
         ui.label(tr(de, "Zeichen in einer Zeile", "Characters in a line"));
@@ -1799,7 +1798,7 @@ fn font_rows(ui: &mut egui::Ui, de: bool, d: &mut Draft) {
                 _ => String::new(),
             };
             ui.label(shown);
-            if ui.button("...").on_hover_text(tr(de, "Schrift wählen", "Pick a font")).clicked() {
+            if ui.button("...").tip(tr(de, "Schrift wählen", "Pick a font")).clicked() {
                 let files = more::font_files();
                 let now = d.fonts[n].split('\t').next().unwrap_or("").to_string();
                 let pick = files.iter().position(|x| x.1 == now);
@@ -1812,7 +1811,7 @@ fn font_rows(ui: &mut egui::Ui, de: bool, d: &mut Draft) {
 }
 
 /// The page "Multimedia": pictures, media and RTF, the viewers by file type and the links of HTML.
-fn media_page(ui: &mut egui::Ui, de: bool, d: &mut Draft, not_here: &str) {
+fn media_page(ui: &mut egui::Ui, de: bool, d: &mut Draft) {
     d.tick(ui, "view.pics", tr(de, "Bilder beim Aufstarten als Grafik laden", "Load pictures as graphics at start"));
     d.tick(
         ui,
@@ -1842,33 +1841,6 @@ fn media_page(ui: &mut egui::Ui, de: bool, d: &mut Draft, not_here: &str) {
         "View by file type (ending:number of the view, e.g. log:1 dat:3):",
     ));
     ui.add(egui::TextEdit::singleline(d.v("view.types")).desired_width(f32::INFINITY)).labelled_by(l.id);
-    ui.separator();
-    for (a, b) in [
-        ("LS-Plugins", "LS plugins"),
-        ("Vorschau des Explorers", "Preview of the Explorer"),
-        ("Vorschaubilder anderer Programme", "Previews by other programs"),
-    ] {
-        ui.add_enabled(false, egui::Checkbox::new(&mut false, tr(de, a, b))).on_disabled_hover_text(not_here);
-    }
-    ui.weak(not_here);
-}
-
-/// The page "Wiedergabe": the media playback is left to the system.
-fn playback_page(ui: &mut egui::Ui, de: bool) {
-    ui.label(tr(de, "Ton und Video im Betrachter", "Sound and video in the viewer"));
-    for (a, b) in [
-        ("Mit den Filtern des Systems", "With the filters of the system"),
-        ("Mit LAV oder ffdshow", "With LAV or ffdshow"),
-        ("Benutzerdefiniert", "User-defined"),
-        ("Mit Video für Windows", "With Video for Windows"),
-    ] {
-        ui.add_enabled(false, egui::RadioButton::new(false, tr(de, a, b)));
-    }
-    ui.weak(tr(
-        de,
-        "Twin Panel spielt Filme und Klänge nicht selbst ab: das Programm des Systems übernimmt sie (Seite Multimedia).",
-        "Twin Panel does not play films and sounds itself: the system's program takes them (page Multimedia).",
-    ));
 }
 
 /// The OK and Cancel buttons: Some(true) for OK, Some(false) for Cancel, None while neither is pressed.
@@ -1891,20 +1863,16 @@ pub fn conf_ui(ui: &mut egui::Ui, de: bool, d: &mut Draft) -> Option<bool> {
         font_chooser(ui, de, d);
         return None;
     }
-    let not_here = tr(de, "Gibt es in Twin Panel nicht.", "Does not exist in Twin Panel.");
     more::title(ui, tr(de, "Betrachter konfigurieren", "Configure viewer"));
     ui.horizontal(|ui| {
-        for (n, (a, b)) in
-            [("Allgemeines", "General"), ("Multimedia", "Multimedia"), ("Wiedergabe", "Playback")].iter().enumerate()
-        {
+        for (n, (a, b)) in [("Allgemeines", "General"), ("Multimedia", "Multimedia")].iter().enumerate() {
             ui.selectable_value(&mut d.tab, n as u8, tr(de, a, b));
         }
     });
     ui.separator();
     match d.tab {
-        0 => general_page(ui, de, d, not_here),
-        1 => media_page(ui, de, d, not_here),
-        _ => playback_page(ui, de),
+        0 => general_page(ui, de, d),
+        _ => media_page(ui, de, d),
     }
     ui.separator();
     ok_cancel(ui, de)

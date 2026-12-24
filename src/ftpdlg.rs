@@ -2,6 +2,7 @@
 //! the firewall servers, the quick connection and "Neue URL...". Saved connections and folders are one
 //! list of `Entry` records (settings key "ftp"); the firewall servers are the records "ftp.proxy.N".
 use super::{conf, egui, extra, form, ftp, ftpget, ftplink::Link, more, sys, tr, App, Dlg, Out};
+use crate::more::Tip as _;
 use crate::raw::Raw;
 #[path = "ftp_vault.rs"]
 mod vault;
@@ -600,6 +601,9 @@ fn list_rows(ui: &mut egui::Ui, v: &mut ListView) {
     let list = v.list;
     more::sheet(ui, |ui| {
         ui.set_width(341.0);
+        if list.is_empty() {
+            ui.weak(tr(v.de, "Noch keine Einträge.", "No entries yet."));
+        }
         egui::ScrollArea::vertical().max_height(300.0).auto_shrink(false).show(ui, |ui| {
             for i in rows(list) {
                 list_row(ui, v, i);
@@ -663,7 +667,7 @@ fn list_new_buttons(ui: &mut egui::Ui, v: &mut ListView, de: bool, w: egui::Vec2
     }
     if ui
         .add(egui::Button::new(tr(de, "Neuer Ordner", "New folder")).min_size(w))
-        .on_hover_text(tr(de, "Die markierte Verbindung kommt in den neuen Ordner. Verbindungen lassen sich auch mit der Maus auf einen Ordner ziehen.", "The marked connection goes into the new folder. Connections can also be dragged onto a folder."))
+        .tip(tr(de, "Die markierte Verbindung kommt in den neuen Ordner. Verbindungen lassen sich auch mit der Maus auf einen Ordner ziehen.", "The marked connection goes into the new folder. Connections can also be dragged onto a folder."))
         .clicked()
     {
         v.act = Some(Act::Folder(v.entry_sel.clone()));
@@ -681,7 +685,7 @@ fn list_edit_buttons(ui: &mut egui::Ui, v: &mut ListView, de: bool, w: egui::Vec
     }
     if ui
         .add(egui::Button::new(tr(de, "Verschlüsseln...", "Encrypt...")).min_size(w))
-        .on_hover_text(tr(
+        .tip(tr(
             de,
             "Alle gespeicherten Passwörter mit dem Benutzerkonto dieses Windows schützen.",
             "Protect all saved passwords with the account of this Windows user.",
@@ -1434,7 +1438,7 @@ impl Details {
         });
         ui.horizontal(|ui| {
             ui.add_space(4.0);
-            ui.checkbox(&mut self.e.ssl, "FTPS (TLS)").on_hover_text(tr(
+            ui.checkbox(&mut self.e.ssl, "FTPS (TLS)").tip(tr(
                 de,
                 "Verschlüsselt. Wie TLS beginnt, steht unter \"Erweitert\".",
                 "Encrypted. How TLS begins is set under \"Advanced\".",
@@ -1464,7 +1468,7 @@ impl Details {
             ui.add(egui::TextEdit::singleline(&mut self.e.local).desired_width(234.0));
             if ui
                 .add(egui::Button::new(">>").min_size(egui::vec2(26.0, 22.0)))
-                .on_hover_text(tr(de, "Verzeichnisbaum", "Directory tree"))
+                .tip(tr(de, "Verzeichnisbaum", "Folder tree"))
                 .clicked()
             {
                 f.pick = true;
@@ -1498,7 +1502,7 @@ impl Details {
         };
         ui.horizontal(|ui| {
             label(ui, tr(de, "Sende Befehle:", "Send commands:"));
-            ui.add(egui::TextEdit::singleline(&mut self.e.cmds).desired_width(230.0)).on_hover_text(tr(
+            ui.add(egui::TextEdit::singleline(&mut self.e.cmds).desired_width(230.0)).tip(tr(
                 de,
                 "Nach der Anmeldung, durch ; getrennt",
                 "After the login, separated by ;",
@@ -1551,7 +1555,7 @@ impl Details {
         ui.checkbox(&mut self.e.cache, tr(de, "Besuchte Ordner zwischenspeichern", "Keep visited folders in a cache"));
         ui.horizontal(|ui| {
             label(ui, tr(de, "Zeitversatz der Zeiten:", "Time offset of the times:"));
-            ui.add(egui::DragValue::new(&mut self.e.time_shift).range(-840..=840).suffix(" min")).on_hover_text(tr(
+            ui.add(egui::DragValue::new(&mut self.e.time_shift).range(-840..=840).suffix(" min")).tip(tr(
                 de,
                 "Nur wenn der Server Ortszeit statt UTC meldet: die Minuten dazu, die er vorgeht.",
                 "Only if the server sends local time instead of UTC: the minutes it is ahead.",
@@ -1611,7 +1615,7 @@ impl Details {
         if let Some(p) = f.pin.clone() {
             ui.horizontal(|ui| {
                 label(ui, tr(de, "Vertrautes Zertifikat:", "Trusted certificate:"));
-                ui.label(format!("{}…", print_text(&p[..p.len().min(16)]))).on_hover_text(print_text(&p));
+                ui.label(format!("{}…", print_text(&p[..p.len().min(16)]))).tip(print_text(&p));
                 f.forget |= ui.button(tr(de, "Vergessen", "Forget")).clicked();
             });
         }
@@ -1805,7 +1809,8 @@ impl form::Tool for Quick {
             if self.url { tr(de, "Neue URL", "New URL") } else { tr(de, "Schnellverbindung", "Quick connection") };
         let closed = form::window(ctx, "ftpquick", title, 360.0, |ui| {
             ui.label(tr(de, "Verbinden mit (Server oder URL):", "Connect to (server or URL):"));
-            let te = form::field(ui, "ftp_quick", &mut self.text, &hist, 340.0);
+            let te =
+                form::field(ui, "ftp_quick", tr(de, "Server oder URL", "Server or URL"), &mut self.text, &hist, 340.0);
             if self.text.is_empty() {
                 te.request_focus();
             }

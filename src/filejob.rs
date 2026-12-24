@@ -24,6 +24,8 @@ const NOT_A_START: &str = "the existing file is not the beginning of the new one
 const FOLDER_THERE: &str = "a folder has this name already";
 const STREAMS: &str = "copied, but the original stays: its extra data streams do not fit on the target drive";
 const PIPE: &str = "a pipe, socket or device has no content to copy";
+/// The bin of the system does not take it: a network drive, for example, has none.
+pub(super) const NO_BIN: &str = "the recycle bin does not take it; Shift+F8 deletes it for good";
 const STOPPED: &str = "cancelled";
 /// This one is asked about, see `Job::bare`.
 pub(crate) const BARE: &str = "the target cannot store the file encrypted";
@@ -33,7 +35,7 @@ pub const APPEND: u8 = 1;
 pub const RESUME: u8 = 2;
 
 /// What the job says here in German; the system's own messages come in the system's language.
-const DE: [(&str, &str); 10] = [
+const DE: [(&str, &str); 11] = [
     (ITSELF, "kann nicht in sich selbst kopiert oder bewegt werden"),
     (SAME, "Quelle und Ziel sind dieselbe Datei"),
     (DIFFERS, "die Kopie weicht vom Original ab"),
@@ -43,6 +45,7 @@ const DE: [(&str, &str); 10] = [
     (STREAMS, "kopiert, aber das Original bleibt: Seine Zusatzdaten passen nicht auf das Ziellaufwerk"),
     (BARE, "das Ziel kann die Datei nicht verschlüsselt speichern"),
     (BARE_DIR, "der Ordner war verschlüsselt, der neue ist es nicht: Neue Dateien darin werden nicht verschlüsselt"),
+    (NO_BIN, "der Papierkorb nimmt das nicht auf. Umschalt+F8 löscht es endgültig"),
     (PIPE, "eine Pipe, ein Socket oder Gerät hat keinen Inhalt zum Kopieren"),
 ];
 
