@@ -67,6 +67,11 @@ impl Settings {
         }
     }
 
+    /// Whether the user changed the setting `k`.
+    pub fn own(&self, k: &str) -> bool {
+        self.0.contains_key(k)
+    }
+
     pub fn on(&self, k: &str) -> bool {
         self.get(k) == "1"
     }

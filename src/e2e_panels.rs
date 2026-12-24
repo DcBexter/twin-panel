@@ -574,6 +574,45 @@ fn columns_and_trees_get_wider_with_the_mouse() {
 }
 
 #[test]
+fn the_main_window_follows_the_font() {
+    let mut r = Rig::plain("panel-font", &[("a.txt", "1")]);
+    r.size = egui::vec2(1500.0, 761.0);
+    let wide = |r: &Rig, col: &str| r.find(Role::ColumnHeader, col, 0).unwrap().1.width();
+    // how many times the text goes into its column; what the font of this test needs is no matter of the program
+    let room = |r: &Rig, col: &str, s: &str| {
+        let font = more::font_n(0);
+        wide(r, col) / r.ctx.fonts_mut(|f| f.layout_no_wrap(s.into(), font, more::pal().ink).size().x)
+    };
+    let all = |r: &Rig| [room(r, "Datum", "24.12.2026 05:42"), room(r, "Attr.", "-a--"), room(r, "Größe", "<DIR>")];
+    r.font("9");
+    let (date, normal) = (wide(&r, "Datum"), all(&r));
+    for pt in ["12", "15", "20"] {
+        r.font(pt);
+        let line = r.ctx.fonts_mut(|f| f.row_height(&more::font_n(1)));
+        let bar = r.nodes.iter().find(|n| n.1.role() == Role::MenuBar).unwrap().1.bounds().unwrap();
+        assert!((bar.y1 - bar.y0) as f32 >= line, "{pt} pt: a menu of {bar:?} for lines of {line}");
+        for name in ["F5 Kopieren", ".."] {
+            let b = r.find(Role::Button, name, 0).unwrap().1;
+            assert!(b.height() >= line, "{pt} pt: {name} has {b:?} for lines of {line}");
+        }
+        let now = all(&r);
+        assert!(now.iter().zip(normal).all(|(a, b)| *a > 0.95 * b), "{pt} pt: {now:?} instead of {normal:?}");
+    }
+    // the mouse moves a column: the others stay where the font had put them
+    let big = wide(&r, "Datum");
+    let from = at(&r, Role::Splitter, "Spaltenbreite", 0);
+    drag(&mut r, PointerButton::Primary, from, from - vec2(30.0, 0.0), NONE);
+    r.settle();
+    assert!((wide(&r, "Datum") - big).abs() < 3.0, "{} instead of {big}", wide(&r, "Datum"));
+    // a width of the user's own is none of the font's business
+    for (k, v) in more::STOPS.iter().zip(["171", "222", "224", "277"]) {
+        r.set(k, v);
+    }
+    let own = wide(&r, "Datum");
+    assert!(own < big && (own - date).abs() < 4.0, "{own} instead of {date}");
+}
+
+#[test]
 fn a_big_branch_shows_its_first_files_and_then_all() {
     let mut r = Rig::plain("panel-branch", &[("a/1.txt", "1"), ("a/b/2.txt", "1"), ("c/3.txt", "1"), ("4.txt", "1")]);
     #[cfg(unix)]

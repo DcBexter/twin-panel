@@ -9,7 +9,7 @@
 - **Nach einem Absturz:** Von entpackten und heruntergeladenen Dateien bleibt weniger im Ordner für Temporäres liegen. Ein späterer Start räumt sie weg.
 - **Weniger Hänger:** Beim Löschen und Entpacken vieler kleiner Dateien und in der Zweigansicht auf langsamen Laufwerken hakt das Fenster weniger.
 - **Schneller bei vielen Dateien:** Das gilt für die Textsuche in Archiven, den Beginn des Kopierens in „Ordner abgleichen“ und das Tippen in „Mehrere umbenennen“.
-- **Große Schrift:** Mehrere Fenster, in denen Text abgeschnitten war oder Knöpfe fehlten, lassen sich jetzt auch mit großer Schrift benutzen.
+- **Große Schrift:** Mehrere Fenster, in denen Text abgeschnitten war oder Knöpfe fehlten, lassen sich jetzt auch mit großer Schrift benutzen. Im Hauptfenster wachsen Menüzeile und Spalten mit.
 - **Mehr Platz beim Umbenennen:** Die Dateiliste nutzt die Höhe des Fensters, statt immer nur fünf Zeilen zu zeigen.
 - **Klarere Rückmeldung:** Kopieren, Löschen und andere Befehle sagen, wenn nichts markiert ist. Beim endgültigen Löschen von Ordnern bleibt der Fortschritt nicht mehr bei 0 % stehen.
 
@@ -24,6 +24,6 @@
 - **After a crash:** Fewer unpacked and downloaded files are left in the folder for temporary files. A later start clears them away.
 - **Less stalling:** The window stutters less when deleting and unpacking many small files, and in the branch view on slow drives.
 - **Faster with many files:** This applies to searching for text in archives, the beginning of copying in “Match folders” and typing in “Rename several files”.
-- **Large fonts:** Several windows in which text was cut off or buttons were missing can now be used with a large font too.
+- **Large fonts:** Several windows in which text was cut off or buttons were missing can now be used with a large font too. In the main window the menu bar and the columns grow with it.
 - **More room when renaming:** The file list uses the height of the window instead of always showing only five rows.
 - **Clearer feedback:** Copying, deleting and other commands tell you when nothing is marked. When folders are deleted for good, the progress no longer stays at 0 %.

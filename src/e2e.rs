@@ -371,6 +371,19 @@ impl Rig {
         self.settle();
     }
 
+    /// The font of the lists and the main window in this many points; 9 are the size of the normal one.
+    pub fn font(&mut self, pt: &str) {
+        let fonts = egui::FontDefinitions::default();
+        let font = &fonts.font_data[&fonts.families[&egui::FontFamily::Proportional][0]];
+        let file = self.p("big.ttf");
+        std::fs::write(&file, (*font.font).as_ref()).unwrap();
+        for k in ["font.list", "font.main"] {
+            self.app.set.set_free(k, &format!("{}\tBig\t{pt}", file.display()));
+        }
+        self.app.opts_changed();
+        self.settle();
+    }
+
     /// One setting, as if picked in the settings window and applied (a set-up shortcut; the window has its own check).
     pub fn set(&mut self, k: &str, v: &str) {
         self.app.set.set(k, v);

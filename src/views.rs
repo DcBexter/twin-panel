@@ -173,11 +173,11 @@ pub fn drive_buttons(
         let w = p.layout_no_wrap(caption.clone(), more::font(), black).size().x + 26.0;
         let reserve = if n + 1 == drives.len() { 43.0 } else { 68.0 };
         if x + w > band.right() - reserve {
-            let b = Rect::from_min_size(pos2(x, band.top() + 1.0), vec2(24.0, 22.0));
+            let b = Rect::from_min_size(pos2(x, band.top() + 1.0), vec2(24.0, band.height() - 2.0));
             other_drives(ui, p, key, b, &drives[n..], &mut chosen);
             break;
         }
-        let b = Rect::from_min_size(pos2(x, band.top() + 1.0), vec2(w, 22.0));
+        let b = Rect::from_min_size(pos2(x, band.top() + 1.0), vec2(w, band.height() - 2.0));
         let resp = ctl(ui, b, ("drivebtn", key, n), Sense::click(), Role::Button, &name);
         dnd::zone(b, dnd::Zone::Drive(d.clone()));
         drive_btn_paint(p, b, name == cur || resp.hovered(), &caption, opts);
@@ -201,8 +201,13 @@ fn drive_btn_paint(p: &egui::Painter, b: Rect, lit: bool, caption: &str, opts: &
     } else if !opts.flat {
         p.rect_stroke(b, 2.0, Stroke::new(1.0, more::pal().edge), StrokeKind::Inside);
     }
-    icon(p, Rect::from_min_size(b.min + vec2(3.0, 3.0), vec2(16.0, 16.0)), if opts.m.drive_icons { 25 } else { 31 });
+    icon(p, drive_icon(b), if opts.m.drive_icons { 25 } else { 31 });
     text(p, b.left() + 21.0, b.center().y - 1.0, Align2::LEFT_CENTER, caption, black);
+}
+
+/// The place of the icon in a drive button or the drive box.
+pub fn drive_icon(b: Rect) -> Rect {
+    Rect::from_min_size(b.min + vec2(3.0, ((b.height() - 16.0) / 2.0).floor()), vec2(16.0, 16.0))
 }
 
 /// The "…" button for the drives that do not fit; its menu picks one of `rest` into `chosen`.
@@ -225,10 +230,13 @@ fn other_drives(ui: &egui::Ui, p: &egui::Painter, key: usize, b: Rect, rest: &[P
 
 /// The buttons for the drive's root and the parent folder, at the right end of `band`.
 pub fn nav_buttons(ui: &egui::Ui, p: &egui::Painter, key: usize, band: Rect, todo: &mut Vec<Cmd>) {
-    p.vline(band.right() - 42.5, (band.top() + 2.0)..=(band.top() + 22.0), Stroke::new(1.0, more::pal().edge));
+    p.vline(band.right() - 42.5, (band.top() + 2.0)..=(band.bottom() - 2.0), Stroke::new(1.0, more::pal().edge));
     let root_text = if cfg!(windows) { "\\" } else { "/" };
     for (n, (s, cmd)) in [(root_text, Cmd::Root), ("..", Cmd::Parent)].into_iter().enumerate() {
-        let b = Rect::from_min_size(pos2(band.right() - 41.0 + n as f32 * 20.0, band.top() + 1.0), vec2(20.0, 22.0));
+        let b = Rect::from_min_size(
+            pos2(band.right() - 41.0 + n as f32 * 20.0, band.top() + 1.0),
+            vec2(20.0, band.height() - 2.0),
+        );
         let resp = ctl(ui, b, ("nav", key, n), Sense::click(), Role::Button, s);
         if resp.hovered() {
             p.rect(b, 2.0, more::pal().hot, Stroke::new(1.0, more::pal().hot_edge), StrokeKind::Inside);
@@ -411,7 +419,7 @@ fn brief_cells(pan: &Panel, list: Rect, opts: &Opts) -> (f32, f32, usize, usize,
     let len = pan.entries.len();
     let longest = pan.entries.longest_name();
     // ponytail: column width from the longest name's character count, not from measured text
-    let cw = (longest as f32 * 6.2 + 10.0 + opts.m.name_dx).clamp(100.0, list.width().max(100.0));
+    let cw = (longest as f32 * 6.2 * opts.m.wide + 10.0 + opts.m.name_dx).clamp(100.0, list.width().max(100.0));
     // estimated: the settings' limit is taken as points
     let cw = opts.brief_max.map_or(cw, |m| cw.min(m));
     let cols = fit_count(list.width(), cw);
@@ -482,14 +490,15 @@ fn alt_header(cx: &AltCx, head: Rect, pan: &Panel, todo: &mut Vec<Cmd>) {
         p.rect_filled(b, 0.0, if sorted { more::pal().sorted } else { more::pal().hot });
     }
     let tx = b.left() + 2.0 + crate::modes::sort_mark(p, b.min, pan, 0);
-    text(&p.with_clip_rect(b), tx, head.top() + 10.0, Align2::LEFT_CENTER, "Name", black);
+    let y = head.top() + 10.0 + (cx.opts.m.fat / 2.0).floor();
+    text(&p.with_clip_rect(b), tx, y, Align2::LEFT_CENTER, "Name", black);
     if cx.opts.m.raised {
         more::raise(p, b);
     }
     crate::modes::sort_clicks(cx.ui, &resp, cx.de, 0, pan, todo);
     if cx.mode == 2 {
         p.vline(cx.split - 0.5, (head.top() + 1.0)..=(head.bottom() - 2.0), Stroke::new(1.0, more::pal().soft));
-        text(p, cx.split + 2.0, head.top() + 10.0, Align2::LEFT_CENTER, tr(cx.de, "Kommentar", "Comment"), black);
+        text(p, cx.split + 2.0, y, Align2::LEFT_CENTER, tr(cx.de, "Kommentar", "Comment"), black);
         crate::modes::edge((cx.ui, cx.i, cx.de), head, cx.split, (4, more::TAB_UNIT), todo);
     }
     p.hline(head.x_range(), head.bottom() - 0.5, Stroke::new(1.0, more::pal().edge));

@@ -58,6 +58,12 @@ pub struct More {
     pub scale_boxes: bool,
     /// the bands of a panel (tabs, path, column heads, status) are this much higher for a bigger font
     pub fat: f32,
+    /// the menu, the drive buttons, the command line and the F keys are this much higher for a bigger main font
+    pub tall: f32,
+    /// how many times as big as the normal one the list's font is; 1 for a smaller one
+    pub wide: f32,
+    /// a column of the full list was moved: the places are those of the settings, whatever the font
+    pub stops_own: bool,
     // page "Farben": 0 light, 1 dark, 2 as the system; and the "other colours" by their place in the list
     pub dark: u8,
     pub other: [Option<Color32>; 36],
@@ -94,6 +100,7 @@ pub fn more(s: &conf::Settings) -> More {
     let icon = size("symbole.groesse");
     let icons = s.get("symbole.symbole_links_vom") != "3";
     let list_px = fonts[0].as_ref().map_or(12.0, |f| px(f.2));
+    let main_px = fonts[1].as_ref().map_or(12.0, |f| px(f.2));
     let gap = |k: &str| s.num(k, 0, 16) as f32;
     // the default: 16 + 1 = the 17 points of a row; a bigger font needs its own height
     let row = (if icons { icon + gap("symbole.abstand_v") } else { 0.0 }).max((list_px * 4.0 / 3.0).ceil() + 1.0);
@@ -117,8 +124,7 @@ pub fn more(s: &conf::Settings) -> More {
         menu_marks: s.on("symbole.zeige_markierte_menuepunkte"),
         icon_lib: s.free("icons.lib").to_string(),
         types: type_colors(s),
-        stops: ["format.tab_erw", "format.tab_groesse", "format.tab_datum", "format.tab_attr", "format.tab_kommentar"]
-            .map(|k| s.num(k, 0, 5000) as f32),
+        stops: [STOPS[0], STOPS[1], STOPS[2], STOPS[3], "format.tab_kommentar"].map(|k| s.num(k, 0, 5000) as f32),
         stops_fit: s.on("format.tabs_an_fensterbreite"),
         themed: s.on("layout.windows_xp_themen"),
         raised: !s.on("layout.flache_benutzeroberflaeche_b"),
@@ -132,7 +138,11 @@ pub fn more(s: &conf::Settings) -> More {
         // estimated: the dialog font's size and the DPI field both make the dialogs bigger, nothing else
         scale: (dpi * dialog).clamp(0.5, 4.0),
         scale_boxes: s.on("schrift.dialogboxen_automatisch_an"),
-        fat: (list_px.max(fonts[1].as_ref().map_or(12.0, |f| px(f.2))) - 12.0).max(0.0),
+        fat: (list_px.max(main_px) - 12.0).max(0.0),
+        // a line of text is about four thirds of its font high
+        tall: ((main_px - 12.0) * 4.0 / 3.0).ceil().max(0.0),
+        wide: (list_px / 12.0).max(1.0),
+        stops_own: STOPS.iter().any(|k| s.own(k)),
         fonts,
         dark: s.num("farben.dunkel", 0, 2) as u8,
         other: std::array::from_fn(|n| s.other(n)),
@@ -825,6 +835,28 @@ pub fn row_colors(o: &Opts, n: usize, e: &Entry, bar: bool) -> (Color32, Color32
     (fill, own.map_or(color, |t| t.1 .1))
 }
 
+/// The places of the full list's columns in the settings.
+pub const STOPS: [&str; 4] = ["format.tab_erw", "format.tab_groesse", "format.tab_datum", "format.tab_attr"];
+
+/// How many times as wide as with the normal font the columns are in a list of this width. They leave the names a
+/// quarter of it, or what stands before them when they do not follow the window's width.
+fn stretch(o: &Opts, width: f32) -> f32 {
+    let [ext, _, _, attr, _] = o.m.stops;
+    let most = if o.m.stops_fit {
+        width * 0.75 / ((attr - ext) * TAB_UNIT + ATTR_W)
+    } else {
+        width / (attr * TAB_UNIT + ATTR_W)
+    };
+    o.m.wide.min(most).max(1.0)
+}
+
+/// The places of the columns as they are drawn in a list of this width: the settings', wider for a bigger font as long
+/// as they are the default ones.
+pub fn stops_now(o: &Opts, width: f32) -> [f32; 4] {
+    let k = if o.m.stops_own { 1.0 } else { stretch(o, width) };
+    [0, 1, 2, 3].map(|n| o.m.stops[n] * k)
+}
+
 /// The columns of the full list between `left` and `right`.
 pub struct Stops {
     pub ext: f32,
@@ -839,20 +871,21 @@ pub struct Stops {
 const ATTR_W: f32 = if cfg!(windows) { 37.0 } else { 66.0 };
 
 pub fn stops(o: &Opts, left: f32, right: f32) -> Stops {
-    let [ext, size, date, attr, _] = o.m.stops;
+    let [ext, size, date, attr] = stops_now(o, right - left);
+    let k = stretch(o, right - left);
     let u = |n: f32| (n * TAB_UNIT).round();
     // a longer date pushes the columns before it to the left
-    let extra = mech::date_extra(&o.fmt) as f32 * 6.0;
+    let extra = mech::date_extra(&o.fmt) as f32 * 6.0 * k;
     let (ext_x, size_end, date_x, attr_x) = if o.m.stops_fit {
         // the attributes keep their place at the right edge; the others keep their distances
-        let attr_x = right - ATTR_W;
+        let attr_x = right - ATTR_W * k;
         let date_x = attr_x - u(attr - date) - extra;
         (date_x - u(date - ext), date_x - u(date - size) - 0.5, date_x, attr_x)
     } else {
         let date_x = left + u(date) - extra;
         (left + u(ext) - extra, date_x - u(date - size) - 0.5, date_x, left + u(attr))
     };
-    Stops { ext: ext_x, size: (date_x - 54.0).max(ext_x + 12.0).min(date_x), size_end, date: date_x, attr: attr_x }
+    Stops { ext: ext_x, size: (date_x - 54.0 * k).max(ext_x + 12.0).min(date_x), size_end, date: date_x, attr: attr_x }
 }
 
 /// Where the comment column of the comments list starts.

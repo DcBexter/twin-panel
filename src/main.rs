@@ -2777,15 +2777,17 @@ impl App {
             self.tool_bar(ui, &p, (l, r, t));
         }
 
-        let mut top = t + if show_bar { 20.0 + self.bar_h() } else { 20.0 };
+        let tall = self.opts.m.tall;
+        let mut top = t + 20.0 + tall + if show_bar { self.bar_h() } else { 0.0 };
         // one row of drive buttons, for the active panel
         if self.opts.drive_bar == 1 {
-            self.active_drives(ui, &p, Rect::from_min_max(pos2(l, top), pos2(r, top + 24.0)));
-            top += 24.0;
+            self.active_drives(ui, &p, Rect::from_min_max(pos2(l, top), pos2(r, top + 24.0 + tall)));
+            top += 24.0 + tall;
         }
         // The narrow divider precedes the optional vertical button strip.
         let gap = 3.0 + if self.opts.side_bar { self.side_w() } else { 0.0 };
-        let bottom = full.bottom() - if show_cmd { 27.0 } else { 0.0 } - if show_fkeys { 24.0 } else { 0.0 };
+        let line = |on: bool, h: f32| if on { h + tall } else { 0.0 };
+        let bottom = full.bottom() - line(show_cmd, 27.0) - line(show_fkeys, 24.0);
         let strip = self.panes(ui, Rect::from_min_max(pos2(l, top), pos2(r, bottom)), gap);
         if self.opts.side_bar {
             self.bar_draw(ui, 1, pos2(strip + 3.0, top));
@@ -2800,17 +2802,18 @@ impl App {
 
     /// The menu line on top of the window; the themed background gives it the paper colour and an edge.
     fn menu_band(&mut self, ui: &mut egui::Ui, p: &egui::Painter, full: Rect) {
-        let menu = Rect::from_min_max(full.min, pos2(full.right(), full.top() + 19.0));
+        let menu = Rect::from_min_max(full.min, pos2(full.right(), full.top() + 19.0 + self.opts.m.tall));
         // without the themed background the menu sits on the window's grey
         if self.opts.m.themed {
             p.rect_filled(menu, 0.0, more::pal().paper);
-            p.hline(full.left()..=full.right(), full.top() + 19.5, Stroke::new(1.0, more::pal().edge));
+            p.hline(full.left()..=full.right(), menu.bottom() + 0.5, Stroke::new(1.0, more::pal().edge));
         }
         ui.scope_builder(UiBuilder::new().max_rect(menu), |ui| self.menu(ui));
     }
 
     /// The first bar of buttons under the menu, on the themed band when the settings want it.
     fn tool_bar(&mut self, ui: &mut egui::Ui, p: &egui::Painter, (l, r, t): (f32, f32, f32)) {
+        let t = t + self.opts.m.tall;
         if self.opts.m.themed {
             let edge = t + 19.0 + self.bar_h();
             p.rect_filled(Rect::from_min_max(pos2(l, t + 20.0), pos2(r, edge)), 0.0, more::pal().paper);
@@ -2835,7 +2838,10 @@ impl App {
         let full = ui.max_rect();
         let p = ui.painter().clone();
         let (l, r, w) = (full.left(), full.right(), full.width());
-        let cmd = Rect::from_min_max(pos2(l + (w / 3.0).round() + 2.0, bottom + 3.0), pos2(r - 1.0, bottom + 26.0));
+        let cmd = Rect::from_min_max(
+            pos2(l + (w / 3.0).round() + 2.0, bottom + 3.0),
+            pos2(r - 1.0, bottom + 26.0 + self.opts.m.tall),
+        );
         let prompt = self.panels[self.active].shown() + ">";
         ctl(
             ui,
@@ -2933,7 +2939,7 @@ impl App {
         let seg = (w / FKEYS.len() as f32).floor();
         for (n, (kd, ke, cmd)) in FKEYS.iter().enumerate() {
             let b = Rect::from_min_max(
-                pos2(l + n as f32 * seg, full.bottom() - 24.0),
+                pos2(l + n as f32 * seg, full.bottom() - 24.0 - self.opts.m.tall),
                 pos2(if n + 1 == FKEYS.len() { r } else { l + (n + 1) as f32 * seg }, full.bottom()),
             );
             let resp = ctl(ui, b, ("fkey", n), Sense::click(), egui::Role::Button, tr(de, kd, ke));
@@ -3154,9 +3160,9 @@ impl App {
             (p.layout_no_wrap(caption.clone(), more::font(), black).size().x + 44.0)
                 .clamp(54.0, (b.width() * 0.4).max(54.0))
         };
-        let combo = Rect::from_min_size(b.min + vec2(1.0, 1.0), vec2(width, 22.0));
+        let combo = Rect::from_min_size(b.min + vec2(1.0, 1.0), vec2(width, b.height() - 2.0));
         p.rect(combo, 0.0, more::pal().paper, Stroke::new(1.0, more::pal().edge), StrokeKind::Inside);
-        icon(p, Rect::from_min_size(combo.min + vec2(3.0, 3.0), vec2(16.0, 16.0)), 25);
+        icon(p, views::drive_icon(combo), 25);
         text(
             &p.with_clip_rect(Rect::from_min_max(combo.min, combo.max - vec2(16.0, 0.0))),
             combo.left() + 23.0,
@@ -3275,7 +3281,14 @@ impl App {
         );
         let free_rect = Rect::from_min_max(pos2(combo_right + 1.0, b.top()), pos2(b.right() - 48.0, b.bottom()));
         ctl(ui, free_rect, ("free", i), Sense::hover(), egui::Role::Label, &free);
-        text(&p.with_clip_rect(free_rect), free_rect.left() + 2.0, b.top() + 11.0, Align2::LEFT_CENTER, &free, black);
+        text(
+            &p.with_clip_rect(free_rect),
+            free_rect.left() + 2.0,
+            b.center().y - 1.0,
+            Align2::LEFT_CENTER,
+            &free,
+            black,
+        );
     }
 
     /// The folder tabs: a click switches, a double or middle click closes; a tab's menu gives commands.
@@ -3918,8 +3931,8 @@ fn stack_bands(r: Rect, o: &Opts, show_tabs: bool, tab_rows: usize) -> Bands {
             Rect::from_min_max(pos2(r.left(), y - h), pos2(r.right(), y))
         })
     };
-    let drive = band(o.drive_bar == 2, 24.0);
-    let list = band(o.drive_list, 24.0);
+    let drive = band(o.drive_bar == 2, 24.0 + o.m.tall);
+    let list = band(o.drive_list, 24.0 + o.m.tall);
     // a bigger font makes the bands with text higher
     let tab_h = 20.0 + o.m.fat;
     let tab = band(show_tabs, tab_h * tab_rows as f32);
@@ -4026,7 +4039,14 @@ fn header_cell(cx: &views::ListCx, pan: &Panel, head: Rect, (mode, x0, x1, hd, h
         more::raise(p, b);
     }
     let tx = x0 + 2.0 + modes::sort_mark(p, b.min, pan, mode);
-    text(&p.with_clip_rect(b), tx, head.top() + 10.0, Align2::LEFT_CENTER, tr(cx.de, hd, he), more::pal().ink);
+    text(
+        &p.with_clip_rect(b),
+        tx,
+        head.top() + 10.0 + (opts.m.fat / 2.0).floor(),
+        Align2::LEFT_CENTER,
+        tr(cx.de, hd, he),
+        more::pal().ink,
+    );
     if mode != 9 {
         modes::sort_clicks(cx.ui, &resp, cx.de, mode, pan, todo);
     }
@@ -4072,7 +4092,9 @@ fn full_row(cx: &views::ListCx, pan: &Panel, g: &FullGeo, n: usize, e: &Entry, y
         row_ext(p, g, opts, e, (y, cy), size_edge, color);
         text(p, g.size_end, cy, Align2::RIGHT_CENTER, &size, color);
     }
-    text(p, g.date_x - 1.5, cy, Align2::LEFT_CENTER, &mech::date_text(e.mtime, &e.date, &opts.fmt), color);
+    // a date too long for its column ends there: it must not lie under the attributes
+    let date = p.with_clip_rect(Rect::from_min_max(pos2(g.date_x - 2.0, y), pos2(g.attr_x - 1.0, y + rh)));
+    text(&date, g.date_x - 1.5, cy, Align2::LEFT_CENTER, &mech::date_text(e.mtime, &e.date, &opts.fmt), color);
     text(p, g.attr_x - 0.5, cy, Align2::LEFT_CENTER, &e.attr, color);
     if cur && !look.inv_cursor {
         p.rect_stroke(row, 0.0, Stroke::new(1.0, look.cursor.unwrap_or(rgb(96, 96, 96))), StrokeKind::Inside);
