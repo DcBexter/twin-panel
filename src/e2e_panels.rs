@@ -591,6 +591,25 @@ fn a_big_branch_shows_its_first_files_and_then_all() {
     r.wait();
     assert_eq!((r.names(0).len(), r.cur(0), r.marked(0)), (6, "4.txt", vec!["4.txt"]));
     assert!(r.calm());
+    // a slow drive: the window goes on with what came in time
+    let dir = r.p("");
+    assert!(matches!(first_files(&dir, false, Duration::ZERO), Ok((v, true)) if v.is_empty()));
+    assert!(matches!(first_files(&dir, false, Duration::from_secs(60)), Ok((v, false)) if v.len() == 5));
+    // too many files for the window: it shows the first ones; read again it keeps its rows until all are there
+    for n in 0..60 {
+        std::fs::create_dir(r.p(&format!("d{n:02}"))).unwrap();
+        std::fs::write(r.p(&format!("d{n:02}/x.txt")), "x").unwrap();
+    }
+    r.app.reload();
+    r.wait();
+    assert_eq!(r.names(0).len(), 66);
+    let first = format!("d00{}x.txt", std::path::MAIN_SEPARATOR);
+    r.on(&first);
+    r.mark(&["4.txt", &first]);
+    r.app.reread(0, false);
+    assert_eq!((r.names(0).len(), r.cur(0), r.marked(0).len()), (66, first.as_str(), 2));
+    r.wait();
+    assert_eq!((r.names(0).len(), r.cur(0), r.marked(0).len()), (66, first.as_str(), 2));
 }
 
 #[test]

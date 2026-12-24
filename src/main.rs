@@ -696,8 +696,12 @@ impl Panel {
         let mut v = match self.x.full.take().filter(|_| self.branch && plain) {
             Some(v) => v,
             None => {
-                let v = self.read_source(hidden)?;
-                self.x.cut = plain && self.branch && self.x.feed.is_empty() && v.len() >= fsops::BRANCH_FIRST;
+                let (v, cut) = self.read_source(hidden)?;
+                self.x.cut = cut;
+                // names with a path: the rows are those of this view. They stay until all of it is read again
+                if cut && self.entries.iter().any(|e| e.name.contains(std::path::MAIN_SEPARATOR)) {
+                    return Ok(());
+                }
                 v
             }
         };
@@ -729,16 +733,17 @@ impl Panel {
         Ok(())
     }
 
-    /// The files of the folder: from the FTP server, from a ZIP, a branch view or the disk.
-    fn read_source(&self, hidden: bool) -> std::io::Result<Vec<Entry>> {
-        match (&self.remote, &self.zip) {
+    /// The files of the folder: from the FTP server, from a ZIP, a branch view or the disk. True = there are more.
+    fn read_source(&self, hidden: bool) -> std::io::Result<(Vec<Entry>, bool)> {
+        let all = match (&self.remote, &self.zip) {
             (Some(_), _) if self.link.is_none() => Err(std::io::Error::other("FTP: not connected")),
             (Some(_), _) => Ok(ftplink::entries(&self.listed)),
             (None, Some((z, pre))) => fsops::list_packed(z, pre, self.branch),
             (None, None) if self.branch && !self.x.feed.is_empty() => Ok(fsops::list_paths(&self.dir, &self.x.feed)),
-            (None, None) if self.branch => fsops::list_branch(&self.dir, hidden, fsops::BRANCH_FIRST, |_| true),
+            (None, None) if self.branch => return first_files(&self.dir, hidden, BRANCH_WAIT),
             (None, None) => fsops::list_dir(&self.dir, hidden),
-        }
+        };
+        all.map(|v| (v, false))
     }
 
     /// Drops what the settings hide: system files, ignored names, and what the view of the folder leaves out.
@@ -852,6 +857,29 @@ impl Panel {
             s += pre.trim_end_matches('/').replace('/', &sep.to_string()).as_str();
         }
         s
+    }
+}
+
+/// So long the window waits for the files of a branch view.
+const BRANCH_WAIT: Duration = Duration::from_millis(400);
+
+/// The files of a branch view that can be read within `wait`, and whether there are more: those are read beside the
+/// window's work.
+fn first_files(dir: &Path, hidden: bool, wait: Duration) -> std::io::Result<(Vec<Entry>, bool)> {
+    let (start, had) = (Instant::now(), std::cell::Cell::new(0));
+    let in_time = |n| {
+        had.set(n);
+        start.elapsed() < wait
+    };
+    match fsops::list_branch(dir, hidden, fsops::BRANCH_FIRST, in_time) {
+        // what was read so far is fetched once more: this time the system knows it already
+        Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {
+            fsops::list_branch(dir, hidden, had.get(), |_| true).map(|v| (v, true))
+        }
+        v => v.map(|v| {
+            let more = v.len() >= fsops::BRANCH_FIRST;
+            (v, more)
+        }),
     }
 }
 

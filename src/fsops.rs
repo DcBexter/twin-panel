@@ -812,7 +812,7 @@ fn leads_up(link: &Path) -> bool {
 }
 
 /// How many files of a branch view are read on the spot; the rest is read beside the window's work.
-pub const BRANCH_FIRST: usize = 20_000;
+pub const BRANCH_FIRST: usize = if cfg!(test) { 50 } else { 20_000 };
 /// ponytail: a list ends at two million files, about half a gigabyte of memory
 pub const BRANCH_MOST: usize = 2_000_000;
 
