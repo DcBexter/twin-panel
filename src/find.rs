@@ -619,7 +619,7 @@ impl Run {
     /// `flat`: `roots` are tested one by one, folders are not gone into.
     pub fn start(q: &Query, roots: Vec<Hit>, flat: bool, kit: Kit) -> Result<Run, String> {
         let sh = Arc::new(Shared::default());
-        let mut w = Walk { job: Job::new(q, kit.de)?, sh: sh.clone(), cand: Vec::new(), kit };
+        let mut w = Walk { job: Job::new(q, kit.de)?, sh: sh.clone(), cand: Vec::new(), kit, zip: None };
         if roots.iter().any(|r| r.far.is_some()) {
             w.job.far_ok(w.kit.de)?;
         }
@@ -662,6 +662,39 @@ impl Drop for Run {
     }
 }
 
+/// A ZIP file (or the copy of another archive) that stays open while its entries are searched.
+struct Zip {
+    path: PathBuf,
+    ar: zip::ZipArchive<io::BufReader<fs::File>>,
+    /// the place of each entry by the name the list shows
+    at: HashMap<String, usize>,
+}
+
+impl Zip {
+    fn open(path: &Path) -> io::Result<Zip> {
+        let file = fs::File::open(pack::resolve(path)?)?;
+        let ar = zip::ZipArchive::new(io::BufReader::new(file)).map_err(io::Error::other)?;
+        let (cp, mut at) = (fsops::zip_cp(path), HashMap::new());
+        for i in 0..ar.len() {
+            if let Some(n) = ar.by_index_data(i).ok().and_then(|f| fsops::zname(&f, cp)) {
+                at.entry(n.replace('\\', "/")).or_insert(i);
+            }
+        }
+        Ok(Zip { path: path.to_path_buf(), ar, at })
+    }
+
+    /// The first `TEXT_MAX` bytes of an entry; None = it cannot be read.
+    fn head(&mut self, name: &str) -> Option<Vec<u8>> {
+        let (i, mut buf) = (*self.at.get(name)?, Vec::new());
+        let f = match pack::pass(&self.path) {
+            Some(p) => self.ar.by_index_decrypt(i, p.as_bytes()),
+            None => self.ar.by_index(i),
+        };
+        f.ok()?.take(TEXT_MAX).read_to_end(&mut buf).ok()?;
+        Some(buf)
+    }
+}
+
 struct Walk {
     job: Job,
     sh: Arc<Shared>,
@@ -669,6 +702,8 @@ struct Walk {
     cand: Vec<(PathBuf, u64)>,
     /// how files come from a server
     kit: Kit,
+    /// the archive whose entries were read last
+    zip: Option<Zip>,
 }
 
 impl Walk {
@@ -720,7 +755,8 @@ impl Walk {
 
     /// The files inside an archive, from the folder `pre` on ("" or "a/b/"), `depth` folders deep.
     fn archive(&mut self, zip: &Path, pre: String, depth: i32) {
-        // ponytail: the archive is opened once per folder in it, and other formats than ZIP are copied first; read the list once if big archives get slow
+        // ponytail: the list is read once per folder in the archive (the text of its files needs it open only once), and
+        // other formats than ZIP are copied first; sort one list into folders if archives with many folders get slow
         let mut stack = vec![(pre, 0)];
         while let Some((pre, level)) = stack.pop() {
             if self.stopped() {
@@ -737,16 +773,22 @@ impl Walk {
         }
     }
 
+    /// Whether the text is in the entry `inner` of the archive `zip`; an entry that cannot be read does not have it.
+    fn text_packed(&mut self, zip: &Path, inner: &str) -> bool {
+        if self.zip.as_ref().is_none_or(|z| z.path != zip) {
+            self.zip = Zip::open(zip).ok();
+        }
+        // ponytail: of an entry the first 64 MB are searched
+        self.zip.as_mut().and_then(|z| z.head(inner)).is_some_and(|b| self.job.in_bytes(&b))
+    }
+
     /// One entry of an archive by name, size, time and text.
     fn packed(&mut self, zip: &Path, pre: &str, e: Entry) {
         if !self.job.plain() || !self.job.light(&e.name, e.is_dir, e.size, e.mtime) {
             return;
         }
         let inner = format!("{pre}{}", e.name);
-        // ponytail: of an entry the first 64 MB are searched
-        if self.job.has_text()
-            && fsops::read_head(zip, Some(&inner), TEXT_MAX).is_ok_and(|b| self.job.in_bytes(&b)) == self.job.q.not
-        {
+        if self.job.has_text() && self.text_packed(zip, &inner) == self.job.q.not {
             return;
         }
         let path = inner.split('/').fold(zip.to_path_buf(), |p, c| p.join(c));
