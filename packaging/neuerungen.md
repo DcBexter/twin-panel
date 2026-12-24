@@ -1,5 +1,8 @@
-## Neu in 0.4.4
-
-- **Ordner wählen:** Beim ersten Installieren unter Windows lässt sich der Ordner wieder aussuchen. Bei Updates bleibt er, wie er ist.
-- **Fedora:** Updates aus dem Programm heraus funktionieren wieder. Wer eine frühere Version hat, installiert diese einmal von Hand mit `sudo dnf install ./Twin-Panel-Linux-x86_64.rpm`.
-- **Entfernen in Fedora:** Es bleibt kein leerer Ordner mehr zurück.
+- **Netzlaufwerke unter Windows:** Ist ein Netzordner nicht erreichbar, startet Twin Panel trotzdem sofort, und das Fenster friert nicht mehr ein. Der Ordner bleibt gemerkt und erscheint, sobald er wieder antwortet.
+- **Weniger Speicher:** Das Programm braucht rund die Hälfte des Arbeitsspeichers und deutlich weniger Grafikspeicher.
+- **Schneller:** Große ZIP-Archive öffnen sich über zehnmal so schnell, große Dateien werden zügiger kopiert, und Vorschaubilder erscheinen zuerst dort, wo du gerade hinsiehst.
+- **Sicher löschen:** Gibt es auf einem Laufwerk keinen Papierkorb, löscht Twin Panel nicht mehr endgültig, sondern sagt Bescheid.
+- **Suchen:** Die Textsuche findet Umlaute jetzt auch in UTF-8-Dateien, ohne dass du etwas umstellen musst.
+- **Kleine Fenster:** Große Dialoge passen sich an und sind immer ganz zu sehen.
+- **Verständlicher:** Fehlermeldungen erscheinen in deiner Sprache, lange Pfade im Verlauf bleiben unterscheidbar, und Bildschirmleser nennen Felder und Symbole beim Namen.
+- **Verlauf leeren** entfernt jetzt alle gemerkten Eingaben und besuchten Ordner, auch die in den Tabs.
