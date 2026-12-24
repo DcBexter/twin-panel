@@ -185,7 +185,7 @@ impl App {
         };
         let de = self.de;
         let mut background = false;
-        more::modal(ctx, "busy").show(ctx, |ui| {
+        let r = more::modal(ctx, "busy").show(ctx, |ui| {
             ui.set_width(440.0);
             more::head(ui, b.title.as_str());
             ui.horizontal(|ui| {
@@ -202,6 +202,11 @@ impl App {
                 }
             });
         });
+        // Escape is the cancel button, as in every dialog; a stray click beside the window ends no work. An Escape that
+        // closed what was open before does not count here: egui takes it only for a window that already stood in front.
+        if r.should_close() && !r.backdrop_response.clicked() {
+            b.stop.store(true, Ordering::Relaxed);
+        }
         if background {
             self.go_behind(true, 0);
         }

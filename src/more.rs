@@ -341,7 +341,7 @@ pub fn title(ui: &mut egui::Ui, text: impl Into<egui::WidgetText>) {
     }
 }
 
-/// The title bar without a cross, for work that only its own button ends.
+/// The title bar without a cross, for work that only its own button ends (the wait window takes Escape for it too).
 pub fn head(ui: &mut egui::Ui, text: impl Into<egui::WidgetText>) -> Rect {
     // the frame is as big as its content turned out in the frame before
     let area = ui.ctx().memory(|m| m.area_rect(ui.layer_id().id)).unwrap_or(ui.max_rect().expand(12.0));

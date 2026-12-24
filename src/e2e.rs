@@ -4779,3 +4779,29 @@ fn the_cross_in_the_title_closes_a_window() {
         assert!(r.calm(), "{name}");
     }
 }
+
+#[test]
+fn escape_cancels_the_work_in_the_wait_window() {
+    let mut r = Rig::plain("busy-escape", &[("a.txt", "")]);
+    let stopped = |r: &Rig| r.app.busy.as_ref().is_none_or(|b| b.stop.load(Ordering::Relaxed));
+    r.app.command("cm_SysInfo");
+    r.settle();
+    assert!(!r.calm());
+    // the work begins in the frame of the Escape that is still meant for the window before it
+    r.app.dlg = Dlg::None;
+    r.app.spawn("Test", |stop, _| {
+        while !stop.load(Ordering::Relaxed) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        Out::Msg(String::new(), String::new(), false)
+    });
+    r.key(Key::Escape, NONE);
+    assert!(!stopped(&r) && r.sees(Role::Button, "Abbrechen"));
+    // a click beside the window ends nothing
+    r.mouse(pos2(5.0, 5.0), PointerButton::Primary, 1);
+    assert!(!stopped(&r));
+    r.key(Key::Escape, NONE);
+    assert!(stopped(&r));
+    r.wait();
+    assert!(r.calm());
+}
