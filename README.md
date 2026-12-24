@@ -47,10 +47,6 @@ Kopieren, vergleichen, synchronisieren, packen, umbenennen und FTP, alles auch �
 <td width="50%" align="center"><img src="packaging/bild-vorschau.png" alt="Zwei Ordner nebeneinander: links Fotos als Vorschaubilder, rechts die Sicherung als Liste"><br><b>Zwei Ordner nebeneinander</b><br>Du siehst Quelle und Ziel zugleich, Fotos und Texte auf Wunsch als Vorschau.</td>
 <td width="50%" align="center"><img src="packaging/bild-abgleich.png" alt="Fenster „Ordner abgleichen“ mit gleichen, neuen und geänderten Dateien zweier Ordner"><br><b>Ordner abgleichen</b><br>Du siehst, was in der Sicherung fehlt oder älter ist, und bringst sie auf denselben Stand.</td>
 </tr>
-<tr>
-<td width="50%" align="center"><img src="packaging/bild-umbenennen.png" alt="Fenster „Mehrere umbenennen“ mit alten und neuen Namen der Kamerafotos"><br><b>Viele Dateien auf einmal umbenennen</b><br>Aus DSC04031 wird Norwegen 01. Die neuen Namen siehst du, bevor etwas passiert.</td>
-<td width="50%" align="center"><img src="packaging/bild-textvergleich.png" alt="Fenster „Inhalte vergleichen“ mit zwei Fassungen einer Packliste, Unterschiede rot"><br><b>Dateien vergleichen</b><br>Unterschiede zwischen zwei Fassungen sind farbig markiert, bis auf den einzelnen Buchstaben.</td>
-</tr>
 </table>
 
 ---
