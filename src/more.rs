@@ -274,11 +274,12 @@ impl Tip for egui::Response {
 pub fn modal(ctx: &egui::Context, id: &str) -> egui::Modal {
     let id = egui::Id::unique(id);
     let screen = ctx.content_rect();
-    // laid out in the room the biggest dialogs need, however small the window is
-    let room = Rect::from_center_size(screen.center(), screen.size().max(vec2(984.0, 600.0)));
-    let area = egui::Modal::default_area(id).constrain_to(room);
     // as big as it turned out in the frame before
     let size = ctx.memory(|m| m.area_rect(id)).map_or(egui::Vec2::ZERO, |r| r.size());
+    // laid out in the room the biggest dialogs need, however small the window is; with a big font one may need more,
+    // and what lies outside of the room is not drawn
+    let room = Rect::from_center_size(screen.center(), screen.size().max(vec2(984.0, 600.0)).max(size));
+    let area = egui::Modal::default_area(id).constrain_to(room);
     let k = (screen.size() / size.max(egui::Vec2::splat(1.0))).min_elem().min(1.0);
     // look: a light shade, the panels stay readable
     let shade = Color32::from_black_alpha(40);
@@ -1293,6 +1294,27 @@ mod tests {
             let t = std::time::Instant::now();
             let n = font_files().len();
             println!("font_files: {n} fonts in {:?}", t.elapsed());
+        }
+    }
+
+    /// It is drawn smaller then, and that needs all of it.
+    #[test]
+    fn a_dialog_bigger_than_the_window_is_not_cut_off() {
+        let ctx = egui::Context::default();
+        let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 600.0));
+        for big in [vec2(1500.0, 300.0), vec2(300.0, 1500.0)] {
+            let mut cut = vec![];
+            for _ in 0..3 {
+                let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+                let mut out = ctx.run_ui(input, |ui| {
+                    modal(ui.ctx(), "big").show(ui.ctx(), |ui| {
+                        let r = ui.allocate_exact_size(big, egui::Sense::hover()).0;
+                        cut.push(!ui.clip_rect().contains_rect(r));
+                    });
+                });
+                out.textures_delta.clear();
+            }
+            assert!(!cut[2], "{big:?}: {cut:?}");
         }
     }
 }
