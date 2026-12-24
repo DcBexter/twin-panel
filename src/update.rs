@@ -103,7 +103,7 @@ impl App {
     pub fn update_start(&mut self, ctx: &egui::Context) {
         // the tests never go to the internet, with --shot nothing is changed, and what someone built from the source
         // is not offered the released program
-        if self.x.update.begun || self.shot.is_some() || cfg!(test) || PROGRAM.version == "0.0.0" {
+        if self.x.update.begun || self.shot.is_some() || cfg!(test) || cfg!(debug_assertions) {
             return;
         }
         self.x.update.begun = true;

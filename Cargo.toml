@@ -1,7 +1,6 @@
 [package]
 name = "twin-panel"
-# Platzhalter: release.yml zählt die Version aus den Commits (tools/version.sh) und trägt sie beim Bauen ein
-version = "0.0.0"
+version = "0.6.1"
 edition = "2021"
 description = "Two-panel file manager"
 license = "MIT"
