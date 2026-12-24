@@ -1139,7 +1139,7 @@ impl App {
 
     fn attr_dialog(&mut self, s: Scope) {
         let arg = self.x.arg.take().unwrap_or_default();
-        if s.names.is_empty() || self.in_zip() {
+        if self.in_zip() {
             return;
         }
         attrdlg::open_attr(self, s.names.iter().map(|n| s.dir.at(n)).collect(), &arg);
@@ -1172,7 +1172,7 @@ impl App {
 
     fn multi_rename(&mut self, s: Scope) {
         let arg = self.x.arg.take().unwrap_or_default();
-        if s.names.is_empty() || self.in_zip() || self.panels[s.a].remote.is_some() {
+        if self.in_zip() || self.panels[s.a].remote.is_some() {
             return;
         }
         let items = renamer::items(&self.panels[s.a], &s.names);
@@ -1201,7 +1201,7 @@ impl App {
     }
 
     fn sum_make(&mut self, s: Scope) {
-        if s.names.is_empty() || self.in_zip() {
+        if self.in_zip() {
             return;
         }
         let title = tr(s.de, "Prüfsummen erzeugen", "Create checksums");

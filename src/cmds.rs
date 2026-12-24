@@ -2600,7 +2600,7 @@ impl App {
 
     fn copy_same(&mut self, h: &Here) {
         let names = self.panels[h.a].targets();
-        if names.is_empty() || !h.local {
+        if !h.local {
             return;
         }
         // the same folder: one file gets a new name, several need a pattern
@@ -2699,7 +2699,7 @@ impl App {
         let a = h.a;
         let names = self.panels[a].targets();
         let p = &self.panels[a];
-        if names.is_empty() || p.tree.is_some() || p.zip.is_none() && self.in_zip() {
+        if p.tree.is_some() || p.zip.is_none() && self.in_zip() {
             return;
         }
         let p = &mut self.panels[a];
