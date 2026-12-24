@@ -1,7 +1,7 @@
 //! The search window, saved searches, and the selection types built from them.
 use super::{
     conf, copydlg, egui, extra, filter, form, fsops, hash, mech, more, ops, pack, place, preselect, props, sys, tools,
-    tr, vec2, viewer, App, Arc, AtomicU8, Dlg, Entry, HashMap, Key, Mutex, Ordering, Path, PathBuf,
+    tr, vec2, viewer, App, Arc, AtomicU8, Dlg, Duration, Entry, HashMap, Key, Mutex, Ordering, Path, PathBuf,
 };
 use crate::ftpcopy::Kit;
 use crate::more::Tip as _;
@@ -1988,7 +1988,8 @@ impl Find {
             let done = r.done();
             r.fetch(&mut self.list);
             self.complete = done;
-            ctx.request_repaint();
+            // often enough to see it grow; at the full frame rate the window would take a processor for itself
+            ctx.request_repaint_after(Duration::from_millis(100));
         }
     }
 
@@ -2646,6 +2647,27 @@ mod tests {
             w.write_all(text.as_bytes()).unwrap();
         }
         w.finish().unwrap();
+    }
+
+    #[test]
+    fn a_running_search_leaves_the_window_time() {
+        let r = Rig::new("find-rest", &[]);
+        let sh = Arc::new(Shared::default());
+        let mut f = Find::load(&r.app, "");
+        (f.run, f.complete) = (Some(Run(sh.clone())), false);
+        let ctx = egui::Context::default();
+        let frame = |f: &mut Find| {
+            let mut out = ctx.run_ui(Default::default(), |ui| f.poll_results(ui.ctx()));
+            out.textures_delta.clear();
+            out.viewport_output[&egui::ViewportId::ROOT].repaint_delay
+        };
+        // the first frames of a window come one after the other in any case
+        let wait = (0..5).map(|_| frame(&mut f)).last().unwrap();
+        assert!(wait > Duration::from_millis(50) && wait <= Duration::from_millis(100), "{wait:?}");
+        sh.hits.lock().unwrap().push(Hit::at("a".into()));
+        sh.done.store(true, Ordering::Relaxed);
+        frame(&mut f);
+        assert!(f.complete && f.list.len() == 1);
     }
 
     #[test]
