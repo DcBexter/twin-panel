@@ -111,7 +111,9 @@ impl App {
                 keep = self.win_keys(ui, &mut w.v, &events, &mut acts);
             }
             ui.painter().rect_filled(ui.max_rect(), 0.0, more::pal().chrome);
-            egui::Frame::new().inner_margin(4.0).show(ui, |ui| self.view_parts(ui, &mut w.v, None, &mut acts));
+            egui::Frame::new()
+                .inner_margin(rust_bausteine::look::step::XS)
+                .show(ui, |ui| self.view_parts(ui, &mut w.v, None, &mut acts));
             for a in acts {
                 keep &= self.viewer_act(&ctx, &mut w.v, a);
             }

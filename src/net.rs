@@ -235,7 +235,7 @@ impl Win {
             }
         });
         if !self.err.is_empty() {
-            ui.colored_label(egui::Color32::RED, &self.err);
+            ui.colored_label(ui.visuals().error_fg_color, &self.err);
         }
     }
 }

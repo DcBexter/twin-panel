@@ -536,12 +536,14 @@ fn thumb_cell(cx: &AltCx, pan: &Panel, pics: &mut Pics, r: &Row) {
         }
         // the first lines of a text, as a sheet of paper
         Some(Kept::Text(s)) => {
+            // look: a sheet of paper
             pl.rect(frame, 0.0, Color32::WHITE, Stroke::new(1.0, more::pal().soft), StrokeKind::Inside);
             pl.with_clip_rect(frame.shrink(2.0)).text(
                 frame.min + vec2(3.0, 2.0),
                 Align2::LEFT_TOP,
                 s,
                 FontId::monospace(7.0),
+                // look: a sheet of paper
                 Color32::BLACK,
             );
             None

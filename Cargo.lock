@@ -1126,15 +1126,34 @@ dependencies = [
 
 [[package]]
 name = "egui-app-update"
-version = "0.2.0"
-source = "git+https://github.com/DcBexter/rust-bausteine?tag=v0.2.0#97fc3135d0e08635129e8be989bb10fca672dca3"
+version = "0.4.0"
+source = "git+https://github.com/DcBexter/rust-bausteine?branch=aussehen-schriften#34bb323c8a96c37f960b0f1505a9b4b603fe512f"
 dependencies = [
  "egui",
+ "egui-look",
  "serde",
  "serde_json",
  "sha2",
  "tempfile",
  "ureq",
+]
+
+[[package]]
+name = "egui-look"
+version = "0.4.0"
+source = "git+https://github.com/DcBexter/rust-bausteine?branch=aussehen-schriften#34bb323c8a96c37f960b0f1505a9b4b603fe512f"
+dependencies = [
+ "egui",
+ "egui-phosphor",
+]
+
+[[package]]
+name = "egui-phosphor"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "966e90c503befb165ac15d297a7b1ae6efdd57af6bed43aae1063d00eb15dd2c"
+dependencies = [
+ "egui",
 ]
 
 [[package]]
@@ -3389,10 +3408,11 @@ dependencies = [
 
 [[package]]
 name = "rust-bausteine"
-version = "0.2.0"
-source = "git+https://github.com/DcBexter/rust-bausteine?tag=v0.2.0#97fc3135d0e08635129e8be989bb10fca672dca3"
+version = "0.4.0"
+source = "git+https://github.com/DcBexter/rust-bausteine?branch=aussehen-schriften#34bb323c8a96c37f960b0f1505a9b4b603fe512f"
 dependencies = [
  "egui-app-update",
+ "egui-look",
 ]
 
 [[package]]

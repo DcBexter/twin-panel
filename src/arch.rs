@@ -7,6 +7,7 @@ use super::{
 use crate::arcedit::Clash;
 use crate::raw::{self, At, Raw};
 use pack::Kind;
+use rust_bausteine::look::step;
 use std::io;
 
 type Then = Box<dyn FnOnce(&mut App) + Send>;
@@ -467,7 +468,7 @@ fn pack_left(ui: &mut egui::Ui, d: &mut Draft, de: bool, packer: &pack::Conf) {
     );
     if d.multi {
         ui.horizontal(|ui| {
-            ui.add_space(18.0);
+            ui.add_space(step::XL);
             ui.label(tr(de, "Größe je Teil (MB):", "Size per part (MB):"));
             ui.add(egui::TextEdit::singleline(&mut d.size).char_limit(9).desired_width(70.0));
         });
@@ -479,7 +480,7 @@ fn pack_left(ui: &mut egui::Ui, d: &mut Draft, de: bool, packer: &pack::Conf) {
         tr(de, "Für jede markierte Datei ein eigenes Archiv", "One archive for each marked file"),
     );
     ui.horizontal(|ui| {
-        ui.add_space(18.0);
+        ui.add_space(step::XL);
         let label = tr(de, "Vom markierten Ordner nur den Inhalt packen", "Of a marked folder pack only what is in it");
         ui.add_enabled(d.separate, egui::Checkbox::new(&mut d.nobase, label));
     });

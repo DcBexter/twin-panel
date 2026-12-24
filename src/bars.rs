@@ -208,6 +208,7 @@ fn frame(p: &egui::Painter, r: Rect, lk: &Look, down: bool, hover: bool) {
         }
     } else if down || hover || !lk.flat {
         // an edge of two shades: raised, or pressed in
+        // look: light falls on a raised edge
         let (a, b) = if down { (rgb(110, 110, 110), Color32::WHITE) } else { (Color32::WHITE, rgb(110, 110, 110)) };
         let e = r.shrink(0.5);
         p.line_segment([e.left_bottom(), e.left_top()], Stroke::new(1.0, a));
@@ -670,6 +671,7 @@ impl App {
         frame(p, s.r, lk, false, resp.hovered());
         p.vline(anchor.x - 4.5, (anchor.y - 10.0)..=(anchor.y + 10.0), Stroke::new(1.0, more::pal().edge));
         p.circle_filled(center, 7.5, rgb(44, 108, 183));
+        // look: part of the picture
         p.text(center - vec2(0.0, 0.5), Align2::CENTER_CENTER, "i", FontId::proportional(14.0), Color32::WHITE);
         if self.opts.tips {
             more::hint(resp.clone(), s.name);
@@ -841,6 +843,7 @@ impl App {
     fn bar_strip(&mut self, ui: &mut egui::Ui, de: bool, ed: &mut Edit) {
         egui::ScrollArea::horizontal().id_salt("bar_strip").show(ui, |ui| {
             ui.horizontal(|ui| {
+                // look: the buttons of a bar touch each other
                 ui.spacing_mut().item_spacing.x = 1.0;
                 for n in 0..ed.list.len() {
                     let b = ed.list[n].clone();
@@ -1036,6 +1039,7 @@ fn bar_fields(ui: &mut egui::Ui, de: bool, b: &mut Btn, pics: &mut bool, pick_cm
 /// The built-in pictures to pick the icon of the button from.
 fn bar_picture_grid(ui: &mut egui::Ui, de: bool, b: &mut Btn, pics: &mut bool) {
     ui.horizontal_wrapped(|ui| {
+        // look: the buttons of a bar touch each other
         ui.spacing_mut().item_spacing = vec2(1.0, 1.0);
         for i in 0..icons::PICS {
             let (rect, _) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::hover());

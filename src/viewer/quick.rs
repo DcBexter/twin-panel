@@ -3,6 +3,7 @@ use super::super::{cmds::X, ctl, extra, ftplink::Link, mech, pos2, text, Align2,
 use super::win::view_colors;
 use super::{egui, more, tr, vec2, Act, App, Key, Rect, Sense, Src, Stroke, Viewer, QUICK_MAX};
 use crate::raw::{At, Raw};
+use rust_bausteine::look::step;
 use std::io;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
@@ -234,7 +235,7 @@ impl App {
         q.v.poll_work(de);
         let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(body));
         if q.v.prompt.is_some() {
-            inner.add_space(3.0);
+            inner.add_space(step::XS);
             q.v.prompt_ui(&mut inner, de, &mut acts);
         }
         let rest =
