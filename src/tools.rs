@@ -11,7 +11,7 @@ use std::time::UNIX_EPOCH;
 
 use crate::codec::{self, Kind};
 use crate::hash::{Algo, Hasher};
-use crate::{cmds, fsops};
+use crate::{cmds, fsops, mech};
 
 /// Set to true to cancel; functions then return `Err(Interrupted, "cancelled")`.
 pub type Stop = Arc<AtomicBool>;
@@ -239,7 +239,7 @@ pub fn decode_file(src: &Path, dst_dir: &Path, rename: bool) -> io::Result<PathB
     };
     let mut out = dst_dir.at(&name);
     if rename {
-        let (stem, ext) = split_ext(&name);
+        let (stem, ext) = mech::split_name(&name);
         let dot = if ext.is_empty() { "" } else { "." };
         let mut n = 2;
         while out.exists() {
@@ -499,14 +499,6 @@ fn sum_mark(
             }
         }
     })
-}
-
-/// Split at the last dot; a leading dot does not count.
-fn split_ext(s: &str) -> (&str, &str) {
-    match s.rfind('.') {
-        Some(i) if i > 0 => (&s[..i], &s[i + 1..]),
-        _ => (s, ""),
-    }
 }
 
 /// How file comments are kept: the settings of the page "Bedienung".

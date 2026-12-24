@@ -209,12 +209,25 @@ pub struct Chain {
     beside: bool,
 }
 
+impl Busy {
+    /// Runs `f` in a thread of its own.
+    pub fn start(title: &str, f: impl FnOnce(&tools::Stop, &Mutex<String>) -> Out + Send + 'static) -> Busy {
+        let (tx, rx) = mpsc::channel();
+        let stop = tools::Stop::default();
+        let note = Arc::new(Mutex::new(String::new()));
+        let (s, n) = (stop.clone(), note.clone());
+        std::thread::spawn(move || {
+            let _ = tx.send(f(&s, &n));
+        });
+        Busy { can_background: false, chain: None, title: title.into(), note, stop, rx }
+    }
+}
+
 /// Whether this is a step of work that has its place in the queue.
 pub fn queued(b: &Busy) -> bool {
     b.chain.as_ref().is_some_and(|c| !c.beside)
 }
 
-/// Time and size of a file: what tells that it changed.
 /// The time and the size of a file, to see that it was changed.
 pub type Stamp = Option<(std::time::SystemTime, u64)>;
 
@@ -704,14 +717,7 @@ impl App {
 
     /// Runs `f` in a thread of its own; the window shows `title` and a cancel button meanwhile.
     pub fn spawn(&mut self, title: &str, f: impl FnOnce(&tools::Stop, &Mutex<String>) -> Out + Send + 'static) {
-        let (tx, rx) = mpsc::channel();
-        let stop = tools::Stop::default();
-        let note = Arc::new(Mutex::new(String::new()));
-        let (s, n) = (stop.clone(), note.clone());
-        std::thread::spawn(move || {
-            let _ = tx.send(f(&s, &n));
-        });
-        self.busy = Some(Busy { can_background: self.x.free, chain: None, title: title.into(), note, stop, rx });
+        self.busy = Some(Busy { can_background: self.x.free, ..Busy::start(title, f) });
         self.x.ftp_since = None;
     }
 

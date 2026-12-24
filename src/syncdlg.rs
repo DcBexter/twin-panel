@@ -111,10 +111,6 @@ fn parent(rel: &str) -> &str {
     rel.rsplit_once('/').map_or("", |x| x.0)
 }
 
-fn leaf(rel: &str) -> &str {
-    rel.rsplit_once('/').map_or(rel, |x| x.1)
-}
-
 fn key(it: &Item) -> (bool, String) {
     (it.dir, if cfg!(windows) { it.rel.to_lowercase() } else { it.rel.clone() })
 }
@@ -315,7 +311,7 @@ pub fn plan(l: &Place, r: &Place, o: &Opts, desk: &mut Desk) -> io::Result<Vec<R
     let lk: HashSet<(bool, String)> = lv.iter().map(key).collect();
     let mut rows = left_rows(&lv, &rm, o, desk.stop)?;
     rows.extend(right_rows(&rv, &lk, o));
-    rows.sort_by_cached_key(|x| (parent(&x.rel).to_lowercase(), leaf(&x.rel).to_lowercase(), x.rel.clone()));
+    rows.sort_by_cached_key(|x| (parent(&x.rel).to_lowercase(), extra::leaf(&x.rel).to_lowercase(), x.rel.clone()));
     Ok(rows)
 }
 
@@ -1298,7 +1294,7 @@ impl SyncWin {
         let x = &self.rows[i];
         let sel = self.sel.contains(&i);
         let col = row_color(x, ui);
-        let name = leaf(&x.rel);
+        let name = extra::leaf(&x.rel);
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
             let h = k.h;
@@ -1496,7 +1492,7 @@ impl SyncWin {
     }
 
     fn ask_name(&mut self) {
-        self.renaming = self.can_rename().map(|i| (i, leaf(&self.rows[i].rel).to_string()));
+        self.renaming = self.can_rename().map(|i| (i, extra::leaf(&self.rows[i].rel).to_string()));
     }
 
     /// Opens the file of row `i` in the viewer, or the two files in the comparison. The window of the
@@ -1988,8 +1984,7 @@ mod tests {
     }
 
     /// An example: a.txt on both sides (same time, 23 and 10 bytes), seven files only on the left.
-    fn example(name: &str) -> (PathBuf, PathBuf) {
-        let (l, r) = pair(name, &[]);
+    fn fill_example(l: &Path, r: &Path) {
         for (n, s) in [
             ("a.sfv", 16),
             ("a.txt", 23),
@@ -2000,17 +1995,17 @@ mod tests {
             ("pack.zip", 116),
             ("Report 2024.doc", 1),
         ] {
-            fill(&l, n, s);
+            fill(l, n, s);
         }
-        fill(&r, "a.txt", 10);
+        fill(r, "a.txt", 10);
         set_time(&l.join("a.txt"), 500);
         set_time(&r.join("a.txt"), 500);
-        (l, r)
     }
 
     #[test]
     fn example_numbers_of_the_original() {
-        let (l, r) = example("numbers");
+        let (l, r) = pair("numbers", &[]);
+        fill_example(&l, &r);
         let list = planned(&l, &r, &opts(), &stop()).unwrap();
         let t = tally(&list);
         assert_eq!((t.found, t.same, t.diff, t.left, t.right), (8, 0, 1, 7, 0));
@@ -2222,22 +2217,7 @@ mod tests {
     /// The example in the panels: 7 files only on the left (their sizes add up to 332 bytes), a.txt on both sides.
     fn example_rig(name: &str) -> Rig {
         let mut r = Rig::plain(name, &[("l/", ""), ("r/", "")]);
-        let (l, rr) = (r.p("l"), r.p("r"));
-        for (n, s) in [
-            ("a.sfv", 16),
-            ("a.txt", 23),
-            ("b.txt", 27),
-            ("big.001", 100),
-            ("big.crc", 40),
-            ("mail.uue", 32),
-            ("pack.zip", 116),
-            ("Report 2024.doc", 1),
-        ] {
-            fill(&l, n, s);
-        }
-        fill(&rr, "a.txt", 10);
-        set_time(&l.join("a.txt"), 500);
-        set_time(&rr.join("a.txt"), 500);
+        fill_example(&r.p("l"), &r.p("r"));
         r.app.opts.trash = false;
         r.go(0, "l");
         r.go(1, "r");

@@ -196,7 +196,7 @@ impl App {
     fn arc_fetch(&mut self, arc: PathBuf, name: String, then: impl FnOnce(&mut App, PathBuf) + Send + 'static) {
         let (de, conf) = (self.de, self.pack_conf());
         self.spawn(tr(de, "Entpacken", "Unpack"), move |stop, note| {
-            pack::say(note, &name);
+            extra::say(note, &name);
             let got = edit_dir(&conf)
                 .and_then(|dir| fsops::take_out(&arc, &name, &dir, stop).inspect_err(|_| ftptemp::arc_clear(&dir)));
             match got {

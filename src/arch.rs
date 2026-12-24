@@ -1049,7 +1049,7 @@ impl App {
         let conf = self.pack_conf();
         self.x.free = true;
         self.spawn(title, move |stop, note| {
-            pack::say(note, z.display());
+            extra::say(note, z.display());
             let name = arcwin::shown(&z);
             let line = match pack::prepare(&z, &conf, stop, note).and_then(|_| fsops::test_zip(&z, stop)) {
                 Ok((n, bad)) if bad.is_empty() => {

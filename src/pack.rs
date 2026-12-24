@@ -56,12 +56,6 @@ pub fn or_stopped<T>(stop: &AtomicBool, r: io::Result<T>) -> io::Result<T> {
     r.or_else(|e| stopped(stop).and(Err(e)))
 }
 
-pub fn say(note: &Mutex<String>, s: impl ToString) {
-    if let Ok(mut n) = note.lock() {
-        *n = s.to_string();
-    }
-}
-
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
     Zip,
@@ -845,7 +839,7 @@ pub fn tar_write(
 ) -> io::Result<()> {
     for (path, name, is_dir) in items {
         stopped(stop)?;
-        say(note, path.display());
+        crate::extra::say(note, path.display());
         let md = fs::symlink_metadata(path)?;
         let secs =
             md.modified().ok().and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
@@ -1709,7 +1703,7 @@ pub fn prepare(arc: &Path, conf: &Conf, stop: &AtomicBool, note: &Mutex<String>)
             Err(_) => {}
         }
     }
-    say(note, arc.display());
+    crate::extra::say(note, arc.display());
     // a folder of its own that nobody else can look into: what was locked lies open in it
     let dir = crate::ftptemp::arc_dir(crate::ftptemp::READ, conf.temp.as_deref())?;
     let (zip, tmp) = (dir.join("copy.zip"), dir.join("files"));
@@ -2129,7 +2123,7 @@ pub fn pack_line(req: &Req, conf: &Conf) -> io::Result<Line> {
 /// Packs, by the own code or a program. The packed files stay: a program that moves removes them
 /// itself, and after the own way the caller does.
 pub fn pack(req: &Req, conf: &Conf, stop: &AtomicBool, note: &Mutex<String>) -> io::Result<()> {
-    say(note, req.arc.display());
+    crate::extra::say(note, req.arc.display());
     if own_way(req, conf) {
         let mut add = items(&req.srcs, req.paths, req.recurse, req.nobase, conf.short_zip && req.kind == Kind::Zip)?;
         for a in &mut add {

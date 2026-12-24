@@ -1,6 +1,6 @@
 //! The connection a panel shows its server through. It is used in threads only: the window never waits for a
 //! server. Each panel and each tab has its own; copies of a tab share one.
-use super::{extra, ftp, ftpdlg, mpsc, tools, tr, App, Arc, Busy, Dlg, Duration, Entry, Instant, Mutex, Out, Panel};
+use super::{extra, ftp, ftpdlg, tools, tr, App, Arc, Busy, Dlg, Duration, Entry, Instant, Mutex, Out, Panel};
 use ftp::{split_path, Ftp, Item, Login};
 use std::collections::HashSet;
 use std::io;
@@ -340,14 +340,7 @@ impl App {
 
     /// Work beside the window's own, over a second connection; the transfers window shows it.
     pub fn ftp_beside(&mut self, title: &str, f: impl FnOnce(&tools::Stop, &Mutex<String>) -> Out + Send + 'static) {
-        let (tx, rx) = mpsc::channel();
-        let stop = tools::Stop::default();
-        let note = Arc::new(Mutex::new(String::new()));
-        let (s, n) = (stop.clone(), note.clone());
-        std::thread::spawn(move || {
-            let _ = tx.send(f(&s, &n));
-        });
-        self.x.ftp_bg.push(Busy { can_background: false, chain: None, title: title.into(), note, stop, rx });
+        self.x.ftp_bg.push(Busy::start(title, f));
         self.bg_open = true;
     }
 
