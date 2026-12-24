@@ -4480,8 +4480,8 @@ fn main() -> eframe::Result {
             Ok(Box::new(app))
         }),
     );
-    arcwin::cleanup();
-    pack::cleanup();
+    // all that came out of archives goes, but for what never got back into them
+    ftptemp::arc_clear(Path::new(""));
     done
 }
 

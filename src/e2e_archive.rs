@@ -665,6 +665,48 @@ fn an_archive_changed_meanwhile_keeps_what_was_moved_out() {
     assert_eq!((r.names(0), r.read("out/a.txt")), (vec!["..", "b.txt"], "alpha".into()));
 }
 
+/// The end of the program: a copy that holds the only state of what was changed stays, the others go.
+#[test]
+fn changes_that_never_got_back_into_an_archive_stay() {
+    let files = [("a.txt", "alpha"), ("d/b.txt", "beta"), ("in/c.txt", "gamma")];
+    let mut r = rig("arcrescue", &files, &[("in/in.zip", &["a.txt"]), ("x.zip", &["a.txt", "d", "in"])]);
+    enter(&mut r, 0, "x.zip");
+    let mut whole = |answer: &str| {
+        r.on("a.txt");
+        r.key(Key::Enter, NONE);
+        r.click(Role::Button, "Ganzes Archiv entpacken und öffnen", 0);
+        r.wait();
+        let local = arcwin::edited().last().unwrap().clone();
+        std::fs::write(&local, format!("changed: {answer}")).unwrap();
+        asked(&mut r);
+        r.click(Role::Button, answer, 0);
+        r.wait();
+        local
+    };
+    let (sent, kept) = (whole("Ja"), whole("Nein"));
+
+    // an inner archive that is changed, while the outer one was changed another way
+    r.on("in");
+    r.key(Key::Enter, NONE);
+    r.on("in.zip");
+    r.key(Key::Enter, NONE);
+    r.wait();
+    let inner = r.app.panels[0].zip.clone().unwrap().0;
+    let c = arcedit::Change { remove: vec!["in/in.zip".into()], ..Default::default() };
+    let none = (Default::default(), Default::default(), Default::default());
+    let conf = r.app.pack_conf();
+    arcedit::change((&r.p("x.zip"), pack::Kind::Zip), &conf, &c, &none.0, &none.1, &none.2).unwrap();
+    r.key(Key::F7, NONE);
+    r.fill(0, "neu");
+    r.key(Key::Enter, NONE);
+    r.wait();
+    assert!(r.said().1.contains("in.zip"));
+
+    ftptemp::arc_clear(&r.p("tmp"));
+    assert_eq!(std::fs::read_to_string(kept).unwrap(), "changed: Nein");
+    assert!(inner.exists() && !sent.exists());
+}
+
 /// A folder that nobody can list: what lies in it is not in the archive, so there is none, and nothing is deleted.
 #[test]
 fn a_folder_that_cannot_be_read_is_not_packed_and_deleted() {

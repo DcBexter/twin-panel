@@ -1618,7 +1618,6 @@ struct Copied {
 }
 
 static CACHE: Mutex<Vec<Copied>> = Mutex::new(Vec::new());
-static DIRS: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 static PASS: Mutex<Vec<(PathBuf, String)>> = Mutex::new(Vec::new());
 
 pub fn key(arc: &Path) -> (Option<SystemTime>, u64) {
@@ -1647,31 +1646,13 @@ pub fn pass_set(arc: &Path, pw: &str) {
     }
 }
 
-/// Notes a folder with copies that goes at the end of the program.
-pub fn temp_dir(dir: &Path) {
-    if let Ok(mut d) = DIRS.lock() {
-        if !d.iter().any(|x| x == dir) {
-            d.push(dir.to_path_buf());
-        }
-    }
-}
-
-/// Removes the copies; for the end of the program.
-pub fn cleanup() {
-    if let Ok(mut d) = DIRS.lock() {
-        for dir in d.drain(..) {
-            let _ = fs::remove_dir_all(dir);
-        }
-    }
-}
-
 /// Forgets the copy of an archive that was changed.
 pub fn forget(arc: &Path) {
     if let Ok(mut c) = CACHE.lock() {
         c.retain(|c| {
             if c.arc == arc {
                 // a reader that is still at it keeps the file; it goes at the end of the program
-                let _ = c.zip.parent().map(fs::remove_dir_all);
+                c.zip.parent().into_iter().for_each(crate::ftptemp::arc_clear);
             }
             c.arc != arc
         });
@@ -1729,11 +1710,8 @@ pub fn prepare(arc: &Path, conf: &Conf, stop: &AtomicBool, note: &Mutex<String>)
         }
     }
     say(note, arc.display());
-    let base = conf.temp.clone().unwrap_or_else(std::env::temp_dir);
-    fs::create_dir_all(&base)?;
     // a folder of its own that nobody else can look into: what was locked lies open in it
-    let dir = crate::ftptemp::private_dir("twin-panel-arc-", Some(base.as_ref()))?.keep();
-    temp_dir(&dir);
+    let dir = crate::ftptemp::arc_dir(crate::ftptemp::READ, conf.temp.as_deref())?;
     let (zip, tmp) = (dir.join("copy.zip"), dir.join("files"));
     let k = key(arc);
     let res = convert((arc, kind), conf, (&zip, &tmp), stop, note);
@@ -1746,7 +1724,7 @@ pub fn prepare(arc: &Path, conf: &Conf, stop: &AtomicBool, note: &Mutex<String>)
             Ok(zip)
         }
         Err(e) => {
-            let _ = fs::remove_dir_all(&dir);
+            crate::ftptemp::arc_clear(&dir);
             // a password that did not help is asked for again
             pass_set(arc, "");
             Err(e)
