@@ -1,7 +1,7 @@
 - **Netzlaufwerke unter Windows:** Ist ein Netzordner nicht erreichbar, startet Twin Panel trotzdem sofort, und das Fenster friert nicht mehr ein. Der Ordner bleibt gemerkt und erscheint, sobald er wieder antwortet.
 - **Weniger Speicher:** Das Programm braucht rund die Hälfte des Arbeitsspeichers und deutlich weniger Grafikspeicher.
 - **Schneller:** Große ZIP-Archive öffnen sich über zehnmal so schnell, große Dateien werden zügiger kopiert, und Vorschaubilder erscheinen zuerst dort, wo du gerade hinsiehst.
-- **Sicher löschen:** Gibt es auf einem Laufwerk keinen Papierkorb, löscht Twin Panel nicht mehr endgültig, sondern sagt Bescheid.
+- **Sicher löschen:** Gibt es auf einem Laufwerk keinen Papierkorb, löscht Entf oder F8 dort nicht mehr ungefragt endgültig, sondern sagt Bescheid. Mit Umschalt+Entf oder Umschalt+F8 löschst du endgültig, wie bisher.
 - **Suchen:** Die Textsuche findet Umlaute jetzt auch in UTF-8-Dateien, ohne dass du etwas umstellen musst.
 - **Kleine Fenster:** Große Dialoge passen sich an und sind immer ganz zu sehen.
 - **Verständlicher:** Fehlermeldungen erscheinen in deiner Sprache, lange Pfade im Verlauf bleiben unterscheidbar, und Bildschirmleser nennen Felder und Symbole beim Namen.
