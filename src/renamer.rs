@@ -1453,6 +1453,9 @@ pub struct Renamer {
     list_file: Option<tempfile::TempPath>,
     /// whether the last run can be taken back (the undo file or the memory has one)
     can_undo: bool,
+    /// the height of the rows of the list, and of all the rest of the window (it follows the font)
+    list_h: f32,
+    rest: f32,
     /// the lines of the last run: old -> new, and the error that stopped it
     result: Vec<String>,
     /// the status line: text, shown red when true
@@ -1556,6 +1559,9 @@ impl Renamer {
             list_win: None,
             list_file: None,
             can_undo: false,
+            list_h: 0.0,
+            // as it is with the usual font, for the first frame
+            rest: 322.0,
             result: Vec::new(),
             status: None,
             auto: 0,
@@ -1922,19 +1928,19 @@ impl Renamer {
         for (i, t) in head.iter().enumerate() {
             cell(&painter, hdr, w, i, t, &font, text_col);
         }
-        let h = (ui.available_height() - 36.0).max(100.0);
+        // as high as the files need, as far as the program's window has room beside the rest of this one
+        let room = ui.ctx().content_rect().height() - self.rest - 2.0 * step::L;
+        let h = room.min(self.items.len() as f32 * ROW).max(100.0);
+        self.list_h = h;
         let items = &self.items;
         let sel = &mut self.sel;
-        egui::ScrollArea::vertical().max_height(h).auto_shrink([false, false]).show_rows(
-            ui,
-            ROW,
-            items.len(),
-            |ui, range| {
-                for i in range {
-                    list_row(ui, w, sel, i, &items[i], &rows[i], text_col);
-                }
-            },
-        );
+        // at once, not a little more each frame
+        let area = egui::ScrollArea::vertical().min_scrolled_height(h).max_height(h);
+        area.auto_shrink([false, false]).show_rows(ui, ROW, items.len(), |ui, range| {
+            for i in range {
+                list_row(ui, w, sel, i, &items[i], &rows[i], text_col);
+            }
+        });
     }
 
     /// A click on a column head sorts the list by it; a second click turns it round. The counter follows.
@@ -2205,6 +2211,9 @@ impl form::Tool for Renamer {
         let title = tr(de, "Mehrere umbenennen", "Rename several files");
         let mut act = Act::None;
         let closed = form::window(ctx, "renamer", title, 720.0, |ui| act = self.body(ui, app, f2));
+        if let Some(r) = ctx.memory(|m| m.area_rect(egui::Id::unique("renamer"))) {
+            self.rest = r.height() - self.list_h;
+        }
         self.sub(ctx, app);
         match act {
             Act::Start => self.start(app, false),
@@ -3044,5 +3053,26 @@ mod tests {
             (r.read("one.txt"), r.read("two.txt"), r.read("img2.txt")),
             ("1".into(), "2".into(), "other".into())
         );
+    }
+
+    #[test]
+    fn the_list_is_as_high_as_the_window_allows() {
+        let files: Vec<String> = (10..60).map(|i| format!("f{i}.txt")).collect();
+        let mut r = Rig::plain("renamer-height", &files.iter().map(|f| (f.as_str(), "x")).collect::<Vec<_>>());
+        r.mark(&files.iter().map(String::as_str).collect::<Vec<_>>());
+        r.key(Key::M, CTRL);
+        r.fill(0, "x[N]");
+        for (size, dpi, rows) in [((1084.0, 761.0), "96", 21), ((900.0, 600.0), "96", 12), ((1084.0, 761.0), "154", 9)]
+        {
+            r.size = size.into();
+            r.app.set.load("schrift.punkte_pro_zoll", "1");
+            r.app.set.load("schrift.dpi", dpi);
+            r.app.opts_changed();
+            r.settle();
+            let seen = r.labels(Role::ListBoxOption).iter().filter(|l| l.contains(" -> ")).count();
+            assert!(seen >= rows, "{size:?}, {dpi} dpi: {seen} rows");
+            let last = r.find(Role::Button, "Schließen", 0).unwrap().1;
+            assert!(last.bottom() < size.1 - step::L, "{size:?}, {dpi} dpi: the buttons are at {last:?}");
+        }
     }
 }
