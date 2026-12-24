@@ -1,4 +1,5 @@
-//! The settings that came last: their typed form, and the drawing and listing that follow them.
+//! How the program looks: fonts, colours, icons and tips as the settings say, and the parts all windows are built of
+//! (title, buttons, tables, the folder list of the path line).
 use super::{
     conf, confx, egui, fsops, mech, modes, pos2, rgb, tr, vec2, views, App, Arc, Color32, Entry, FontId, Key, Opts,
     Panel, Path, PathBuf, Rect, Stroke, StrokeKind, Tree,
