@@ -929,14 +929,7 @@ impl Win {
         // look: counts the gaps, sets none
         let gaps = ui.spacing().item_spacing.x * (row.len() - 1) as f32;
         let room = ui.available_width() - gaps - 14.0;
-        let mut wide: Vec<Option<f32>> = row.iter().map(|c| width(ui, c, de)).collect();
-        // what stands behind a text or a tick box begins at the same place in all rows
-        let texts = |c: &Ctl| matches!(c.kind, Kind::Check | Kind::Radio);
-        if row.len() > 1 && (row[0].kind == Kind::Label || !(texts(&row[1]) || row[0].kind == Kind::Push)) {
-            // in a narrow window the text gives up the free room behind it, before the row runs out of the window
-            let rest: f32 = wide[1..].iter().map(|w| w.unwrap_or(SHARE)).sum();
-            wide[0] = wide[0].map(|w| w.max((COLUMN - indent).min(room - rest)));
-        }
+        let wide = widths(ui, row, COLUMN - indent, room, de);
         // the fields without a width of their own share what is left
         let open = wide.iter().filter(|w| w.is_none()).count().max(1) as f32;
         let share = (room - wide.iter().flatten().sum::<f32>()) / open;
@@ -1295,6 +1288,19 @@ fn width(ui: &egui::Ui, c: &Ctl, de: bool) -> Option<f32> {
         _ => return Some(c.size as f32).filter(|w| *w > 0.0 && !tall(c)),
     };
     Some((ui.painter().layout_no_wrap(s.into(), small(), Color32::PLACEHOLDER).size().x + extra).ceil())
+}
+
+/// The widths the controls of a row need; the first reaches at least to `column` where the second has to begin there.
+fn widths(ui: &egui::Ui, row: &[Ctl], column: f32, room: f32, de: bool) -> Vec<Option<f32>> {
+    let mut wide: Vec<Option<f32>> = row.iter().map(|c| width(ui, c, de)).collect();
+    // what stands behind a text or a tick box begins at the same place in all rows
+    let texts = |c: &Ctl| matches!(c.kind, Kind::Check | Kind::Radio);
+    if row.len() > 1 && (row[0].kind == Kind::Label || !(texts(&row[1]) || row[0].kind == Kind::Push)) {
+        // in a narrow window the text gives up the free room behind it, before the row runs out of the window
+        let rest: f32 = wide[1..].iter().map(|w| w.unwrap_or(SHARE)).sum();
+        wide[0] = wide[0].map(|w| w.max(column.min(room - rest)));
+    }
+    wide
 }
 
 /// A part of the window with a flow of its own.
