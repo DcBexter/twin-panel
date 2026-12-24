@@ -2317,7 +2317,12 @@ impl Job {
         let task = |trash| Task::Delete { path: path.to_path_buf(), trash };
         if trash {
             // the recycle bin takes everything without further questions
-            self.work.start(task(true), move |_| trash::delete(&p).map_err(oe).map(|()| Made::Done));
+            let no_bin = |e: trash::Error| match e.to_string() {
+                // the shell's reasons all name it: no bin on a network drive, the file is too big or lies too deep
+                s if s.contains("Recycle Bin") => oe(filejob::NO_BIN),
+                s => oe(s),
+            };
+            self.work.start(task(true), move |_| trash::delete(&p).map_err(no_bin).map(|()| Made::Done));
             return Ok(true);
         }
         let dir = fs::symlink_metadata(path)?.is_dir();
@@ -2474,6 +2479,23 @@ mod tests {
         fs::write(t.path().join("new"), "z").unwrap();
         persist_new(tempfile::NamedTempFile::new_in(t.path()).unwrap().into_temp_path(), &b.join("broken"))
             .unwrap_err();
+    }
+
+    /// A network drive has no recycle bin: the file has to stay instead of going for good.
+    #[cfg(windows)]
+    #[test]
+    fn the_bin_never_deletes_for_good() {
+        let t = tempfile::tempdir().unwrap();
+        fs::write(t.path().join("a.txt"), "x").unwrap();
+        let local = t.path().display().to_string();
+        let share = PathBuf::from(format!("\\\\localhost\\{}", local.replacen(':', "$", 1))).join("a.txt");
+        if !share.exists() {
+            return; // only administrators see the drives this way
+        }
+        let mut job = Job::delete("t", vec![share.clone()], true);
+        while !job.step(Duration::from_millis(50)) {}
+        assert!(share.exists());
+        assert!(job.errors.len() == 1 && job.errors[0].ends_with(filejob::NO_BIN), "{:?}", job.errors);
     }
 
     #[test]

@@ -143,19 +143,7 @@ fn pat_hits(pat: &str, name: &str) -> bool {
 
 /// The command line that starts `file` with `cmd`: the file goes in quotes where a placeholder stands, else at the end.
 fn expand(cmd: &str, file: &Path) -> String {
-    let q = format!("\"{}\"", file.display());
-    let mut out = cmd.to_string();
-    let mut hit = false;
-    for ph in ["\"%1\"", "\"%L\"", "%1", "%L", "%l", "%*", "%f", "%F", "%u", "%U"] {
-        if out.contains(ph) {
-            hit = true;
-            out = out.replace(ph, &q);
-        }
-    }
-    if !hit {
-        out = format!("{out} {q}");
-    }
-    out.trim().to_string()
+    extra::put_path(cmd, &["%1", "%L", "%l", "%*", "%f", "%F", "%u", "%U"], &file.display().to_string())
 }
 
 /// The entries of the program's own list, in the order they are tried.
@@ -1621,6 +1609,14 @@ mod tests {
         assert_eq!(expand("prog \"%1\"", f), format!("prog {q}"));
         assert_eq!(expand("prog /open %L", f), format!("prog /open {q}"));
         assert_eq!(expand("prog", f), format!("prog {q}"));
+        // a "&" in the name stays between the quotes, whoever wrote them
+        for f in ["C:/x/a&echo b.txt", "/x/it's; echo b.txt"] {
+            let path = Path::new(f);
+            assert_eq!(expand("prog \"%F\" -x", path), format!("prog \"{f}\" -x"));
+            assert_eq!(expand("prog \"--file=%1\" %L", path), format!("prog \"--file={f}\" \"{f}\""));
+        }
+        #[cfg(unix)]
+        assert_eq!(expand("prog '%f'", Path::new("/x/it's; echo b")), r"prog '/x/it'\''s; echo b'");
     }
 
     #[test]

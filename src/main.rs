@@ -1260,7 +1260,7 @@ impl App {
             ) + &self.conf_extra();
             folder::save(&p, &s)?;
             if let Some(p) = startargs::SERVERS.get() {
-                std::fs::write(p, self.servers_text())?;
+                folder::save(p, &self.servers_text())?;
             }
         } else {
             return Err(std::io::Error::other("No settings directory"));
