@@ -1,27 +1,96 @@
 //! The one folder with everything the program keeps: `%APPDATA%\TwinPanel`, on Linux `~/.config/twin-panel`.
-//! Versions before 0.4.0 had their files in several places; those come over at the start.
+//! Versions before 0.4.0 had their files in several places, those before `JSON` kept the settings as lines in
+//! `twin-panel.conf`; all of that comes over at the start.
 use super::{conf_path, fsops, renamer, startargs, thumbs, Path, PathBuf};
-use std::{fs, io, time::SystemTime};
+use rust_bausteine::settings::{self, Problem};
+use serde_json::{Map, Value};
+use std::{fs, io, sync::OnceLock, time::SystemTime};
 
-const CONF: &str = "twin-panel.conf";
-/// The first version that looks here.
-pub const SINCE: &str = "0.4.0";
+/// The settings of the versions before `JSON`.
+const LINES: &str = "twin-panel.conf";
+/// The first version that keeps all its files in this folder.
+const ONE_FOLDER: &str = "0.4.0";
+/// The first version with `settings.json`: the feature release after 0.6.0.
+pub const JSON: &str = "0.7.0";
+/// Lines that stand once. All others, such as tabs and buttons, can repeat, and their order counts.
+const ONCE: [&str; 17] = [
+    "lang", "hidden", "left", "right", "mode0", "mode1", "cols0", "cols1", "vmode0", "vmode1", "sort0", "sort1",
+    "focus0", "focus1", "vertical", "pos", "maxed",
+];
+
+/// Why the settings of the version before did not come over. They must not count as old once new ones are saved.
+static STUCK: OnceLock<String> = OnceLock::new();
 
 fn var(name: &str) -> Option<PathBuf> {
     std::env::var_os(name).map(PathBuf::from).filter(|p| p.is_absolute())
 }
 
-/// Where the folder lies.
-fn base() -> Option<PathBuf> {
-    match var("APPDATA") {
-        Some(a) => Some(a),
-        None => var("XDG_CONFIG_HOME").or_else(|| Some(fsops::home()?.join(".config"))),
-    }
-}
-
 /// The settings file, when the start named no other.
 pub fn usual() -> Option<PathBuf> {
-    Some(base()?.join(if cfg!(windows) { "TwinPanel" } else { "twin-panel" }).join(CONF))
+    Some(settings::folder("TwinPanel", "twin-panel")?.join("settings.json"))
+}
+
+/// The settings as JSON. The program itself works with lines, `key=value`.
+fn to_json(lines: &str) -> Value {
+    let (mut all, mut set, mut free, mut list) = (Map::new(), Map::new(), Map::new(), Vec::new());
+    for (k, v) in lines.lines().filter_map(|l| l.split_once('=')) {
+        if let Some(k) = k.strip_prefix("set.") {
+            set.insert(k.into(), v.into());
+        } else if let Some(k) = k.strip_prefix("free.") {
+            free.insert(k.into(), v.into());
+        } else if ONCE.contains(&k) {
+            all.insert(k.into(), v.into());
+        } else {
+            list.push(Value::Object(Map::from_iter([(k.to_string(), v.into())])));
+        }
+    }
+    for (k, v) in [("set", Value::Object(set)), ("free", Value::Object(free)), ("list", Value::Array(list))] {
+        all.insert(k.into(), v);
+    }
+    Value::Object(all)
+}
+
+/// The lines in a settings file, be it JSON or from a version before. None: it is damaged.
+fn to_lines(file: &[u8]) -> Option<String> {
+    let text = std::str::from_utf8(file).ok().filter(|t| !t.contains('\0'))?;
+    if !text.trim_start().starts_with('{') {
+        return Some(text.into());
+    }
+    let Value::Object(mut all) = serde_json::from_str(text).ok()? else { return None };
+    let mut take = |k: &str| all.remove(k);
+    let (set, free, list) = (take("set"), take("free"), take("list"));
+    let mut out = String::new();
+    let mut put = |head: &str, part: Option<Value>| {
+        for (k, v) in part.iter().filter_map(Value::as_object).flatten() {
+            // someone who edits the file may leave out the quotes
+            let v = match v {
+                Value::String(s) => s.replace(['\n', '\r'], " "),
+                Value::Bool(on) => (*on as u8).to_string(),
+                v => v.to_string(),
+            };
+            out += &format!("{head}{k}={v}\n");
+        }
+    };
+    put("", Some(Value::Object(all)));
+    put("set.", set);
+    put("free.", free);
+    if let Some(Value::Array(list)) = list {
+        list.into_iter().for_each(|l| put("", Some(l)));
+    }
+    Some(out)
+}
+
+/// The lines of the settings, none at the first start.
+pub fn read(file: &Path) -> Result<String, Problem> {
+    if let Some(e) = STUCK.get().filter(|_| startargs::SETTINGS.get().is_none()) {
+        return Err(Problem::Unreadable(io::Error::other(e.as_str())));
+    }
+    Ok(settings::load_with(file, to_lines)?.unwrap_or_default())
+}
+
+/// The same before there is a window that could tell of a problem: `read` finds it again.
+pub fn peek(file: &Path) -> String {
+    fs::read(file).ok().and_then(|b| to_lines(&b)).unwrap_or_default()
 }
 
 /// A file named without a folder lies beside the settings; those of earlier versions may still be one folder above.
@@ -31,16 +100,22 @@ pub fn beside(name: impl AsRef<Path>) -> Option<PathBuf> {
     Some(above.filter(|p| startargs::SETTINGS.get().is_none() && !here.exists() && p.is_file()).unwrap_or(here))
 }
 
+/// Where the versions before 0.4.0 have their settings.
+fn scattered() -> Option<PathBuf> {
+    // they looked into ~/.config first, whatever the variable says
+    let home = fsops::home().unwrap_or_default().join(".config").join(LINES);
+    let base = usual()?.parent()?.with_file_name(LINES);
+    Some(if cfg!(not(windows)) && home.exists() { home } else { base })
+}
+
 /// The files of the versions before, each with its place now; the settings come first.
 fn pairs() -> Option<Vec<(PathBuf, PathBuf)>> {
     let new = usual()?;
+    let (conf, lines) = (scattered()?, new.with_file_name(LINES));
     let home = fsops::home().unwrap_or_default();
-    // they looked into ~/.config first, whatever the variable says
-    let conf = [home.join(".config").join(CONF), base()?.join(CONF)];
-    let conf = conf.into_iter().find(|p| cfg!(not(windows)) && p.exists()).or(Some(base()?.join(CONF)))?;
     let lists = var("LOCALAPPDATA").map_or(home.join(".local/share/twin-panel"), |l| l.join("TwinPanel"));
-    let mut v = vec![(conf.clone(), new.clone())];
     let undo = conf.with_file_name(renamer::UNDO_FILE);
+    let mut v = vec![(if lines.exists() { lines } else { conf }, new.clone())];
     // another program could have a file of this name there
     if fs::read_to_string(&undo).map_or(!undo.exists(), |t| t.starts_with(renamer::UNDO_HEAD)) {
         v.push((undo, new.with_file_name(renamer::UNDO_FILE)));
@@ -55,33 +130,21 @@ fn time(p: &Path) -> Option<SystemTime> {
 
 /// A complete copy, or none at all; it keeps the time of the file.
 fn copy(from: &Path, to: &Path) -> io::Result<()> {
-    let dir = to.parent().ok_or(io::ErrorKind::NotFound)?;
-    make(dir)?;
-    let part = tempfile::NamedTempFile::new_in(dir)?;
-    io::copy(&mut fs::File::open(from)?, &mut part.as_file())?;
+    make(to.parent().ok_or(io::ErrorKind::NotFound)?)?;
+    let bytes = settings::load_with(from, |b| Some(b.to_vec())).map_err(io::Error::other)?;
+    settings::write(to, &bytes.ok_or(io::ErrorKind::NotFound)?)?;
     if let Some(t) = time(from) {
-        part.as_file().set_modified(t)?;
+        fs::File::options().write(true).open(to)?.set_modified(t)?;
     }
-    part.persist(to).map_err(|e| e.error)?;
     Ok(())
 }
 
-/// Writes the settings: a crash in between leaves those before, never half a file.
-pub fn save(file: &Path, text: &str) -> io::Result<()> {
-    // a link stays one
-    let file = fs::canonicalize(file).unwrap_or_else(|_| file.to_path_buf());
-    let whole = || -> io::Result<()> {
-        let mut part = tempfile::NamedTempFile::new_in(file.parent().ok_or(io::ErrorKind::NotFound)?)?;
-        io::Write::write_all(&mut part, text.as_bytes())?;
-        part.persist(&file).map_err(|e| e.error)?;
-        Ok(())
-    };
-    whole().or_else(|e| match e.kind() {
-        // no new file is allowed there, but this one may be written
-        io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem => fs::write(&file, text),
-        // a full disk would leave an empty file
-        _ => Err(e),
-    })
+/// Writes the lines of the settings: a crash in between leaves those before, never half a file.
+pub fn save(file: &Path, lines: &str) -> io::Result<()> {
+    match STUCK.get().filter(|_| startargs::SETTINGS.get().is_none()) {
+        Some(e) => Err(io::Error::other(e.as_str())),
+        None => settings::save(file, &to_json(lines)),
+    }
 }
 
 /// The folder belongs to the person alone.
@@ -96,11 +159,16 @@ fn make(dir: &Path) -> io::Result<()> {
 /// before can come back and must find them. True = they are gone, and what is left of the old places can go too.
 fn take(pairs: &[(PathBuf, PathBuf)]) -> io::Result<bool> {
     let Some((old, new)) = pairs.first() else { return Ok(false) };
-    let settled = time(new).is_some_and(|n| time(old).is_none_or(|o| n > o));
-    for (old, new) in pairs {
+    let mut settled = time(new).is_some_and(|n| time(old).is_none_or(|o| n > o));
+    for (n, (old, new)) in pairs.iter().enumerate() {
         // a version before ran in between: its file is the newer one
         if time(old).is_some_and(|o| time(new).is_none_or(|n| o > n)) {
-            copy(old, new)?;
+            match copy(old, new) {
+                Err(e) if n == 0 => return Err(e),
+                // the next start tries again
+                Err(_) => settled = false,
+                Ok(()) => {}
+            }
         }
     }
     if settled {
@@ -118,8 +186,13 @@ pub fn arrive() {
     }
     let (Some(pairs), Some(dir)) = (pairs(), usual().and_then(|p| p.parent().map(Path::to_path_buf))) else { return };
     let _ = make(&dir);
-    if !take(&pairs).unwrap_or(false) {
-        return;
+    match take(&pairs) {
+        Ok(true) => {}
+        Ok(false) => return,
+        Err(e) => {
+            let _ = STUCK.set(format!("{}: {e}", pairs[0].0.display()));
+            return;
+        }
     }
     backups(pairs[0].0.parent(), &dir);
     // where the often used folders and the thumbnails were
@@ -142,14 +215,32 @@ fn backups(from: Option<&Path>, to: &Path) {
     }
 }
 
-/// Before a version from before `SINCE` starts: it finds its files where it looks for them.
-pub fn leave() -> io::Result<()> {
-    if startargs::SETTINGS.get().is_some() {
-        return Ok(());
+/// Before `version`, one without `settings.json`, starts: it finds its files where and how it looks for them.
+pub fn leave(version: &str) -> io::Result<()> {
+    let back = |new: &Path, old: &Path| match fs::read(new) {
+        Ok(b) => settings::write(old, to_lines(&b).ok_or(io::ErrorKind::InvalidData)?.as_bytes()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+    };
+    if let Some(f) = startargs::SERVERS.get() {
+        back(f, f)?;
     }
-    for (old, new) in pairs().unwrap_or_default() {
+    if let Some(f) = startargs::SETTINGS.get() {
+        return back(f, f);
+    }
+    let new = usual().ok_or(io::ErrorKind::NotFound)?;
+    let lines = new.with_file_name(LINES);
+    if !rust_bausteine::update::is_newer(ONE_FOLDER, version) {
+        return back(&new, &lines);
+    }
+    back(&new, &scattered().ok_or(io::ErrorKind::NotFound)?)?;
+    // the version writes to the old place: what lies here would come over in its stead later
+    if lines.exists() {
+        fs::remove_file(lines)?;
+    }
+    for (old, new) in pairs().unwrap_or_default().iter().skip(1) {
         if new.is_file() {
-            copy(&new, &old)?;
+            copy(new, old)?;
         }
     }
     Ok(())
@@ -190,6 +281,72 @@ mod tests {
         assert!(take(&pairs).unwrap());
         assert!(read("in/a.conf") == "three" && read("in/undo") == "u");
         assert!(!p("a.conf").exists() && !p("undo").exists() && !p("in/none").exists());
+    }
+
+    #[test]
+    fn json_holds_every_line_and_the_order_of_those_that_repeat() {
+        let lines = "lang=en\nleft=C:\\a=b\npos=1,2,3,4\nset.a.b=\"x\"\nset.c=1\nfree.k=v=w\ntab0=C:\\\ntabx0=1\tA\ntab0=D:\\\nftp=T\th\t21\nbtn=0\nbtn=0\n";
+        let json = serde_json::to_vec_pretty(&to_json(lines)).unwrap();
+        assert_eq!(to_lines(&json).unwrap(), lines);
+        // from a version before, and written by hand
+        assert_eq!(to_lines(lines.as_bytes()).unwrap(), lines);
+        assert_eq!(to_lines(br#" {"hidden": true, "set": {"n": 7}, "list": 3}"#).unwrap(), "hidden=1\nset.n=7\n");
+        for bad in [&b"{\"lang\": "[..], b"lang=\xff", b"\0\0\0"] {
+            assert_eq!(to_lines(bad), None);
+        }
+    }
+
+    /// Forth and back between the versions, in a process with folders of its own.
+    #[test]
+    fn settings_come_over_from_every_version_and_go_back() {
+        const HERE: &str = "TWIN_PANEL_FOLDER_TEST";
+        let Some(root) = var(HERE) else {
+            let root = tempfile::tempdir().unwrap();
+            let mut again = std::process::Command::new(std::env::current_exe().unwrap());
+            again.args(["--exact", "folder::tests::settings_come_over_from_every_version_and_go_back", "--nocapture"]);
+            for v in ["APPDATA", "XDG_CONFIG_HOME", "HOME", "USERPROFILE", HERE] {
+                again.env(v, root.path());
+            }
+            // the old thumbnails there are cleared away
+            for v in ["LOCALAPPDATA", "XDG_CACHE_HOME"] {
+                again.env(v, root.path().join("local"));
+            }
+            let out = again.output().unwrap();
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+            return;
+        };
+        let new = usual().unwrap();
+        assert!(new.starts_with(&root));
+        let (lines, old) = (new.with_file_name(LINES), root.join(LINES));
+        // files written one right after the other can have the same time
+        let write = |f: &Path, text: &str, secs: u64| {
+            fs::write(f, text).unwrap();
+            let when = SystemTime::now() - Duration::from_secs(1000 - secs);
+            fs::File::options().write(true).open(f).unwrap().set_modified(when).unwrap();
+        };
+        let now = || read(&new).unwrap();
+        for (n, from) in [(0, &old), (100, &lines)] {
+            write(from, &format!("lang=en\ntab0={n}\n"), n);
+            arrive();
+            assert_eq!((now(), from.exists()), (format!("lang=en\ntab0={n}\n"), true));
+            save(&new, "lang=de\n").unwrap();
+            assert!(fs::read_to_string(&new).unwrap().starts_with('{'));
+            arrive();
+            assert_eq!((now().as_str(), from.exists()), ("lang=de\n", false));
+            fs::remove_file(&new).unwrap();
+        }
+        save(&new, "lang=en\nset.a=1\n").unwrap();
+        leave("0.6.0").unwrap();
+        assert_eq!((fs::read_to_string(&lines).unwrap().as_str(), old.exists()), ("lang=en\nset.a=1\n", false));
+        leave("0.3.0").unwrap();
+        assert_eq!((fs::read_to_string(&old).unwrap().as_str(), lines.exists()), ("lang=en\nset.a=1\n", false));
+        // what cannot come over is neither forgotten nor replaced
+        fs::remove_file(&old).unwrap();
+        fs::remove_file(&new).unwrap();
+        fs::create_dir(&lines).unwrap();
+        arrive();
+        assert!(matches!(read(&new), Err(Problem::Unreadable(_))));
+        assert!(save(&new, "lang=de\n").is_err() && !new.exists());
     }
 
     #[test]

@@ -102,6 +102,7 @@ use eframe::egui::{
 use fsops::{Entry, Job};
 use icons::{icon, icon_at};
 use rust_bausteine::look;
+use rust_bausteine::settings::Problem;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -1171,8 +1172,15 @@ impl App {
         let (mut de, mut hidden, mut dirs) = (true, false, [root.clone(), root]);
         let mut more: Vec<(String, String)> = Vec::new();
         // the picture mode always shows the same thing: German, drive root, no saved settings
+        let mut lost = Vec::new();
+        let mut read = |p: PathBuf| {
+            folder::read(&p).unwrap_or_else(|e| {
+                lost.push(e);
+                String::new()
+            })
+        };
         if shot.is_none() {
-            for line in conf_path().and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default().lines() {
+            for line in conf_path().map(&mut read).unwrap_or_default().lines() {
                 match line.split_once('=') {
                     Some(("lang", v)) => de = v != "en",
                     Some(("hidden", v)) => hidden = v == "1",
@@ -1232,7 +1240,7 @@ impl App {
             app.conf_line(k, v);
         }
         let servers = startargs::SERVERS.get().filter(|_| app.shot.is_none());
-        for l in servers.and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default().lines() {
+        for l in servers.cloned().map(&mut read).unwrap_or_default().lines() {
             app.ftps.extend(l.strip_prefix("ftp=").and_then(ftpdlg::Entry::parse));
         }
         app.conf_done();
@@ -1241,7 +1249,30 @@ impl App {
         for p in &app.panels {
             app.last_dir.insert(current_drive(&p.dir, &app.drives), p.dir.clone());
         }
+        if let Some(problem) = lost.first() {
+            app.settings_lost(problem);
+        }
         app
+    }
+
+    /// Tells once at the start why the program has forgotten everything.
+    fn settings_lost(&mut self, problem: &Problem) {
+        let de = self.de;
+        let text = match problem {
+            Problem::Damaged { kept } => {
+                let text = "Die Datei war beschädigt, deshalb gelten die Standardwerte. Sie liegt jetzt hier:";
+                format!(
+                    "{}\n{}",
+                    tr(de, text, "The file was damaged, so the defaults apply. It is now here:"),
+                    kept.display()
+                )
+            }
+            Problem::Unreadable(e) => {
+                let text = "Bis zum nächsten Start gelten die Standardwerte, und Änderungen werden nicht gespeichert.";
+                format!("{}\n{e}", tr(de, text, "Until the next start the defaults apply, and changes are not saved."))
+            }
+        };
+        self.info(tr(de, "Einstellungen nicht geladen", "Settings not loaded"), text);
     }
 
     /// The tick in a menu and the pressed look of a button.
@@ -4369,7 +4400,7 @@ fn main() -> eframe::Result {
         folder::arrive();
     }
     // "save position": the window comes back where and as big as it was
-    let conf = conf_path().filter(|_| shot.is_none()).and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
+    let conf = conf_path().filter(|_| shot.is_none()).map(|p| folder::peek(&p)).unwrap_or_default();
     // only one copy at a time, when the settings say so: the running one comes to the front
     let lock = (shot.is_none() && !start.new_copy && start.alone.is_none()).then(wire::only_copy);
     let first = matches!(lock, Some(Ok(_)));

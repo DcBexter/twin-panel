@@ -2936,17 +2936,18 @@ fn settings_survive_a_restart() {
     let cfg = std::env::temp_dir().join(format!("twin-panel-e2e-conf-{}", std::process::id()));
     let data = cfg.join("data");
     std::fs::create_dir_all(data.join("x")).unwrap();
-    let old = std::env::var_os("APPDATA");
-    std::env::set_var("APPDATA", &cfg);
+    let var = if cfg!(windows) { "APPDATA" } else { "XDG_CONFIG_HOME" };
+    let old = std::env::var_os(var);
+    std::env::set_var(var, &cfg);
     let mut r = Rig::with(App::new(None), data.clone());
     r.go(0, "x");
     r.menu("Konfigurieren", "Sprache: English");
     r.menu("Show", "Show what is hidden");
-    let all = std::fs::read_to_string(folder::usual().unwrap()).unwrap();
+    let all = folder::read(&folder::usual().unwrap()).unwrap();
     let hist = |l: &&str| l.starts_with("hist");
     let conf: String = all.lines().filter(|l| !hist(l)).map(|l| format!("{l}\n")).collect();
     assert!(all.lines().any(|l| l == format!("hist0={}", data.display())), "{all}");
-    let want = format!("lang=en\nhidden=1\nleft={}\nright={}\n", data.join("x").display(), data.display());
+    let want = format!("hidden=1\nlang=en\nleft={}\nright={}\n", data.join("x").display(), data.display());
     assert_eq!(conf, want);
     let again = App::new(None);
     assert!(!again.de && again.hidden);
@@ -2998,7 +2999,7 @@ fn settings_survive_a_restart() {
     let at = r.app.panels[0].cur().unwrap().name.clone();
     (r.app.tabs[0][0].mode, r.app.tabs[0][0].sort, r.app.x.maxed) = (3, (3, true), true);
     r.app.save_conf();
-    let conf = std::fs::read_to_string(folder::usual().unwrap()).unwrap();
+    let conf = folder::read(&folder::usual().unwrap()).unwrap();
     assert!(conf.lines().any(|l| l == format!("ftp={}", r.app.ftps[0].line())), "{conf}");
     assert!(conf.lines().any(|l| l.starts_with("ftp=Test\texample.org\t2121\tme\t1\t")), "{conf}");
     let again = App::new(None);
@@ -3043,8 +3044,8 @@ fn settings_survive_a_restart() {
     assert!(r.app.panels.iter().chain(r.app.tabs.iter().flatten()).all(|p| p.hist == [p.dir.clone()]));
     assert!(!std::fs::read_to_string(folder::usual().unwrap()).unwrap().contains("secret words"));
     match old {
-        Some(v) => std::env::set_var("APPDATA", v),
-        None => std::env::remove_var("APPDATA"),
+        Some(v) => std::env::set_var(var, v),
+        None => std::env::remove_var(var),
     }
     drop(r);
     let _ = std::fs::remove_dir_all(&cfg);
