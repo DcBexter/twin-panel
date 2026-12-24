@@ -2071,6 +2071,11 @@ mod tests {
         assert_eq!(r.said(), (String::from("Aufspalten"), String::from("3 Teile erzeugt")));
         assert_eq!(r.names(1), ["..", "big.bin.001", "big.bin.002", "big.bin.003", "big.bin.crc"]);
         assert_eq!(std::fs::metadata(r.p("parts/big.bin.003")).unwrap().len(), 3000 - 2048);
+        // a folder under the cursor is nothing to split: the message of the file check, no window
+        r.on("..");
+        r.menu("Dateien", "Datei aufspalten...");
+        assert_eq!(r.said().0, "Datei");
+        r.on("big.bin");
         // "Automatisch": the parts are as big as the free space of the target, here one part
         r.menu("Dateien", "Datei aufspalten...");
         r.fill(0, AUTO);
@@ -2101,6 +2106,7 @@ mod tests {
         r.wait();
         assert_eq!(r.said().0, "Zusammenfügen");
         assert_eq!(r.read("back/big.bin"), body);
+        assert!(r.names(0).contains(&"big.bin"));
         // the name is taken now: never over a file that is there
         std::fs::write(r.p("back/big.bin"), "mine").unwrap();
         r.menu("Dateien", "Dateien zusammenfügen...");
