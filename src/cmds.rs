@@ -1790,6 +1790,7 @@ impl App {
             "OPENLANGUAGEFILE" => {
                 let low = t.arg.to_lowercase();
                 self.de = low.contains("deu") || low.contains("ger");
+                crate::update::set_german(self.de);
                 self.save_conf();
                 Ok(())
             }
@@ -2223,7 +2224,7 @@ impl App {
             X::Bar2 => self.bar_edit(1),
             X::Own => self.bar_edit(2),
             X::Import => self.import_open(),
-            X::Update(k) => self.update_cmd(k),
+            X::Update(k) => self.update_cmd(ctx, k),
             X::Note(k) => self.info(tr(de, "Hinweis", "Note"), note_text(k, de)),
             X::View(_) | X::VMode(_) | X::SortCol(_) | X::Fields(_) => self.view_cmd(x),
             X::SortMore(m) => self.sort_more(a, m, None),

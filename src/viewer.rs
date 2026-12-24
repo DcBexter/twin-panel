@@ -1048,7 +1048,7 @@ impl Viewer {
 
     #[cfg(test)]
     pub fn pic_size(&self) -> Option<[usize; 2]> {
-        self.pics.frames.first().filter(|_| self.mode == 4).map(|p| p.img.size)
+        self.pics.frames.first().filter(|_| self.mode == 4).map(|p| p.img.resolution())
     }
 
     fn row_at(&self, place: usize) -> usize {

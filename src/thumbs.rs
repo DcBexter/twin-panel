@@ -659,7 +659,7 @@ mod tests {
         s.set("miniatur.felder", "[Bildgröße]");
         let c = conf(&s);
         assert!(wanted(&c, "shot.dng") && wanted(&c, "note.txt") && !wanted(&c, "x.bin"));
-        assert!(matches!(make(&raw, 96, Some(&c)), Got::Pic(im, None) if im.size == [96, 48]));
+        assert!(matches!(make(&raw, 96, Some(&c)), Got::Pic(im, None) if im.resolution() == [96, 48]));
         assert!(matches!(make(&pic, 96, Some(&c)), Got::Pic(_, Some((40, 20)))));
         assert!(matches!(make(&txt, 96, Some(&c)), Got::Text(t) if t == "hello\nworld"));
         // letters of two bytes, with the mark in front and without; zeros all over are no text
@@ -686,9 +686,9 @@ mod tests {
         );
         DynamicImage::new_rgb8(7, 7).save(&kept).unwrap();
         fsops::set_mtime(&kept, fs::metadata(&pic).unwrap().modified().unwrap()).unwrap();
-        assert!(matches!(make(&pic, 96, Some(&c)), Got::Pic(im, _) if im.size == [7, 7]));
+        assert!(matches!(make(&pic, 96, Some(&c)), Got::Pic(im, _) if im.resolution() == [7, 7]));
         fsops::set_mtime(&kept, SystemTime::UNIX_EPOCH + Duration::from_secs(86400)).unwrap();
-        assert!(matches!(make(&pic, 96, Some(&c)), Got::Pic(im, _) if im.size == [96, 48]));
+        assert!(matches!(make(&pic, 96, Some(&c)), Got::Pic(im, _) if im.resolution() == [96, 48]));
 
         // it follows its file, and the clean-up finds what was left behind
         let (copy, store) = (base.join("to/pic.png"), (db.clone(), 96));
@@ -715,7 +715,8 @@ mod tests {
             let odd = base.join("odd.xyz");
             fs::write(&odd, "x").unwrap();
             assert!(
-                wanted(&c, "odd.xyz") && matches!(make(&odd, 96, Some(&c)), Got::Pic(im, _) if im.size == [96, 48])
+                wanted(&c, "odd.xyz")
+                    && matches!(make(&odd, 96, Some(&c)), Got::Pic(im, _) if im.resolution() == [96, 48])
             );
             assert_eq!(viewer_line(&s, "odd.xyz", &odd), Some(format!("\"{cmd}\" /c echo \"{}\"", odd.display())));
             // what the Explorer shows for a picture file
