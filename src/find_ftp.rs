@@ -144,7 +144,7 @@ impl Walk {
     /// Whether the file has the text of the search in it.
     // ponytail: whole files, one after the other; only the first part of big ones once somebody searches videos
     fn far_text(&mut self, link: &Link, dir: &str, it: &Item) -> io::Result<bool> {
-        let tmp = crate::ftptemp::private_dir("twin-panel-", None)?;
+        let tmp = crate::ftptemp::passing_dir(None)?;
         let to = tmp.path().join(&it.name);
         let mut flow = self.kit.clone().flow(&self.sh.stop, &self.sh.at);
         flow.begin(it.size);

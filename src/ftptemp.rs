@@ -13,7 +13,8 @@ use std::io::{self, Read, Seek, Write};
 use std::sync::{Mutex, Once};
 
 const PREFIX: &str = "twin-panel-ftp-";
-const LISTS: &str = "twin-panel-list-";
+/// What is needed for a while only: lists for other programs, files on their way between two places.
+const PASSING: &str = "twin-panel-list-";
 /// Archives as the program reads them; nothing in there is ever changed.
 pub const READ: &str = "twin-panel-arc-";
 /// What was taken out of an archive to be opened.
@@ -36,10 +37,15 @@ pub fn private_dir(prefix: &str, at: Option<&Path>) -> io::Result<tempfile::Temp
     at.map_or_else(|| b.tempdir(), |t| b.tempdir_in(t))
 }
 
+/// A private folder for files on their way. It goes with its value, after a crash with a start of the program a day later.
+pub fn passing_dir(at: Option<&Path>) -> io::Result<tempfile::TempDir> {
+    private_dir(PASSING, at)
+}
+
 /// A file for another program to read, where only this user can look. It stays, as nobody says when the program is
 /// done with it; a start of this program takes it away after a day.
 pub fn hand_out(name: &str, data: &[u8]) -> io::Result<PathBuf> {
-    let file = private_dir(LISTS, None)?.keep().join(name);
+    let file = passing_dir(None)?.keep().join(name);
     fs::write(&file, data)?;
     Ok(file)
 }
@@ -160,13 +166,13 @@ fn clear(dir: &Path, mut state: File, arc: bool) -> Option<File> {
     None
 }
 
-/// The start of the program: what a crashed one left in the temp folder `at` goes by the same rule, and so do the files
-/// that were handed out `age` ago, and the copies of archives that older versions left there without a state.
+/// The start of the program: what a crashed one left in the temp folder `at` goes by the same rule. Passing
+/// folders made `age` ago go too, and the copies of archives that older versions left there without a state.
 pub fn sweep(at: &Path, age: std::time::Duration) {
     for e in fs::read_dir(at).into_iter().flatten().flatten() {
         let old = |t: std::time::SystemTime| t.elapsed().is_ok_and(|t| t >= age);
         let is = |prefix: &str| e.file_name().to_string_lossy().starts_with(prefix);
-        if (is(LISTS) || is(READ) && !e.path().join("state").exists())
+        if (is(PASSING) || is(READ) && !e.path().join("state").exists())
             && own_dir(&e.path())
             && e.metadata().and_then(|m| m.modified()).is_ok_and(old)
         {
@@ -333,5 +339,18 @@ mod tests {
         assert!(there.join("names.txt").exists());
         sweep(t.path(), std::time::Duration::ZERO);
         assert!(!there.exists());
+    }
+
+    #[test]
+    fn files_on_their_way_go_a_day_after_a_crash() {
+        let t = tempfile::tempdir().unwrap();
+        // a crash leaves the folder with all that was unpacked
+        let left = passing_dir(Some(t.path())).unwrap().keep();
+        fs::create_dir_all(left.join("l/sub")).unwrap();
+        fs::write(left.join("l/sub/a.txt"), "secret").unwrap();
+        sweep(t.path(), DAY);
+        assert!(left.join("l/sub/a.txt").exists());
+        sweep(t.path(), std::time::Duration::ZERO);
+        assert!(!left.exists());
     }
 }

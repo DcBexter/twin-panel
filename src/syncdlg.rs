@@ -299,7 +299,7 @@ fn same_content(x: &Item, y: &Item, stop: &tools::Stop) -> io::Result<bool> {
 
 /// Pairs the files and empty folders of two places and sets the action of each row.
 pub fn plan(l: &Place, r: &Place, o: &Opts, desk: &mut Desk) -> io::Result<Vec<Row>> {
-    let tmp = crate::ftptemp::private_dir("twin-panel-", None)?;
+    let tmp = crate::ftptemp::passing_dir(None)?;
     let (lt, rt) = (tmp.path().join("l"), tmp.path().join("r"));
     let lv = read(l, o, &lt, desk)?;
     let rv = read(r, o, &rt, desk)?;

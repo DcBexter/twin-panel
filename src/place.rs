@@ -343,7 +343,7 @@ impl Haul {
     }
 
     fn carry(&self, files: &[Piece], desk: &mut Desk, errors: &mut Vec<String>) -> io::Result<()> {
-        let tmp = crate::ftptemp::private_dir("twin-panel-", desk.conf.temp.as_deref())?;
+        let tmp = crate::ftptemp::passing_dir(desk.conf.temp.as_deref())?;
         let names: Vec<&str> = files.iter().filter(|p| !p.dir).map(|p| p.rel.as_str()).collect();
         let root = self.from.local(&names, tmp.path(), desk)?;
         if !self.from.is_dir() {
