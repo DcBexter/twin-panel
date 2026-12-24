@@ -208,6 +208,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "app-settings"
+version = "0.0.0"
+source = "git+https://github.com/DcBexter/rust-bausteine?tag=v0.4.4#13ecd634e42159b1c568ba8ece73ef5cbe7f5f8d"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "arboard"
 version = "3.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3411,6 +3421,7 @@ name = "rust-bausteine"
 version = "0.0.0"
 source = "git+https://github.com/DcBexter/rust-bausteine?tag=v0.4.4#13ecd634e42159b1c568ba8ece73ef5cbe7f5f8d"
 dependencies = [
+ "app-settings",
  "egui-app-update",
  "egui-look",
 ]
