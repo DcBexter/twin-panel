@@ -11,6 +11,11 @@ const REPO: &str = env!("CARGO_PKG_REPOSITORY");
 const ABOUT: &str = "File manager with two panels for Windows and Linux.";
 /// The language of the windows: the library asks for its texts without the program at hand.
 static GERMAN: AtomicBool = AtomicBool::new(false);
+#[cfg(test)]
+thread_local! {
+    /// The tests run side by side and some switch the language, so each has its own.
+    static OWN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
 
 pub const PROGRAM: Program = Program {
     name: "Twin Panel",
@@ -33,8 +38,15 @@ pub const PROGRAM: Program = Program {
     translate,
 };
 
+fn german() -> bool {
+    #[cfg(test)]
+    return OWN.get();
+    #[cfg(not(test))]
+    GERMAN.load(Relaxed)
+}
+
 fn translate(english: &'static str) -> &'static str {
-    if !GERMAN.load(Relaxed) {
+    if !german() {
         return english;
     }
     if english == ABOUT {
@@ -46,6 +58,8 @@ fn translate(english: &'static str) -> &'static str {
 /// Where the language of the program changes; the windows follow it.
 pub fn set_german(de: bool) {
     GERMAN.store(de, Relaxed);
+    #[cfg(test)]
+    OWN.set(de);
 }
 
 /// What the program keeps while it runs: the library's window and the look for updates that began.
