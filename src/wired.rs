@@ -620,9 +620,13 @@ pub fn play(path: PathBuf) {
 
 /// The folder of the settings; the tests never touch the person's own.
 fn own_folder() -> Option<PathBuf> {
-    if cfg!(test) {
-        return Some(std::env::temp_dir().join(format!("twin-panel-test-data-{}", std::process::id())));
+    #[cfg(test)]
+    {
+        // each test has its own, which goes with the test's thread
+        thread_local!(static OWN: tempfile::TempDir = tempfile::Builder::new().prefix("twin-panel-test-data-").tempdir().unwrap());
+        Some(OWN.with(|d| d.path().to_path_buf()))
     }
+    #[cfg(not(test))]
     conf_path()?.parent().map(Path::to_path_buf)
 }
 

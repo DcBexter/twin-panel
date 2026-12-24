@@ -1944,10 +1944,11 @@ mod tests {
         fs::write(dir.join(name), vec![b'x'; n]).unwrap();
     }
 
-    /// Two folders "l" and "r" below a fresh temp folder; `files` as in Rig ("x/" = folder, else the content).
-    fn pair(name: &str, files: &[(&str, &str)]) -> (PathBuf, PathBuf) {
-        let base = std::env::temp_dir().join(format!("twin-panel-syncdlg-{name}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&base);
+    /// Two folders "l" and "r" below a fresh temp folder, which goes with the first value; `files` as in Rig
+    /// ("x/" = folder, else the content).
+    fn pair(files: &[(&str, &str)]) -> (tempfile::TempDir, PathBuf, PathBuf) {
+        let t = tempfile::Builder::new().prefix("twin-panel-syncdlg-").tempdir().unwrap();
+        let base = t.path().to_path_buf();
         for (rel, content) in files {
             let p = rel.split('/').filter(|c| !c.is_empty()).fold(base.clone(), |p, c| p.join(c));
             if rel.ends_with('/') {
@@ -1959,7 +1960,7 @@ mod tests {
         }
         fs::create_dir_all(base.join("l")).unwrap();
         fs::create_dir_all(base.join("r")).unwrap();
-        (base.join("l"), base.join("r"))
+        (t, base.join("l"), base.join("r"))
     }
 
     fn planned(l: &Path, r: &Path, o: &Opts, stop: &tools::Stop) -> io::Result<Vec<Row>> {
@@ -2004,7 +2005,7 @@ mod tests {
 
     #[test]
     fn example_numbers_of_the_original() {
-        let (l, r) = pair("numbers", &[]);
+        let (_t, l, r) = pair(&[]);
         fill_example(&l, &r);
         let list = planned(&l, &r, &opts(), &stop()).unwrap();
         let t = tally(&list);
@@ -2017,22 +2018,19 @@ mod tests {
 
     #[test]
     fn options_change_the_plan() {
-        let (l, r) = pair(
-            "options",
-            &[
-                ("l/same.txt", "s"),
-                ("l/newer.txt", "NEW"),
-                ("l/only.txt", "only-l"),
-                ("l/sub/deep.txt", "deep"),
-                ("l/empty/", ""),
-                ("l/tw.txt", "AAAA"),
-                ("r/same.txt", "s"),
-                ("r/newer.txt", "old"),
-                ("r/right.txt", "only-r"),
-                ("r/tw.txt", "BB"),
-                ("r/empty/", ""),
-            ],
-        );
+        let (_t, l, r) = pair(&[
+            ("l/same.txt", "s"),
+            ("l/newer.txt", "NEW"),
+            ("l/only.txt", "only-l"),
+            ("l/sub/deep.txt", "deep"),
+            ("l/empty/", ""),
+            ("l/tw.txt", "AAAA"),
+            ("r/same.txt", "s"),
+            ("r/newer.txt", "old"),
+            ("r/right.txt", "only-r"),
+            ("r/tw.txt", "BB"),
+            ("r/empty/", ""),
+        ]);
         set_time(&l.join("same.txt"), 0);
         set_time(&r.join("same.txt"), 0);
         set_time(&l.join("newer.txt"), 500);
@@ -2077,8 +2075,7 @@ mod tests {
 
     #[test]
     fn content_compare_ignores_the_date() {
-        let (l, r) =
-            pair("content", &[("l/a.txt", "same"), ("r/a.txt", "same"), ("l/b.txt", "1234"), ("r/b.txt", "5678")]);
+        let (_t, l, r) = pair(&[("l/a.txt", "same"), ("r/a.txt", "same"), ("l/b.txt", "1234"), ("r/b.txt", "5678")]);
         set_time(&l.join("a.txt"), 900);
         set_time(&r.join("a.txt"), 10);
         set_time(&l.join("b.txt"), 10);
@@ -2091,18 +2088,15 @@ mod tests {
 
     #[test]
     fn asymmetric_mirrors_the_left_side() {
-        let (l, r) = pair(
-            "asym",
-            &[
-                ("l/copy.txt", "c"),
-                ("l/diff.txt", "new"),
-                ("r/diff.txt", "old-data"),
-                ("r/extra.txt", "x"),
-                ("r/dir/", ""),
-                ("l/hold/", ""),
-                ("r/hold/", ""),
-            ],
-        );
+        let (_t, l, r) = pair(&[
+            ("l/copy.txt", "c"),
+            ("l/diff.txt", "new"),
+            ("r/diff.txt", "old-data"),
+            ("r/extra.txt", "x"),
+            ("r/dir/", ""),
+            ("l/hold/", ""),
+            ("r/hold/", ""),
+        ]);
         set_time(&l.join("diff.txt"), 10);
         set_time(&r.join("diff.txt"), 999);
         let o = Opts { asym: true, empty: true, ..opts() };
@@ -2116,8 +2110,7 @@ mod tests {
 
     #[test]
     fn folder_filter_skips_other_folders() {
-        let (l, r) =
-            pair("dirfilter", &[("l/keep/a.txt", "a"), ("l/skip/b.txt", "b"), ("r/keep/", ""), ("r/skip/", "")]);
+        let (_t, l, r) = pair(&[("l/keep/a.txt", "a"), ("l/skip/b.txt", "b"), ("r/keep/", ""), ("r/skip/", "")]);
         let o = Opts { sub: true, dirs: "keep".into(), ..opts() };
         assert_eq!(rows(&l, &r, &o), [row("keep/a.txt", TO_R)], "the other folder is not walked");
         let all = Opts { sub: true, dirs: "*.*".into(), ..opts() };
@@ -2152,7 +2145,7 @@ mod tests {
 
     #[test]
     fn empty_folders_only_when_asked() {
-        let (l, r) = pair("empty", &[("l/e/", ""), ("l/full/x.txt", "x"), ("r/d/", "")]);
+        let (_t, l, r) = pair(&[("l/e/", ""), ("l/full/x.txt", "x"), ("r/d/", "")]);
         assert_eq!(rows(&l, &r, &Opts { empty: true, ..opts() }), [row("d", TO_L), row("e", TO_R)]);
         assert!(rows(&l, &r, &opts()).is_empty());
         assert!(!rows(&l, &r, &opts()).iter().any(|x| x.0 == "e" || x.0 == "d"));
@@ -2188,7 +2181,7 @@ mod tests {
 
     #[test]
     fn plan_stops_on_request() {
-        let (l, r) = pair("stop", &[("l/a.txt", "a")]);
+        let (_t, l, r) = pair(&[("l/a.txt", "a")]);
         let st: tools::Stop = Arc::new(AtomicBool::new(true));
         assert_eq!(planned(&l, &r, &opts(), &st).unwrap_err().kind(), io::ErrorKind::Interrupted);
     }

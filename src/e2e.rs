@@ -4345,7 +4345,9 @@ fn buttons_of_ones_own_and_bar_files() {
     let sep = std::path::MAIN_SEPARATOR;
     assert_eq!(r.app.fill("%P%N \"%P%N\"").unwrap(), format!("\"{dir}{sep}a b.txt\" \"{dir}{sep}a b.txt\""));
     let list = r.app.fill("%UF").unwrap();
-    let text = std::fs::read_to_string(list.trim_matches('"')).unwrap();
+    let list = Path::new(list.trim_matches('"'));
+    let text = std::fs::read_to_string(list).unwrap();
+    std::fs::remove_dir_all(list.parent().unwrap()).unwrap(); // else it stays for the program it was made for
     assert_eq!(text.lines().collect::<Vec<_>>(), ["a b.txt", "c.txt"]);
     // a command of one's own, by its name; one that calls itself ends with a message
     r.app.bars[2] = vec![
