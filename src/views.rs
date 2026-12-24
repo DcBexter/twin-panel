@@ -742,9 +742,10 @@ pub struct TreeCx {
 }
 
 /// The folder tree of a window, moved by its clicks and keys: the arrows and paging always; Home, End and Left/Right
-/// only while no text is typed.
+/// only while no text is typed. The rows are as high as the font needs.
 pub fn tree_box(ui: &egui::Ui, area: Rect, tree: &mut Tree, hidden: bool, typing: bool) {
-    let cx = TreeCx { active: true, wheel_on: true, rh: ROW };
+    let rh = ui.fonts_mut(|f| f.row_height(&more::font())).ceil().max(ROW);
+    let cx = TreeCx { active: true, wheel_on: true, rh };
     let (click, toggle) = tree_ui(ui, ui.painter(), ("tree", 9usize), area, tree, cx);
     if let Some(n) = click.or(toggle) {
         tree.cur = n;

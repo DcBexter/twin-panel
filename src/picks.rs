@@ -1097,6 +1097,27 @@ mod tests {
     }
 
     #[test]
+    fn tree_rows_follow_the_font() {
+        let mut r = Rig::plain("treefont", &[]);
+        let high = |r: &mut Rig| {
+            cmd(r, "cm_CDtree");
+            let row = r.find(Role::TreeItem, &r.base.file_name().unwrap().to_string_lossy(), 0);
+            r.key(Key::Escape, NONE);
+            row.expect("the folder of the panel").1.height()
+        };
+        assert_eq!(high(&mut r), 17.0);
+        let fonts = egui::FontDefinitions::default();
+        let file = r.p("big.ttf");
+        let font = &fonts.font_data[&fonts.families[&egui::FontFamily::Proportional][0]];
+        fs::write(&file, (*font.font).as_ref()).unwrap();
+        r.app.set.set_free("font.main", &format!("{}\tBig\t15", file.display()));
+        r.app.opts_changed();
+        r.settle();
+        let (now, need) = (high(&mut r), r.ctx.fonts_mut(|f| f.row_height(&more::font())));
+        assert!(need > 17.0 && now >= need, "rows of {now} for a font of {need}");
+    }
+
+    #[test]
     fn tree_escape_closes_and_everything_needs_the_program() {
         let mut r = Rig::plain("treees", &[("ta/", "")]);
         cmd(&mut r, "cm_CDtree");
