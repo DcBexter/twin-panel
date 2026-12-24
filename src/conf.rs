@@ -130,6 +130,11 @@ impl Settings {
         self.1.get(k).map_or("", String::as_str)
     }
 
+    /// Takes out all values whose key begins with `start`.
+    pub fn drop_free(&mut self, start: &str) {
+        self.1.retain(|k, _| !k.starts_with(start));
+    }
+
     /// Empty takes the value out. A key or value that does not fit is left out, and so is one beyond 2000 values.
     pub fn set_free(&mut self, k: &str, v: &str) {
         let key_ok = (1..=64).contains(&k.len())
@@ -1375,11 +1380,16 @@ impl App {
                 win.set.set(DEFAULTS[i].0, DEFAULTS[i].1);
             }
             "verlauf.verlauf_loeschen" => {
-                for p in &mut self.panels {
+                for p in self.panels.iter_mut().chain(self.tabs.iter_mut().flatten()) {
                     p.hist = vec![p.spot()];
                     p.hist_pos = 0;
                 }
                 self.cmd_hist.clear();
+                // what was typed into the fields: searches, targets, addresses (the window has a copy of its own)
+                self.set.drop_free("hist.");
+                win.set.drop_free("hist.");
+                self.clear_often(win, de);
+                self.save_conf();
                 win.note = tr(de, "Der Verlauf ist geleert.", "The history is cleared.").into();
             }
             "verlauf.verlauf_speichern" => {

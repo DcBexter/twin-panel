@@ -1005,7 +1005,7 @@ impl App {
     }
 
     /// Forgets the often used folders, in memory and in their file.
-    fn clear_often(&mut self, win: &mut Win, de: bool) {
+    pub fn clear_often(&mut self, win: &mut Win, de: bool) {
         self.x.often.clear();
         if let Some(f) = often_file(&win.set).filter(|f| f.exists()) {
             let _ = often_write(&f, &[]);

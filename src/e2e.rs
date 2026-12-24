@@ -3002,6 +3002,17 @@ fn settings_survive_a_restart() {
     assert!(again.bars == r.app.bars && again.bars[0].len() == 3 && again.bars[1].len() == bars::standard(1).len() + 1);
     assert_eq!((&again.hot, &again.starts), (&r.app.hot, &r.app.starts));
     assert_eq!(again.ftps, r.app.ftps);
+
+    // clearing the history leaves neither a folder nor a typed word, on the other tabs and in the file neither
+    r.go(0, "");
+    crate::form::remember(&mut r.app.set, "find.name", "secret words");
+    assert!(!r.app.x.often.is_empty() && r.app.panels[0].hist.len() > 1);
+    let mut win = crate::conf::Win::new(r.app.set.clone(), 0);
+    r.app.conf_push(&mut win, "verlauf.verlauf_loeschen");
+    assert_eq!(win.note, "The history is cleared.");
+    assert!(r.app.x.often.is_empty() && crate::form::history(&r.app.set, "find.name").is_empty());
+    assert!(r.app.panels.iter().chain(r.app.tabs.iter().flatten()).all(|p| p.hist == [p.dir.clone()]));
+    assert!(!std::fs::read_to_string(folder::usual().unwrap()).unwrap().contains("secret words"));
     match old {
         Some(v) => std::env::set_var("APPDATA", v),
         None => std::env::remove_var("APPDATA"),
