@@ -1,6 +1,6 @@
 //! The windows of the menu entries that extra.rs handles, the wait window and the background transfers.
 use super::more;
-use super::{conf, egui, tr, vec2, views, App, Dlg, Key, Ordering, PathBuf, Sense, Tree, ROW};
+use super::{conf, egui, tr, vec2, views, App, Dlg, Ordering, PathBuf, Sense, Tree, ROW};
 use crate::raw::Raw;
 
 /// What a waiting job asks about its file or folder, and the button that says yes.
@@ -159,36 +159,7 @@ impl App {
         let r = more::modal(ctx, "cdtree").show(ctx, |ui| {
             more::title(ui, tr(de, "Verzeichnisbaum", "Folder tree"));
             let (rect, _) = ui.allocate_exact_size(vec2(440.0, 22.0 * ROW), Sense::hover());
-            let p = ui.painter().clone();
-            let (click, toggle) = views::tree_ui(
-                ui,
-                &p,
-                ("tree", 9usize),
-                rect,
-                tree,
-                views::TreeCx { active: true, wheel_on: true, rh: ROW },
-            );
-            if let Some(n) = click.or(toggle) {
-                tree.cur = n;
-            }
-            if let Some(n) = toggle {
-                tree.toggle(n, hidden);
-            }
-            let keys = [
-                Key::ArrowUp,
-                Key::ArrowDown,
-                Key::ArrowLeft,
-                Key::ArrowRight,
-                Key::PageUp,
-                Key::PageDown,
-                Key::Home,
-                Key::End,
-            ];
-            for k in keys {
-                if ui.input(|i| i.key_pressed(k)) {
-                    tree.key(k, hidden);
-                }
-            }
+            views::tree_box(ui, rect, tree, hidden, false);
             let here = tree.rows.get(tree.cur).map(|r| r.0.text());
             ui.add(egui::Label::new(here.unwrap_or_default()).truncate());
             more::buttons(ui, |ui| {

@@ -3,7 +3,7 @@
 use super::more;
 use super::{
     drive_index, egui, form, fsops, mech, ops, sys, tr, vec2, views, App, Arc, Duration, Key, Mutex, Path, PathBuf,
-    Sense, Tree, ROW,
+    Sense, Tree,
 };
 use crate::more::Tip as _;
 use crate::picks_data::{Row, GROUPS};
@@ -331,24 +331,9 @@ impl form::Tool for TreeWin {
         let closed = form::window(ctx, "treewin", tr(de, "Verzeichnisbaum", "Folder tree"), 440.0, |ui| {
             tree_top_row(ui, de, have_es, &mut drive, &mut every, &items);
             let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 289.0), Sense::hover());
-            let p = ui.painter().clone();
             let (paper, edge) = (more::pal().paper, egui::Stroke::new(1.0, more::pal().edge));
-            p.rect(rect, 0.0, paper, edge, egui::StrokeKind::Outside);
-            let (click, toggle) = views::tree_ui(
-                ui,
-                &p,
-                ("tree", 9usize),
-                rect,
-                tree,
-                views::TreeCx { active: true, wheel_on: true, rh: ROW },
-            );
-            if let Some(n) = click.or(toggle) {
-                tree.cur = n;
-            }
-            if let Some(n) = toggle {
-                tree.toggle(n, hidden);
-            }
-            tree_keys(ui, tree, typing, hidden);
+            ui.painter().rect(rect, 0.0, paper, edge, egui::StrokeKind::Outside);
+            views::tree_box(ui, rect, tree, hidden, typing);
             if ui.input(|i| i.key_pressed(Key::F2)) {
                 rescan = true;
             }
@@ -426,26 +411,6 @@ fn tree_top_row(ui: &mut egui::Ui, de: bool, have_es: bool, drive: &mut usize, e
             box_.tip_off(format!("{name} {text}"));
         }
     });
-}
-
-/// The arrows and paging always; Home, End and Left/Right only while no text is typed.
-fn tree_keys(ui: &egui::Ui, tree: &mut Tree, typing: bool, hidden: bool) {
-    let text_keys = [Key::Home, Key::End, Key::ArrowLeft, Key::ArrowRight];
-    let keys = [
-        Key::ArrowUp,
-        Key::ArrowDown,
-        Key::PageUp,
-        Key::PageDown,
-        Key::Home,
-        Key::End,
-        Key::ArrowLeft,
-        Key::ArrowRight,
-    ];
-    for k in keys {
-        if (!typing || !text_keys.contains(&k)) && ui.input(|i| i.key_pressed(k)) {
-            tree.key(k, hidden);
-        }
-    }
 }
 
 /// The quick search field, and the F2 reread next to it.

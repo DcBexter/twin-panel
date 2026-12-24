@@ -1,8 +1,8 @@
 //! The list styles besides the full one, the folder tree, the quick view, and the parts all lists share.
 use super::{
     ctl, dnd, drive_caption, drive_name, egui, icon, icon_at, modes, more, mpsc, pos2, rgb, text, thumbs, tr, vec2,
-    Align2, Arc, Cmd, Color32, Duration, Entry, FontId, HashMap, Opts, Panel, Path, PathBuf, Rect, Sense, Stroke,
-    StrokeKind, Tree, RED,
+    Align2, Arc, Cmd, Color32, Duration, Entry, FontId, HashMap, Key, Opts, Panel, Path, PathBuf, Rect, Sense, Stroke,
+    StrokeKind, Tree, RED, ROW,
 };
 use crate::more::Tip as _;
 use crate::raw::{At, Raw};
@@ -739,6 +739,26 @@ pub struct TreeCx {
     pub active: bool,
     pub wheel_on: bool,
     pub rh: f32,
+}
+
+/// The folder tree of a window, moved by its clicks and keys: the arrows and paging always; Home, End and Left/Right
+/// only while no text is typed.
+pub fn tree_box(ui: &egui::Ui, area: Rect, tree: &mut Tree, hidden: bool, typing: bool) {
+    let cx = TreeCx { active: true, wheel_on: true, rh: ROW };
+    let (click, toggle) = tree_ui(ui, ui.painter(), ("tree", 9usize), area, tree, cx);
+    if let Some(n) = click.or(toggle) {
+        tree.cur = n;
+    }
+    if let Some(n) = toggle {
+        tree.toggle(n, hidden);
+    }
+    let text_keys = [Key::Home, Key::End, Key::ArrowLeft, Key::ArrowRight];
+    let moves = [Key::ArrowUp, Key::ArrowDown, Key::PageUp, Key::PageDown];
+    for k in moves.into_iter().chain(text_keys.into_iter().filter(|_| !typing)) {
+        if ui.input(|i| i.key_pressed(k)) {
+            tree.key(k, hidden);
+        }
+    }
 }
 
 /// The folder tree in `area`. Returns the row that was clicked and the row whose branch was opened or closed.
