@@ -2335,7 +2335,9 @@ fn more_menu(ui: &mut egui::Ui, de: bool, k: usize, edits: &mut MaskEdits) {
 
 /// A button of a key row of the masks, as wide as the row.
 fn key_btn(ui: &mut egui::Ui, label: &str) -> bool {
-    ui.add_sized([94.0, 20.0], egui::Button::new(label)).clicked()
+    // look: a little lower than the button, as the rows stand close; it grows with the font like the button does
+    let high = ui.spacing().interact_size.y - 6.0;
+    ui.add_sized([94.0, high], egui::Button::new(label)).clicked()
 }
 
 /// A titled box of the window with a fixed width.
@@ -3062,10 +3064,7 @@ mod tests {
         let mut high = vec![];
         for (size, dpi) in [((1084.0, 761.0), "96"), ((900.0, 600.0), "96"), ((1084.0, 761.0), "154")] {
             r.size = size.into();
-            r.app.set.load("schrift.punkte_pro_zoll", "1");
-            r.app.set.load("schrift.dpi", dpi);
-            r.app.opts_changed();
-            r.settle();
+            r.dpi(dpi);
             high.push(r.find(Role::ListBoxOption, "f11.txt -> xf11.txt", 0).unwrap().1.height());
             // the buttons below the list end the dialog, which leaves only an edge of the window free
             let last = r.find(Role::Button, "Schließen", 0).unwrap().1.bottom();
@@ -3073,5 +3072,21 @@ mod tests {
             assert!(edge.contains(&last), "{size:?}, {dpi} dpi: the buttons end at {last}, not in {edge:?}");
         }
         assert!(high[2] > high[0], "the rows follow the font: {high:?}");
+    }
+
+    #[test]
+    fn nothing_lies_on_top_of_each_other_with_a_big_font() {
+        let mut r = Rig::plain("renamer-font", &[("a.txt", "x"), ("b.txt", "x")]);
+        r.mark(&["a.txt", "b.txt"]);
+        r.key(Key::M, CTRL);
+        // two files with one name: the longest of the texts in front of the buttons
+        r.fill(0, "same");
+        for dpi in ["96", "154", "192"] {
+            r.dpi(dpi);
+            let at = |role, name| r.find(role, name, 0).unwrap_or_else(|| panic!("no {name}")).1.shrink(1.0);
+            let button = |name| at(Role::Button, name);
+            assert!(!button("[C] Zähler").intersects(button("Weitere ...")), "{dpi} dpi: the placeholders");
+            assert!(!button("[hms] Zeit").intersects(button("[=?] Plugin")), "{dpi} dpi: the placeholders");
+        }
     }
 }
