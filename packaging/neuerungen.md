@@ -1,8 +1,7 @@
-- **Netzlaufwerke unter Windows:** Ist ein Netzordner nicht erreichbar, startet Twin Panel trotzdem sofort, und das Fenster friert nicht mehr ein. Der Ordner bleibt gemerkt und erscheint, sobald er wieder antwortet.
-- **Weniger Speicher:** Das Programm braucht rund die Hälfte des Arbeitsspeichers und deutlich weniger Grafikspeicher.
-- **Schneller:** Große ZIP-Archive öffnen sich über zehnmal so schnell, große Dateien werden zügiger kopiert, und Vorschaubilder erscheinen zuerst dort, wo du gerade hinsiehst.
-- **Sicher löschen:** Gibt es auf einem Laufwerk keinen Papierkorb, löscht Entf oder F8 dort nicht mehr ungefragt endgültig, sondern sagt Bescheid. Mit Umschalt+Entf oder Umschalt+F8 löschst du endgültig, wie bisher.
-- **Suchen:** Die Textsuche findet Umlaute jetzt auch in UTF-8-Dateien, ohne dass du etwas umstellen musst.
-- **Kleine Fenster:** Große Dialoge passen sich an und sind immer ganz zu sehen.
-- **Verständlicher:** Fehlermeldungen erscheinen in deiner Sprache, lange Pfade im Verlauf bleiben unterscheidbar, und Bildschirmleser nennen Felder und Symbole beim Namen.
-- **Verlauf leeren** entfernt jetzt alle gemerkten Eingaben und besuchten Ordner, auch die in den Tabs.
+- **Hinweis auf neue Versionen:** Der blaue Knopf neben „Hilfe“ hat mehr Platz um den Text.
+- **Fenster für Updates und „Über“:** Sie sehen jetzt aus wie in den anderen Programmen von DcBexter. Einstellungen und Dateien bleiben, wie sie sind.
+
+## New in 0.5.1
+
+- **Notice about new versions:** The blue button beside “Help” has more room around its text.
+- **Windows for updates and “About”:** They now look like those in the other programs by DcBexter. Settings and files stay as they are.

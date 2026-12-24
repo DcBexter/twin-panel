@@ -529,7 +529,7 @@ fn thumb_cell(cx: &AltCx, pan: &Panel, pics: &mut Pics, r: &Row) {
     };
     let dims = match kept {
         Some(Kept::Pic(t, d)) => {
-            let s = t.size_vec2();
+            let s = t.resolution_vec2();
             let k = (tw / s.x.max(1.0)).min(th / s.y.max(1.0)).min(1.0);
             pl.image(t.id(), Rect::from_center_size(frame.center(), s * k), unit_uv(), Color32::WHITE);
             d

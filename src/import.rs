@@ -1496,7 +1496,10 @@ impl App {
             }
             Put::Line(k, v) => match k.as_str() {
                 "hidden" => self.hidden = v == "1",
-                "lang" => self.de = v == "de",
+                "lang" => {
+                    self.de = v == "de";
+                    crate::update::set_german(self.de);
+                }
                 _ => self.conf_line(&k, &v),
             },
             Put::Button(k, b) => {

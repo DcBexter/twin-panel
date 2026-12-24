@@ -116,7 +116,7 @@ fn gif(from: &Origin) -> Option<Pics> {
         let img = f.into_buffer();
         pics.size = [img.width(), img.height()];
         let img = color(DynamicImage::ImageRgba8(img));
-        let need = img.pixels.len() as u64 * 4;
+        let need = img.pixels().len() as u64 * 4;
         // the first frame shows in any case
         if need > room && !pics.frames.is_empty() {
             break;
@@ -136,7 +136,7 @@ fn color(img: DynamicImage) -> ColorImage {
 
 /// The picture turned `quarters` times a quarter turn clockwise, and mirrored left to right first when `flip`.
 pub fn turn(img: &ColorImage, quarters: u8, flip: bool) -> ColorImage {
-    let [w, h] = img.size;
+    let [w, h] = img.resolution();
     let q = quarters % 4;
     let (ow, oh) = if q % 2 == 1 { (h, w) } else { (w, h) };
     let mut px = Vec::with_capacity(w * h);
@@ -149,7 +149,7 @@ pub fn turn(img: &ColorImage, quarters: u8, flip: bool) -> ColorImage {
                 2 => (w - 1 - x, h - 1 - y),
                 _ => (w - 1 - y, x),
             };
-            px.push(img.pixels[sy * w + sx]);
+            px.push(img.pixels()[sy * w + sx]);
         }
     }
     ColorImage::new([ow, oh], px)
@@ -183,10 +183,10 @@ mod tests {
         // 2 wide, 1 high: a b
         let img = ColorImage::new([2, 1], vec![egui::Color32::RED, egui::Color32::BLUE]);
         let t = turn(&img, 1, false);
-        assert_eq!((t.size, t.pixels[0], t.pixels[1]), ([1, 2], egui::Color32::RED, egui::Color32::BLUE));
+        assert_eq!((t.resolution(), t.pixels()[0], t.pixels()[1]), ([1, 2], egui::Color32::RED, egui::Color32::BLUE));
         let m = turn(&img, 0, true);
-        assert_eq!(m.pixels, [egui::Color32::BLUE, egui::Color32::RED]);
-        assert_eq!(turn(&img, 3, false).pixels, [egui::Color32::BLUE, egui::Color32::RED]);
+        assert_eq!(m.pixels(), [egui::Color32::BLUE, egui::Color32::RED]);
+        assert_eq!(turn(&img, 3, false).pixels(), [egui::Color32::BLUE, egui::Color32::RED]);
     }
 
     #[test]
@@ -220,7 +220,10 @@ mod tests {
         let f = image::Frame::from_parts(red.clone(), 0, 0, image::Delay::from_numer_denom_ms(40, 1));
         image::codecs::gif::GifEncoder::new(&mut gif).encode_frames([f.clone(), f]).unwrap();
         let p = wait(gif, "gif").expect("a gif");
-        assert_eq!((p.frames.len(), p.frames[0].delay_ms, p.frames[0].img.size, p.size), (2, 40, [2, 2], [2, 2]));
+        assert_eq!(
+            (p.frames.len(), p.frames[0].delay_ms, p.frames[0].img.resolution(), p.size),
+            (2, 40, [2, 2], [2, 2])
+        );
         for f in [ImageFormat::Tga, ImageFormat::WebP, ImageFormat::Tiff, ImageFormat::Ico, ImageFormat::Qoi] {
             let mut b = Cursor::new(vec![]);
             red.write_to(&mut b, f).unwrap();
