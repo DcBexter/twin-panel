@@ -118,7 +118,7 @@ impl App {
         self.goto(i, up.clone(), None, None);
         if self.panels[i].dir == up {
             self.panels[i].x.filter = if matches!(name.as_str(), "*" | "*.*") { String::new() } else { name };
-            self.reload();
+            self.reread(i, false);
         }
     }
 }

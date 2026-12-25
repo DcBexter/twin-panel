@@ -91,8 +91,13 @@ fn a_folder_that_takes_long_opens_without_holding_up_the_window() {
     r.app.open_place(0, &far.join("b*").display().to_string());
     assert!(r.app.busy.is_some());
     drop(shut);
-    r.wait();
-    assert_eq!((r.dir(0), r.names(0)), (far.clone(), vec!["..", "b.txt"]));
+    let Ok(Out::Then(opened)) = r.app.busy.take().unwrap().rx.recv() else { panic!("{:?}", r.info()) };
+    // the pattern has the folder read once more, and nobody waits for that either
+    let shut = Shut::new(&far);
+    opened(&mut r.app);
+    assert!(r.app.x.watch.reads(0) && r.dir(0) == far);
+    drop(shut);
+    until(&mut r, |r| r.names(0) == ["..", "b.txt"]);
     r.app.panels[0].x.filter.clear();
     r.go(0, "");
     let shut = Shut::new(&far);
