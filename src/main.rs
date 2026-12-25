@@ -739,10 +739,12 @@ impl Panel {
         }
     }
 
-    /// `list`: the files of the folder, when a thread has read them already.
+    /// `list`: the files of the folder, when a thread has read them already. A failure leaves everything as it was: a
+    /// list that is on its way for this side is still the right one.
     fn load(&mut self, hidden: bool, focus: Option<&str>, list: Option<fsops::Listed>) -> std::io::Result<()> {
-        self.x.read_at = Some(list.as_ref().map_or_else(std::time::SystemTime::now, |l| l.0));
+        let at = Some(list.as_ref().map_or_else(std::time::SystemTime::now, |l| l.0));
         if self.tree.is_some() {
+            self.x.read_at = at;
             // ponytail: the tree is rebuilt down to the folder; other opened branches close on a reread
             self.tree = Some(Tree::new(&self.dir, hidden));
             self.entries.clear();
@@ -751,12 +753,11 @@ impl Panel {
             return Ok(());
         }
         let plain = self.remote.is_none() && self.zip.is_none();
-        self.x.part = false;
         let (mut v, cut) = match list {
             Some((_, v)) => (v?, false),
             None => self.read_source(hidden)?,
         };
-        (self.x.cut, self.x.part) = (cut, cut);
+        (self.x.read_at, self.x.cut, self.x.part) = (at, cut, cut);
         // names with a path: the rows are those of this view. They stay until all of it is read again
         if cut && self.rows_fit() && self.entries.iter().any(|e| e.name.contains(std::path::MAIN_SEPARATOR)) {
             return Ok(());
@@ -1555,7 +1556,7 @@ impl App {
             std::mem::take(&mut p.entries),
         );
         let old_more = (std::mem::replace(&mut p.remote, remote), std::mem::replace(&mut p.branch, false));
-        let old_wait = (p.x.read_at, p.x.under.take());
+        let old_under = p.x.under.take();
         p.cursor = 0;
         match p.load(hidden, focus, list) {
             Ok(()) => {
@@ -1574,8 +1575,7 @@ impl App {
                 let shown = p.shown();
                 (p.dir, p.zip, p.cursor, p.entries) = old;
                 (p.remote, p.branch) = old_more;
-                // a list on its way for the side is still the right one
-                (p.x.read_at, p.x.under) = old_wait;
+                p.x.under = old_under;
                 self.error(format!("{shown}\n{e}"));
             }
         }

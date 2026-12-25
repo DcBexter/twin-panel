@@ -499,3 +499,18 @@ fn a_new_name_does_not_go_up_with_the_side() {
         assert_eq!((r.dir(0), r.cur(0), r.app.rename.is_none()), (r.p(up), "same.txt", true));
     }
 }
+
+/// Another folder does not open while the list of a slow one is on its way: that list still comes.
+#[test]
+fn a_folder_that_does_not_open_leaves_the_list_on_its_way() {
+    let mut r = twins("net-fail", "netz-0/sub");
+    let shut = Shut::new(&r.p("netz-0"));
+    r.app.tab_switch(0, 1);
+    assert!(r.app.x.watch.reads(0));
+    r.app.goto(0, r.p("same.txt"), None, None);
+    r.said();
+    assert!(r.app.x.watch.reads(0) && r.names(0).is_empty());
+    drop(shut);
+    until(&mut r, |r| !r.names(0).is_empty());
+    assert_eq!((r.dir(0), r.names(0)), (r.p("netz-0"), vec!["..", "sub", "only in netz-0 .txt", "same.txt"]));
+}
