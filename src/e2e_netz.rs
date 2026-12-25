@@ -451,3 +451,30 @@ fn a_new_name_is_for_the_file_it_was_typed_for() {
         assert_eq!(r.names(0), ["..", "0.txt", "b.txt"], "{n}");
     }
 }
+
+/// Commands in a row wait for the list of a slow folder. They go on when it cannot be read, or the person left it.
+#[test]
+fn commands_in_a_row_wait_for_the_list() {
+    for way in 0..3 {
+        let mut r = twins(&format!("net-chain{way}"), "netz-0/sub");
+        let shut = Shut::new(&r.p("netz-0"));
+        r.app.active = 0;
+        r.app.command("cm_SwitchToNextTab,cm_SelectAll");
+        for _ in 0..10 {
+            r.run(vec![], NONE);
+        }
+        assert!(r.app.x.watch.reads(0) && r.app.x.chain.len() == 1, "{way}");
+        match way {
+            1 => std::fs::remove_dir_all(r.p("netz-0")).unwrap(),
+            2 => r.go(0, "c"),
+            _ => {}
+        }
+        // left: it goes on although the list never came
+        let shut = (way == 2).then_some(shut);
+        until(&mut r, |r| r.app.x.chain.is_empty());
+        r.settle();
+        assert_eq!(r.dir(0), [r.p("netz-0"), r.base.clone(), r.p("c")][way]);
+        assert!(r.marked(0).contains(&"same.txt"), "{way}: {:?}", r.marked(0));
+        drop(shut);
+    }
+}

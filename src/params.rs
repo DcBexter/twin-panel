@@ -732,14 +732,15 @@ impl App {
         }
     }
 
-    /// The next waiting command, once the one before is through: no job, no window, no pause, no folder change left.
+    /// The next waiting command, once the one before is through: no job, no window, no pause, no folder change left, and
+    /// no list of the active side on its way.
     pub fn chain_next(&mut self, ctx: &egui::Context) {
         if self.x.chain.is_empty() {
             self.x.chain_n = 0;
             return;
         }
         let busy = self.job.is_some() || self.busy.is_some() || self.go.is_some() || self.drive_to.is_some();
-        if busy || !self.todo.is_empty() || !matches!(self.dlg, Dlg::None) {
+        if busy || self.x.watch.reads(self.active) || !self.todo.is_empty() || !matches!(self.dlg, Dlg::None) {
             return;
         }
         if let Some(rest) = self.x.wake.map(|w| w.saturating_duration_since(Instant::now())).filter(|d| !d.is_zero()) {
