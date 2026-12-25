@@ -112,7 +112,8 @@ use std::time::{Duration, Instant};
 const fn rgb(r: u8, g: u8, b: u8) -> Color32 {
     Color32::from_rgb(r, g, b)
 }
-const RED: Color32 = rgb(255, 0, 0);
+/// Marked files on white: as red as it can be and still 5 : 1 against the paper.
+const RED: Color32 = rgb(215, 0, 0);
 const ROW: f32 = 17.0;
 const DIGIT_GAP: f32 = -0.45;
 const VIEW_MAX: u64 = 16 << 20;

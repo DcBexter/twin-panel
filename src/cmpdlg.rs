@@ -460,7 +460,7 @@ fn pal(ui: &egui::Ui) -> Pal {
         same_back: more::other(14),
         diff: more::other(9).unwrap_or(ui.visuals().error_fg_color),
         // look: stands out from the lines that are equal
-        diff_back: more::other(15).unwrap_or(if dark { Color32::from_gray(70) } else { Color32::from_gray(222) }),
+        diff_back: more::other(15).unwrap_or(if dark { Color32::from_gray(50) } else { Color32::from_gray(222) }),
     }
 }
 

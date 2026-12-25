@@ -1,7 +1,7 @@
 //! The multi-rename tool (Ctrl+M): the name and extension masks, search and replace, case, the
 //! counter, saved settings, the list of files, the run with its undo and the result list.
 //! `new_name` reads the masks for one file; the window draws the list and calls the engine.
-use super::{conf, ctl, egui, pos2, props, tr, App, Dlg, HashMap, Out, Panel, Path, PathBuf, Rect, RED};
+use super::{conf, ctl, egui, pos2, props, tr, App, Dlg, HashMap, Out, Panel, Path, PathBuf, Rect};
 use crate::more::Tip as _;
 use crate::raw::{self, At, Raw};
 use crate::{extra, form, fsops, mech, more, tools};
@@ -1983,7 +1983,7 @@ impl Renamer {
         let changes = self.items.iter().zip(rows.iter()).any(|(it, r)| r.new != it.name);
         let start_ok = !self.items.is_empty() && changes && !bad && err.is_none();
         let (text, red) = self.status_line(de, err, bad);
-        let color = if red { RED } else { ui.visuals().text_color() };
+        let color = if red { ui.visuals().error_fg_color } else { ui.visuals().text_color() };
         let mut act = Act::None;
         ui.horizontal(|ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -2079,7 +2079,7 @@ impl Renamer {
                     .clicked();
             });
             if let Some((s, true)) = &self.status {
-                ui.colored_label(RED, s);
+                ui.colored_label(ui.visuals().error_fg_color, s);
             }
             more::buttons(ui, |ui| {
                 ok = more::push(ui, "OK");
@@ -2268,7 +2268,7 @@ fn list_row(
         *sel = Some(i);
     }
     let font = egui::TextStyle::Body.resolve(ui.style());
-    let red = if row.bad.is_some() { RED } else { text_col };
+    let red = if row.bad.is_some() { ui.visuals().error_fg_color } else { text_col };
     for (c, t) in list_texts(it, row).iter().enumerate() {
         cell(&p, rect, w, c, t, &font, if c == 2 { red } else { text_col });
     }

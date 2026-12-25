@@ -2,7 +2,7 @@
 //! and what the three packer pages of the settings mean for `pack`.
 use super::{
     arcwin, cmds, conf, conf_data, egui, extra, fsops, mech, more, pack, preselect, tr, wire, App, Dlg, Job, Out, Path,
-    PathBuf, Tree, RED,
+    PathBuf, Tree,
 };
 use crate::arcedit::Clash;
 use crate::raw::{self, At, Raw};
@@ -516,7 +516,7 @@ fn pass_field(ui: &mut egui::Ui, de: bool, (arc, bad): (&Path, &str), text: &mut
     more::title(ui, tr(de, "Passwort", "Password"));
     ui.add(egui::Label::new(arc.display().to_string()).truncate());
     if !bad.is_empty() {
-        ui.colored_label(RED, bad);
+        ui.colored_label(ui.visuals().error_fg_color, bad);
     }
     ui.label(tr(de, "Passwort für dieses Archiv:", "Password for this archive:"));
     let te = ui.add(egui::TextEdit::singleline(text).password(true).desired_width(f32::INFINITY));
@@ -534,7 +534,7 @@ fn pass_warning(ui: &mut egui::Ui, de: bool) {
         "The packer takes the password in its command line only. While it runs, other programs on this computer can \
          read it.",
     );
-    ui.colored_label(RED, text);
+    ui.colored_label(ui.visuals().error_fg_color, text);
 }
 
 /// The right column of the pack window: the compression level and the packer choice.

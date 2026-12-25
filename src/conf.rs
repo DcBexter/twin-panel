@@ -616,9 +616,10 @@ fn head_row(ui: &mut egui::Ui, c: &Ctl, first: bool, de: bool) {
 fn page_row(ui: &mut egui::Ui, n: usize, name: &str, here: bool) -> bool {
     let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 18.0), Sense::hover());
     let resp = ctl(ui, row, ("page", n), Sense::click(), egui::Role::TreeItem, name);
-    let ink = if here { ui.visuals().selection.stroke.color } else { more::pal().ink };
+    let look = look::pal(ui);
+    let ink = if here { look.on_accent } else { more::pal().ink };
     if here || resp.hovered() {
-        let fill = if here { ui.visuals().selection.bg_fill } else { more::pal().hot };
+        let fill = if here { look.accent } else { more::pal().hot };
         ui.painter().rect_filled(row, 4.0, fill);
     }
     let text = egui::WidgetText::from(egui::RichText::new(name).font(small()).color(ink));
@@ -888,7 +889,7 @@ impl Win {
                 }
                 if self.hit.is_some_and(|h| h.1 == j) {
                     let r = Rect::from_min_max(from, egui::pos2(ui.max_rect().right(), ui.min_rect().bottom()));
-                    let fill = ui.visuals().selection.bg_fill.gamma_multiply(0.25);
+                    let fill = look::pal(ui).accent.gamma_multiply(0.25);
                     ui.painter().set(back, egui::Shape::rect_filled(r, 4.0, fill));
                     if std::mem::take(&mut self.jump) {
                         ui.scroll_to_rect(r, Some(egui::Align::Center));
@@ -1177,15 +1178,20 @@ impl Win {
             b = b.disabled();
         }
         let mut ui = ui.new_child(b);
-        let mut changed = false;
+        let (mut changed, mut focus) = (false, false);
         egui::ScrollArea::vertical().show(&mut ui, |ui| {
             let field = egui::TextEdit::multiline(&mut s)
                 .char_limit(8000)
                 .frame(egui::Frame::NONE)
                 .desired_width(r.width() - 20.0)
                 .desired_rows(21);
-            changed = ui.add(field).changed();
+            let te = ui.add(field);
+            (changed, focus) = (te.changed(), te.has_focus());
         });
+        if focus {
+            // the frame is drawn here, not by the field
+            cv.p.rect_stroke(r, 0.0, ui.visuals().selection.stroke, StrokeKind::Inside);
+        }
         if changed {
             self.set.set(c.key, s);
         }
@@ -1327,15 +1333,12 @@ struct Slot {
     name: &'static str,
 }
 
-/// The toolkit's look for the window: white fields with a thin edge, blue under the mouse.
+/// The toolkit's look for the window: white fields with a thin edge.
 fn toolkit_look(ui: &mut egui::Ui, white: Color32) {
     for f in ui.style_mut().text_styles.values_mut() {
         *f = small();
     }
-    let v = ui.visuals_mut();
-    v.text_edit_bg_color = Some(white);
-    let look = look::pal_of(egui::Theme::from_dark_mode(v.dark_mode));
-    (v.selection.bg_fill, v.selection.stroke) = (look.accent, Stroke::new(1.0, look.on_accent));
+    ui.visuals_mut().text_edit_bg_color = Some(white);
 }
 
 /// Background and text colour of list row `n`.
@@ -1530,7 +1533,7 @@ mod tests {
         assert!(!s.on("layout.buttonbar"));
         assert_eq!(s.num("format.groesse_liste", 0, 9), 9);
         assert_eq!(s.color("farben.text"), Some(rgb(16, 32, 48)));
-        assert_eq!(s.color("farben.hinter"), Some(RED));
+        assert_eq!(s.color("farben.hinter"), Some(rgb(255, 0, 0)));
         assert_eq!(s.other(21), Some(rgb(0, 255, 0)));
         assert_eq!(s.other(1), Some(rgb(0, 128, 0)));
         assert_eq!(s.other(2), None);
