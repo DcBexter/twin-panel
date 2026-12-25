@@ -204,10 +204,13 @@ impl App {
         }
     }
 
-    /// The file with the built-in menu next to the settings, written when it does not exist yet.
+    /// The file with the built-in menu next to the settings, written when it does not exist yet. Without settings, as in
+    /// the tests, it is a file of this run alone.
     fn menu_start_file(&self, de: bool) -> Result<PathBuf, String> {
-        let dir = conf_path().filter(|_| self.shot.is_none()).and_then(|p| p.parent().map(Path::to_path_buf));
-        let p = dir.unwrap_or_else(std::env::temp_dir).join("twin-panel.mnu");
+        let p = match conf_path().filter(|_| self.shot.is_none()) {
+            Some(conf) => conf.with_file_name("twin-panel.mnu"),
+            None => std::env::temp_dir().join(format!("twin-panel-{}.mnu", std::process::id())),
+        };
         if !p.exists() {
             std::fs::create_dir_all(p.parent().unwrap_or(Path::new(".")))
                 .and_then(|_| std::fs::write(&p, menu_text(de)))
