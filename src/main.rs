@@ -1477,14 +1477,15 @@ impl App {
         self.rename_stays(under);
     }
 
-    /// The name under the cursor of the active side: what a new name typed into the list is for.
-    fn under(&self) -> Option<String> {
-        self.panels[self.active].cur().map(|e| e.name.clone())
+    /// The file under the cursor of the active side and where it is: what a new name typed into the list is for.
+    fn under(&self) -> Option<(PathBuf, String)> {
+        let p = &self.panels[self.active];
+        p.cur().map(|e| (p.spot(), e.name.clone()))
     }
 
     /// The side was read again, before that the cursor was on `under`. If it is elsewhere now, that file is gone, and
-    /// a new name being typed must not go to its neighbour.
-    fn rename_stays(&mut self, under: Option<String>) {
+    /// a new name being typed must not go to its neighbour, or to its namesake in the folder above.
+    fn rename_stays(&mut self, under: Option<(PathBuf, String)>) {
         if self.under() != under {
             self.rename = None;
         }

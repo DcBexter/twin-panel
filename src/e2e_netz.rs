@@ -478,3 +478,24 @@ fn commands_in_a_row_wait_for_the_list() {
         drop(shut);
     }
 }
+
+/// The folder goes away while a new name is being typed: the file of the same name in the one above keeps its name.
+#[test]
+fn a_new_name_does_not_go_up_with_the_side() {
+    for up in ["c", "netz-0"] {
+        let mut r = Rig::plain(&format!("net-rename-{up}"), &["same.txt", "sub/same.txt"].map(|f| (f, "")));
+        for f in ["same.txt", "sub/same.txt"] {
+            std::fs::create_dir_all(r.p(&format!("{up}/sub"))).unwrap();
+            std::fs::write(r.p(&format!("{up}/{f}")), "").unwrap();
+        }
+        r.app.x.watch_off = true;
+        r.go(0, &format!("{up}/sub"));
+        r.app.active = 0;
+        r.on("same.txt");
+        r.app.rename_one(&["same.txt".to_string()]);
+        std::fs::remove_dir_all(r.p(&format!("{up}/sub"))).unwrap();
+        r.app.reload_keep();
+        until(&mut r, |r| r.names(0) == ["..", "same.txt"]);
+        assert_eq!((r.dir(0), r.cur(0), r.app.rename.is_none()), (r.p(up), "same.txt", true));
+    }
+}
