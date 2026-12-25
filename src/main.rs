@@ -4503,14 +4503,20 @@ fn main() -> eframe::Result {
         ftptemp::sweep(&std::env::temp_dir(), ftptemp::DAY);
     }
     viewport = saved_position(viewport, &conf);
-    let mut options = eframe::NativeOptions { renderer: eframe::Renderer::Glow, ..Default::default() };
-    #[cfg(windows)]
-    wired::watch_num_star(&mut options);
     if let Some(path) = &shot {
         make_shot_dir(path);
-        (viewport, options) = picture_mode(viewport, options);
     }
-    options.viewport = viewport;
+    let picture = shot.is_some();
+    let options = || {
+        let (mut viewport, mut options) = (viewport.clone(), eframe::NativeOptions::default());
+        #[cfg(windows)]
+        wired::watch_num_star(&mut options);
+        if picture {
+            (viewport, options) = picture_mode(viewport, options);
+        }
+        options.viewport = viewport;
+        options
+    };
     let done = run_window(
         options,
         Box::new(move |cc| {
@@ -4525,7 +4531,6 @@ fn main() -> eframe::Result {
             }
             apply_args(&mut app, &args, page, search);
             app.look(&cc.egui_ctx);
-            title_bar(cc);
             startargs::apply(&mut app, &start);
             app.x.first = first || updated;
             if app.x.first {
@@ -4544,38 +4549,12 @@ fn main() -> eframe::Result {
     done
 }
 
-/// Gives the title bar the colours of the program before the window shows: set later, Windows may keep it half dark.
-fn title_bar(cc: &eframe::CreationContext<'_>) {
-    use winit::window::Theme;
-    let theme = match cc.egui_ctx.options(|o| o.theme_preference) {
-        egui::ThemePreference::Dark => Some(Theme::Dark),
-        egui::ThemePreference::Light => Some(Theme::Light),
-        egui::ThemePreference::System => None,
-    };
-    if let Some(window) = cc.winit_window() {
-        window.set_theme(theme);
-    }
-}
-
-fn run_window(options: eframe::NativeOptions, app: eframe::AppCreator<'_>) -> eframe::Result {
+fn run_window(options: impl Fn() -> eframe::NativeOptions, app: eframe::AppCreator<'_>) -> eframe::Result {
     #[cfg(all(unix, not(target_os = "macos")))]
     if wldrag::must_be_first() {
-        return wldrag::run_first("Twin Panel", options, app);
+        return wldrag::run_first("Twin Panel", options(), app);
     }
-    #[cfg(windows)]
-    let viewport = options.viewport.clone();
-    let mut app = Some(app);
-    let done = eframe::run_native("Twin Panel", options, Box::new(|cc| app.take().ok_or("opened once")?(cc)));
-    // without a graphics driver Windows has only OpenGL 1.1, but DirectX 12 in software
-    #[cfg(windows)]
-    let done = match (done, app) {
-        (Err(eframe::Error::OpenGL(_) | eframe::Error::Glutin(_) | eframe::Error::NoGlutinConfigs(..)), Some(app)) => {
-            let options = eframe::NativeOptions { viewport, renderer: eframe::Renderer::Wgpu, ..Default::default() };
-            eframe::run_native("Twin Panel", options, app)
-        }
-        (done, _) => done,
-    };
-    done
+    rust_bausteine::window::run("Twin Panel", options, app)
 }
 
 /// The window comes back at the size and place it had when the settings were saved (a place is not known everywhere).
