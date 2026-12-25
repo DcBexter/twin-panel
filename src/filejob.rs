@@ -34,8 +34,9 @@ const BARE_DIR: &str = "the original folder is encrypted, the new one is not: ne
 pub const APPEND: u8 = 1;
 pub const RESUME: u8 = 2;
 
-/// What the job says here in German; the system's own messages come in the system's language.
-const DE: [(&str, &str); 11] = [
+/// What the program's own errors say in German. They stand at the end of a message, mostly behind a file's name;
+/// the system's own messages come in the system's language.
+const DE: &[(&str, &str)] = &[
     (ITSELF, "kann nicht in sich selbst kopiert oder bewegt werden"),
     (SAME, "Quelle und Ziel sind dieselbe Datei"),
     (DIFFERS, "die Kopie weicht vom Original ab"),
@@ -47,12 +48,131 @@ const DE: [(&str, &str); 11] = [
     (BARE_DIR, "der Ordner war verschlüsselt, der neue ist es nicht: Neue Dateien darin werden nicht verschlüsselt"),
     (NO_BIN, "der Papierkorb nimmt das nicht auf. Umschalt+F8 löscht es endgültig"),
     (PIPE, "eine Pipe, ein Socket oder Gerät hat keinen Inhalt zum Kopieren"),
+    (STOPPED, "abgebrochen"),
+    ("the work ended unexpectedly", "die Arbeit ist unerwartet abgebrochen"),
+    (" already exists", " gibt es schon"),
+    // splitting, joining, coding, check sums, comments
+    ("file is larger than 256 MB", "die Datei ist größer als 256 MB"),
+    ("part size must be greater than 0", "die Teile müssen größer als 0 sein"),
+    ("source is not a file", "die Quelle ist keine Datei"),
+    ("more than 999 parts", "das wären mehr als 999 Teile"),
+    ("not a .001 or .crc file", "das ist keine Datei mit der Endung .001 oder .crc"),
+    ("invalid file name in .crc file", "in der .crc-Datei steht ein ungültiger Dateiname"),
+    ("first part (.001) not found", "der erste Teil (.001) fehlt"),
+    ("joined size does not match the .crc file", "die Teile ergeben eine andere Größe, als in der .crc-Datei steht"),
+    ("joined CRC32 does not match the .crc file", "die Teile passen nicht zur Prüfsumme in der .crc-Datei"),
+    ("nothing to decode", "in der Datei ist nichts zum Dekodieren"),
+    ("Checksum output is also an input file", "die Prüfsummendatei gehört selbst zu den geprüften Dateien"),
+    ("not a checksum file", "das ist keine Datei mit Prüfsummen"),
+    ("invalid file name for a comment", "eine Datei mit diesem Namen kann keinen Kommentar haben"),
+    // archives
+    ("damaged archive", "das Archiv ist beschädigt"),
+    ("not an archive", "das ist kein Archiv"),
+    ("a part is missing or damaged", "ein Teil fehlt oder ist beschädigt"),
+    ("not found in archive", "die Datei ist nicht im Archiv"),
+    ("archive not open", "das Archiv ist nicht offen"),
+    ("a link of the archive is in the way", "ein Link aus dem Archiv ist im Weg"),
+    ("the size is not the one the archive says", "die Größe ist anders, als im Archiv steht"),
+    (
+        "the link points outside the folder it is unpacked to, left out",
+        "der Link zeigt aus dem Zielordner hinaus und wurde ausgelassen",
+    ),
+    ("CRC error", "die Prüfsumme stimmt nicht, das Archiv ist beschädigt"),
+    ("password needed", "dafür wird das Passwort gebraucht"),
+    ("scrambled with a password", "mit einem Passwort verschlüsselt"),
+    ("an archive in several parts", "ein Archiv aus mehreren Teilen"),
+    ("a file with holes", "eine Datei mit Lücken"),
+    (
+        "the archive uses something this program cannot read",
+        "das Archiv benutzt etwas, das dieses Programm nicht lesen kann",
+    ),
+    ("the archive needs too much memory", "das Archiv braucht zu viel Arbeitsspeicher"),
+    ("this archive can only be read", "dieses Archiv lässt sich nur lesen"),
+    ("this format can only be read", "dieses Format lässt sich nur lesen"),
+    ("the archive is read-only", "das Archiv ist schreibgeschützt"),
+    (
+        "the archive was changed by another program meanwhile; nothing was written",
+        "ein anderes Programm hat das Archiv inzwischen geändert; es wurde nichts geschrieben",
+    ),
+    ("this format holds exactly one file", "dieses Format fasst genau eine Datei"),
+    ("two files would have this name", "zwei Dateien hätten diesen Namen"),
+    ("a file and a folder cannot have the same name", "eine Datei und ein Ordner können nicht gleich heißen"),
+    ("the link target is too long for this kind of TAR file", "das Ziel des Links ist zu lang für diese Art TAR-Datei"),
+    ("the name is too long for this kind of TAR file", "der Name ist zu lang für diese Art TAR-Datei"),
+    ("the file changed while it was read", "die Datei wurde während des Lesens geändert"),
+    // servers
+    ("FTP: not connected", "FTP: nicht verbunden"),
+    ("FTP connection closed", "die FTP-Verbindung wurde getrennt"),
+    (
+        "FTP: the server did not come for the data (PORT mode); the passive mode may help",
+        "FTP: Der Server hat die Datenverbindung nicht aufgebaut (Port-Modus). Der Passivmodus hilft vielleicht",
+    ),
+    ("the firewall server gave no answer", "der Firewall-Server antwortet nicht"),
+    ("host has no address", "zu diesem Servernamen gibt es keine Adresse"),
+    ("the user name or the password was refused", "Benutzername oder Passwort wurde abgelehnt"),
+    ("the name or the password is too long", "Name oder Passwort ist zu lang"),
+    ("the server takes no login method of ours", "der Server verlangt eine Anmeldung, die das Programm nicht kennt"),
+    ("Unlock phrase required", "zuerst müssen die Passwörter entsperrt werden"),
+    // the rest
+    (": read-only", ": schreibgeschützt"),
+    ("not available on this system", "auf diesem System nicht möglich"),
+    ("No settings directory", "der Ordner für die Einstellungen ist nicht zu finden"),
+    ("nothing to show", "nichts anzuzeigen"),
+    ("the clipboard stays with another program", "ein anderes Programm gibt die Zwischenablage nicht frei"),
 ];
 
-/// A message of a job in the language of the window.
+/// Those that go on behind these words, with a number, a name or what the server said.
+const DE_ON: [(&str, &str); 5] = [
+    ("unexpected reply: ", "unerwartete Antwort des Servers: "),
+    ("the server refused the connection (code ", "der Server hat die Verbindung abgelehnt (Code "),
+    ("firewall server: ", "Firewall-Server: "),
+    ("the name exists: ", "den Namen gibt es schon: "),
+    ("unknown compression method: ", "unbekanntes Packverfahren: "),
+];
+
+/// What the ZIP library says, in the words of its code: from there to the end of the line this is said instead.
+const ZIP: [(&str, &str, &str); 3] = [
+    (
+        "invalid Zip archive: ",
+        "Das Archiv ist beschädigt oder keine ZIP-Datei.",
+        "The archive is damaged or not a ZIP file.",
+    ),
+    (
+        "unsupported Zip archive: ",
+        "Das Archiv benutzt etwas, das dieses Programm nicht lesen kann.",
+        "The archive uses something this program cannot read.",
+    ),
+    (
+        "compression method not supported: ",
+        "Dieses Programm kennt das Packverfahren nicht.",
+        "This program does not know the compression method.",
+    ),
+];
+
+/// A message, line by line, in the language of the window.
 pub fn say(de: bool, text: &str) -> String {
-    let own = DE.iter().filter(|_| de).find_map(|(en, own)| text.strip_suffix(en).map(|head| format!("{head}{own}")));
-    own.unwrap_or_else(|| text.to_string())
+    text.split('\n').map(|l| say_line(de, l)).collect::<Vec<_>>().join("\n")
+}
+
+fn say_line(de: bool, line: &str) -> String {
+    if let Some((from, g, e)) = ZIP.iter().find(|z| line.contains(z.0)) {
+        let head = line.split(from).next().unwrap_or_default();
+        return format!("{head}{}", if de { g } else { e });
+    }
+    if !de {
+        return line.to_string();
+    }
+    let on = DE_ON.iter().find_map(|(en, own)| Some((line.split_once(en)?, own)));
+    let end = || DE.iter().find_map(|(en, own)| Some(((line.strip_suffix(en)?, ""), own)));
+    match on.or_else(end) {
+        // a sentence of its own begins with a capital letter
+        Some((("", rest), own)) => {
+            let mut c = own.chars();
+            c.next().into_iter().flat_map(char::to_uppercase).chain(c).chain(rest.chars()).collect()
+        }
+        Some(((head, rest), own)) => format!("{head}{own}{rest}"),
+        None => line.to_string(),
+    }
 }
 
 /// What the window tells the thread, and the bytes the thread has worked off.
@@ -2108,6 +2228,47 @@ mod tests {
         assert_eq!((names(t.path()), read(p("b")).unwrap()), (vec!["b".to_string()], b"123456".to_vec()));
         assert_eq!(say(true, &format!("x: {DIFFERS}")), "x: die Kopie weicht vom Original ab");
         assert_eq!(say(false, DIFFERS), DIFFERS);
+    }
+
+    #[test]
+    fn errors_are_said_in_the_language_of_the_window() {
+        let zip = "c:\\a.zip\ninvalid Zip archive: Could not find EOCD";
+        assert_eq!(say(true, zip), "c:\\a.zip\nDas Archiv ist beschädigt oder keine ZIP-Datei.");
+        assert_eq!(say(false, zip), "c:\\a.zip\nThe archive is damaged or not a ZIP file.");
+        assert_eq!(say(true, "nothing to decode"), "In der Datei ist nichts zum Dekodieren");
+        assert_eq!(say(true, "c:\\a.tar: damaged archive"), "c:\\a.tar: das Archiv ist beschädigt");
+        assert_eq!(say(true, "unexpected reply: 550 no"), "Unerwartete Antwort des Servers: 550 no");
+        // a file's name that reads like a message stays as it is
+        assert_eq!(say(true, "cancelled.txt: weg"), "cancelled.txt: weg");
+    }
+
+    /// A message changed at its place, but not here, would come in English again.
+    #[test]
+    fn the_program_still_says_what_is_translated_here() {
+        let me = include_str!("filejob.rs");
+        let (head, tail) = (me.split("const DE:").next().unwrap(), me.split("fn say_line").nth(1).unwrap());
+        let code = [
+            head,
+            tail.split("mod tests").next().unwrap(),
+            include_str!("arcedit.rs"),
+            include_str!("arcfmt.rs"),
+            include_str!("clip.rs"),
+            include_str!("cmpdlg.rs"),
+            include_str!("fsops.rs"),
+            include_str!("ftp.rs"),
+            include_str!("ftpdlg.rs"),
+            include_str!("ftplink.rs"),
+            include_str!("main.rs"),
+            include_str!("pack.rs"),
+            include_str!("renamer.rs"),
+            include_str!("sys.rs"),
+            include_str!("tools.rs"),
+            include_str!("viewer.rs"),
+        ]
+        .concat();
+        for (en, _) in DE.iter().chain(&DE_ON) {
+            assert!(code.contains(en), "nobody says {en:?} any more");
+        }
     }
 
     #[test]

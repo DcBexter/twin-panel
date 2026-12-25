@@ -891,7 +891,7 @@ fn bar_wide(ui: &mut egui::Ui, label: &str, text: &mut String) {
 /// The file the bar is read from; `load` is set by the button that reads it.
 fn bar_file_row(ui: &mut egui::Ui, de: bool, file: &mut String, load: &mut bool) {
     ui.horizontal(|ui| {
-        bar_field(ui, "Symbolleiste:", file, 330.0);
+        bar_field(ui, tr(de, "Symbolleiste:", "Toolbar:"), file, 330.0);
         *load = ui
             .button(">>")
             .tip(tr(

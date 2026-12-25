@@ -477,7 +477,7 @@ fn a_branch_view_in_an_archive() {
         r.mark(&["d/a.txt", "d/deep/a.txt"]);
         r.key(Key::F6, NONE);
         r.wait();
-        assert!(r.said().1.contains("two files would have this name"), "{arc}");
+        assert!(r.said().1.contains("zwei Dateien hätten diesen Namen"), "{arc}");
         r.mark(&[]);
         // a new name stays in the folder
         r.on("d/deep/b.txt");

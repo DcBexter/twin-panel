@@ -71,7 +71,7 @@ fn wrong(line: &str, de: bool) -> Option<String> {
         false if !url.contains("://") => Some(
             tr(de, "Keine Adresse mit http, https, ftp oder ftps", "No address with http, https, ftp or ftps").into(),
         ),
-        false => ftpdlg::parse_address(url).err(),
+        false => ftpdlg::parse_address(url, de).err(),
     };
     bad.map(|m| format!("{}: {m}", clean(url)))
 }
@@ -393,7 +393,7 @@ impl App {
         let from = if is_web(url) {
             From::Web(Web::of(url, de)?)
         } else {
-            let mut a = ftpdlg::parse_address(url)?;
+            let mut a = ftpdlg::parse_address(url, self.de)?;
             let path = std::mem::take(&mut a.path);
             let key = format!("{a:?}");
             let known = links.iter().find(|l| l.0 == key).map(|l| l.1.clone());

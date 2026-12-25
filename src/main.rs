@@ -958,7 +958,7 @@ struct Busy {
 /// A message with the errors of the system in the window's language, and without their numbers.
 fn own_words(text: &str, de: bool) -> String {
     const MARK: &str = " (os error ";
-    let mut out = text.to_string();
+    let mut out = fsops::say(de, text);
     while let Some((at, code)) = out.find(MARK).and_then(|at| Some((at, out[at + MARK.len()..].split(')').next()?))) {
         let end = at + MARK.len() + code.len() + 1;
         let code = code.parse().unwrap_or(0);

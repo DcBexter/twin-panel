@@ -93,7 +93,15 @@ pub fn seven_err(e: sevenz_rust2::Error) -> io::Error {
     match e {
         E::PasswordRequired | E::MaybeBadPassword(_) => pack::need_pass(),
         E::Io(e, _) | E::FileOpen(e, _) => e,
-        other => io::Error::new(io::ErrorKind::InvalidData, other.to_string()),
+        E::MaxMemLimited { .. } => io::Error::new(io::ErrorKind::InvalidData, "7z: the archive needs too much memory"),
+        E::UnsupportedCompressionMethod(m) => {
+            io::Error::new(io::ErrorKind::InvalidData, format!("7z: unknown compression method: {m}"))
+        }
+        E::Unsupported(_) | E::UnsupportedVersion { .. } | E::ExternalUnsupported => {
+            io::Error::new(io::ErrorKind::InvalidData, "7z: the archive uses something this program cannot read")
+        }
+        // the library names what it stumbled over in the words of its code
+        _ => pack::bad("7z"),
     }
 }
 
