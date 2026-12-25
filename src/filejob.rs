@@ -1686,6 +1686,7 @@ mod tests {
             extern "system" {
                 fn LockFile(f: isize, low: u32, high: u32, n: u32, n_high: u32) -> i32;
             }
+            // SAFETY: the file is open through the call, all else are numbers
             assert!(unsafe { LockFile(f.as_raw_handle() as isize, 9 << 20, 0, 1 << 20, 0) } != 0);
         }
         for whole in [false, true] {
@@ -1857,9 +1858,11 @@ mod tests {
                 .flat_map(|(tag, perm, id)| [&tag.to_le_bytes()[..], &perm.to_le_bytes(), &id.to_le_bytes()].concat())
                 .collect();
         let list = [&2u32.to_le_bytes()[..], &list].concat();
+        // SAFETY: path and name end with a zero, and the length is that of the list
         let give = |p: &Path| unsafe {
             libc::setxattr(c(p).as_ptr(), name.as_ptr(), list.as_ptr().cast(), list.len(), 0) == 0
         };
+        // SAFETY: path and name end with a zero; without room for the value the call only tells its length
         let has = |p: &Path| unsafe { libc::getxattr(c(p).as_ptr(), name.as_ptr(), std::ptr::null_mut(), 0) > 0 };
         write(p("src"), "s").unwrap();
         write(p("old"), "o").unwrap();
