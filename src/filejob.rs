@@ -1517,6 +1517,20 @@ mod tests {
         v
     }
 
+    /// The settings can change while it runs: a count that begins then must not take the place of the work.
+    #[test]
+    fn a_deletion_under_way_is_not_given_up_for_a_count() {
+        let t = tempfile::tempdir().unwrap();
+        let paths: Vec<PathBuf> = (0..600).map(|n| t.path().join(n.to_string())).collect();
+        paths.iter().for_each(|p| write(p, "x").unwrap());
+        let mut j = Job::delete("t", paths, false);
+        while !j.work.busy() {
+            assert!(!j.step(Duration::from_micros(200)));
+        }
+        j.conf.precount = true;
+        assert_eq!((run(&mut j), j.errors.len(), names(t.path()).len()), (None, 0, 0));
+    }
+
     #[test]
     fn a_failure_is_asked_about_and_can_be_tried_again() {
         let t = tempfile::tempdir().unwrap();

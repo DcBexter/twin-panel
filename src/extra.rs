@@ -849,6 +849,11 @@ impl App {
 
     /// The jobs in the background: one of the queue at a time, and those that run beside it.
     fn work_bg(&mut self, ctx: &egui::Context) {
+        if self.bg.is_empty() {
+            return;
+        }
+        // among them those that came behind the panels in this very frame
+        self.conf_jobs();
         if let Some(n) = self.step_jobs(ctx) {
             self.job_done(ctx, n);
         }

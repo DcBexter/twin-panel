@@ -1977,7 +1977,8 @@ impl Job {
         if self.paused {
             return false;
         }
-        if self.conf.precount && self.what == 2 && !std::mem::replace(&mut self.counted, true) {
+        // only at the very start: later it would take the place of the work under way, and what that says is lost
+        if !std::mem::replace(&mut self.counted, true) && self.conf.precount && self.what == 2 {
             self.count_first();
         }
         loop {

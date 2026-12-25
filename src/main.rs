@@ -2559,10 +2559,15 @@ impl App {
 
     /// File operations and searches advance a little every frame.
     fn work(&mut self, ctx: &egui::Context) {
-        if self.job.is_none() && self.bg.is_empty() {
-            self.work_more(ctx);
-            return;
+        if self.job.is_some() {
+            self.conf_jobs();
+            self.step_job(ctx);
         }
+        self.work_more(ctx);
+    }
+
+    /// Tells the jobs the settings as they are now. No job takes a step without them.
+    pub(crate) fn conf_jobs(&mut self) {
         let conf = self.job_conf();
         let pics = self.opts.th.store.as_ref().filter(|s| s.1).map(|s| (s.0.clone(), thumbs::size(&self.opts)));
         for j in self.job.iter_mut().chain(self.bg.iter_mut()) {
@@ -2572,10 +2577,6 @@ impl App {
             }
             j.thumbs = pics.clone();
         }
-        if self.job.is_some() {
-            self.step_job(ctx);
-        }
-        self.work_more(ctx);
     }
 
     /// The settings a copy job runs with: the copy method, the buffer sizes, the drive groups, the questions and the rate.

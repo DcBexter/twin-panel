@@ -536,7 +536,8 @@ fn packing_in_several_runs_behind_the_panels() {
     r.mark(&["c.txt"]);
     r.app.bg_pause = false;
     behind(&mut r);
-    assert!(r.has("out/a.zip") && r.has("out/b.zip") && !r.has("a.txt") && !r.has("b.txt"));
+    let left = ["a.txt", "b.txt", "out/a.zip", "out/b.zip"].map(|n| r.has(n));
+    assert_eq!(left, [false, false, true, true]);
     assert_eq!(r.app.panels[0].targets(), ["c.txt"], "the marks stay");
     assert!(r.app.x.behind.is_none() && !r.app.x.free);
 
@@ -560,7 +561,12 @@ fn packing_in_several_runs_behind_the_panels() {
     let busy = arcedit::hold(&r.p("out/a.zip"), &stop).unwrap();
     pack_each(&mut r, ALT | SHIFT, "OK");
     r.click(Role::Button, "Hintergrund", 0);
-    std::thread::sleep(Duration::from_millis(300));
+    // it says the name of the archive once it has looked at the files
+    let t = Instant::now();
+    while r.app.x.checks_bg[0].note.lock().unwrap().is_empty() {
+        assert!(t.elapsed() < Duration::from_secs(20), "the run does not begin");
+        std::thread::sleep(Duration::from_millis(5));
+    }
     std::fs::write(r.p("a.txt"), "newer text").unwrap();
     drop(busy);
     behind(&mut r);
