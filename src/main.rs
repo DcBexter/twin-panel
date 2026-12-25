@@ -695,6 +695,19 @@ impl Panel {
         Panel { dir: dir.clone(), hist: vec![dir], ..Default::default() }
     }
 
+    /// Puts the place shown now into the history, which keeps `most`.
+    fn note_spot(&mut self, most: usize) {
+        let spot = self.spot();
+        if self.hist.get(self.hist_pos) != Some(&spot) {
+            self.hist.truncate(self.hist_pos + 1);
+            self.hist.push(spot);
+            if self.hist.len() > most {
+                self.hist.remove(0);
+            }
+            self.hist_pos = self.hist.len() - 1;
+        }
+    }
+
     /// `list`: the files of the folder, when a thread has read them already.
     fn load(&mut self, hidden: bool, focus: Option<&str>, list: Option<fsops::Listed>) -> std::io::Result<()> {
         self.x.read_at = Some(list.as_ref().map_or_else(std::time::SystemTime::now, |l| l.0));
@@ -1419,31 +1432,34 @@ impl App {
     /// them later. A side without any rows can always wait.
     fn read_sides(&mut self, later: bool) {
         self.drives = fsops::drives();
-        let hidden = self.hidden;
         for i in 0..2 {
-            while self.answers(i) {
-                let mut list = None;
-                if later || self.panels[i].entries.is_empty() {
-                    match self.list_side(i, false) {
-                        Some(l) => list = l,
-                        None => break,
-                    }
+            self.read_side(i, later);
+        }
+    }
+
+    fn read_side(&mut self, i: usize, later: bool) {
+        while self.answers(i) {
+            let mut list = None;
+            if later || self.panels[i].entries.is_empty() {
+                match self.list_side(i, false) {
+                    Some(l) => list = l,
+                    None => return,
                 }
-                let p = &mut self.panels[i];
-                if p.load(hidden, None, list).is_ok() {
-                    break;
-                }
-                // the connection is gone: back to the local folder
-                if p.remote.take().is_some() {
-                    continue;
-                }
-                // the folder is gone: climb up until one can be read
-                p.zip = None;
-                p.branch = false;
-                match p.dir.parent() {
-                    Some(up) => p.dir = up.to_path_buf(),
-                    None => break,
-                }
+            }
+            let p = &mut self.panels[i];
+            if p.load(self.hidden, None, list).is_ok() {
+                return;
+            }
+            // the connection is gone: back to the local folder
+            if p.remote.take().is_some() {
+                continue;
+            }
+            // the folder is gone: climb up until one can be read
+            p.zip = None;
+            p.branch = false;
+            match p.dir.parent() {
+                Some(up) => p.dir = up.to_path_buf(),
+                None => return,
             }
         }
     }
@@ -1492,15 +1508,7 @@ impl App {
                 p.reveal();
                 p.x.far = None;
                 let local = p.zip.is_none() && p.remote.is_none();
-                let spot = p.spot();
-                if p.hist.get(p.hist_pos) != Some(&spot) {
-                    p.hist.truncate(p.hist_pos + 1);
-                    p.hist.push(spot);
-                    if p.hist.len() > self.opts.hist_max {
-                        p.hist.remove(0);
-                    }
-                    p.hist_pos = p.hist.len() - 1;
-                }
+                p.note_spot(self.opts.hist_max);
                 if local {
                     self.last_dir.insert(current_drive(&p.dir, &self.drives), p.dir.clone());
                 }
@@ -3050,15 +3058,7 @@ impl App {
         more::list_font(true);
         let (mut hit, name_rect) = self.list_body(ui, &pass, &geo, &mut todo);
         more::list_font(false);
-        if self.x.watch.is_away(i) && self.panels[i].entries.is_empty() {
-            let text = tr(
-                pass.de,
-                "Kein Zugriff auf den Netzwerkordner. Er wird gelesen, sobald er erreichbar ist.",
-                "No access to the network folder. It is read as soon as it can be reached.",
-            );
-            ui.put(geo.list.shrink(24.0), egui::Label::new(text).wrap());
-        } else if self.x.watch.reads(i) && self.panels[i].entries.is_empty() {
-            let text = tr(pass.de, "Der Netzwerkordner wird gelesen ...", "Reading the network folder ...");
+        if let Some(text) = self.x.watch.hint(i, pass.de).filter(|_| self.panels[i].entries.is_empty()) {
             ui.put(geo.list.shrink(24.0), egui::Label::new(text).wrap());
         }
         // Shift+click marks the rows from the cursor to the clicked row, and does nothing else

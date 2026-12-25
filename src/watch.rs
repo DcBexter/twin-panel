@@ -89,6 +89,18 @@ impl Watch {
         self.reading[i].is_some()
     }
 
+    /// What stands in the empty list of side `i` meanwhile.
+    pub fn hint(&self, i: usize, de: bool) -> Option<&'static str> {
+        if self.is_away(i) {
+            return Some(tr(
+                de,
+                "Kein Zugriff auf den Netzwerkordner. Er wird gelesen, sobald er erreichbar ist.",
+                "No access to the network folder. It is read as soon as it can be reached.",
+            ));
+        }
+        self.reads(i).then(|| tr(de, "Der Netzwerkordner wird gelesen...", "Reading the network folder..."))
+    }
+
     /// Hands over the list that came in, if it is that of `dir`.
     pub fn listed(&mut self, dir: &Path, hidden: bool) -> Option<fsops::Listed> {
         self.list.take().filter(|l| l.0 == dir && l.1 == hidden).map(|l| l.2)
@@ -516,18 +528,13 @@ impl App {
         };
         let mut list = None;
         if got.is_some_and(|is| is != fsops::Net::Away) {
-            let there = self.x.watch.list.as_ref().is_some_and(|l| l.0 == dir && l.1 == hidden);
-            if !lists || there || got == Some(fsops::Net::Refused) {
+            if !lists || got == Some(fsops::Net::Refused) {
                 return false;
             }
-            let rx = fsops::list_apart(dir, hidden);
-            // behind other work the window itself waits for the list
-            let most = if self.busy.is_some() { Duration::MAX } else { fsops::NET_WAIT };
-            if let Ok(l) = rx.recv_timeout(most.saturating_sub(start.elapsed())) {
-                self.x.watch.list = Some((dir.to_path_buf(), hidden, l));
+            list = self.list_coming(dir, start);
+            if list.is_none() {
                 return false;
             }
-            list = Some(rx);
         }
         let away = tr(self.de, "Der Netzwerkordner antwortet nicht.", "The network folder does not respond.");
         let away = format!("{}\n{away}", dir.text());
@@ -558,6 +565,20 @@ impl App {
             }
         });
         true
+    }
+
+    /// Has `dir` listed for the step that began at `start`. None: the list is there; else where it comes in.
+    fn list_coming(&mut self, dir: &Path, start: Instant) -> Option<mpsc::Receiver<fsops::Listed>> {
+        let hidden = self.hidden;
+        if self.x.watch.list.as_ref().is_some_and(|l| l.0 == dir && l.1 == hidden) {
+            return None;
+        }
+        let rx = fsops::list_apart(dir, hidden);
+        // behind other work the window itself waits for the list
+        let most = if self.busy.is_some() { Duration::MAX } else { fsops::NET_WAIT };
+        let Ok(l) = rx.recv_timeout(most.saturating_sub(start.elapsed())) else { return Some(rx) };
+        self.x.watch.list = Some((dir.to_path_buf(), hidden, l));
+        None
     }
 
     /// Whether the folder of side `i` can be read now. If it is on the network and cannot, the side keeps the rows it
