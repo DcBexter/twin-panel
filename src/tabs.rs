@@ -42,7 +42,9 @@ impl App {
             p.dir = p.x.base.clone();
         }
         // nobody looked after its rows while it was behind: a slow folder shows none until they are read
-        p.rows_of = None;
+        if fsops::on_net(&p.dir) {
+            p.rows_of = None;
+        }
         self.read_sides(true);
         self.save_conf();
         self.open_far(i);

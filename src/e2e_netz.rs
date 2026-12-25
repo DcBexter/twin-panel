@@ -514,3 +514,21 @@ fn a_folder_that_does_not_open_leaves_the_list_on_its_way() {
     until(&mut r, |r| !r.names(0).is_empty());
     assert_eq!((r.dir(0), r.names(0)), (r.p("netz-0"), vec!["..", "sub", "only in netz-0 .txt", "same.txt"]));
 }
+
+/// The marks of a big branch view on this computer are there again after a look at another tab.
+#[test]
+fn the_marks_of_a_big_branch_view_stay_in_its_tab() {
+    let files: Vec<String> = (0..70).map(|n| format!("c/u{n:02}/{n:02}.txt")).collect();
+    let mut r = Rig::plain("net-branch", &files.iter().map(|f| (f.as_str(), "")).collect::<Vec<_>>());
+    r.app.x.watch_off = true;
+    r.go(0, "c");
+    r.app.toggle_branch(0);
+    r.wait();
+    let p = &mut r.app.panels[0];
+    p.entries.iter_mut().filter(|e| e.name != "..").for_each(|e| e.selected = true);
+    let tab = r.app.tab_for(0, r.p(""));
+    r.app.tab_add(0, tab, true);
+    r.app.tab_switch(0, 0);
+    r.wait();
+    assert_eq!((r.names(0).len(), r.marked(0).len()), (71, 70));
+}
