@@ -19,7 +19,7 @@ concurrency:
 
 jobs:
   version:
-    uses: DcBexter/rust-bausteine/.github/workflows/rust-vorbereiten.yml@11a000904381c32b9431c609571d5e859f18a812 # v0.4.10
+    uses: DcBexter/rust-bausteine/.github/workflows/rust-vorbereiten.yml@dd46b902b3f6edef7cf5cac56d61352e86810c08 # v0.4.12
     with:
       veroeffentlichen: ${{ inputs.veroeffentlichen }}
 
@@ -32,7 +32,7 @@ jobs:
   pakete:
     needs: version
     if: needs.version.outputs.bauen == 'true'
-    uses: DcBexter/rust-bausteine/.github/workflows/rust-pakete.yml@11a000904381c32b9431c609571d5e859f18a812 # v0.4.10
+    uses: DcBexter/rust-bausteine/.github/workflows/rust-pakete.yml@dd46b902b3f6edef7cf5cac56d61352e86810c08 # v0.4.12
     with:
       name: Twin Panel
       programm: twin-panel
@@ -45,7 +45,9 @@ jobs:
     needs: [version, test, pakete]
     permissions:
       contents: write # Tag und Release anlegen
-    uses: DcBexter/rust-bausteine/.github/workflows/rust-release.yml@11a000904381c32b9431c609571d5e859f18a812 # v0.4.10
+      id-token: write # unterschreiben, woher jede Datei stammt
+      attestations: write # und diesen Nachweis ablegen
+    uses: DcBexter/rust-bausteine/.github/workflows/rust-release.yml@dd46b902b3f6edef7cf5cac56d61352e86810c08 # v0.4.12
     with:
       name: Twin Panel
       tag: ${{ needs.version.outputs.tag }}
@@ -55,6 +57,8 @@ jobs:
     permissions:
       contents: write # den Branch mit den zusammengeführten Neuerungen hochladen
       pull-requests: write # dafür einen PR anlegen, main ist geschützt
-    uses: DcBexter/rust-bausteine/.github/workflows/rust-aufraeumen.yml@11a000904381c32b9431c609571d5e859f18a812 # v0.4.10
+    uses: DcBexter/rust-bausteine/.github/workflows/rust-aufraeumen.yml@dd46b902b3f6edef7cf5cac56d61352e86810c08 # v0.4.12
     with:
       tag: ${{ needs.version.outputs.tag }}
+    secrets:
+      app-key: ${{ secrets.ABLAUF_APP_KEY }} # damit mergt die GitHub-App den PR selbst
