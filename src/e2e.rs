@@ -3592,7 +3592,7 @@ fn the_operation_page_works() {
     assert!(r.has("to/a.txt"));
     assert_eq!(tools::notes(&r.p("to"))["a.txt"], "hi");
     // without counting first the copy window has no line of bytes
-    assert!(ops::job_scope(true, &Job::default()).is_none());
+    assert!(work::job_scope(true, &Job::default()).is_none());
 }
 
 /// The built-in viewer: its views, searching, marking and copying, the next file, its own settings.

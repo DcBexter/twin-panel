@@ -2,6 +2,7 @@
 use crate::mech;
 use crate::pack::oe;
 use crate::raw::{self, At, Raw};
+use crate::sys;
 #[cfg(windows)]
 use crate::sys::wide;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -709,12 +710,12 @@ pub fn ask_net(dir: &Path) -> std::sync::mpsc::Receiver<Net> {
 
 /// Whether the folder is there; one on the network that does not answer at once counts as missing.
 pub fn there(dir: &Path) -> bool {
-    (!crate::ops::on_net(dir) || ask_net(dir).recv_timeout(NET_WAIT) == Ok(Net::Answers)) && dir.is_dir()
+    (!crate::fsops::on_net(dir) || ask_net(dir).recv_timeout(NET_WAIT) == Ok(Net::Answers)) && dir.is_dir()
 }
 
 /// Whether a folder of the last start is taken over: one on the network is asked only when it is shown.
 pub fn worth_a_try(dir: &Path) -> bool {
-    crate::ops::on_net(dir) || dir.is_dir()
+    crate::fsops::on_net(dir) || dir.is_dir()
 }
 
 #[cfg(windows)]
@@ -2470,6 +2471,12 @@ pub fn read_small(path: &str) -> Option<String> {
     // a file the settings name: read whole, so never a big one
     std::fs::metadata(path).ok().filter(|m| m.is_file() && m.len() < 1 << 20)?;
     Some(String::from_utf8_lossy(&std::fs::read(path).ok()?).into_owned())
+}
+
+/// Whether the folder lies on another computer.
+pub fn on_net(dir: &Path) -> bool {
+    let s = sys::net_name(dir);
+    s.starts_with("\\\\") || s.starts_with("//")
 }
 
 #[cfg(test)]

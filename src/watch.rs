@@ -426,7 +426,7 @@ impl App {
     /// True: `dir` is on the network and takes its time. The window shows that it waits and offers to give up; `then`
     /// runs when the answer is there. Behind other work it cannot wait: then it is an error. False: it can be read now.
     pub fn waits_for(&mut self, dir: &Path, then: impl FnOnce(&mut App) + Send + 'static) -> bool {
-        if !crate::ops::on_net(dir) {
+        if !crate::fsops::on_net(dir) {
             return false;
         }
         let (mut got, rx) = match self.net_says(dir) {
@@ -463,7 +463,7 @@ impl App {
     pub fn answers(&mut self, i: usize) -> bool {
         self.x.watch.away[i] = None;
         let p = &self.panels[i];
-        if p.remote.is_some() || !crate::ops::on_net(&p.dir) {
+        if p.remote.is_some() || !crate::fsops::on_net(&p.dir) {
             return true;
         }
         let dir = p.dir.clone();
@@ -717,7 +717,7 @@ mod tests {
             |app, p| app.run_line(&p.display().to_string()),
         ];
         // names are only offered while typing when the share answers at once
-        let offered = |p: &Path| crate::ops::completions(&format!(r"{}\", p.display()), p).1;
+        let offered = |p: &Path| crate::complete::completions(&format!(r"{}\", p.display()), p).1;
         assert_eq!(offered(&far), [""; 0]);
         fsops::NET_SLOW.set(std::time::Duration::ZERO);
         let mut names = Vec::new();

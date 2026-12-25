@@ -2,8 +2,8 @@
 //! ("Verzeichnisbaum"), the system information and the version information of a program file.
 use super::more;
 use super::{
-    drive_index, egui, form, fsops, mech, ops, sys, tr, vec2, views, App, Arc, Duration, Key, Mutex, Path, PathBuf,
-    Sense, Tree,
+    drive_index, egui, fastsearch, form, fsops, mech, sys, tr, vec2, views, App, Arc, Duration, Key, Mutex, Path,
+    PathBuf, Sense, Tree,
 };
 use crate::more::Tip as _;
 use crate::picks_data::{Row, GROUPS};
@@ -250,7 +250,7 @@ impl TreeWin {
             drive,
             quick: String::new(),
             everything: false,
-            have_es: ops::es_exe().is_some(),
+            have_es: fastsearch::es_exe().is_some(),
             scan: None,
         }
     }
@@ -258,7 +258,7 @@ impl TreeWin {
     /// Re-reads the whole tree below its top folder; Everything when it is ticked and found.
     fn rescan_root(&mut self, hidden: bool) {
         let root = self.tree.rows.first().map(|r| r.0.clone()).unwrap_or_default();
-        let es = if self.everything { ops::es_exe() } else { None };
+        let es = if self.everything { fastsearch::es_exe() } else { None };
         self.scan = Some(start_scan(root, es, hidden));
     }
 
@@ -407,9 +407,9 @@ fn drive_labels(drives: &[PathBuf]) -> Vec<String> {
 fn tree_top_row(ui: &mut egui::Ui, de: bool, have_es: bool, drive: &mut usize, every: &mut bool, items: &[&str]) {
     ui.horizontal(|ui| {
         form::combo(ui, "tree_drive", drive, items, 273.0);
-        let box_ = ui.add_enabled(have_es, egui::Checkbox::new(every, ops::FAST));
+        let box_ = ui.add_enabled(have_es, egui::Checkbox::new(every, fastsearch::FAST));
         if !have_es {
-            let name = if cfg!(windows) { "Everything (es.exe)" } else { ops::FAST };
+            let name = if cfg!(windows) { "Everything (es.exe)" } else { fastsearch::FAST };
             let text = tr(de, "ist auf diesem System nicht zu finden.", "is not found on this system.");
             box_.tip_off(format!("{name} {text}"));
         }
@@ -501,7 +501,7 @@ fn walk(root: &Path, hidden: bool, found: &Mutex<Vec<PathBuf>>, pause: &AtomicBo
 /// The folders below `root` as Everything lists them.
 fn es_folders(es: &Path, root: &Path) -> Vec<PathBuf> {
     #[cfg(all(unix, not(target_os = "macos")))]
-    let text = String::from_utf8_lossy(&ops::located(es, root).unwrap_or_default()).into_owned();
+    let text = String::from_utf8_lossy(&fastsearch::located(es, root).unwrap_or_default()).into_owned();
     #[cfg(any(windows, target_os = "macos"))]
     let text = {
         let mut c = Command::new(es);
@@ -1119,8 +1119,8 @@ mod tests {
     fn tree_escape_closes_and_everything_needs_the_program() {
         let mut r = Rig::plain("treees", &[("ta/", "")]);
         cmd(&mut r, "cm_CDtree");
-        if crate::ops::es_exe().is_none() {
-            assert!(r.greyed(crate::ops::FAST));
+        if crate::fastsearch::es_exe().is_none() {
+            assert!(r.greyed(crate::fastsearch::FAST));
         }
         r.key(Key::Escape, NONE);
         assert!(r.calm());

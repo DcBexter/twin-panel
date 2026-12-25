@@ -1,7 +1,7 @@
 //! The settings pages that keep lists of the user's own (columns, view modes, rules for them),
 //! and the small windows in front of the settings: a line of text, a choice, a file, a set of columns.
 use super::{
-    arch, conf, conf_data, egui, fsops, history, jobsound, keys, modes, more, picks, places, text, thumbs, tr,
+    arch, conf, conf_data, egui, fsops, history, jobsound, keys, modes, more, picks, places, text, thumbs, tools, tr,
     usermenu, vec2, viewer, Align2, App, Dlg, Key, Path, PathBuf, Rect,
 };
 use crate::more::Tip as _;
@@ -796,7 +796,16 @@ impl App {
         self.x.own_menu = usermenu::load_menu(self.set.get("sprache.menuedatei"));
         self.x.keys = keys::lines_of(&self.set, "keys");
         self.x.alias = keys::lines_of(&self.set, "alias");
-        self.ops_changed();
+        let s = &self.set;
+        tools::note_conf_set(tools::NoteConf {
+            kind: s.num("operation.kommentar_typ", 0, 8) as u8,
+            dos: s.on("operation.dos_zeichensatz"),
+            both: s.on("operation.lese_aus_beiden"),
+            carry: s.on("operation.kopiere_kommentare_mit"),
+        });
+        if self.shot.is_none() {
+            super::tray::set(s.on("operation.bewege_symbol_in"), self.de);
+        }
         // the page "FTP" counts for the connection that is open, too
         self.each_conf(|c| *c = self.ftp_conf(c.clone()));
         let max = self.set.num("verlauf.oft_max", 1, 10000);

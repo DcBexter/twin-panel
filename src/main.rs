@@ -10,12 +10,14 @@ mod arcwin;
 mod assoc;
 mod attrdlg;
 mod bars;
+mod branch;
 #[cfg(all(unix, not(target_os = "macos")))]
 mod bus;
 mod clip;
 mod cmds;
 mod cmpdlg;
 mod codec;
+mod complete;
 mod conf;
 #[rustfmt::skip]
 mod conf_data;
@@ -26,10 +28,12 @@ mod dialogs;
 mod disks;
 mod dnd;
 mod drivelist;
+mod fastsearch;
 mod favs;
 mod filter;
 mod find;
 mod folder;
+mod foldersizes;
 mod form;
 mod fsops;
 mod ftp;
@@ -63,7 +67,6 @@ mod names;
 mod net;
 mod newnames;
 mod oplog;
-mod ops;
 mod osdrag;
 mod overask;
 mod pack;
@@ -3803,7 +3806,7 @@ impl App {
             more::head(ui, job.title.as_str());
             ui.add(egui::Label::new(job.current.as_str()).truncate());
             ui.add(egui::ProgressBar::new(job.progress()).show_percentage().corner_radius(3.0));
-            if let Some(s) = ops::job_scope(de, job) {
+            if let Some(s) = work::job_scope(de, job) {
                 ui.label(s);
             }
             overask::show(ui, de, job, &self.opts.th, &self.opts.fmt);
@@ -4439,7 +4442,9 @@ impl eframe::App for App {
         self.arc_frame(&ctx);
         self.layout(ui);
         self.drag_frame(ui.ctx());
-        self.ops_frame(ui.ctx());
+        self.touch_frame(ui.ctx());
+        self.sizes_frame(ui.ctx());
+        self.branch_frame();
         // the dialogs have a font and a size of their own
         more::style(&ctx, &self.opts.m, true);
         self.dialogs(&ctx);

@@ -296,6 +296,21 @@ impl App {
     }
 }
 
+/// What a job counted before it began, for its progress window.
+pub fn job_scope(de: bool, job: &Job) -> Option<String> {
+    let mb = |n: u64| format!("{:.1} MB", n as f64 / 1048576.0).replace('.', if de { "," } else { "." });
+    if let Some((done, all)) = job.size {
+        return Some(format!("{} {} {}", mb(done), tr(de, "von", "of"), mb(all)));
+    }
+    let (files, dirs, bytes) = job.found?;
+    Some(format!(
+        "{files} {}, {dirs} {}, {}",
+        tr(de, "Datei(en)", "file(s)"),
+        tr(de, "Verzeichnis(se)", "folder(s)"),
+        mb(bytes)
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

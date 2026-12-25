@@ -1,8 +1,8 @@
 //! The list styles besides the full one, the folder tree, the quick view, and the parts all lists share.
 use super::{
     ctl, dnd, drive_caption, drive_name, egui, icon, icon_at, modes, more, mpsc, pos2, rgb, text, text_cut, thumbs, tr,
-    vec2, Align2, Arc, Cmd, Color32, Duration, Entry, FontId, HashMap, Key, Mutex, Opts, Panel, Path, PathBuf, Rect,
-    Sense, Stroke, StrokeKind, Tree, RED, ROW,
+    vec2, Align2, App, Arc, Cmd, Color32, Duration, Entry, FontId, HashMap, Key, Mutex, Opts, Panel, Path, PathBuf,
+    Rect, Sense, Stroke, StrokeKind, Tree, RED, ROW,
 };
 use crate::more::Tip as _;
 use crate::raw::{At, Raw};
@@ -839,6 +839,25 @@ pub fn tree_ui(
         scrollbar(ui, p, track, (key, "scroll"), &mut tree.top, Extent { total: len, vis, horizontal: false });
     }
     (click, toggle)
+}
+
+impl App {
+    /// Once a frame, after the lists were drawn: whether a finger or the mouse was used last.
+    pub fn touch_frame(&mut self, ctx: &egui::Context) {
+        // a finger or the mouse: what pressed last
+        let touch = ctx.input(|i| {
+            let began = |e: &egui::Event| matches!(e, egui::Event::Touch { phase: egui::TouchPhase::Start, .. });
+            let pressed = |e: &egui::Event| matches!(e, egui::Event::PointerButton { pressed: true, .. });
+            if i.events.iter().any(began) {
+                Some(true)
+            } else {
+                i.events.iter().any(pressed).then_some(false)
+            }
+        });
+        if let Some(t) = touch {
+            touch_set(t);
+        }
+    }
 }
 
 #[cfg(test)]

@@ -1,7 +1,7 @@
 //! The search window, saved searches, and the selection types built from them.
 use super::{
-    conf, copydlg, egui, filter, form, fsops, hash, mech, more, names, ops, pack, place, preselect, props, sys, tools,
-    tr, vec2, viewer, App, Arc, AtomicU8, Dlg, Duration, Entry, HashMap, Key, Mutex, Ordering, Path, PathBuf,
+    conf, copydlg, egui, fastsearch, filter, form, fsops, hash, mech, more, names, pack, place, preselect, props, sys,
+    tools, tr, vec2, viewer, App, Arc, AtomicU8, Dlg, Duration, Entry, HashMap, Key, Mutex, Ordering, Path, PathBuf,
 };
 use crate::ftpcopy::Kit;
 use crate::more::Tip as _;
@@ -823,7 +823,7 @@ impl Walk {
         c.arg("-path").arg(root).arg("-export-txt").arg(&out);
         *self.sh.at.lock().unwrap() = root.text();
         #[cfg(all(unix, not(target_os = "macos")))]
-        let text = ops::located(es, root);
+        let text = fastsearch::located(es, root);
         #[cfg(any(windows, target_os = "macos"))]
         let text = sys::output(&mut c).and_then(|_| fs::read(&out));
         let _ = fs::remove_file(&out);
@@ -863,7 +863,7 @@ impl Walk {
     }
 
     fn go(&mut self, roots: Vec<Hit>, flat: bool) {
-        let es = if self.job.q.everything { ops::es_exe() } else { None };
+        let es = if self.job.q.everything { fastsearch::es_exe() } else { None };
         let loc = if self.job.q.everything && es.is_none() { locate_exe() } else { None };
         for Hit { path: r, far, .. } in roots {
             if let Some(spot) = far {
@@ -1139,7 +1139,7 @@ impl Find {
                 Some((link, dir)) => p.marked_far().map(|it| far::hit(&link, &dir, it)).collect(),
                 None => p.entries.iter().filter(|e| e.selected).map(|e| Hit::at(at.text(&e.name).into())).collect(),
             },
-            es: ops::es_exe().is_some() || locate_exe().is_some(),
+            es: fastsearch::es_exe().is_some() || locate_exe().is_some(),
             fresh: true,
             ..Default::default()
         }
@@ -1391,7 +1391,7 @@ impl Find {
             ui.add_enabled(!self.marked.is_empty(), marked);
         });
         ui.horizontal(|ui| {
-            ui.add_enabled(self.es, egui::Checkbox::new(&mut q.everything, ops::FAST));
+            ui.add_enabled(self.es, egui::Checkbox::new(&mut q.everything, fastsearch::FAST));
             ui.checkbox(&mut q.archives, tr(de, "Auch in Archiven", "In archives too"));
         });
         ui.horizontal(|ui| {

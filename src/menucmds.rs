@@ -379,19 +379,6 @@ impl App {
         }
     }
 
-    fn toggle_branch(&mut self, a: usize) {
-        let on = !self.panels[a].branch;
-        if on && (self.panels[a].tree.is_some() || self.panels[a].zip.is_none() && self.in_zip()) {
-            return;
-        }
-        self.panels[a].branch = on;
-        self.panels[a].x.branch_of.clear();
-        self.panels[a].x.feed.clear();
-        self.panels[a].top = 0;
-        self.rename = None;
-        self.reload();
-    }
-
     #[cfg(any(windows, target_os = "macos"))]
     fn net_drive(&mut self, de: bool, connect: bool) {
         if cfg!(windows) {

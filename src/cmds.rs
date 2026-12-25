@@ -3,10 +3,10 @@
 #[cfg(all(unix, not(target_os = "macos")))]
 use super::trashwin;
 use super::{
-    arcedit, bars, cmd_id, conf_path, copydlg, drive_index, drive_name, egui, find, fsops, ftpcopy, ftpget, ftplink,
-    ftptemp, mech, more, ops, pack, params, picks, places, sys, thumbs, tools, tr, usermenu, watch, App, Arc, Ask,
-    Busy, Cmd, Dlg, Duration, Entry, HashMap, Instant, Job, Key, Out, Panel, Path, PathBuf, Rect, Tree, CMDS_DE,
-    CMDS_EN, KEYS_DE, KEYS_EN,
+    arcedit, bars, cmd_id, complete, conf_path, copydlg, drive_index, drive_name, egui, find, foldersizes, fsops,
+    ftpcopy, ftpget, ftplink, ftptemp, mech, more, pack, params, picks, places, sys, thumbs, tools, tr, usermenu,
+    watch, App, Arc, Ask, Busy, Cmd, Dlg, Duration, Entry, HashMap, Instant, Job, Key, Out, Panel, Path, PathBuf, Rect,
+    Tree, CMDS_DE, CMDS_EN, KEYS_DE, KEYS_EN,
 };
 use crate::raw::{At, Raw};
 use std::collections::HashSet;
@@ -365,8 +365,8 @@ pub struct AppX {
     pub osdrag: Option<super::osdrag::Sys>,
     pub typed: super::dialogs::Typed,
     pub out: Option<super::osdrag::Out>,
-    pub comp: ops::Comp,
-    pub sizes: [Option<ops::Sizes>; 2],
+    pub comp: complete::Comp,
+    pub sizes: [Option<foldersizes::Sizes>; 2],
     /// where the search program's tool was found, once it was looked for
     pub es: Option<Option<PathBuf>>,
     /// the button whose parameters are being asked for

@@ -1,6 +1,6 @@
 //! The two button bars: buttons of the user's own, bar files, and the window that changes them.
 use super::{
-    cmds, conf, ctl, dnd, egui, favs, folder, fsops, icons, more, mpsc, ops, picks, places, pos2, rgb, runas, text, tr,
+    cmds, conf, ctl, dnd, egui, favs, folder, fsops, icons, more, mpsc, picks, places, pos2, rgb, runas, text, tr,
     vec2, Align2, App, Ask, Cmd, Color32, Dlg, FontId, HashMap, Path, PathBuf, Pos2, Rect, Sense, Stroke, StrokeKind,
     Tool, GAP, SIDE, TOOLS,
 };
@@ -238,7 +238,7 @@ pub type FilePic = Result<Option<egui::TextureHandle>, mpsc::Receiver<Option<egu
 /// fail. The button shows the plain picture meanwhile.
 fn ask_pic(ctx: &egui::Context, file: &str) -> mpsc::Receiver<Option<egui::ColorImage>> {
     let (tx, rx) = mpsc::channel();
-    let far = ops::on_net(Path::new(&places::expand(file.trim().trim_matches('"'))));
+    let far = fsops::on_net(Path::new(&places::expand(file.trim().trim_matches('"'))));
     let (ctx, file) = (ctx.clone(), file.to_string());
     let read = move || {
         let _ = tx.send(load_pic(&file));
