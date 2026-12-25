@@ -121,7 +121,8 @@ impl Rig {
         // a job works in a thread: what a click started is done or asks; one with a speed limit is to be seen at work
         let (t, mut worked) = (Instant::now(), false);
         let works = |j: &fsops::Job| j.ask.is_none() && !j.paused && j.conf.rate == 0;
-        while self.app.job.as_ref().is_some_and(works) && t.elapsed() < Duration::from_secs(5) {
+        while self.app.job.as_ref().is_some_and(works) {
+            assert!(t.elapsed() < Duration::from_secs(60), "the job does not end: {:?}", self.labels(Role::Label));
             std::thread::sleep(Duration::from_millis(1));
             self.run(vec![], NONE);
             worked = true;
