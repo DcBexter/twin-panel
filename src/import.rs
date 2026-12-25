@@ -456,6 +456,7 @@ fn rows<const N: usize>(table: &str) -> impl Iterator<Item = ([&str; N], &str)> 
     })
 }
 
+/// Settings that go over as they are.
 fn switches(ini: &Ini, plan: &mut Plan) {
     for ([sec, page], list) in rows(SAME) {
         for (theirs, ours) in pairs(list) {
@@ -466,6 +467,10 @@ fn switches(ini: &Ini, plan: &mut Plan) {
             }
         }
     }
+}
+
+/// Settings of which many stand in one number.
+fn bits(ini: &Ini, plan: &mut Plan) {
     for ([sec, page, theirs], list) in rows(BITS) {
         let Some(v) = ini.num(sec, theirs) else { continue };
         for (bit, ours) in pairs(list) {
@@ -1401,6 +1406,7 @@ fn plan(ini_file: &Path, de: bool, fonts: &[(String, String)]) -> std::io::Resul
     plan.at.install = install;
     ini.follow(|name| Ini::read(&plan.at.file(name)).ok());
     switches(&ini, &mut plan);
+    bits(&ini, &mut plan);
     converted(&ini, &mut plan);
     viewer(&ini, &mut plan);
     colours(&ini, &mut plan);
@@ -1478,15 +1484,9 @@ impl App {
                 self.set.load(key, &all.join(","));
             }
             Put::Remember(field, v) => form::remember(&mut self.set, field, &v),
-            Put::Window(px, max) => {
-                // ponytail: the frame counts as part of the inside, a few points; "Save position" makes it exact
-                let k = if self.x.scale > 0.0 { self.x.scale } else { 1.0 };
-                let [x, y, w, h] = px.map(|n| (n / k).round());
-                let Some(pos) = saved::parse_pos(&format!("{x},{y},{w},{h}")) else { return false };
-                (self.pos, self.x.maxed) = (Some(pos), max);
-            }
+            Put::Window(px, max) => return self.import_window(px, max),
             Put::ModeColumns(title, mut rec) => {
-                if let Some(n) = self.set.recs("cols").iter().position(|r| r[0].eq_ignore_ascii_case(&title)) {
+                if let Some(n) = self.columns_named(&title) {
                     rec[1] = (n + 6).to_string();
                 }
                 return self.import_put(Put::Rec("modes", rec));
@@ -1527,12 +1527,24 @@ impl App {
             Put::View(i, mode) => self.panels[i].mode = mode,
             Put::Tree(i) => self.tree_set(i),
             Put::Columns(i, title) => {
-                let Some(n) = self.set.recs("cols").iter().position(|r| r[0].eq_ignore_ascii_case(&title)) else {
-                    return false;
-                };
+                let Some(n) = self.columns_named(&title) else { return false };
                 (self.panels[i].mode, self.panels[i].x.cols) = (4, n);
             }
         }
+        true
+    }
+
+    /// The place of a column view in the list of them.
+    fn columns_named(&self, title: &str) -> Option<usize> {
+        self.set.recs("cols").iter().position(|r| r[0].eq_ignore_ascii_case(title))
+    }
+
+    fn import_window(&mut self, px: [f32; 4], max: bool) -> bool {
+        // ponytail: the frame counts as part of the inside, a few points; "Save position" makes it exact
+        let k = if self.x.scale > 0.0 { self.x.scale } else { 1.0 };
+        let [x, y, w, h] = px.map(|n| (n / k).round());
+        let Some(pos) = saved::parse_pos(&format!("{x},{y},{w},{h}")) else { return false };
+        (self.pos, self.x.maxed) = (Some(pos), max);
         true
     }
 

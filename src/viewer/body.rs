@@ -417,13 +417,7 @@ impl Viewer {
         let [w, h] = self.pics.size.map(|n| n as f32);
         // a big picture is drawn from a smaller copy, but it counts with its own size
         let orig = if self.turn % 2 == 1 { vec2(h, w) } else { vec2(w, h) };
-        let fit = self.fit && (!self.fit_big || orig.x > rect.width() || orig.y > rect.height());
-        let scale = match self.pscale {
-            _ if fit => (rect.width() / orig.x.max(1.0)).min(rect.height() / orig.y.max(1.0)),
-            Some(s) => s,
-            None if self.fit => 1.0,
-            None => self.zoom.max(25) as f32 / 100.0,
-        };
+        let scale = self.scale_in(rect.size(), orig);
         self.pshown = scale;
         let resp = ui.interact(rect, ui.scope_id().with("pic"), Sense::drag());
         if resp.dragged() {
@@ -445,6 +439,17 @@ impl Viewer {
         let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
         let place = Rect::from_center_size(base + self.pan, size);
         ui.painter().with_clip_rect(rect).image(id, place, uv, Color32::WHITE);
+    }
+
+    /// The scale of a picture of the size `orig` where there is `room`.
+    fn scale_in(&self, room: egui::Vec2, orig: egui::Vec2) -> f32 {
+        let fit = self.fit && (!self.fit_big || orig.x > room.x || orig.y > room.y);
+        match self.pscale {
+            _ if fit => (room.x / orig.x.max(1.0)).min(room.y / orig.y.max(1.0)),
+            Some(s) => s,
+            None if self.fit => 1.0,
+            None => self.zoom.max(25) as f32 / 100.0,
+        }
     }
 
     /// Moves an animation on to the frame due now, and asks for the next repaint when it is due.

@@ -45,6 +45,11 @@ pub struct Start {
 /// The program's own switches with a value in the next argument: their value is not a folder.
 const OWN: [&str; 5] = ["--search", "--screenshot", "--settings", "--set", "--run"];
 
+/// The value of one of the program's own switches.
+pub fn value<'a>(args: &'a [String], switch: &str) -> Option<&'a String> {
+    args.iter().position(|a| a == switch).and_then(|i| args.get(i + 1))
+}
+
 /// What the arguments ask for, from the folder `cwd`. Arguments the program does not know are skipped.
 pub fn parse(args: &[String], cwd: &Path) -> Start {
     let mut s = Start::default();
@@ -128,8 +133,20 @@ impl Start {
     }
 }
 
+/// Answers `--help` and `--version`: where the program was called from, or in a window when it was started from a
+/// shortcut. False = neither is among the arguments.
+pub fn answered(args: &[String]) -> bool {
+    let de = !conf_path().is_some_and(|p| folder::peek(&p).lines().any(|l| l == "lang=en"));
+    let Some(text) = answer(args, de) else { return false };
+    if !print(&text, false) {
+        #[cfg(windows)]
+        super::sys::message("Twin Panel", &text, false);
+    }
+    true
+}
+
 /// What `--help` or `--version` asks for; None = neither is among the arguments.
-pub fn answer(args: &[String], de: bool) -> Option<String> {
+fn answer(args: &[String], de: bool) -> Option<String> {
     let asked = |a: &str| args.iter().skip(1).any(|x| x == a);
     let version = concat!("Twin Panel ", env!("CARGO_PKG_VERSION"));
     if asked("--help") || asked("-h") || (cfg!(windows) && asked("/?")) {
@@ -293,8 +310,20 @@ fn letter() -> Option<PathBuf> {
     conf_path().map(|p| p.with_extension("open"))
 }
 
+/// Whether this start ends here: another copy runs (`other`) and takes the arguments, when they or the settings want
+/// that, or this copy is the `first` one and "only a copy that runs already" was asked for.
+pub fn left_to_other(args: &[String], cwd: &Path, s: &Start, conf: &str, (first, other): (bool, bool)) -> bool {
+    if other && (s.old_copy.is_some() || conf.lines().any(|l| l == "set.operation.nur_1_kopie=1")) {
+        send(args, cwd);
+        #[cfg(any(windows, target_os = "macos"))]
+        show_other();
+        return true;
+    }
+    first && s.old_copy == Some(false)
+}
+
 /// Hands the arguments to the copy that runs.
-pub fn send(args: &[String], cwd: &Path) {
+fn send(args: &[String], cwd: &Path) {
     let Some(file) = letter() else { return };
     let taken = || {
         (0..20).any(|n| {
@@ -383,7 +412,7 @@ pub fn only_copy() -> Result<fs::File, bool> {
 
 /// Brings the window of the copy that is already running to the front.
 #[cfg(any(windows, target_os = "macos"))]
-pub fn show_other() {
+fn show_other() {
     // ponytail: Windows only; on macOS the second copy just ends
     #[cfg(windows)]
     {

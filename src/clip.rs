@@ -735,6 +735,11 @@ impl App {
         if !dropped.is_empty() {
             self.dropped(dropped);
         }
+        self.take_dropped(ctx);
+    }
+
+    /// Opens the window that asks what to do with the files that were dropped, for the side they were dropped on.
+    fn take_dropped(&mut self, ctx: &egui::Context) {
         let Some((_, at)) = &self.x.clip.drop else { return };
         // while files hang on the mouse the window is not told where it is: wait for its first move afterwards
         let wait = Duration::from_millis(150).saturating_sub(at.elapsed());

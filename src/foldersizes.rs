@@ -1,5 +1,5 @@
 //! The sizes of the folders in a list, counted by themselves when the settings ask for that.
-use super::{egui, fastsearch, fsops, mpsc, App, Arc, HashMap, Ordering, Path, PathBuf};
+use super::{egui, fastsearch, fsops, mpsc, App, Arc, Entry, HashMap, Ordering, Panel, Path, PathBuf};
 use crate::raw::At;
 use std::sync::atomic::AtomicBool;
 
@@ -21,6 +21,12 @@ impl Sizes {
         let sizes = Sizes { dir: dir.clone(), rx, stop: stop.clone(), got: HashMap::new(), asked: names.len() };
         std::thread::spawn(move || count_names(&dir, names, es.as_deref(), &stop, own, &tx, &ctx));
         sizes
+    }
+
+    /// The panel shows another folder, or one of its folders was not counted although the count is over.
+    fn outdated(&self, pan: &Panel) -> bool {
+        let new = |e: &Entry| e.is_dir && e.name != ".." && !self.got.contains_key(&e.name);
+        self.dir != pan.dir || self.got.len() == self.asked && pan.entries.iter().any(new)
     }
 }
 
@@ -104,17 +110,13 @@ impl App {
             self.x.sizes[i] = None;
             return;
         }
-        let dirs = || pan.entries.iter().filter(|e| e.is_dir && e.name != "..");
-        let fresh = match &self.x.sizes[i] {
-            Some(s) if s.dir == pan.dir => s.got.len() == s.asked && dirs().any(|e| !s.got.contains_key(&e.name)),
-            _ => true,
-        };
-        if fresh {
+        if self.x.sizes[i].as_ref().is_none_or(|s| s.outdated(pan)) {
             self.x.sizes[i] = None;
             if mode == 1 && fsops::on_net(&pan.dir) {
                 return;
             }
-            let names: Vec<String> = dirs().map(|e| e.name.clone()).collect();
+            let dirs = pan.entries.iter().filter(|e| e.is_dir && e.name != "..");
+            let names: Vec<String> = dirs.map(|e| e.name.clone()).collect();
             self.x.sizes[i] = Some(Sizes::count(pan.dir.clone(), names, es.clone(), mode != 3, ctx.clone()));
         }
         let Some(s) = &mut self.x.sizes[i] else { return };

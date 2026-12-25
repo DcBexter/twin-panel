@@ -1316,6 +1316,18 @@ fn apply_sizes(app: &mut App, a: usize, dir: &Path, sizes: Vec<(String, u64)>) {
     }
 }
 
+/// Whether an item to pack is not in the archive `zip` yet, or (`newer`) only older than the one on the disk.
+fn newcomer<'a>(zip: &'a Path, dir: &'a Path, newer: bool) -> impl FnMut(&(PathBuf, String, bool)) -> bool + 'a {
+    let mut dirs: HashMap<String, Vec<Entry>> = HashMap::new();
+    move |(path, name, is_dir)| {
+        let (pre, leaf) = name.rfind('/').map_or(("", name.as_str()), |i| name.split_at(i + 1));
+        let there = dirs.entry(pre.into()).or_insert_with(|| fsops::list_zip(zip, pre).unwrap_or_default());
+        let old = there.iter().find(|e| e.name.eq_ignore_ascii_case(leaf));
+        let time = |p: &Path| fsops::list_paths(dir, &[p.text()]).first().map_or(0, |e| e.mtime);
+        *is_dir || old.is_none_or(|o| newer && o.mtime < time(path))
+    }
+}
+
 impl App {
     /// Counts the folder that was just marked. A small one is done at once, for a big one the wait window comes.
     pub fn count_one(&mut self, name: &str) {
@@ -1927,17 +1939,7 @@ impl App {
                     "The archive exists already. -o adds and replaces.",
                 )
             }
-            (true, Some(how @ ('s' | 'n'))) => {
-                let mut dirs: HashMap<String, Vec<Entry>> = HashMap::new();
-                items.retain(|(path, name, is_dir)| {
-                    let (pre, leaf) = name.rfind('/').map_or(("", name.as_str()), |i| name.split_at(i + 1));
-                    let there =
-                        dirs.entry(pre.into()).or_insert_with(|| fsops::list_zip(&zip, pre).unwrap_or_default());
-                    let old = there.iter().find(|e| e.name.eq_ignore_ascii_case(leaf));
-                    let time = |p: &Path| fsops::list_paths(t.dir, &[p.text()]).first().map_or(0, |e| e.mtime);
-                    *is_dir || old.is_none_or(|o| how == 'n' && o.mtime < time(path))
-                });
-            }
+            (true, Some(how @ ('s' | 'n'))) => items.retain(newcomer(&zip, t.dir, how == 'n')),
             _ => {}
         }
         if items.is_empty() {

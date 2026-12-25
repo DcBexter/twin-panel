@@ -2007,15 +2007,20 @@ impl Job {
                 self.carry_notes();
                 return true;
             };
-            (self.cleared, self.refused) = (None, None);
-            let res = self.run(&task);
-            let skipped = std::mem::take(&mut self.skipped);
-            // an answer holds for the file it was given for, never for the next one
-            (self.once, self.add) = (None, 0);
-            // what the thread has taken over is settled when it is done
-            if !self.work.busy() {
-                self.settle(task, res, skipped);
-            }
+            self.take_on(task);
+        }
+    }
+
+    /// Does one task here, or gives it to the thread.
+    fn take_on(&mut self, task: Task) {
+        (self.cleared, self.refused) = (None, None);
+        let res = self.run(&task);
+        let skipped = std::mem::take(&mut self.skipped);
+        // an answer holds for the file it was given for, never for the next one
+        (self.once, self.add) = (None, 0);
+        // what the thread has taken over is settled when it is done
+        if !self.work.busy() {
+            self.settle(task, res, skipped);
         }
     }
 

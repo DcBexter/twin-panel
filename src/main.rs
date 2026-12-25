@@ -4524,30 +4524,18 @@ fn main() -> eframe::Result {
     }
     let args: Vec<String> = std::env::args_os().map(|a| a.text()).collect();
     // a window of its own that starts with the search in this folder
-    let search = args
-        .iter()
-        .position(|a| a == "--search")
-        .and_then(|i| args.get(i + 1))
-        .map(|d| raw::path(d))
-        .filter(|d| d.is_dir());
+    let search = startargs::value(&args, "--search").map(|d| raw::path(d)).filter(|d| d.is_dir());
     let cwd = std::env::current_dir().unwrap_or_default();
     let start = startargs::parse(&args, &cwd);
     let _ = start.settings.clone().map(|p| startargs::SETTINGS.set(p));
     let _ = start.servers.clone().map(|p| startargs::SERVERS.set(p));
-    let de = !conf_path().is_some_and(|p| folder::peek(&p).lines().any(|l| l == "lang=en"));
-    if let Some(text) = startargs::answer(&args, de) {
-        let _read = startargs::print(&text, false);
-        #[cfg(windows)]
-        if !_read {
-            // started from a shortcut
-            sys::message("Twin Panel", &text, false);
-        }
+    if startargs::answered(&args) {
         return Ok(());
     }
     std::thread::sleep(Duration::from_secs(start.wait));
-    let shot = args.iter().position(|a| a == "--screenshot").and_then(|i| args.get(i + 1)).map(PathBuf::from);
+    let shot = startargs::value(&args, "--screenshot").map(PathBuf::from);
     // for pictures of the settings window: opens it on this page
-    let page = args.iter().position(|a| a == "--settings").and_then(|i| args.get(i + 1)).cloned();
+    let page = startargs::value(&args, "--settings").cloned();
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("Twin Panel")
         .with_inner_size([1084.0, 761.0])
@@ -4564,18 +4552,9 @@ fn main() -> eframe::Result {
     let lock = (shot.is_none() && !start.new_copy && start.alone.is_none()).then(startargs::only_copy);
     let first = matches!(lock, Some(Ok(_)));
     let updated = args.iter().any(|a| a == update::FLAG);
-    if matches!(lock, Some(Err(true)))
-        && !updated
-        && search.is_none()
-        && (start.old_copy.is_some() || conf.lines().any(|l| l == "set.operation.nur_1_kopie=1"))
-    {
-        startargs::send(&args, &cwd);
-        #[cfg(any(windows, target_os = "macos"))]
-        startargs::show_other();
+    let other = matches!(lock, Some(Err(true))) && !updated && search.is_none();
+    if startargs::left_to_other(&args, &cwd, &start, &conf, (first, other)) {
         return Ok(());
-    }
-    if start.old_copy == Some(false) && first {
-        return Ok(()); // "only a copy that runs already", and there is none
     }
     if shot.is_none() {
         ftptemp::sweep(&std::env::temp_dir(), ftptemp::DAY);
@@ -4585,27 +4564,13 @@ fn main() -> eframe::Result {
         make_shot_dir(path);
     }
     let picture = shot.is_some();
-    let options = || {
-        let (mut viewport, mut options) = (viewport.clone(), eframe::NativeOptions::default());
-        #[cfg(windows)]
-        keys::watch_num_star(&mut options);
-        if picture {
-            (viewport, options) = picture_mode(viewport, options);
-        }
-        options.viewport = viewport;
-        options
-    };
     let done = run_window(
-        options,
+        || window_options(viewport.clone(), picture),
         Box::new(move |cc| {
             setup(&cc.egui_ctx);
             let mut app = App::new(shot);
             if app.shot.is_none() {
-                #[cfg(all(unix, not(target_os = "macos")))]
-                bus::serve(&mut app, &cc.egui_ctx);
-                #[cfg(all(unix, not(target_os = "macos")))]
-                tray::window(cc);
-                app.x.osdrag = osdrag::Sys::new(cc);
+                join_desktop(&mut app, cc);
             }
             apply_args(&mut app, &args, page, search);
             app.look(&cc.egui_ctx);
@@ -4625,6 +4590,26 @@ fn main() -> eframe::Result {
         sys::message("Twin Panel startet nicht", &e.to_string(), true);
     }
     done
+}
+
+/// What other programs can do with the window: call it, find it in the tray, drag files out of it and into it.
+fn join_desktop(app: &mut App, cc: &eframe::CreationContext<'_>) {
+    #[cfg(all(unix, not(target_os = "macos")))]
+    bus::serve(app, &cc.egui_ctx);
+    #[cfg(all(unix, not(target_os = "macos")))]
+    tray::window(cc);
+    app.x.osdrag = osdrag::Sys::new(cc);
+}
+
+fn window_options(mut viewport: egui::ViewportBuilder, picture: bool) -> eframe::NativeOptions {
+    let mut options = eframe::NativeOptions::default();
+    #[cfg(windows)]
+    keys::watch_num_star(&mut options);
+    if picture {
+        (viewport, options) = picture_mode(viewport, options);
+    }
+    options.viewport = viewport;
+    options
 }
 
 fn run_window(options: impl Fn() -> eframe::NativeOptions, app: eframe::AppCreator<'_>) -> eframe::Result {

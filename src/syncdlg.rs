@@ -1235,15 +1235,11 @@ impl SyncWin {
         )
     }
 
-    /// The header and the rows; a click changes the selection or the action of a row.
-    fn list_ui(&mut self, ui: &mut egui::Ui, de: bool, fmt: mech::Fmt) {
-        let vis: Vec<usize> = (0..self.rows.len()).filter(|&i| self.shown(i)).collect();
-        let asym = self.asym_run;
-        let modi = ui.input(|i| i.modifiers);
-        // folder titles and rows as one list of lines of equal height: only the visible ones are laid out
+    /// Folder titles and rows as one list of lines of equal height.
+    fn lines(&self, vis: &[usize]) -> Vec<Line> {
         let mut lines = vec![];
         let mut cur = "";
-        for &i in &vis {
+        for &i in vis {
             let p = parent(&self.rows[i].rel);
             if p != cur {
                 cur = p;
@@ -1253,6 +1249,15 @@ impl SyncWin {
             }
             lines.push(Line::Row(i));
         }
+        lines
+    }
+
+    /// The header and the rows; a click changes the selection or the action of a row.
+    fn list_ui(&mut self, ui: &mut egui::Ui, de: bool, fmt: mech::Fmt) {
+        let vis: Vec<usize> = (0..self.rows.len()).filter(|&i| self.shown(i)).collect();
+        let asym = self.asym_run;
+        let modi = ui.input(|i| i.modifiers);
+        let lines = self.lines(&vis);
         let mut out = ListOut::default();
         let mut area = egui::ScrollArea::vertical().max_height(300.0).auto_shrink([false, false]);
         let jump = self.jump.take().and_then(|j| lines.iter().position(|l| matches!(l, Line::Row(i) if *i == j)));
@@ -1267,7 +1272,7 @@ impl SyncWin {
             };
             let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::hover());
             more::heads(ui, head);
-            // the heads stand over the columns also beside a scroll bar
+            // only the visible lines are laid out; the heads stand over the columns also beside a scroll bar
             let w = area.show_rows(ui, h, lines.len(), |ui, range| {
                 let k = cols(ui.available_width());
                 for line in &lines[range] {
