@@ -2,7 +2,7 @@
 
 - **Rückfragen:** Enter löst den Knopf aus, den du mit Tab ausgewählt hast. Bisher löschte Enter sogar dann, wenn „Nein“ ausgewählt war.
 - **In Archive verschieben:** Lief das im Hintergrund, blieben die Originale manchmal ohne Meldung liegen. Das passiert nicht mehr.
-- **Minimiertes Fenster:** Kopieren, Packen, Prüfsummen und Übertragungen laufen weiter, statt stehen zu bleiben.
+- **Minimiertes Fenster:** Kopieren, Verschieben und die Warteschlange laufen weiter, statt stehen zu bleiben.
 - **Beenden:** Das Programm fragt jetzt auch nach, wenn es noch packt, prüft oder überträgt oder wenn du das minimierte Fenster schließt.
 - **Dateien ersetzen:** Das klappt unter Windows auch, während ein Virenscanner die alte Datei liest.
 - **Netzlaufwerke:** Beim Öffnen großer Ordner auf langsamen Laufwerken friert das Fenster nicht mehr ein, und du kannst abbrechen. Unter Linux gilt das auch für eingehängte Netzlaufwerke.
@@ -17,7 +17,7 @@
 
 - **Questions:** Enter presses the button you selected with Tab. Until now Enter deleted files even when “No” was selected.
 - **Moving into archives:** When this ran in the background, the originals sometimes stayed where they were without a message. This no longer happens.
-- **Minimized window:** Copying, packing, checksums and transfers go on instead of standing still.
+- **Minimized window:** Copying, moving and the queue go on instead of standing still.
 - **Quitting:** The program now also asks when it is still packing, checking or transferring, or when you close the minimized window.
 - **Replacing files:** On Windows this also works while a virus scanner is reading the old file.
 - **Network drives:** The window no longer freezes when you open large folders on slow drives, and you can cancel. On Linux this also applies to mounted network drives.
