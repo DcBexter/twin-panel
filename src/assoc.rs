@@ -1115,7 +1115,7 @@ impl Internal {
         app.save_conf();
     }
 
-    /// Keys of the list: Ctrl+Up/Down move the selected entry, Space edits it unless a text field has the keys.
+    /// In the list Ctrl+Up/Down move the selected entry, and Space edits it unless a text field has the keys.
     fn read_keys(&mut self, ctx: &egui::Context, sub: bool) -> Option<Act> {
         // Space edits unless a text field has the keys (a focused button does not take it away)
         let focus = ctx.egui_wants_keyboard_input();
