@@ -920,7 +920,8 @@ pub fn set_attrs(path: &Path, flags: [Option<bool>; 4]) -> io::Result<()> {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
-        let mut a = fs::symlink_metadata(path)?.file_attributes() & 0x3127;
+        let was = fs::symlink_metadata(path)?.file_attributes() & 0x3127;
+        let mut a = was;
         for (f, bit) in flags.iter().zip([1u32, 0x20, 2, 4]) {
             match f {
                 Some(true) => a |= bit,
@@ -928,7 +929,8 @@ pub fn set_attrs(path: &Path, flags: [Option<bool>; 4]) -> io::Result<()> {
                 None => {}
             }
         }
-        if unsafe { SetFileAttributesW(wide(path).as_ptr(), if a == 0 { 0x80 } else { a }) } == 0 {
+        // writing them takes as long as making a small file, and most files of a copy have the right ones already
+        if a != was && unsafe { SetFileAttributesW(wide(path).as_ptr(), if a == 0 { 0x80 } else { a }) } == 0 {
             return Err(io::Error::last_os_error());
         }
     }
