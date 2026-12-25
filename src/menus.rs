@@ -34,6 +34,10 @@ impl App {
     pub fn context(&mut self, k: u8) {
         let (a, de) = (self.active, self.de);
         let p = &self.panels[a];
+        // the rows are still to come: the menu would be that of the whole folder, not of the file that is meant
+        if p.entries.is_empty() && self.x.watch.hint(a, de).is_some() {
+            return;
+        }
         let local = p.remote.is_none() && p.zip.is_none();
         // the marked files when the cursor is on one of them, else the file under the cursor alone
         let names = match p.cur() {

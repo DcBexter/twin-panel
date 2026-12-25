@@ -530,3 +530,18 @@ fn the_marks_of_a_big_branch_view_stay_in_its_tab() {
     r.wait();
     assert_eq!((r.names(0).len(), r.marked(0).len()), (71, 70));
 }
+
+/// While the rows are still to come there is no menu: it would be that of the whole folder.
+#[test]
+fn no_menu_for_a_folder_whose_rows_are_still_to_come() {
+    let mut r = twins("net-menu", "netz-0/sub");
+    r.app.active = 0;
+    let shut = Shut::new(&r.p("netz-0"));
+    r.app.tab_switch(0, 1);
+    r.key(Key::F10, SHIFT);
+    assert!(r.app.x.watch.reads(0) && r.calm());
+    drop(shut);
+    until(&mut r, |r| !r.app.x.watch.reads(0));
+    r.key(Key::F10, SHIFT);
+    assert!(!r.calm());
+}
