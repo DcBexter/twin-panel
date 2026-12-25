@@ -8,6 +8,7 @@ use super::{
     HashMap, Opts, Panel, Path, Rect, Sense, Stroke, StrokeKind, TOOLS,
 };
 use crate::raw::{At, Raw};
+use rust_bausteine::look;
 use std::cmp::Ordering;
 
 /// The switch that lets the rules pick a view mode for every folder.
@@ -492,7 +493,7 @@ pub fn sort_clicks(ui: &egui::Ui, resp: &egui::Response, de: bool, mode: u8, pan
         let more = ui.input(|i| i.modifiers.command);
         todo.push(if more { Cmd::X(cmds::X::SortMore(mode)) } else { Cmd::Sort(mode) });
     }
-    resp.context_menu(|ui| {
+    look::context_menu(resp, |ui| {
         let rows = [
             (true, tr(de, "Danach sortieren", "Sort by this"), Cmd::Sort(mode)),
             (

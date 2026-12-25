@@ -7,6 +7,7 @@ use super::{
 use crate::raw::{self, Raw};
 use conf::Win;
 use conf_data::Ctl;
+use rust_bausteine::look;
 
 /// Why a setting cannot work in this program or on this system; its control is greyed and says so.
 pub fn limit(key: &str, de: bool) -> Option<&'static str> {
@@ -161,9 +162,9 @@ pub fn menu_rows(ui: &mut egui::Ui, items: &[MenuItem], lists: &Lists, run: &mut
                     ui.close();
                 }
             }
-            MenuItem::Sub(t, sub) => drop(ui.menu_button(t.as_str(), |ui| menu_rows(ui, sub, lists, run))),
+            MenuItem::Sub(t, sub) => drop(look::menu_button(ui, t.as_str(), |ui| menu_rows(ui, sub, lists, run))),
             MenuItem::List(t, k) if t.is_empty() => list_rows(ui, lists, *k, run),
-            MenuItem::List(t, k) => drop(ui.menu_button(t.as_str(), |ui| list_rows(ui, lists, *k, run))),
+            MenuItem::List(t, k) => drop(look::menu_button(ui, t.as_str(), |ui| list_rows(ui, lists, *k, run))),
         }
     }
 }
@@ -196,11 +197,11 @@ pub fn menu_bar(
                 }
                 resp
             }
-            MenuItem::Sub(t, sub) => ui.menu_button(t.as_str(), |ui| menu_rows(ui, sub, lists, run)).response,
+            MenuItem::Sub(t, sub) => look::menu_button(ui, t.as_str(), |ui| menu_rows(ui, sub, lists, run)).response,
             MenuItem::List(t, k) => {
                 let own = [tr(de, "Starter", "Start"), tr(de, "Favoriten", "Favourites")][*k];
                 let title = if t.is_empty() { own } else { t };
-                ui.menu_button(title, |ui| list_rows(ui, lists, *k, run)).response
+                look::menu_button(ui, title, |ui| list_rows(ui, lists, *k, run)).response
             }
         };
         first = first.or(Some(resp.id));

@@ -2,6 +2,7 @@
 //! remember what was typed, three-state boxes, tabs and a folder chooser on top of a window.
 use super::more;
 use super::{conf, egui, App, Dlg, Path, PathBuf, Tree};
+use rust_bausteine::look;
 
 /// How many entries an input field keeps (the drop-down list of the field).
 pub const HISTORY: usize = 20;
@@ -75,7 +76,7 @@ pub fn field(
         let te = ui.add(egui::TextEdit::singleline(text).id_salt(id).desired_width(width - 22.0));
         more::describe(&te, name);
         ui.add_enabled_ui(!hist.is_empty(), |ui| {
-            ui.menu_button("▼", |ui| {
+            look::menu_button(ui, "▼", |ui| {
                 ui.set_max_width(width.max(240.0));
                 for h in hist {
                     if ui.button(h).clicked() {

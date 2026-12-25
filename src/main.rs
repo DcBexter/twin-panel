@@ -2705,12 +2705,12 @@ impl App {
                 let title = tr(self.de, de, en);
                 if i + 1 == MENUS.len() {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let resp = ui.menu_button(title, |ui| self.menu_items(ui, items)).response;
+                        let resp = look::menu_button(ui, title, |ui| self.menu_items(ui, items)).response;
                         as_item(ui, resp);
                         self.update_button(ui);
                     });
                 } else {
-                    let resp = ui.menu_button(title, |ui| self.menu_items(ui, items)).response;
+                    let resp = look::menu_button(ui, title, |ui| self.menu_items(ui, items)).response;
                     if i == 0 {
                         self.x.menu = Some(resp.id);
                     }
@@ -2921,15 +2921,17 @@ impl App {
     fn cmd_hist_menu(&mut self, resp: &egui::Response) {
         let de = self.de;
         egui::Popup::menu(resp).show(|ui| {
-            if self.cmd_hist.is_empty() {
-                ui.label(tr(de, "(leer)", "(empty)"));
-            }
-            for h in self.cmd_hist.iter().take(mech::COMBO_ITEMS) {
-                if ui.button(h.as_str()).clicked() {
-                    self.cmdline = h.clone();
-                    ui.close(); // also when it was not the mouse that chose
+            look::menu_rows(ui, Some(resp.rect), |ui| {
+                if self.cmd_hist.is_empty() {
+                    ui.label(tr(de, "(leer)", "(empty)"));
                 }
-            }
+                for h in self.cmd_hist.iter().take(mech::COMBO_ITEMS) {
+                    if ui.button(h.as_str()).clicked() {
+                        self.cmdline = h.clone();
+                        ui.close(); // also when it was not the mouse that chose
+                    }
+                }
+            })
         });
     }
 
@@ -3194,9 +3196,11 @@ impl App {
     /// The drop-down list of the drive box: one entry per drive.
     fn drive_menu(&mut self, resp: &egui::Response, i: usize) {
         egui::Popup::menu(resp).id(egui::Id::unique(("drives", i))).show(|ui| {
-            self.drive_rows(ui, i);
-            #[cfg(all(unix, not(target_os = "macos")))]
-            self.mount_items(ui, i);
+            look::menu_rows(ui, Some(resp.rect), |ui| {
+                self.drive_rows(ui, i);
+                #[cfg(all(unix, not(target_os = "macos")))]
+                self.mount_items(ui, i);
+            })
         });
     }
 
@@ -3328,7 +3332,7 @@ impl App {
             if resp.clicked() || close {
                 tab_hit = Some((k, close));
             }
-            resp.context_menu(|ui| {
+            look::context_menu(&resp, |ui| {
                 for item in cmds::TAB_MENU {
                     if ui.button(tr(de, item.0, item.1)).clicked() {
                         tab_cmd = Some((k, item.2));
@@ -3430,18 +3434,20 @@ impl App {
             self.x.hist_scroll = true;
         }
         egui::Popup::menu(&resp).show(|ui| {
-            let thin = self.set.on("verlauf.verzeichnisverlauf_ausduenne");
-            let pan = &self.panels[i];
-            let rows = wired::hist_rows(&pan.hist, pan.hist_pos, &self.x.often, &self.set, thin);
-            if let Some(d) = wired::hist_menu(ui, &rows, &self.set, &mut self.x.hist_scroll) {
-                self.go = Some((i, d));
-            }
-            ui.separator();
-            if ui.button(tr(de, "Suchen und aufräumen...", "Search and tidy up...")).clicked() {
-                self.active = i;
-                todo.push(Cmd::X(cmds::X::Go(9)));
-                ui.close();
-            }
+            look::menu_rows(ui, Some(resp.rect), |ui| {
+                let thin = self.set.on("verlauf.verzeichnisverlauf_ausduenne");
+                let pan = &self.panels[i];
+                let rows = wired::hist_rows(&pan.hist, pan.hist_pos, &self.x.often, &self.set, thin);
+                if let Some(d) = wired::hist_menu(ui, &rows, &self.set, &mut self.x.hist_scroll) {
+                    self.go = Some((i, d));
+                }
+                ui.separator();
+                if ui.button(tr(de, "Suchen und aufräumen...", "Search and tidy up...")).clicked() {
+                    self.active = i;
+                    todo.push(Cmd::X(cmds::X::Go(9)));
+                    ui.close();
+                }
+            })
         });
     }
 

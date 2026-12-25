@@ -190,7 +190,10 @@ impl Rig {
         let ids = |r: &Rig| -> Vec<NodeId> {
             let all = r.nodes.iter();
             let hit = all.filter(|(_, n)| n.role() == Role::Button && !n.is_disabled() && entry(n, item));
-            hit.map(|x| x.0).collect()
+            let mut hit: Vec<_> = hit.collect();
+            // "Verzeichnisbaum" is the start of "Verzeichnisbaum daneben" below it, too
+            hit.sort_by(|a, b| a.1.bounds().map(|r| r.y0).partial_cmp(&b.1.bounds().map(|r| r.y0)).unwrap());
+            hit.into_iter().map(|x| x.0).collect()
         };
         let before = ids(self);
         self.click(Role::MenuItem, title, 0);
