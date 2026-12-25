@@ -4387,6 +4387,9 @@ impl eframe::App for App {
         if !files.is_empty() {
             self.dropped(files);
         }
+        if raw.viewport_id == egui::ViewportId::ROOT && dialogs::after_tab(&mut self.x.typed, &mut raw.events) {
+            ctx.request_repaint();
+        }
     }
 
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {

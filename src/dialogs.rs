@@ -65,6 +65,19 @@ type Yes = Option<Box<dyn FnOnce(&mut App)>>;
 /// The action a choice runs with the option picked.
 type Then = Option<Box<dyn FnOnce(&mut App, usize)>>;
 
+/// Tab moves the focus once a frame, and only for the frames after it: what was typed behind it in the same one waits
+/// in `late` for the next. Without that a quick "Tab, Enter" pressed the button before "No". True = something waits.
+pub fn after_tab(late: &mut Vec<egui::Event>, events: &mut Vec<egui::Event>) -> bool {
+    if !late.is_empty() {
+        events.splice(0..0, late.drain(..));
+    }
+    let tab = |e: &egui::Event| matches!(e, egui::Event::Key { key: egui::Key::Tab, pressed: true, .. });
+    if let Some(n) = events.iter().position(tab) {
+        *late = events.split_off(n + 1);
+    }
+    !late.is_empty()
+}
+
 /// Enter was pressed and means the OK button of the window in front. A button that has the focus takes it for
 /// itself ("No", "Cancel"), and so does every other control but a text field.
 pub fn enter(ctx: &egui::Context) -> bool {
@@ -280,6 +293,30 @@ mod tests {
             r.key(Key::Enter, NONE);
             r.wait();
             assert!(r.calm() && !r.has("a.txt"), "{yes:?}");
+        }
+    }
+
+    /// A busy computer hands over several keys at once.
+    #[test]
+    fn keys_of_one_frame_keep_their_order() {
+        for (tabs, gone) in [(0, true), (2, true), (3, false), (4, false)] {
+            let mut r = Rig::new("enter-quick", &[("a.txt", "a")]);
+            r.on("a.txt");
+            r.key(Key::Delete, SHIFT);
+            let press =
+                |key| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: NONE };
+            let mut keys = vec![press(Key::Tab); tabs];
+            keys.push(press(Key::Enter));
+            let mut late = vec![];
+            loop {
+                let more = after_tab(&mut late, &mut keys);
+                r.run(std::mem::take(&mut keys), NONE);
+                if !more {
+                    break;
+                }
+            }
+            r.wait();
+            assert!(r.calm() && r.has("a.txt") != gone, "{tabs}");
         }
     }
 
