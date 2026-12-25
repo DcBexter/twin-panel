@@ -1,7 +1,7 @@
 ## Neu
 
-- **Weniger Arbeitsspeicher:** Das Programm braucht deutlich weniger Arbeitsspeicher und ist etwas kleiner.
+- **Schneller da, weniger Arbeitsspeicher:** Das Fenster öffnet sich schneller, und das Programm braucht deutlich weniger Arbeitsspeicher.
 
 ## New
 
-- **Less memory:** The program needs much less memory and is a little smaller.
+- **Opens faster, less memory:** The window opens faster, and the program needs much less memory.
