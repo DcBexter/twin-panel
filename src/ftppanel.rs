@@ -555,6 +555,7 @@ impl App {
         let title = tr(self.de, "Befehl an den Server", "Command to the server");
         self.ftp_spawn(title, move |stop, _| match link.run(stop, |c| c.raw(&line)) {
             Ok(said) => Out::Msg(title.into(), said, false),
+            Err(_) if stop.load(Relaxed) => work::fail(cancelled()),
             Err(e) => Out::Err(e.to_string()),
         });
     }

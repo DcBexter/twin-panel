@@ -5,8 +5,8 @@ use super::trashwin;
 use super::{
     address, arcedit, bars, cmd_id, complete, conf_path, copydlg, drive_index, drive_name, egui, find, foldersizes,
     fsops, ftpcopy, ftpget, ftplink, ftptemp, mech, more, pack, params, picks, sys, thumbs, tools, tr, usermenu, watch,
-    App, Arc, Ask, Busy, Cmd, Dlg, Duration, Entry, HashMap, Instant, Job, Key, Out, Panel, Path, PathBuf, Rect, Tree,
-    CMDS_DE, CMDS_EN, KEYS_DE, KEYS_EN,
+    work, App, Arc, Ask, Busy, Cmd, Dlg, Duration, Entry, HashMap, Instant, Job, Key, Out, Panel, Path, PathBuf, Rect,
+    Tree, CMDS_DE, CMDS_EN, KEYS_DE, KEYS_EN,
 };
 use crate::raw::{At, Raw};
 use std::collections::HashSet;
@@ -1096,10 +1096,6 @@ fn quoted(s: String) -> String {
     } else {
         s
     }
-}
-
-fn fail(e: io::Error) -> Out {
-    Out::Err(e.to_string())
 }
 
 /// Splits at blanks; text in quotes stays together.
@@ -2447,7 +2443,7 @@ impl App {
         let t = title.to_string();
         self.spawn(title, move |_, _| match sys::open_files() {
             Ok(text) => Out::Msg(t, text, false),
-            Err(e) => fail(e),
+            Err(e) => work::fail(e),
         });
     }
 
@@ -2766,7 +2762,7 @@ impl App {
         self.spawn(tr(self.de, "Verzeichnisse vergleichen", "Compare directories"), move |stop, _| {
             let rows = match tools::sync_plan(&l, &r, true, stop) {
                 Ok(rows) => rows,
-                Err(e) => return fail(e),
+                Err(e) => return work::fail(e),
             };
             let sets = differing_tops(rows, how);
             Out::Then(Box::new(move |app: &mut App| {

@@ -963,3 +963,17 @@ fn a_command_without_files_says_what_is_missing() {
     r.key(Key::F5, NONE);
     assert!(crate::copydlg::copy_of(&r.app.dlg).is_some());
 }
+
+/// Cancelling is no error: no message comes up. The folders differ, so none would come at the end either.
+#[test]
+fn a_comparison_that_is_cancelled_says_nothing() {
+    let names: Vec<String> = (0..300).map(|n| format!("in/{n}/a.txt")).collect();
+    let files: Vec<(&str, &str)> = names.iter().map(|n| (n.as_str(), "x")).chain([("out/", "")]).collect();
+    let mut r = Rig::new("compare-cancel", &files);
+    r.go(0, "in");
+    r.go(1, "out");
+    r.app.cmp_sub(0);
+    r.app.busy.as_ref().unwrap().stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    r.wait();
+    assert!(r.calm(), "{:?}", r.said());
+}
