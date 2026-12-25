@@ -9,9 +9,18 @@ cargo fmt
 cargo clippy --all-targets -- -D warnings
 ```
 
-Unter Linux brauchen einige Archivtests `bsdtar` (Debian/Ubuntu: `libarchive-tools`).
+Unter Linux brauchen einige Archivtests `bsdtar` (Debian/Ubuntu: `libarchive-tools`). Unter Windows übersetzt `cargo` nur den Windows-Teil: Was allein für Linux gilt, prüft man dort oder überlässt es der CI im PR.
 
 Für Bilder der Oberfläche: `twin-panel --screenshot bild.png`, wahlweise mit `--set schluessel=wert`, `--settings farben` (Kennung einer Seite aus `src/conf_data.rs`) oder `--run cm_PackFiles`.
+
+## Aufbau
+
+Fast jedes Modul in `src/` sagt in seinen ersten Zeilen, wofür es da ist. Zum Einstieg:
+
+- `main.rs`: Fenster, Menüs und die beiden Seiten. `cmds.rs`: alle Befehle mit ihren Namen (`cm_…`).
+- `fsops.rs` und `filejob.rs`: Dateien lesen, kopieren, verschieben, löschen. `work.rs`: was länger dauert und deshalb in einem Thread läuft.
+- `conf_data.rs`: Seiten und Vorgaben der Einstellungen. `conf.rs`: ihr Fenster.
+- `e2e*.rs`: Tests, die das ganze Programm ohne sichtbares Fenster bedienen.
 
 ## Prüfungen
 
