@@ -19,7 +19,7 @@ concurrency:
 
 jobs:
   version:
-    uses: DcBexter/rust-bausteine/.github/workflows/rust-vorbereiten.yml@df19234e72517fc370743f31924ac52605660097 # v0.4.5
+    uses: DcBexter/rust-bausteine/.github/workflows/rust-vorbereiten.yml@11a000904381c32b9431c609571d5e859f18a812 # v0.4.10
     with:
       veroeffentlichen: ${{ inputs.veroeffentlichen }}
 
@@ -32,7 +32,7 @@ jobs:
   pakete:
     needs: version
     if: needs.version.outputs.bauen == 'true'
-    uses: DcBexter/rust-bausteine/.github/workflows/rust-pakete.yml@df19234e72517fc370743f31924ac52605660097 # v0.4.5
+    uses: DcBexter/rust-bausteine/.github/workflows/rust-pakete.yml@11a000904381c32b9431c609571d5e859f18a812 # v0.4.10
     with:
       name: Twin Panel
       programm: twin-panel
@@ -45,7 +45,7 @@ jobs:
     needs: [version, test, pakete]
     permissions:
       contents: write
-    uses: DcBexter/rust-bausteine/.github/workflows/rust-release.yml@df19234e72517fc370743f31924ac52605660097 # v0.4.5
+    uses: DcBexter/rust-bausteine/.github/workflows/rust-release.yml@11a000904381c32b9431c609571d5e859f18a812 # v0.4.10
     with:
       name: Twin Panel
       tag: ${{ needs.version.outputs.tag }}
@@ -55,7 +55,6 @@ jobs:
     permissions:
       contents: write
       pull-requests: write
-      actions: write
-    uses: DcBexter/rust-bausteine/.github/workflows/rust-aufraeumen.yml@df19234e72517fc370743f31924ac52605660097 # v0.4.5
+    uses: DcBexter/rust-bausteine/.github/workflows/rust-aufraeumen.yml@11a000904381c32b9431c609571d5e859f18a812 # v0.4.10
     with:
       tag: ${{ needs.version.outputs.tag }}
