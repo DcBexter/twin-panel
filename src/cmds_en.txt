@@ -72,3 +72,4 @@ twin-panel folder1 folder2  left and right; also an archive, file, tab file, ftp
 /I=file  other settings      /F=file  other FTP connections
 /M=0 /M=1 /M=2  light, like the system, dark      /D=5  only after five seconds
 Instead of / you can write --, for example --L=folder.
+--help  shows this list      --version  the version

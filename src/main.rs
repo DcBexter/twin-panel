@@ -2660,17 +2660,20 @@ impl App {
         let Some(path) = &self.shot else { return };
         self.frames += 1;
         if self.frames == 120 {
-            let (path, state) = (path.clone(), self.shot_state.clone());
+            let (path, state, de) = (path.clone(), self.shot_state.clone(), self.de);
             ctx.request_screenshot(move |img: Arc<egui::ColorImage>| {
-                let ok = image::save_buffer(
+                let done = image::save_buffer(
                     &path,
                     img.as_raw(),
                     img.resolution()[0] as u32,
                     img.resolution()[1] as u32,
                     image::ExtendedColorType::Rgba8,
-                )
-                .is_ok();
-                state.store(if ok { 1 } else { 2 }, Ordering::SeqCst);
+                );
+                if let Err(e) = &done {
+                    let what = tr(de, "Das Bild ließ sich nicht speichern", "The picture could not be saved");
+                    startargs::print(&own_words(&format!("{what}: {}\n{e}", path.display()), de), true);
+                }
+                state.store(if done.is_ok() { 1 } else { 2 }, Ordering::SeqCst);
             });
         }
         match self.shot_state.load(Ordering::SeqCst) {
@@ -4509,6 +4512,16 @@ fn main() -> eframe::Result {
     let start = startargs::parse(&args, &cwd);
     let _ = start.settings.clone().map(|p| startargs::SETTINGS.set(p));
     let _ = start.servers.clone().map(|p| startargs::SERVERS.set(p));
+    let de = !conf_path().is_some_and(|p| folder::peek(&p).lines().any(|l| l == "lang=en"));
+    if let Some(text) = startargs::answer(&args, de) {
+        let _read = startargs::print(&text, false);
+        #[cfg(windows)]
+        if !_read {
+            // started from a shortcut
+            sys::message("Twin Panel", &text, false);
+        }
+        return Ok(());
+    }
     std::thread::sleep(Duration::from_secs(start.wait));
     let shot = args.iter().position(|a| a == "--screenshot").and_then(|i| args.get(i + 1)).map(PathBuf::from);
     // for pictures of the settings window: opens it on this page
@@ -4587,7 +4600,7 @@ fn main() -> eframe::Result {
     // without a console the error would stay unseen
     #[cfg(windows)]
     if let Err(e) = &done {
-        sys::message("Twin Panel startet nicht", &e.to_string());
+        sys::message("Twin Panel startet nicht", &e.to_string(), true);
     }
     done
 }

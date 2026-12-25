@@ -189,16 +189,18 @@ pub(crate) fn wide(s: impl AsRef<std::ffi::OsStr>) -> Vec<u16> {
     s.as_ref().encode_wide().chain([0]).collect()
 }
 
-/// A window of Windows itself with an error, for when there is none of this program.
+/// A window of Windows itself with an error or just a text, for when there is none of this program.
 #[cfg(windows)]
-pub fn message(title: &str, text: &str) {
+pub fn message(title: &str, text: &str, error: bool) {
     #[link(name = "user32")]
     extern "system" {
         fn MessageBoxW(owner: isize, text: *const u16, title: *const u16, kind: u32) -> i32;
     }
     const ICON_ERROR: u32 = 0x10;
+    const ICON_INFORMATION: u32 = 0x40;
+    let icon = if error { ICON_ERROR } else { ICON_INFORMATION };
     // SAFETY: both texts end with 0 and live until the window is closed
-    unsafe { MessageBoxW(0, wide(text).as_ptr(), wide(title).as_ptr(), ICON_ERROR) };
+    unsafe { MessageBoxW(0, wide(text).as_ptr(), wide(title).as_ptr(), icon) };
 }
 
 fn no() -> io::Error {

@@ -127,6 +127,75 @@ impl Start {
     }
 }
 
+/// What `--help` or `--version` asks for; None = neither is among the arguments.
+pub fn answer(args: &[String], de: bool) -> Option<String> {
+    let asked = |a: &str| args.iter().skip(1).any(|x| x == a);
+    let version = concat!("Twin Panel ", env!("CARGO_PKG_VERSION"));
+    if asked("--help") || asked("-h") || (cfg!(windows) && asked("/?")) {
+        let all = if de { super::CMDS_DE } else { super::CMDS_EN };
+        // the last part of the help on the commands, without its heading
+        let start = all.find("\ntwin-panel ").map_or("", |at| &all[at..]);
+        return Some(format!("{version}\n{}", start.trim_end()));
+    }
+    asked("--version").then(|| version.to_string())
+}
+
+/// Writes a text to where the program was called from: its output or, on Windows, the console of the caller, which a
+/// program with a window has to ask for. False = there is nobody to read it.
+pub fn print(text: &str, error: bool) -> bool {
+    use std::io::Write;
+    #[cfg(windows)]
+    if !piped(error) {
+        return console(text);
+    }
+    match error {
+        true => writeln!(std::io::stderr(), "{text}").is_ok(),
+        false => writeln!(std::io::stdout(), "{text}").is_ok(),
+    }
+}
+
+/// The output goes to a file or another program.
+#[cfg(windows)]
+fn piped(error: bool) -> bool {
+    use std::os::windows::io::AsRawHandle;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetFileType(file: *mut std::ffi::c_void) -> u32;
+    }
+    const DISK: u32 = 1;
+    const PIPE: u32 = 3;
+    let to = if error { std::io::stderr().as_raw_handle() } else { std::io::stdout().as_raw_handle() };
+    // SAFETY: only asks what kind of handle this is; none at all is "unknown"
+    matches!(unsafe { GetFileType(to) }, DISK | PIPE)
+}
+
+#[cfg(windows)]
+fn console(text: &str) -> bool {
+    use std::os::windows::io::AsRawHandle;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn AttachConsole(process: u32) -> i32;
+        fn WriteConsoleW(
+            to: *mut std::ffi::c_void,
+            text: *const u16,
+            len: u32,
+            done: *mut u32,
+            none: *mut std::ffi::c_void,
+        ) -> i32;
+    }
+    const PARENT: u32 = u32::MAX;
+    // SAFETY: takes a number only. It fails where the caller has no console: then the next line fails, too
+    unsafe { AttachConsole(PARENT) };
+    let Ok(out) = std::fs::File::options().read(true).write(true).open("CONOUT$") else { return false };
+    // the prompt of the shell stands there already
+    let text: Vec<u16> = format!("\n{text}\n").replace('\n', "\r\n").encode_utf16().collect();
+    let mut done = 0;
+    // SAFETY: the text lives through the call and its length is right
+    unsafe {
+        WriteConsoleW(out.as_raw_handle(), text.as_ptr(), text.len() as u32, &mut done, std::ptr::null_mut()) != 0
+    }
+}
+
 /// Shows what the arguments ask for.
 pub fn apply(app: &mut App, s: &Start) {
     if let Some(m) = s.dark {
@@ -299,6 +368,24 @@ pub fn frame(app: &mut App, ctx: &egui::Context) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn help_and_version_are_answered_and_nothing_else() {
+        let ask = |a: &str, de| answer(&["twin-panel".into(), a.into()], de);
+        for de in [true, false] {
+            let help = ask("--help", de).unwrap();
+            for part in ["Twin Panel ", "\ntwin-panel ", "/L=", "/M=0", "--version"] {
+                assert!(help.contains(part), "{part}");
+            }
+            assert!(!help.contains("cm_"), "only what belongs to the start");
+            assert_eq!(ask("-h", de), Some(help));
+        }
+        assert_eq!(ask("/?", true).is_some(), cfg!(windows));
+        assert_eq!(ask("--version", true).unwrap().lines().count(), 1);
+        for a in ["--L=x", "/S", "folder", "--quatsch"] {
+            assert_eq!(ask(a, true), None);
+        }
+    }
 
     #[test]
     fn switches_and_folders_are_read_and_the_programs_own_values_are_not_folders() {
