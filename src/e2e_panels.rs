@@ -574,6 +574,45 @@ fn columns_and_trees_get_wider_with_the_mouse() {
 }
 
 #[test]
+fn the_main_window_follows_the_font() {
+    let mut r = Rig::plain("panel-font", &[("a.txt", "1")]);
+    r.size = egui::vec2(1500.0, 761.0);
+    let wide = |r: &Rig, col: &str| r.find(Role::ColumnHeader, col, 0).unwrap().1.width();
+    // how many times the text goes into its column; what the font of this test needs is no matter of the program
+    let room = |r: &Rig, col: &str, s: &str| {
+        let font = more::font_n(0);
+        wide(r, col) / r.ctx.fonts_mut(|f| f.layout_no_wrap(s.into(), font, more::pal().ink).size().x)
+    };
+    let all = |r: &Rig| [room(r, "Datum", "24.12.2026 05:42"), room(r, "Attr.", "-a--"), room(r, "Größe", "<DIR>")];
+    r.font("9");
+    let (date, normal) = (wide(&r, "Datum"), all(&r));
+    for pt in ["12", "15", "20"] {
+        r.font(pt);
+        let line = r.ctx.fonts_mut(|f| f.row_height(&more::font_n(1)));
+        let bar = r.nodes.iter().find(|n| n.1.role() == Role::MenuBar).unwrap().1.bounds().unwrap();
+        assert!((bar.y1 - bar.y0) as f32 >= line, "{pt} pt: a menu of {bar:?} for lines of {line}");
+        for name in ["F5 Kopieren", ".."] {
+            let b = r.find(Role::Button, name, 0).unwrap().1;
+            assert!(b.height() >= line, "{pt} pt: {name} has {b:?} for lines of {line}");
+        }
+        let now = all(&r);
+        assert!(now.iter().zip(normal).all(|(a, b)| *a > 0.95 * b), "{pt} pt: {now:?} instead of {normal:?}");
+    }
+    // the mouse moves a column: the others stay where the font had put them
+    let big = wide(&r, "Datum");
+    let from = at(&r, Role::Splitter, "Spaltenbreite", 0);
+    drag(&mut r, PointerButton::Primary, from, from - vec2(30.0, 0.0), NONE);
+    r.settle();
+    assert!((wide(&r, "Datum") - big).abs() < 3.0, "{} instead of {big}", wide(&r, "Datum"));
+    // a width of the user's own is none of the font's business
+    for (k, v) in more::STOPS.iter().zip(["171", "222", "224", "277"]) {
+        r.set(k, v);
+    }
+    let own = wide(&r, "Datum");
+    assert!(own < big && (own - date).abs() < 4.0, "{own} instead of {date}");
+}
+
+#[test]
 fn a_big_branch_shows_its_first_files_and_then_all() {
     let mut r = Rig::plain("panel-branch", &[("a/1.txt", "1"), ("a/b/2.txt", "1"), ("c/3.txt", "1"), ("4.txt", "1")]);
     #[cfg(unix)]
@@ -591,6 +630,32 @@ fn a_big_branch_shows_its_first_files_and_then_all() {
     r.wait();
     assert_eq!((r.names(0).len(), r.cur(0), r.marked(0)), (6, "4.txt", vec!["4.txt"]));
     assert!(r.calm());
+    // a slow drive: the window goes on with what came in time
+    let dir = r.p("");
+    assert!(matches!(first_files(&dir, false, Duration::ZERO), Ok((v, true)) if v.is_empty()));
+    assert!(matches!(first_files(&dir, false, Duration::from_secs(60)), Ok((v, false)) if v.len() == 5));
+    // too many files for the window: it shows the first ones; read again it keeps its rows until all are there
+    for n in 0..60 {
+        std::fs::create_dir(r.p(&format!("d{n:02}"))).unwrap();
+        std::fs::write(r.p(&format!("d{n:02}/x.txt")), "x").unwrap();
+    }
+    let part = |r: &Rig| r.labels(Role::Label).iter().any(|l| l.starts_with("Liste unvollständig – "));
+    r.app.reload();
+    // the rest is not read, as after "Abbrechen"
+    r.app.panels[0].x.cut = false;
+    r.settle();
+    assert!(part(&r), "{:?}", r.labels(Role::Label));
+    r.app.reload();
+    r.wait();
+    assert_eq!(r.names(0).len(), 66);
+    assert!(!part(&r));
+    let first = format!("d00{}x.txt", std::path::MAIN_SEPARATOR);
+    r.on(&first);
+    r.mark(&["4.txt", &first]);
+    r.app.reread(0, false);
+    assert_eq!((r.names(0).len(), r.cur(0), r.marked(0).len()), (66, first.as_str(), 2));
+    r.wait();
+    assert_eq!((r.names(0).len(), r.cur(0), r.marked(0).len()), (66, first.as_str(), 2));
 }
 
 #[test]
@@ -813,12 +878,19 @@ fn locked_tabs_close_after_a_question() {
     for d in ["a", "b"] {
         run(&mut r, "cm_OpenNewTab");
         r.go(0, d);
+        r.app.panels[0].x.title = format!("title {d}"); // without one the title is the folder too
     }
     run(&mut r, "cm_ToggleLockCurrentTab");
     r.app.tab_switch(0, 0);
     run(&mut r, "cm_SrcTabsList 1");
-    let dir = r.p("a").display().to_string();
-    assert!(r.nodes.iter().any(|n| n.1.label().is_some_and(|l| l.eq_ignore_ascii_case(&dir))), "folders, not titles");
+    // the list leaves out the middle of a long path
+    let dir = r.p("a").display().to_string().to_lowercase();
+    let is_dir = |l: &&str| match l.to_lowercase().split_once('…') {
+        Some((head, tail)) => head.len() > 3 && tail.len() > 3 && dir.starts_with(head) && dir.ends_with(tail),
+        None => l.to_lowercase() == dir,
+    };
+    let rows = r.labels(Role::Button);
+    assert!(rows.iter().any(is_dir), "folders, not titles: {rows:?}");
     r.key(Key::Escape, NONE);
     run(&mut r, "cm_CloseAllTabs 3");
     assert_eq!(r.app.tabs[0].len(), 3);
@@ -876,4 +948,18 @@ fn text_in_files_filters_colours_and_picks_views() {
     assert!(r.app.panels[0].tree.is_some());
     r.app.mode_set(0, 1);
     assert!(r.app.panels[0].tree.is_none());
+}
+
+/// On the row [..] with nothing marked there is nothing to copy or delete: the window says so.
+#[test]
+fn a_command_without_files_says_what_is_missing() {
+    let mut r = Rig::new("nothing-marked", &[("a.txt", "1")]);
+    let hint = "Bitte zuerst Dateien markieren oder den Cursor auf eine Datei stellen.";
+    for (key, with) in [(Key::F5, NONE), (Key::F6, NONE), (Key::F8, NONE), (Key::F5, ALT), (Key::M, CTRL)] {
+        r.key(key, with);
+        assert_eq!(r.said(), ("Nichts markiert".into(), hint.into()), "{key:?}");
+    }
+    r.key(Key::ArrowDown, NONE);
+    r.key(Key::F5, NONE);
+    assert!(crate::copydlg::copy_of(&r.app.dlg).is_some());
 }

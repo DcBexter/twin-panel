@@ -491,6 +491,7 @@ pub fn job_scope(de: bool, job: &Job) -> Option<String> {
 /// itself would not be told to draw, so it could not look after its own return.
 #[cfg(windows)]
 pub mod tray {
+    use crate::sys::wide;
     use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering::Relaxed};
 
     // what the system reads from these records, the program itself never reads back
@@ -592,10 +593,6 @@ pub mod tray {
     static REBORN: AtomicU32 = AtomicU32::new(0);
     const CLICK: u32 = 0x8000 + 1;
     pub const CLASS: &str = "TwinPanelTray";
-
-    fn wide(s: &str) -> Vec<u16> {
-        s.encode_utf16().chain([0]).collect()
-    }
 
     /// Called from the thread that owns the window.
     pub fn set(on: bool, _de: bool) {

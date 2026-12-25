@@ -540,7 +540,14 @@ fn cols_header(cx: &ColsCx, head: Rect, pan: &Panel, todo: &mut Vec<Cmd>) {
             more::raise(p, b);
         }
         let tx = x0 + 2.0 + sort_mark(p, pos2(x0, head.top()), pan, mode);
-        text(&p.with_clip_rect(b), tx, head.top() + 10.0, Align2::LEFT_CENTER, &cap, more::pal().ink);
+        text(
+            &p.with_clip_rect(b),
+            tx,
+            head.top() + 10.0 + (cx.opts.m.fat / 2.0).floor(),
+            Align2::LEFT_CENTER,
+            &cap,
+            more::pal().ink,
+        );
     }
     for (k, x) in cx.xs.iter().enumerate().filter(|x| *x.1 < head.right()) {
         edge((cx.ui, cx.i, cx.de), head, *x, (10 + k as u8, 1.0), todo);
@@ -730,9 +737,14 @@ impl App {
             self.set.set_recs("cols", &sets);
         } else {
             let at = |s: &conf::Settings, k: &str| s.num(k, 0, 5000) as i32;
-            let [ext, size, date, attr] =
-                ["format.tab_erw", "format.tab_groesse", "format.tab_datum", "format.tab_attr"];
+            let [ext, size, date, attr] = more::STOPS;
+            // from here on the columns are the user's own: they start from where a bigger font had put them
+            let list = self.x.rects[a].filter(|_| col != 4 && !self.opts.m.stops_own);
+            let now = list.map(|r| more::stops_now(&self.opts, r.width()));
             let s = &mut self.set;
+            for (k, v) in more::STOPS.iter().zip(now.into_iter().flatten()) {
+                s.set(k, format!("{v:.0}"));
+            }
             let (keys, lo, hi): (&[&str], i32, i32) = match col {
                 1 => (&[ext], 20, at(s, size) - 15),
                 // the sizes end at the date and go with it

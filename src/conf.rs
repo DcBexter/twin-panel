@@ -67,6 +67,11 @@ impl Settings {
         }
     }
 
+    /// Whether the user changed the setting `k`.
+    pub fn own(&self, k: &str) -> bool {
+        self.0.contains_key(k)
+    }
+
     pub fn on(&self, k: &str) -> bool {
         self.get(k) == "1"
     }
@@ -707,6 +712,7 @@ impl Win {
             // look: a light shade, the panels stay readable
             .backdrop_color(Color32::from_black_alpha(40))
             .show(ctx, |ui| {
+                more::grow(ui.style_mut(), 1.0 / k);
                 more::title(ui, tr(de, "Einstellungen", "Options"));
                 let (win, _) = ui.allocate_exact_size(size - vec2(24.0, 55.0), Sense::hover());
                 self.draw(ui, win, de, &mut act);
@@ -868,6 +874,9 @@ impl Win {
         ui.add_space(step::XS);
         egui::ScrollArea::vertical().id_salt(pg.id).auto_shrink(false).show(ui, |ui| {
             ui.spacing_mut().item_spacing = vec2(step::S, step::XS);
+            // what is scrolled out of sight must not lie over the buttons
+            let p = ui.painter().clone();
+            let cv = &Canvas { p: &p, ..*cv };
             for (j, row) in rows(pg) {
                 let back = ui.painter().add(egui::Shape::Noop);
                 let from = ui.cursor().min;
@@ -920,27 +929,28 @@ impl Win {
         // look: counts the gaps, sets none
         let gaps = ui.spacing().item_spacing.x * (row.len() - 1) as f32;
         let room = ui.available_width() - gaps - 14.0;
-        let mut wide: Vec<Option<f32>> = row.iter().map(|c| width(ui, c, de)).collect();
-        // what stands behind a text or a tick box begins at the same place in all rows
-        let texts = |c: &Ctl| matches!(c.kind, Kind::Check | Kind::Radio);
-        if row.len() > 1 && (row[0].kind == Kind::Label || !(texts(&row[1]) || row[0].kind == Kind::Push)) {
-            wide[0] = wide[0].map(|w| w.max(COLUMN - indent));
-        }
+        let wide = widths(ui, row, COLUMN - indent, room, de);
         // the fields without a width of their own share what is left
         let open = wide.iter().filter(|w| w.is_none()).count().max(1) as f32;
         let share = (room - wide.iter().flatten().sum::<f32>()) / open;
-        for (n, c) in row.iter().enumerate() {
-            let w = wide[n].unwrap_or(share.clamp(80.0, if tall(c) { 2000.0 } else { 420.0 })).min(room);
-            let (r, _) = ui.allocate_exact_size(vec2(w, self.height(ui, c, w, de)), Sense::hover());
-            // a setting that cannot work here is greyed and says why under the mouse
-            let why = wired::limit(c.key, de);
-            let on = why.is_none() && self.usable_in(row, n);
-            let name = row[..n].iter().rev().map(|k| tr(de, k.de, k.en)).find(|t| !t.is_empty()).unwrap_or("");
-            self.draw_kind(ui, cv, c, &Slot { r, id: (self.page, j + n), on, de, name }, act);
-            if let Some(t) = why {
-                more::hint(ctl(ui, r, ("limit", j + n), Sense::hover(), egui::Role::Label, t), t);
+        // what does not fit beside the others goes on in the next line: a row that ran out of the window
+        // would make the page wider for all rows below it
+        let least: f32 = wide.iter().map(|w| w.unwrap_or(SHARE).min(room)).sum();
+        let flow = egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(least > room);
+        ui.with_layout(flow, |ui| {
+            for (n, c) in row.iter().enumerate() {
+                let w = wide[n].unwrap_or(share.clamp(SHARE, if tall(c) { 2000.0 } else { 420.0 })).min(room);
+                let (r, _) = ui.allocate_exact_size(vec2(w, self.height(ui, c, w, de)), Sense::hover());
+                // a setting that cannot work here is greyed and says why under the mouse
+                let why = wired::limit(c.key, de);
+                let on = why.is_none() && self.usable_in(row, n);
+                let name = row[..n].iter().rev().map(|k| tr(de, k.de, k.en)).find(|t| !t.is_empty()).unwrap_or("");
+                self.draw_kind(ui, cv, c, &Slot { r, id: (self.page, j + n), on, de, name }, act);
+                if let Some(t) = why {
+                    more::hint(ctl(ui, r, ("limit", j + n), Sense::hover(), egui::Role::Label, t), t);
+                }
             }
-        }
+        });
     }
 
     /// Texts without a setting of their own follow the control behind them in the row, or else the one before.
@@ -1199,9 +1209,14 @@ impl Win {
                 if ui.add(egui::Button::new(tr(de, "Abbrechen", "Cancel")).min_size(size)).clicked() {
                     *act = Some(Act::Cancel);
                 }
+                // this button is drawn with the style of the context, not with that of the window
+                let (ctx, theme) = (ui.ctx().clone(), ui.theme());
+                let whole = ctx.style_of(theme);
+                ctx.style_mut_of(theme, |s| more::grow(s, 1.0 / more::conf_scale().0));
                 if look::main_button(ui, "OK").clicked() {
                     *act = Some(Act::Ok);
                 }
+                ctx.set_style_of(theme, whole);
                 if !self.note.is_empty() {
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                         ui.add(egui::Label::new(&self.note).truncate()).tip(&self.note);
@@ -1251,6 +1266,8 @@ impl Win {
 
 /// Where the second control of a row begins, seen from the left edge of the page.
 const COLUMN: f32 = 250.0;
+/// The least width of a field that shares what is left of its row.
+const SHARE: f32 = 80.0;
 
 /// Lists and fields of many lines: `size` is their height, and they take the width of the page.
 fn tall(c: &Ctl) -> bool {
@@ -1271,6 +1288,19 @@ fn width(ui: &egui::Ui, c: &Ctl, de: bool) -> Option<f32> {
         _ => return Some(c.size as f32).filter(|w| *w > 0.0 && !tall(c)),
     };
     Some((ui.painter().layout_no_wrap(s.into(), small(), Color32::PLACEHOLDER).size().x + extra).ceil())
+}
+
+/// The widths the controls of a row need; the first reaches at least to `column` where the second has to begin there.
+fn widths(ui: &egui::Ui, row: &[Ctl], column: f32, room: f32, de: bool) -> Vec<Option<f32>> {
+    let mut wide: Vec<Option<f32>> = row.iter().map(|c| width(ui, c, de)).collect();
+    // what stands behind a text or a tick box begins at the same place in all rows
+    let texts = |c: &Ctl| matches!(c.kind, Kind::Check | Kind::Radio);
+    if row.len() > 1 && (row[0].kind == Kind::Label || !(texts(&row[1]) || row[0].kind == Kind::Push)) {
+        // in a narrow window the text gives up the free room behind it, before the row runs out of the window
+        let rest: f32 = wide[1..].iter().map(|w| w.unwrap_or(SHARE)).sum();
+        wide[0] = wide[0].map(|w| w.max(column.min(room - rest)));
+    }
+    wide
 }
 
 /// A part of the window with a flow of its own.
@@ -1453,6 +1483,8 @@ fn add_ignored(win: &mut Win, pan: &Panel, with_path: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::e2e::Rig;
+    use egui::Role;
 
     #[test]
     fn tables_fit_together() {
@@ -1526,6 +1558,75 @@ mod tests {
         let d = Settings::default();
         for c in controls().filter(|c| !c.key.is_empty() && !DEPS.iter().any(|d| d.0 == c.key && d.1.is_empty())) {
             assert_eq!(usable(&d, c.key, c.on), c.on, "{}", c.key);
+        }
+    }
+
+    fn open(r: &mut Rig, page: &str) {
+        r.app.conf_open(page);
+        r.settle();
+    }
+
+    /// The window is drawn bigger as a whole: inside of it everything keeps the size it has with a normal font.
+    #[test]
+    fn a_big_font_makes_the_controls_bigger_once() {
+        let mut r = Rig::plain("conf-font", &[]);
+        let mut high = vec![];
+        for dpi in ["96", "154"] {
+            r.dpi(dpi);
+            open(&mut r, "layout");
+            let button = |name| r.find(Role::Button, name, 0).unwrap().1.height().round();
+            high.push((button("OK"), button("Abbrechen")));
+        }
+        assert_eq!(high[0], high[1]);
+    }
+
+    #[test]
+    fn the_rows_end_within_a_narrow_window() {
+        let mut r = Rig::plain("conf-narrow", &[]);
+        r.size = vec2(700.0, 500.0);
+        for (page, last) in [("farben", "Mischen …"), ("diverses", "Vorhandene …")] {
+            open(&mut r, page);
+            let all = r.all(Role::Button, last);
+            assert!(!all.is_empty(), "{page}");
+            let edge = r.ctx.memory(|m| m.area_rect(egui::Id::unique("options"))).unwrap().right();
+            assert!(all.iter().all(|b| b.1.right() < edge), "{page}: {all:?}, the window ends at {edge}");
+        }
+    }
+
+    #[test]
+    fn a_long_list_does_not_lie_over_the_buttons() {
+        let mut r = Rig::plain("conf-over", &[]);
+        r.size = vec2(700.0, 500.0);
+        open(&mut r, "ignorier");
+        let ok = r.find(Role::Button, "OK", 0).unwrap().1;
+        let screen = Rect::from_min_size(egui::Pos2::ZERO, r.size);
+        let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+        let (app, frame) = (&mut r.app, &mut r.frame);
+        let mut out = r.ctx.run_ui(input, |ui| eframe::App::ui(app, ui, frame));
+        out.textures_delta.clear();
+        let rects = out.shapes.iter().filter_map(|s| match &s.shape {
+            egui::Shape::Rect(q) => Some((q.rect, s.clip_rect)),
+            _ => None,
+        });
+        let rects: Vec<_> = rects.collect();
+        // the settings come after the shade over the main window; the list is higher than it has room for
+        let shade = rects.iter().rposition(|q| q.0 == screen).unwrap();
+        let high = rects[shade + 1..].iter().filter(|q| q.0.height() > 200.0 && q.0.bottom() > ok.top());
+        let seen: Vec<Rect> = high.map(|q| q.0.intersect(q.1)).collect();
+        assert!(!seen.is_empty() && seen.iter().all(|r| r.bottom() < ok.top()), "{ok:?}: {seen:?}");
+    }
+
+    #[test]
+    fn a_row_too_wide_for_the_window_goes_on_in_the_next_line() {
+        let mut r = Rig::plain("conf-wrap", &[]);
+        r.dpi("192");
+        for (page, last) in [("spalten", "Löschen"), ("modus", "Ansicht löschen …"), ("log", "Suchen …")] {
+            open(&mut r, page);
+            let edge = r.ctx.memory(|m| m.area_rect(egui::Id::unique("options"))).unwrap().right();
+            // greyed buttons count as well
+            let mut all = r.nodes.iter().filter(|n| n.1.role() == Role::Button && crate::e2e::words(&n.1) == last);
+            let right = all.next_back().unwrap().1.bounds().unwrap().x1 as f32;
+            assert!(right < edge, "{page}: {last} ends at {right}, the window at {edge}");
         }
     }
 }

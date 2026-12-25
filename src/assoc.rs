@@ -1540,11 +1540,6 @@ mod tests {
         }
     }
 
-    fn cmd(r: &mut Rig, line: &str) {
-        r.app.command(line);
-        r.settle();
-    }
-
     /// Frames until the window has read the types (or failed to).
     fn loaded(r: &mut Rig) {
         for _ in 0..3000 {

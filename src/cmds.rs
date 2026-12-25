@@ -190,6 +190,8 @@ pub struct PanelX {
     pub branch_of: Vec<String>,
     /// the branch view shows only the first files so far; and all of them, once they are read
     pub cut: bool,
+    /// the same until they are read, also when that was cancelled
+    pub part: bool,
     pub full: Option<Vec<Entry>>,
     /// a list of files from elsewhere (the hits of a search): only these are listed, as a branch
     pub feed: Vec<String>,
@@ -309,8 +311,8 @@ pub struct AppX {
     pub pack_names: Option<u8>,
     /// windows waiting behind the one they opened (the pack window behind the settings), the last on top
     pub back: Vec<Dlg>,
-    /// finds that lay in archives, unpacked for the panel or a program; they go with this one
-    pub unpacked: Vec<tempfile::TempDir>,
+    /// finds that lay in archives or on servers, copied for the panel or a program; they go with this one
+    pub unpacked: Vec<ftptemp::CopyDir>,
     pub sync_cd: bool,
     pub drives: super::drivelist::Drives,
     /// a folder change that must not open a tab or pull the other panel along
@@ -1921,7 +1923,7 @@ impl App {
             }
         }
         let srcs = list_paths(&fs::read(t.dir.at(list))?, t.dir);
-        let mut items = pack::items(&srcs, true, true, false, false);
+        let mut items = pack::items(&srcs, true, true, false, false)?;
         let all = items.len();
         match (zip.exists(), over) {
             (true, None) => {
@@ -2600,7 +2602,7 @@ impl App {
 
     fn copy_same(&mut self, h: &Here) {
         let names = self.panels[h.a].targets();
-        if names.is_empty() || !h.local {
+        if !h.local {
             return;
         }
         // the same folder: one file gets a new name, several need a pattern
@@ -2699,7 +2701,7 @@ impl App {
         let a = h.a;
         let names = self.panels[a].targets();
         let p = &self.panels[a];
-        if names.is_empty() || p.tree.is_some() || p.zip.is_none() && self.in_zip() {
+        if p.tree.is_some() || p.zip.is_none() && self.in_zip() {
             return;
         }
         let p = &mut self.panels[a];

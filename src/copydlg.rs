@@ -1349,11 +1349,20 @@ pub fn transfers(app: &mut App, ctx: &egui::Context) {
     let (th, fmt, asks) = (&app.opts.th, &app.opts.fmt, app.bg.iter().any(|j| j.ask.is_some()));
     let mut q = Queues { bg: &mut app.bg, pause: &mut app.bg_pause, ftp: &app.x.ftp_bg, checks: &app.x.checks_bg };
     pick.sel = pick.sel.min((q.bg.len() + q.workers()).saturating_sub(1));
+    // drawn smaller when it does not fit, like the dialogs of `more::modal`, but it stays in its corner
+    let id = egui::Id::NULL.with("transfers");
+    let screen = ctx.content_rect();
+    let edge = egui::Vec2::splat(12.0);
+    let size = ctx.memory(|m| m.area_rect(id)).map_or(egui::Vec2::ZERO, |r| r.size()) + 2.0 * edge;
+    let k = (screen.size() / size).min_elem().min(1.0);
+    let layer = egui::LayerId::new(egui::Order::Middle, id);
+    ctx.set_transform_layer(layer, egui::emath::TSTransform::new(screen.max.to_vec2() * (1.0 - k), k));
     egui::Window::new(tr(de, "Hintergrund-Transfers", "Background transfers"))
-        .id(egui::Id::NULL.with("transfers"))
+        .id(id)
+        .constrain_to(egui::Rect::from_min_max(screen.max - screen.size().max(size), screen.max))
         .collapsible(false)
         .resizable(false)
-        .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-12.0, -12.0))
+        .anchor(egui::Align2::RIGHT_BOTTOM, -edge)
         .title_bar(false)
         .frame(more::paper(ctx))
         .show(ctx, |ui| {
@@ -1986,5 +1995,26 @@ mod tests {
         assert_eq!(merged(&[&a, &b]), ["x", "y", "z"]);
         assert_eq!(only_of(" *.* "), "");
         assert_eq!(only_of(" *.txt "), "*.txt");
+    }
+
+    /// The question of a transfer makes the window high; the cross at its top stays to be reached.
+    #[test]
+    fn the_transfers_fit_into_the_window_with_a_big_font() {
+        let mut r = Rig::plain("copydlg-transfers-font", &[("src/a.txt", "new"), ("dst/a.txt", "old")]);
+        r.go(0, "src");
+        r.go(1, "dst");
+        r.on("a.txt");
+        r.key(Key::F5, NONE);
+        r.click(Role::Button, "F2 Einreihen", 0);
+        r.queue_asks();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, r.size);
+        for dpi in ["96", "154", "192"] {
+            r.dpi(dpi);
+            let id = egui::Id::NULL.with("transfers");
+            let layer = egui::LayerId::new(egui::Order::Middle, id);
+            let at = r.ctx.memory(|m| m.area_rect(id)).unwrap();
+            let drawn = r.ctx.layer_transform_to_global(layer).map_or(at, |t| t * at);
+            assert!(screen.contains_rect(drawn), "{dpi} dpi: {drawn:?}");
+        }
     }
 }

@@ -1,16 +1,11 @@
 //! Servers played through the whole program: questions about existing files, two servers at once, moving on a
 //! server, links, certificates, downloads by address. Every server is one of the tests' own on 127.0.0.1.
-use super::e2e::{Rig, ALT, CTRL, NONE};
+use super::e2e::{cmd, Rig, ALT, CTRL, NONE};
 use super::*;
 use egui::Role;
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
-
-fn cmd(r: &mut Rig, line: &str) {
-    r.app.command(line);
-    r.settle();
-}
 
 /// Connects the active panel over the quick connection.
 fn connect(r: &mut Rig, port: u16) {
@@ -780,4 +775,27 @@ fn rights_and_space_of_what_is_marked_on_the_server() {
     r.key(Key::Enter, NONE);
     r.wait();
     assert_eq!(r.said().1, "200 ok");
+}
+
+/// The server tells "A.txt" from "a.txt", the target may not: the second one never takes the place of the first unasked.
+#[test]
+fn names_that_differ_only_in_case_are_asked_about() {
+    let (port, fs) = ftp::fake_server(&[("/pub/A.txt", b"big"), ("/pub/a.txt", b"small"), ("/pub/b.txt", b"b")]);
+    let mut r = Rig::plain("ftpcase", &[("here/A.txt", "old"), ("here/a.txt", "old"), ("here/b.txt", "old")]);
+    r.go(1, "here");
+    connect(&mut r, port);
+    enter(&mut r, "pub");
+    r.mark(&["A.txt", "a.txt", "b.txt"]);
+    move_to(&mut r, "");
+    r.asked();
+    r.click(Role::Button, "Alle überschreiben", 0);
+    r.asked();
+    r.click(Role::Button, "Überspringen", 0);
+    r.wait();
+    assert!(r.calm());
+    // the one left out is still on the server, the other two are here
+    let left = ["/pub/A.txt", "/pub/a.txt", "/pub/b.txt"].map(|p| on_server(&fs, p));
+    assert_eq!(left.iter().flatten().count(), 1, "{left:?}");
+    assert_ne!(Some(r.read("here/A.txt")), left[0]);
+    assert_eq!(r.read("here/b.txt"), "b");
 }

@@ -1,16 +1,18 @@
 //! The multi-rename tool (Ctrl+M): the name and extension masks, search and replace, case, the
 //! counter, saved settings, the list of files, the run with its undo and the result list.
 //! `new_name` reads the masks for one file; the window draws the list and calls the engine.
-use super::{conf, ctl, egui, pos2, props, tr, App, HashMap, Panel, Path, PathBuf, Rect, RED};
+use super::{conf, ctl, egui, pos2, props, tr, App, Dlg, HashMap, Out, Panel, Path, PathBuf, Rect, RED};
 use crate::more::Tip as _;
 use crate::raw::{self, At, Raw};
-use crate::{form, fsops, more, tools};
+use crate::{extra, form, fsops, mech, more, tools};
 use chrono::TimeZone;
 use rust_bausteine::look::step;
 use std::cell::RefCell;
 use std::collections::HashSet;
 use std::fmt::Write as _;
+use std::io::Write as _;
 use std::rc::Rc;
+use std::sync::{atomic::Ordering, Mutex};
 use std::time::UNIX_EPOCH;
 use std::{fs, io};
 
@@ -86,14 +88,6 @@ pub struct Src<'a> {
     pub ms: Option<u32>,
     /// the text of the clipboard for [X]; empty when there is none
     pub clip: &'a str,
-}
-
-/// Split at the last dot; a leading dot does not count.
-fn split_ext(s: &str) -> (&str, &str) {
-    match s.rfind('.') {
-        Some(i) if i > 0 => (&s[..i], &s[i + 1..]),
-        _ => (s, ""),
-    }
 }
 
 /// How the text of a mask is written: as typed, upper, lower, or the first letter of each word upper.
@@ -636,7 +630,7 @@ fn case(s: &str, mode: usize) -> String {
                 4 => words(n, false),
                 _ => words(n, true),
             };
-            match split_ext(s) {
+            match mech::split_name(s) {
                 (n, e) if !e.is_empty() => format!("{}.{}", f(n), e.to_lowercase()),
                 _ => f(s),
             }
@@ -655,7 +649,7 @@ pub fn new_name(rule: &Rule, src: &Src) -> String {
 pub fn made_name(rule: &Rule, src: &Src) -> Option<String> {
     // [I]: the name of a folder has no extension
     let whole = src.is_dir && rule.name.contains("[I]");
-    let (base, ext) = if whole { (src.name, "") } else { split_ext(src.name) };
+    let (base, ext) = if whole { (src.name, "") } else { mech::split_name(src.name) };
     let mut fill = Fill { src, rule, base, ext, time: src.mtime, ms: src.ms, missing: false };
     let nm = fill.expand(&rule.name);
     let ex = fill.expand(&rule.ext);
@@ -724,7 +718,11 @@ fn bad_part(p: &str) -> bool {
 
 /// The key that tells two file names apart: the full path, without case on Windows only.
 fn target_key(dir: &Path, n: &str) -> String {
-    let full: PathBuf = dir.at(n).components().collect();
+    path_key(&dir.at(n))
+}
+
+fn path_key(p: &Path) -> String {
+    let full: PathBuf = p.components().collect();
     if cfg!(windows) {
         full.text().to_lowercase()
     } else {
@@ -734,31 +732,35 @@ fn target_key(dir: &Path, n: &str) -> String {
 
 /// The second, third ... file that gets a name already given to an earlier one gets a counter:
 /// `name-2.ext`. Names taken by a file of the list or outside it are skipped.
-fn number_dupes(items: &[Item], news: &mut [String]) {
+fn number_dupes(items: &[Item], news: &mut [String], in_use: &mut dyn FnMut(&Path, &str) -> bool) {
     let mut count: HashMap<String, usize> = HashMap::new();
     for (it, n) in items.iter().zip(news.iter()) {
         *count.entry(target_key(&it.dir, n)).or_default() += 1;
     }
     let mut taken: HashSet<String> = items.iter().map(|it| target_key(&it.dir, &it.name)).collect();
     taken.extend(count.keys().cloned());
-    let mut seen: HashSet<String> = HashSet::new();
+    // per name given more than once: the counter its next file starts with
+    let mut next: HashMap<String, usize> = HashMap::new();
     for (it, n) in items.iter().zip(news.iter_mut()) {
         let k = target_key(&it.dir, n);
-        if count[&k] < 2 || seen.insert(k) {
+        if count[&k] < 2 {
             continue;
         }
-        let (base, ext) = split_ext(n);
+        let Some(no) = next.get_mut(&k) else {
+            next.insert(k, 2);
+            continue;
+        };
+        let (base, ext) = mech::split_name(n);
         let (base, ext) = (base.to_string(), ext.to_string());
-        let mut no = 2;
         loop {
             let cand = if ext.is_empty() { format!("{base}-{no}") } else { format!("{base}-{no}.{ext}") };
             let ck = target_key(&it.dir, &cand);
-            if !taken.contains(&ck) && !taken_name(&it.dir.at(&cand)) {
+            *no += 1;
+            if !taken.contains(&ck) && !in_use(&it.dir.at(&cand), &ck) {
                 taken.insert(ck);
                 *n = cand;
                 break;
             }
-            no += 1;
         }
     }
 }
@@ -820,37 +822,71 @@ pub struct Row {
     pub bad: Option<&'static str>,
 }
 
-/// What stands against the new name of file `i`, whose name changes.
+/// Lists shorter than this ask the disk for each name: that is quicker than reading a big folder.
+const FEW: usize = 20;
+
+/// The names (as `path_key`) in the folders the new names lead to, each folder read once: asking a network drive
+/// for every file at every key takes seconds. None = the folder cannot be read, the disk is asked for each name.
+/// `move_all` asks the disk again, so a name that came later stops the run and is never written over.
+#[derive(Default)]
+pub struct Taken(HashMap<PathBuf, Option<HashSet<String>>>);
+
+impl Taken {
+    /// `key`: the `path_key` of `p`.
+    fn has(&mut self, p: &Path, key: &str) -> bool {
+        let dir = p.parent().unwrap_or(p);
+        if !self.0.contains_key(dir) {
+            let names = match fs::read_dir(dir) {
+                Ok(d) => d.map(|e| e.map(|e| path_key(&e.path()))).collect::<io::Result<_>>().ok(),
+                Err(e) => (e.kind() == io::ErrorKind::NotFound).then(HashSet::new),
+            };
+            self.0.insert(dir.to_path_buf(), names);
+        }
+        match &self.0[dir] {
+            Some(names) => names.contains(key),
+            None => taken_name(p),
+        }
+    }
+}
+
+/// What stands against the new name of a file whose name changes. `under`: a folder it lies in is renamed too.
 fn clash(
     it: &Item,
-    new: &str,
-    i: usize,
-    count: &HashMap<String, usize>,
+    (new, key): (&str, &str),
+    under: bool,
+    count: &HashMap<&str, usize>,
     olds: &HashSet<String>,
-    renamed: &HashMap<PathBuf, usize>,
+    in_use: &mut dyn FnMut(&Path, &str) -> bool,
     de: bool,
 ) -> Option<&'static str> {
-    let key = target_key;
     if bad_name(new) {
         return Some(tr(de, "ungültiger Name", "invalid name"));
     }
     if it.dir.at(new).starts_with(it.path()) {
         return Some(tr(de, "läge in sich selbst", "would lie in itself"));
     }
-    if count[&key(&it.dir, new)] > 1 {
+    if count[key] > 1 {
         return Some(tr(de, "doppelt", "duplicate"));
     }
-    if key(&it.dir, new) != key(&it.dir, &it.name) && !olds.contains(&key(&it.dir, new)) && taken_name(&it.dir.at(new))
-    {
+    // the file's own old name is among them: only the case of its letters may change
+    if !olds.contains(key) && in_use(&it.dir.at(new), key) {
         return Some(tr(de, "Name schon vergeben", "name taken"));
     }
-    inside_renamed(renamed, &it.dir, i).then(|| tr(de, "Ordner wird auch umbenannt", "its folder is renamed too"))
+    under.then(|| tr(de, "Ordner wird auch umbenannt", "its folder is renamed too"))
 }
 
 /// The new names of the list with their clashes: two files with one name, a name that is taken
 /// by a file outside the list, an invalid name, a file whose folder is renamed in the same run.
 /// `manual` replaces the masks: line i is the new name of file i, an empty line keeps the name.
-pub fn plan(items: &[Item], rule: &Rule, manual: Option<&[String]>, clip: &str, de: bool) -> Vec<Row> {
+pub fn plan(
+    items: &[Item],
+    rule: &Rule,
+    manual: Option<&[String]>,
+    clip: &str,
+    de: bool,
+    taken: &mut Taken,
+) -> Vec<Row> {
+    let mut in_use = |p: &Path, key: &str| if items.len() < FEW { taken_name(p) } else { taken.has(p, key) };
     let mut news: Vec<String> = items
         .iter()
         .enumerate()
@@ -871,17 +907,17 @@ pub fn plan(items: &[Item], rule: &Rule, manual: Option<&[String]>, clip: &str, 
         })
         .collect();
     if rule.number_dupes {
-        number_dupes(items, &mut news);
+        number_dupes(items, &mut news, &mut in_use);
     }
-    let key = target_key;
-    let mut count: HashMap<String, usize> = HashMap::new();
-    for (it, n) in items.iter().zip(&news) {
-        *count.entry(key(&it.dir, n)).or_default() += 1;
+    let keys: Vec<String> = items.iter().zip(&news).map(|(it, n)| target_key(&it.dir, n)).collect();
+    let mut count: HashMap<&str, usize> = HashMap::new();
+    for k in &keys {
+        *count.entry(k).or_default() += 1;
     }
     let changed: Vec<bool> = items.iter().zip(&news).map(|(it, n)| *n != it.name).collect();
     // only a file whose name changes leaves its name in this run
     let olds: HashSet<String> =
-        items.iter().zip(&changed).filter(|(_, c)| **c).map(|(it, _)| key(&it.dir, &it.name)).collect();
+        items.iter().zip(&changed).filter(|(_, c)| **c).map(|(it, _)| target_key(&it.dir, &it.name)).collect();
     // the folders renamed in this run, by their old path, with their index in the list
     let renamed: HashMap<PathBuf, usize> =
         items.iter().enumerate().filter(|(j, o)| changed[*j] && o.is_dir).map(|(j, o)| (o.path(), j)).collect();
@@ -890,7 +926,8 @@ pub fn plan(items: &[Item], rule: &Rule, manual: Option<&[String]>, clip: &str, 
         .zip(&news)
         .enumerate()
         .map(|(i, (it, new))| {
-            let bad = changed[i].then(|| clash(it, new, i, &count, &olds, &renamed, de)).flatten();
+            let under = changed[i] && inside_renamed(&renamed, &it.dir, i);
+            let bad = changed[i].then(|| clash(it, (new, &keys[i]), under, &count, &olds, &mut in_use, de)).flatten();
             Row { new: new.clone(), bad }
         })
         .collect()
@@ -911,92 +948,134 @@ fn base_name(p: &Path) -> String {
     p.file_name().map_or_else(String::new, |s| s.text())
 }
 
-/// Moves every (from, to) pair. Each name goes through a temporary name first, so swaps work.
-/// Folders the new names need are made on the way. On the first error the moves made so far are
-/// taken back; the message says what happened.
-pub fn move_all(pairs: &[(PathBuf, PathBuf)], de: bool) -> Result<(), String> {
-    let tmp: Vec<PathBuf> = pairs
-        .iter()
-        .enumerate()
-        .map(|(k, (f, _))| f.with_file_name(format!(".twin-rename-{}-{k}", std::process::id())))
-        .collect();
-    // per pair: 0 untouched, 1 at the temporary name, 2 at the new name
-    let mut at = vec![0u8; pairs.len()];
-    let mut made = Vec::new();
-    let Err((k, e)) = shift_all(pairs, &tmp, &mut at, &mut made) else {
+/// One rename of a run: the index of its pair, from and to.
+type Step = (usize, PathBuf, PathBuf);
+
+/// The name a file waits under while another one of its ring leaves the new name. It says what the file was called,
+/// so a run that was cut off can be put right.
+fn aside(old: &Path) -> PathBuf {
+    old.with_file_name(raw::path(&format!(".twin-rename-{}", base_name(old))))
+}
+
+/// The renames for `pairs`, in an order where each new name is free by then: a file whose new name (or a folder in
+/// it) is the old name of another one waits for that one. Only in a ring (a swap, or a name that changes nothing but
+/// its case) one file steps aside. `back`: the pairs lead back to the old names.
+fn steps(pairs: &[(PathBuf, PathBuf)], back: bool) -> Vec<Step> {
+    let at: HashMap<String, usize> = pairs.iter().enumerate().map(|(k, (from, _))| (path_key(from), k)).collect();
+    let mut seen = vec![false; pairs.len()];
+    let mut steps = Vec::with_capacity(pairs.len());
+    for first in 0..pairs.len() {
+        let (mut chain, mut next) = (Vec::new(), Some(first));
+        while let Some(k) = next.filter(|k| !seen[*k]) {
+            seen[k] = true;
+            chain.push(k);
+            next = pairs[k].1.ancestors().find_map(|a| at.get(&path_key(a)).copied());
+        }
+        let ring = next.filter(|k| chain.contains(k)).map(|k| {
+            let (from, to) = &pairs[k];
+            (k, aside(if back { to } else { from }))
+        });
+        if let Some((k, tmp)) = &ring {
+            steps.push((*k, pairs[*k].0.clone(), tmp.clone()));
+        }
+        for k in chain.into_iter().rev() {
+            let (from, to) = &pairs[k];
+            let from = ring.as_ref().filter(|r| r.0 == k).map_or(from, |r| &r.1);
+            steps.push((k, from.clone(), to.clone()));
+        }
+    }
+    steps
+}
+
+/// Why a run stopped.
+#[derive(Debug)]
+pub struct Stopped {
+    text: String,
+    /// every file has its old name again
+    whole: bool,
+}
+
+/// Moves every (from, to) pair (`back`: to the old names, for an undo). Folders the new names need are made on the
+/// way. On the first error, or when `stop` is set, the moves made so far are taken back; the message says what happened.
+pub fn move_all(
+    pairs: &[(PathBuf, PathBuf)],
+    back: bool,
+    de: bool,
+    stop: &tools::Stop,
+    note: &Mutex<String>,
+) -> Result<(), Stopped> {
+    let steps = steps(pairs, back);
+    let (mut done, mut made) = (0, Vec::new());
+    let Err(e) = shift_all(&steps, &mut done, &mut made, stop, note) else {
         return Ok(());
     };
-    let stuck = put_back(pairs, &tmp, &at);
+    let stuck = put_back(pairs, &steps[..done], de);
     for d in made.iter().rev() {
         // only an empty folder goes
         let _ = fs::remove_dir(d);
     }
-    Err(stop_message(de, &pairs[k].0, &e, &stuck))
+    Err(Stopped { text: stop_message(de, &pairs[steps[done].0].0, &e, &stuck), whole: stuck.is_empty() })
 }
 
-/// Moves every file to its temporary name, then each of those to its new name. `at` records how far each got.
-/// `made` gets the folders that were made for the new names.
+/// Does the renames one after the other; `done` counts them. `made` gets the folders that were made for the new names.
 fn shift_all(
-    pairs: &[(PathBuf, PathBuf)],
-    tmp: &[PathBuf],
-    at: &mut [u8],
+    steps: &[Step],
+    done: &mut usize,
     made: &mut Vec<PathBuf>,
-) -> Result<(), (usize, io::Error)> {
-    for (k, (from, _)) in pairs.iter().enumerate() {
-        if taken_name(&tmp[k]) {
-            return Err((k, io::Error::other("temporary name taken")));
+    stop: &tools::Stop,
+    note: &Mutex<String>,
+) -> io::Result<()> {
+    for (_, from, to) in steps {
+        if stop.load(Ordering::Relaxed) {
+            return Err(io::ErrorKind::Interrupted.into());
         }
-        fs::rename(from, &tmp[k]).map_err(|e| (k, e))?;
-        at[k] = 1;
-    }
-    for (k, (_, to)) in pairs.iter().enumerate() {
+        extra::say(note, base_name(from));
         let missing: Vec<&Path> = to.ancestors().skip(1).take_while(|d| !d.exists()).collect();
         for d in missing.into_iter().rev() {
-            fs::create_dir(d).map_err(|e| (k, e))?;
+            fs::create_dir(d)?;
             made.push(d.to_path_buf());
         }
         if taken_name(to) {
-            return Err((k, io::Error::other("the name exists")));
+            return Err(io::Error::other(format!("the name exists: {}", base_name(to))));
         }
-        fs::rename(&tmp[k], to).map_err(|e| (k, e))?;
-        at[k] = 2;
+        fs::rename(from, to)?;
+        *done += 1;
     }
     Ok(())
 }
 
-/// Puts the moved files back where they came from, last one first. Returns the names that did not go back.
-fn put_back(pairs: &[(PathBuf, PathBuf)], tmp: &[PathBuf], at: &[u8]) -> Vec<String> {
-    let mut stuck = Vec::new();
-    for j in (0..pairs.len()).rev() {
-        let back = match at[j] {
-            2 => fs::rename(&pairs[j].1, &pairs[j].0),
-            1 => fs::rename(&tmp[j], &pairs[j].0),
-            _ => continue,
-        };
-        if back.is_err() {
-            stuck.push(base_name(&pairs[j].0));
+/// Takes the renames back, the last one first. Returns the files that did not go back, each with its name now.
+fn put_back(pairs: &[(PathBuf, PathBuf)], done: &[Step], de: bool) -> Vec<String> {
+    let (mut stuck, mut left) = (Vec::new(), HashSet::new());
+    for (k, from, to) in done.iter().rev() {
+        // a name another file has is not written over
+        if left.contains(k) || (!taken_name(from) && fs::rename(to, from).is_ok()) {
+            continue;
         }
+        left.insert(*k);
+        let old = &pairs[*k].0;
+        let now = to.strip_prefix(old.parent().unwrap_or(old)).unwrap_or(to).text();
+        stuck.push(format!("{} ({} {now})", base_name(old), tr(de, "jetzt", "now")));
     }
     stuck
 }
 
 /// The message for a run that stopped at the file `from` with the error `e`.
 fn stop_message(de: bool, from: &Path, e: &io::Error, stuck: &[String]) -> String {
-    let at_name = base_name(from);
-    if stuck.is_empty() {
-        format!(
-            "{} {at_name}: {e}. {}",
-            tr(de, "Abgebrochen bei", "Stopped at"),
-            tr(de, "Alle Namen sind unverändert.", "All names are unchanged.")
-        )
+    let why = if e.kind() == io::ErrorKind::Interrupted {
+        tr(de, "Abgebrochen.", "Stopped.").to_string()
     } else {
-        format!(
-            "{} {at_name}: {e}. {} {}",
-            tr(de, "Abgebrochen bei", "Stopped at"),
-            tr(de, "Nicht zurückgesetzt:", "Could not put back:"),
-            stuck.join(", ")
-        )
+        format!("{} {}: {e}.", tr(de, "Abgebrochen bei", "Stopped at"), base_name(from))
+    };
+    if stuck.is_empty() {
+        return format!("{why} {}", tr(de, "Alle Namen sind unverändert.", "All names are unchanged."));
     }
+    format!(
+        "{why} {} {}. {}",
+        tr(de, "Nicht zurückgesetzt:", "Could not put back:"),
+        stuck.join(", "),
+        tr(de, "„Rückgängig“ versucht es noch einmal.", "\"Undo\" tries again.")
+    )
 }
 
 /// The text of the field `id` gets `s` at the cursor (at the end when the field never had one).
@@ -1094,8 +1173,8 @@ pub fn forget(set: &mut conf::Settings, name: &str) {
     set.set_recs("renames", &recs);
 }
 
-/// One renamed file as the undo keeps it: where it was, where it is, and how the new file looked
-/// after the run, so an undo can see whether it was changed since (`ANY` for a folder, whose time
+/// One renamed file as the undo keeps it: where it was, where it is, and how the file looked
+/// at the run, so an undo can see whether it was changed since (`ANY` for a folder, whose time
 /// changes with what is in it).
 #[derive(Clone, PartialEq, Debug)]
 struct Undo {
@@ -1120,12 +1199,12 @@ fn mtime_secs(md: &fs::Metadata) -> i64 {
     md.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs() as i64)
 }
 
-/// The undo of the files a run has just moved.
+/// The undo of the files a run is about to move.
 fn undo_record(pairs: &[(PathBuf, PathBuf)]) -> Vec<Undo> {
     pairs
         .iter()
         .map(|(old, new)| {
-            let (size, mtime) = match new.symlink_metadata() {
+            let (size, mtime) = match old.symlink_metadata() {
                 Ok(m) if !m.is_dir() => (m.len(), mtime_secs(&m)),
                 _ => (ANY, 0),
             };
@@ -1189,7 +1268,9 @@ fn write_runs(dir: &Path, list: &mut Vec<Vec<Undo>>) -> bool {
     list.drain(..list.len().saturating_sub(RUNS));
     undo_text(list).is_some_and(|t| {
         let tmp = dir.join(format!("{UNDO_FILE}.tmp"));
-        fs::write(&tmp, t).and_then(|()| fs::rename(&tmp, dir.join(UNDO_FILE))).is_ok()
+        // on the disk before the first file moves: a power cut must not take both
+        let write = fs::File::create(&tmp).and_then(|mut f| f.write_all(t.as_bytes()).and_then(|()| f.sync_all()));
+        write.and_then(|()| fs::rename(&tmp, dir.join(UNDO_FILE))).is_ok()
     })
 }
 
@@ -1206,9 +1287,51 @@ fn keep_runs(dir: Option<&Path>, mut list: Vec<Vec<Undo>>) {
     }
 }
 
-/// True when the file is still the one the run left: same size and time stamp.
-fn as_left(r: &Undo) -> bool {
-    r.new.symlink_metadata().is_ok_and(|m| r.size == ANY || (m.len() == r.size && mtime_secs(&m) == r.mtime))
+/// True when `p` is still the file of the run: same size and time stamp.
+fn as_left(p: &Path, r: &Undo) -> bool {
+    p.symlink_metadata().is_ok_and(|m| r.size == ANY || (m.len() == r.size && mtime_secs(&m) == r.mtime))
+}
+
+/// The moves that take a run back, and the names of the files that are gone or were changed since. A run that was cut
+/// off left files with their old name, which stay as they are, and maybe one that stepped aside.
+fn way_back(run: &[Undo]) -> (Vec<(PathBuf, PathBuf)>, Vec<String>) {
+    let pairs: Vec<(PathBuf, PathBuf)> = run.iter().map(|r| (r.old.clone(), r.new.clone())).collect();
+    let (mut back, mut changed) = (Vec::new(), Vec::new());
+    let (mut waits, mut unmoved) = (None, HashSet::new());
+    // in the order of the run: a file whose new name still belongs to one that did not move did not move either
+    for (k, _, to) in steps(&pairs, false) {
+        let r = &run[k];
+        if to != r.new {
+            if as_left(&to, r) {
+                waits = Some(k);
+                back.push((to, r.old.clone()));
+            }
+        } else if waits == Some(k) {
+            // stepped aside, see above
+        } else if as_left(&to, r) && !(unmoved.contains(&path_key(&to)) && taken_name(&r.old)) {
+            back.push((to, r.old.clone()));
+        } else if as_left(&r.old, r) {
+            unmoved.insert(path_key(&r.old));
+        } else {
+            changed.push(base_name(&to));
+        }
+    }
+    back.reverse();
+    (back, changed)
+}
+
+/// The message for the files an undo left alone.
+fn changed_text(names: &[String], de: bool) -> String {
+    format!(
+        "{}\n\n{}{}",
+        tr(
+            de,
+            "Diese Dateien fehlen oder wurden seit dem Umbenennen geändert. Sie behalten ihren Namen:",
+            "These files are gone or were changed since the rename. They keep their names:"
+        ),
+        names[..names.len().min(12)].join("\n"),
+        if names.len() > 12 { "\n..." } else { "" }
+    )
 }
 
 /// The text of a file of names. A file over 1 MiB is no list of names and is not read.
@@ -1276,7 +1399,6 @@ const MORE: [(&str, &str, &str); 24] = [
 ];
 /// columns of the list: where each one starts, from the left edge
 const COL: [f32; 6] = [0.0, 170.0, 210.0, 380.0, 440.0, 580.0];
-const ROW: f32 = 18.0;
 /// columns of the list whose text is right-aligned
 const RIGHT_COL: [bool; 6] = [false, false, false, true, false, false];
 
@@ -1310,6 +1432,8 @@ pub struct Renamer {
     ids: [egui::Id; 2],
     /// the new names for the rule, items and language they were worked out for
     cache: Option<RowCache>,
+    /// the names in the target folders, until files were renamed or the list is loaded again
+    taken: Taken,
     /// the masks when the clipboard was read last, and its text
     clip: (String, String),
     /// new names typed or loaded as a list, one per file in list order (None = the masks decide)
@@ -1320,12 +1444,60 @@ pub struct Renamer {
     list_file: Option<tempfile::TempPath>,
     /// whether the last run can be taken back (the undo file or the memory has one)
     can_undo: bool,
+    /// the height of the rows of the list, and of all the rest of the window (it follows the font)
+    list_h: f32,
+    rest: f32,
     /// the lines of the last run: old -> new, and the error that stopped it
     result: Vec<String>,
     /// the status line: text, shown red when true
     status: Option<(String, bool)>,
     /// asked for by the command that opened the window: 1 rename at once, 2 and close after it
     auto: u8,
+    /// the work the window was opened for is done: it closes
+    quit: bool,
+}
+
+/// What a run or an undo hands back from its thread.
+struct Ran {
+    /// the moves that were made
+    moved: Vec<(PathBuf, PathBuf)>,
+    /// the runs that can be taken back now
+    runs: Vec<Vec<Undo>>,
+    /// the status line, shown red when true
+    status: (String, bool),
+    /// the lines for the result list; None = they stay
+    result: Option<Vec<String>>,
+    /// a message in front of the window
+    told: Option<String>,
+    quit: bool,
+}
+
+impl Ran {
+    /// Back on the window: the panels, the list and the buttons follow the files.
+    fn show(self, app: &mut App) {
+        app.reload();
+        if settings_dir(app).is_none() {
+            keep_runs(None, self.runs.clone());
+        }
+        if let Some(w) = app.window::<Renamer>() {
+            let at: HashMap<PathBuf, usize> = w.items.iter().enumerate().map(|(i, it)| (it.path(), i)).collect();
+            for (from, to) in &self.moved {
+                if let Some(i) = at.get(from) {
+                    w.items[*i].put(to);
+                }
+            }
+            (w.can_undo, w.status, w.quit) = (!self.runs.is_empty(), Some(self.status), self.quit);
+            (w.cache, w.taken) = (None, Taken::default());
+            if let Some(lines) = self.result {
+                w.result = lines;
+            }
+        }
+        if let Some(text) = self.told {
+            // the window is back once the message is closed
+            app.over_tool(Dlg::None);
+            app.error(text);
+        }
+    }
 }
 
 /// What the mask fields asked for this frame: text to put in a mask, and the part chooser to open.
@@ -1372,14 +1544,19 @@ impl Renamer {
             save: None,
             ids: [egui::Id::NULL; 2],
             cache: None,
+            taken: Taken::default(),
             clip: Default::default(),
             manual: None,
             list_win: None,
             list_file: None,
             can_undo: false,
+            list_h: 0.0,
+            // as it is with the usual font, for the first frame
+            rest: 322.0,
             result: Vec::new(),
             status: None,
             auto: 0,
+            quit: false,
         }
     }
 
@@ -1394,14 +1571,15 @@ impl Renamer {
             if self.clip.0 != masks {
                 self.clip = (masks, super::clip::text_for(&[&self.rule.name, &self.rule.ext]));
             }
-            let rows = Rc::new(plan(&self.items, &self.rule, self.manual.as_deref(), &self.clip.1, de));
+            let (manual, taken) = (self.manual.as_deref(), &mut self.taken);
+            let rows = Rc::new(plan(&self.items, &self.rule, manual, &self.clip.1, de, taken));
             self.cache = Some((self.rule.clone(), self.items.clone(), self.manual.clone(), de, rows));
         }
         self.cache.as_ref().map_or_else(|| Rc::new(Vec::new()), |c| Rc::clone(&c.4))
     }
 
-    /// Runs the renames of the list. Returns the message when it failed.
-    fn start(&mut self, app: &mut App) -> Option<String> {
+    /// Runs the renames of the list in a thread of its own; `Ran::show` ends it. `quit`: the window closes after it.
+    fn start(&mut self, app: &mut App, quit: bool) {
         let de = app.de;
         let rows = self.rows(de);
         let pairs: Vec<(PathBuf, PathBuf)> = self
@@ -1413,9 +1591,9 @@ impl Renamer {
             .collect();
         if pairs.is_empty() {
             self.status = Some((tr(de, "Kein Name ändert sich.", "No name changes.").into(), false));
-            return None;
+            self.quit = quit;
+            return;
         }
-        let n = pairs.len();
         form::remember(&mut app.set, "renames.name", &self.rule.name);
         form::remember(&mut app.set, "renames.ext", &self.rule.ext);
         form::remember(&mut app.set, "renames.find", &self.rule.find);
@@ -1423,69 +1601,67 @@ impl Renamer {
         app.save_conf();
         let changed = self.items.iter().zip(rows.iter()).filter(|(it, r)| r.new != it.name);
         let lines: Vec<String> = changed.map(|(it, r)| format!("{} -> {}", it.name, r.new)).collect();
-        let res = move_all(&pairs, de);
-        app.reload();
-        match res {
-            Ok(()) => {
-                for (it, row) in self.items.iter_mut().zip(rows.iter()) {
-                    if row.new != it.name {
-                        it.put(&it.dir.at(&row.new));
-                    }
+        let dir = settings_dir(app);
+        let memory = dir.is_none().then(|| runs(None));
+        app.spawn(tr(de, "Mehrere umbenennen", "Rename several files"), move |stop, note| {
+            let mut all = memory.unwrap_or_else(|| runs(dir.as_deref()));
+            let before = all.clone();
+            all.push(undo_record(&pairs));
+            // kept before the first file moves, so a run that is cut off can be taken back
+            if dir.is_some() {
+                keep_runs(dir.as_deref(), all.clone());
+            }
+            let ran = match move_all(&pairs, false, de, stop, note) {
+                Ok(()) => {
+                    let text = format!("{} {}", pairs.len(), tr(de, "Namen umbenannt.", "names renamed."));
+                    Ran { moved: pairs, runs: all, status: (text, false), result: Some(lines), told: None, quit }
                 }
-                self.status = Some((format!("{n} {}", tr(de, "Namen umbenannt.", "names renamed.")), false));
-                let dir = settings_dir(app);
-                let mut all = runs(dir.as_deref());
-                all.push(undo_record(&pairs));
-                keep_runs(dir.as_deref(), all);
-                self.can_undo = true;
-                self.result = lines;
-                None
-            }
-            Err(e) => {
-                self.status = Some((e.clone(), true));
-                self.result = std::iter::once(e.clone()).chain(lines).collect();
-                Some(e)
-            }
-        }
+                Err(e) => {
+                    if e.whole {
+                        all = before;
+                        if dir.is_some() {
+                            keep_runs(dir.as_deref(), all.clone());
+                        }
+                    }
+                    let result = std::iter::once(e.text.clone()).chain(lines).collect();
+                    let (status, told) = ((e.text.clone(), true), Some(e.text));
+                    Ran { moved: Vec::new(), runs: all, status, result: Some(result), told, quit: false }
+                }
+            };
+            Out::Then(Box::new(move |app: &mut App| ran.show(app)))
+        });
     }
 
     /// Takes back the last run: the files get their old names again. The run is read from the undo
     /// file, so it works after the window was closed; the next click takes back the run before it.
     /// A file that is gone or was changed since keeps its new name.
-    fn undo(&mut self, app: &mut App) -> Option<String> {
+    fn undo(&mut self, app: &mut App) {
         let de = app.de;
         let dir = settings_dir(app);
-        let mut all = runs(dir.as_deref());
-        let (same, changed): (Vec<Undo>, Vec<Undo>) = all.pop()?.into_iter().partition(as_left);
-        let back: Vec<(PathBuf, PathBuf)> = same.iter().rev().map(|r| (r.new.clone(), r.old.clone())).collect();
-        let res = move_all(&back, de);
-        app.reload();
-        if let Err(e) = res {
-            self.status = Some((e.clone(), true));
-            return Some(e);
-        }
-        for r in &same {
-            if let Some(it) = self.items.iter_mut().find(|it| it.path() == r.new) {
-                it.put(&r.old);
-            }
-        }
-        self.can_undo = !all.is_empty();
-        keep_runs(dir.as_deref(), all);
-        self.status = Some((tr(de, "Letzte Umbenennung zurückgenommen.", "Last rename taken back.").into(), false));
-        if changed.is_empty() {
-            return None;
-        }
-        let names: Vec<String> = changed.iter().take(12).map(|r| base_name(&r.new)).collect();
-        Some(format!(
-            "{}\n\n{}{}",
-            tr(
-                de,
-                "Diese Dateien fehlen oder wurden seit dem Umbenennen geändert. Sie behalten ihren Namen:",
-                "These files are gone or were changed since the rename. They keep their names:"
-            ),
-            names.join("\n"),
-            if changed.len() > 12 { "\n..." } else { "" }
-        ))
+        let memory = dir.is_none().then(|| runs(None));
+        app.spawn(tr(de, "Rückgängig", "Undo"), move |stop, note| {
+            let mut all = memory.unwrap_or_else(|| runs(dir.as_deref()));
+            let Some(run) = all.pop() else {
+                return Out::Msg(String::new(), String::new(), false);
+            };
+            let (back, changed) = way_back(&run);
+            let ran = match move_all(&back, true, de, stop, note) {
+                Ok(()) => {
+                    if dir.is_some() {
+                        keep_runs(dir.as_deref(), all.clone());
+                    }
+                    let text = tr(de, "Letzte Umbenennung zurückgenommen.", "Last rename taken back.");
+                    let told = (!changed.is_empty()).then(|| changed_text(&changed, de));
+                    Ran { moved: back, runs: all, status: (text.into(), false), result: None, told, quit: false }
+                }
+                Err(e) => {
+                    all.push(run);
+                    let (status, told) = ((e.text.clone(), true), Some(e.text));
+                    Ran { moved: Vec::new(), runs: all, status, result: None, told, quit: false }
+                }
+            };
+            Out::Then(Box::new(move |app: &mut App| ran.show(app)))
+        });
     }
 
     /// The mask fields with their placeholder buttons, the search and the counter.
@@ -1662,6 +1838,7 @@ impl Renamer {
             {
                 self.items.sort_by_key(|x| x.ord);
                 self.sel = None;
+                (self.cache, self.taken) = (None, Taken::default());
             }
             ui.add_space(step::M);
             // saved settings: the hint (does nothing), the defaults,
@@ -1724,7 +1901,8 @@ impl Renamer {
         let rows = self.rows(de);
         let w = ui.available_width();
         let painter = ui.painter().clone();
-        let (hdr, click) = ui.allocate_exact_size(egui::vec2(w, ROW), egui::Sense::click());
+        let high = row_height(ui);
+        let (hdr, click) = ui.allocate_exact_size(egui::vec2(w, high), egui::Sense::click());
         if let (true, Some(at)) = (click.clicked(), click.interact_pointer_pos()) {
             self.sort((0..COL.len()).rfind(|c| at.x >= hdr.left() + COL[*c]).unwrap_or(0));
         }
@@ -1742,19 +1920,19 @@ impl Renamer {
         for (i, t) in head.iter().enumerate() {
             cell(&painter, hdr, w, i, t, &font, text_col);
         }
-        let h = (ui.available_height() - 36.0).max(100.0);
+        // as high as the files need, as far as the program's window has room beside the rest of this one
+        let room = ui.ctx().content_rect().height() - self.rest - 2.0 * step::L;
+        let h = room.min(self.items.len() as f32 * high).max(100.0);
+        self.list_h = h;
         let items = &self.items;
         let sel = &mut self.sel;
-        egui::ScrollArea::vertical().max_height(h).auto_shrink([false, false]).show_rows(
-            ui,
-            ROW,
-            items.len(),
-            |ui, range| {
-                for i in range {
-                    list_row(ui, w, sel, i, &items[i], &rows[i], text_col);
-                }
-            },
-        );
+        // at once, not a little more each frame
+        let area = egui::ScrollArea::vertical().min_scrolled_height(h).max_height(h);
+        area.auto_shrink([false, false]).show_rows(ui, high, items.len(), |ui, range| {
+            for i in range {
+                list_row(ui, w, sel, i, &items[i], &rows[i], text_col);
+            }
+        });
     }
 
     /// A click on a column head sorts the list by it; a second click turns it round. The counter follows.
@@ -1763,7 +1941,7 @@ impl Renamer {
         let name = |i: &Item| i.name.to_lowercase();
         match col {
             0 | 2 => self.items.sort_by_cached_key(name),
-            1 => self.items.sort_by_cached_key(|i| (split_ext(&i.name).1.to_lowercase(), name(i))),
+            1 => self.items.sort_by_cached_key(|i| (mech::split_name(&i.name).1.to_lowercase(), name(i))),
             3 => self.items.sort_by_key(|i| i.size),
             4 => self.items.sort_by_key(|i| i.mtime),
             _ => self.items.sort_by_cached_key(|i| (i.dir.clone(), name(i))),
@@ -1808,9 +1986,12 @@ impl Renamer {
         let color = if red { RED } else { ui.visuals().text_color() };
         let mut act = Act::None;
         ui.horizontal(|ui| {
-            ui.add(egui::Label::new(egui::RichText::new(text).color(color)).truncate());
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                // the buttons first: the text gets what they leave
                 act = self.buttons(ui, de, start_ok);
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.add(egui::Label::new(egui::RichText::new(text).color(color)).truncate());
+                });
             });
         });
         act
@@ -2016,22 +2197,21 @@ impl form::Tool for Renamer {
         let de = app.de;
         let auto = std::mem::take(&mut self.auto);
         if auto > 0 {
-            match self.start(app) {
-                Some(m) => {
-                    app.error(m);
-                    return true;
-                }
-                None if auto > 1 => return false,
-                None => {}
-            }
+            self.start(app, auto > 1);
+        }
+        if self.quit || auto > 0 {
+            return !self.quit;
         }
         let f2 = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F2));
         let title = tr(de, "Mehrere umbenennen", "Rename several files");
         let mut act = Act::None;
         let closed = form::window(ctx, "renamer", title, 720.0, |ui| act = self.body(ui, app, f2));
+        if let Some(r) = ctx.memory(|m| m.area_rect(egui::Id::unique("renamer"))) {
+            self.rest = r.height() - self.list_h;
+        }
         self.sub(ctx, app);
-        let msg = match act {
-            Act::Start => self.start(app),
+        match act {
+            Act::Start => self.start(app, false),
             Act::Undo => self.undo(app),
             Act::Help => {
                 app.info(tr(de, "Platzhalter", "Placeholders"), help(de));
@@ -2046,14 +2226,15 @@ impl form::Tool for Renamer {
                 app.info(tr(de, "Resultatliste", "Result list"), text);
                 return true;
             }
-            _ => None,
-        };
-        if let Some(m) = msg {
-            app.error(m);
-            return true;
+            _ => {}
         }
         !closed && act != Act::Close
     }
+}
+
+/// The height of a list row: it follows the font like the rows on a `more::sheet`, but lies closer.
+fn row_height(ui: &egui::Ui) -> f32 {
+    ui.text_style_height(&egui::TextStyle::Body).ceil().max(18.0)
 }
 
 /// Paints one cell of a list row: column `i` of the row `rect`, `w` wide at most, with the text `t`.
@@ -2077,7 +2258,7 @@ fn list_row(
     text_col: egui::Color32,
 ) {
     let label = if row.new == it.name { it.name.clone() } else { format!("{} -> {}", it.name, row.new) };
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(w, ROW), egui::Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(w, row_height(ui)), egui::Sense::hover());
     let resp = ctl(ui, rect, ("renamer.row", i), egui::Sense::click(), egui::Role::ListBoxOption, &label);
     let p = ui.painter().clone();
     if *sel == Some(i) {
@@ -2095,8 +2276,8 @@ fn list_row(
 
 /// The cells of a list row: old name, new extension, new name, size, date and folder.
 fn list_texts(it: &Item, row: &Row) -> [String; 6] {
-    let old_ext = split_ext(&it.name).1;
-    let new_ext = split_ext(&row.new).1;
+    let old_ext = mech::split_name(&it.name).1;
+    let new_ext = mech::split_name(&row.new).1;
     let ext = if old_ext == new_ext { String::new() } else { new_ext.to_string() };
     let size = if it.is_dir { "<DIR>".to_string() } else { it.size.to_string() };
     let date = chrono::Local
@@ -2157,7 +2338,9 @@ fn more_menu(ui: &mut egui::Ui, de: bool, k: usize, edits: &mut MaskEdits) {
 
 /// A button of a key row of the masks, as wide as the row.
 fn key_btn(ui: &mut egui::Ui, label: &str) -> bool {
-    ui.add_sized([94.0, 20.0], egui::Button::new(label)).clicked()
+    // look: a little lower than the button, as the rows stand close; it grows with the font like the button does
+    let high = ui.spacing().interact_size.y - 6.0;
+    ui.add_sized([94.0, high], egui::Button::new(label)).clicked()
 }
 
 /// A titled box of the window with a fixed width.
@@ -2229,6 +2412,20 @@ mod tests {
 
     fn src<'a>(dir: &'a Path, name: &'a str, index: usize) -> Src<'a> {
         Src { dir, name, mtime: stamp(), ms: None, size: 5, is_dir: false, index, total: 12, clip: "" }
+    }
+
+    fn plan(items: &[Item], rule: &Rule, manual: Option<&[String]>, clip: &str, de: bool) -> Vec<Row> {
+        super::plan(items, rule, manual, clip, de, &mut Taken::default())
+    }
+
+    fn move_all(pairs: &[(PathBuf, PathBuf)], back: bool) -> Result<(), Stopped> {
+        super::move_all(pairs, back, true, &tools::Stop::default(), &Mutex::default())
+    }
+
+    /// Does only the first `n` renames, like a run that was cut off.
+    fn cut_off(pairs: &[(PathBuf, PathBuf)], back: bool, n: usize) {
+        let all = steps(pairs, back);
+        shift_all(&all[..n], &mut 0, &mut Vec::new(), &tools::Stop::default(), &Mutex::default()).unwrap();
     }
 
     fn mask(name: &str, ext: &str) -> Rule {
@@ -2537,19 +2734,19 @@ mod tests {
         let d = std::env::temp_dir().join(format!("twin-renamer-undo-{}", std::process::id()));
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(&d).unwrap();
-        fs::write(d.join("new.txt"), "abc").unwrap();
-        let mut one = undo_record(&[(d.join("old%09.txt"), d.join("new.txt"))]);
-        let two = undo_record(&[(PathBuf::from("a\tb"), d.clone())]);
+        fs::write(d.join("old%09.txt"), "abc").unwrap();
+        let one = undo_record(&[(d.join("old%09.txt"), d.join("new.txt"))]);
+        fs::rename(d.join("old%09.txt"), d.join("new.txt")).unwrap();
+        let two = undo_record(&[(d.clone(), PathBuf::from("a\tb"))]);
         assert_eq!(two[0].size, ANY, "a folder may change inside");
         let both = vec![one.clone(), two];
         assert_eq!(undo_parse(&undo_text(&both).unwrap()), Some(both.clone()));
         keep_runs(Some(&d), vec![both.clone(); RUNS].concat());
         assert_eq!(runs(Some(&d)).len(), RUNS, "the oldest runs go");
-        assert!(as_left(&one[0]));
+        assert!(as_left(&one[0].new, &one[0]));
         fs::write(d.join("new.txt"), "abcdef").unwrap();
-        assert!(!as_left(&one[0]), "changed after the run");
-        one[0].new = d.join("gone");
-        assert!(!as_left(&one[0]));
+        assert!(!as_left(&one[0].new, &one[0]), "changed after the run");
+        assert!(!as_left(&d.join("gone"), &one[0]));
         assert!(undo_parse("other header\n").is_none());
         let _ = fs::remove_dir_all(&d);
     }
@@ -2612,7 +2809,7 @@ mod tests {
         fs::write(d.join("a"), "A").unwrap();
         fs::write(d.join("b"), "B").unwrap();
         let swap = vec![(d.join("a"), d.join("b")), (d.join("b"), d.join("a"))];
-        move_all(&swap, true).unwrap();
+        move_all(&swap, false).unwrap();
         assert_eq!(
             (fs::read_to_string(d.join("a")).unwrap(), fs::read_to_string(d.join("b")).unwrap()),
             ("B".into(), "A".into())
@@ -2620,8 +2817,8 @@ mod tests {
         // the second target exists outside the run: nothing may stay moved
         fs::write(d.join("taken"), "T").unwrap();
         let bad = vec![(d.join("a"), d.join("c")), (d.join("b"), d.join("taken"))];
-        let err = move_all(&bad, true).unwrap_err();
-        assert!(err.contains("unverändert"), "{err}");
+        let err = move_all(&bad, false).unwrap_err();
+        assert!(err.whole && err.text.contains("unverändert"), "{err:?}");
         assert_eq!(fs::read_to_string(d.join("a")).unwrap(), "B");
         assert_eq!(fs::read_to_string(d.join("b")).unwrap(), "A");
         assert_eq!(fs::read_to_string(d.join("taken")).unwrap(), "T");
@@ -2664,16 +2861,19 @@ mod tests {
         assert!(r.sees(Role::ListBoxOption, "one.txt -> img1.txt"), "{:?}", r.labels(Role::ListBoxOption));
         assert!(r.sees(Role::ListBoxOption, "two.txt -> img2.txt"));
         r.click(Role::Button, "Start!", 0);
+        r.wait();
         assert!(matches!(r.app.dlg, Dlg::Tool(_)), "the window stays open after Start!");
         assert_eq!(r.names(0), ["..", "img1.txt", "img2.txt", "keep.doc"]);
         assert_eq!(r.read("img1.txt"), "1");
         assert!(!r.has("one.txt"));
         // undo puts the names back
         r.click(Role::Button, "Rückgängig", 0);
+        r.wait();
         assert_eq!(r.names(0), ["..", "keep.doc", "one.txt", "two.txt"]);
         assert_eq!(r.read("two.txt"), "2");
         // the result list shows the last run
         r.click(Role::Button, "Start!", 0);
+        r.wait();
         r.click(Role::Button, "Resultatliste", 0);
         let (_, text) = r.info();
         assert!(text.contains("one.txt -> img1.txt"), "{text}");
@@ -2721,5 +2921,184 @@ mod tests {
         r.key(Key::Escape, NONE);
         r.click(Role::Button, "Schließen", 0);
         assert!(r.calm());
+    }
+
+    #[test]
+    fn a_long_list_knows_the_names_in_the_folder() {
+        let d = std::env::temp_dir().join(format!("twin-renamer-taken-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        let b = d.to_str().unwrap().to_string();
+        let list: Vec<Item> = (0..FEW).map(|i| it(&b, &format!("{i}.txt"), i)).collect();
+        for i in &list {
+            fs::write(i.path(), "x").unwrap();
+        }
+        fs::write(d.join("Taken.txt"), "x").unwrap();
+        let mut names: Vec<String> = (1..=FEW).map(|i| format!("{i}.txt")).collect();
+        names[3] = "Taken.txt".into();
+        names[4] = "taken.TXT".into();
+        names[5] = "new/6.txt".into();
+        let mut taken = Taken::default();
+        let mut bad = |names: &[String]| -> Vec<usize> {
+            let rows = super::plan(&list, &Rule::default(), Some(names), "", true, &mut taken);
+            rows.iter().enumerate().filter(|(_, r)| r.bad.is_some()).map(|(i, _)| i).collect()
+        };
+        // 1.txt to 19.txt leave in the same run
+        assert_eq!(bad(&names), if cfg!(windows) { vec![3, 4] } else { vec![3] });
+        names[4] = "free.txt".into();
+        assert_eq!(bad(&names), [3], "a name in use is found once more without reading the folder again");
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    /// What file `k` of `mixed` holds: its own name. Those of the chain are as big as each other.
+    fn text_of(old: &str, k: usize) -> String {
+        old.repeat(k.max(2) + 1)
+    }
+
+    /// A folder with files of the same age, and pairs of it: a chain, a swap, a new case, a subfolder.
+    fn mixed(name: &str) -> (PathBuf, Vec<(PathBuf, PathBuf)>) {
+        let d = std::env::temp_dir().join(format!("twin-renamer-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        let names = [("1", "2"), ("2", "3"), ("3", "4"), ("a", "b"), ("b", "a"), ("case", "CASE"), ("x", "sub/y")];
+        for (k, (old, _)) in names.iter().enumerate() {
+            let mut f = fs::File::create(d.join(old)).unwrap();
+            f.write_all(text_of(old, k).as_bytes()).unwrap();
+            f.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000)).unwrap();
+        }
+        (d.clone(), names.iter().map(|(a, b)| (d.join(a), d.join(b))).collect())
+    }
+
+    /// The files of `mixed` have their names again, and nothing else is there.
+    fn as_before(d: &Path, pairs: &[(PathBuf, PathBuf)]) {
+        for (k, (old, _)) in pairs.iter().enumerate() {
+            assert_eq!(fs::read_to_string(old).unwrap(), text_of(&base_name(old), k));
+        }
+        let files = fs::read_dir(d).unwrap().filter(|e| e.as_ref().unwrap().path().is_file()).count();
+        assert_eq!(files, pairs.len());
+    }
+
+    #[test]
+    fn only_a_ring_needs_another_name_on_the_way() {
+        let (d, pairs) = mixed("steps");
+        let waits: Vec<String> = steps(&pairs, false)
+            .iter()
+            .filter(|(k, _, to)| *to != pairs[*k].1)
+            .map(|(_, from, to)| format!("{} {}", base_name(from), base_name(to)))
+            .collect();
+        let case = cfg!(windows).then_some("case .twin-rename-case");
+        assert_eq!(waits, ["a .twin-rename-a"].into_iter().chain(case).collect::<Vec<_>>());
+        move_all(&pairs, false).unwrap();
+        assert_eq!(fs::read_to_string(d.join("4")).unwrap(), "333");
+        assert_eq!(fs::read_to_string(d.join("sub").join("y")).unwrap(), "xxxxxxx");
+        assert!(fs::read_dir(&d).unwrap().any(|e| e.unwrap().file_name() == "CASE"));
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_run_that_was_cut_off_can_be_taken_back() {
+        let (d, pairs) = mixed("cut");
+        let run = undo_record(&pairs);
+        let undo = || {
+            let (back, changed) = way_back(&run);
+            assert!(changed.is_empty(), "{changed:?}");
+            back
+        };
+        for n in 0..=steps(&pairs, false).len() {
+            cut_off(&pairs, false, n);
+            // the undo can be cut off too
+            let back = undo();
+            cut_off(&back, true, steps(&back, true).len() / 2);
+            move_all(&undo(), true).unwrap();
+            as_before(&d, &pairs);
+        }
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_failed_run_puts_swapped_files_back() {
+        let (d, mut pairs) = mixed("back");
+        fs::create_dir(d.join("in the way")).unwrap();
+        pairs[6].1 = d.join("in the way");
+        let e = move_all(&pairs, false).unwrap_err();
+        assert!(e.whole && e.text.contains("in the way"), "{e:?}");
+        as_before(&d, &pairs);
+        // the button that stops it
+        let stop = tools::Stop::default();
+        stop.store(true, Ordering::Relaxed);
+        let e = super::move_all(&pairs, false, true, &stop, &Mutex::default()).unwrap_err();
+        assert_eq!((e.whole, e.text.as_str()), (true, "Abgebrochen. Alle Namen sind unverändert."));
+        // a name that was given away meanwhile stays, and the message says what the file is called now
+        let swap = &pairs[3..5];
+        cut_off(swap, false, 1);
+        fs::write(&swap[0].0, "new").unwrap();
+        assert_eq!(put_back(swap, &steps(swap, false)[..1], true), ["a (jetzt .twin-rename-a)"]);
+        assert_eq!(fs::read_to_string(&swap[0].0).unwrap(), "new");
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_run_works_beside_the_window() {
+        let mut r = Rig::plain("renamer-thread", &[("one.txt", "1"), ("two.txt", "2")]);
+        open(&mut r, &["one.txt", "two.txt"]);
+        r.fill(0, "img[C]");
+        // another program takes the name before the run
+        fs::write(r.p("img2.txt"), "other").unwrap();
+        let (id, _) = r.find(Role::Button, "Start!", 0).unwrap();
+        let click = egui::accesskit::ActionRequest {
+            action: egui::accesskit::Action::Click,
+            target_tree: egui::accesskit::TreeId::ROOT,
+            target_node: id,
+            data: None,
+        };
+        r.run(vec![egui::Event::AccessKitActionRequest(click)], NONE);
+        assert!(r.app.busy.is_some(), "the run has a thread of its own");
+        r.wait();
+        assert!(r.info().1.contains("Alle Namen sind unverändert"));
+        r.key(Key::Enter, NONE);
+        // the window is back with its masks, and sees the other file now
+        assert!(r.sees(Role::ListBoxOption, "two.txt -> img2.txt") && !r.sees(Role::Button, "Start!"));
+        assert_eq!(
+            (r.read("one.txt"), r.read("two.txt"), r.read("img2.txt")),
+            ("1".into(), "2".into(), "other".into())
+        );
+    }
+
+    #[test]
+    fn the_list_is_as_high_as_the_window_allows() {
+        let files: Vec<String> = (10..60).map(|i| format!("f{i}.txt")).collect();
+        let mut r = Rig::plain("renamer-height", &files.iter().map(|f| (f.as_str(), "x")).collect::<Vec<_>>());
+        r.mark(&files.iter().map(String::as_str).collect::<Vec<_>>());
+        r.key(Key::M, CTRL);
+        r.fill(0, "x[N]");
+        let mut high = vec![];
+        for (size, dpi) in [((1084.0, 761.0), "96"), ((900.0, 600.0), "96"), ((1084.0, 761.0), "154")] {
+            r.size = size.into();
+            r.dpi(dpi);
+            high.push(r.find(Role::ListBoxOption, "f11.txt -> xf11.txt", 0).unwrap().1.height());
+            // the buttons below the list end the dialog, which leaves only an edge of the window free
+            let last = r.find(Role::Button, "Schließen", 0).unwrap().1.bottom();
+            let edge = size.1 - 3.0 * step::L..size.1 - step::L;
+            assert!(edge.contains(&last), "{size:?}, {dpi} dpi: the buttons end at {last}, not in {edge:?}");
+        }
+        assert!(high[2] > high[0], "the rows follow the font: {high:?}");
+    }
+
+    #[test]
+    fn nothing_lies_on_top_of_each_other_with_a_big_font() {
+        let mut r = Rig::plain("renamer-font", &[("a.txt", "x"), ("b.txt", "x")]);
+        r.mark(&["a.txt", "b.txt"]);
+        r.key(Key::M, CTRL);
+        // two files with one name: the longest of the texts in front of the buttons
+        r.fill(0, "same");
+        for dpi in ["96", "154", "192"] {
+            r.dpi(dpi);
+            let at = |role, name| r.find(role, name, 0).unwrap_or_else(|| panic!("no {name}")).1.shrink(1.0);
+            let button = |name| at(Role::Button, name);
+            assert!(!button("[C] Zähler").intersects(button("Weitere ...")), "{dpi} dpi: the placeholders");
+            assert!(!button("[hms] Zeit").intersects(button("[=?] Plugin")), "{dpi} dpi: the placeholders");
+            let text = at(Role::Label, "Rot: ungültiger, doppelter oder schon vergebener Name.");
+            assert!(!text.intersects(button("↶")), "{dpi} dpi: the text at {text:?}");
+        }
     }
 }

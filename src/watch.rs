@@ -691,6 +691,14 @@ mod tests {
         assert_eq!((r.dir(1), r.app.x.sync_cd), (far, false));
     }
 
+    /// Looks again and again until `ok`: on a busy computer the share itself can take its time, on top of `NET_SLOW`.
+    fn until(mut ok: impl FnMut() -> bool) {
+        let start = std::time::Instant::now();
+        while !ok() && start.elapsed() < std::time::Duration::from_secs(5) {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+
     /// A share that takes longer for every answer than the window waits: all ways into it still lead there, the window
     /// stays free meanwhile, and reading again brings the rows.
     #[test]
@@ -709,7 +717,12 @@ mod tests {
         let offered = |p: &Path| crate::ops::completions(&format!(r"{}\", p.display()), p).1;
         assert_eq!(offered(&far), [""; 0]);
         fsops::NET_SLOW.set(std::time::Duration::ZERO);
-        assert_eq!(offered(&far), ["a.txt"]);
+        let mut names = Vec::new();
+        until(|| {
+            names = offered(&far);
+            !names.is_empty()
+        });
+        assert_eq!(names, ["a.txt"]);
         fsops::NET_SLOW.set(std::time::Duration::from_millis(600));
         for way in ways {
             r.go(0, "");
@@ -725,8 +738,10 @@ mod tests {
         std::fs::write(r.p("sub/b.txt"), "b").unwrap();
         r.app.reload();
         assert!(r.app.x.watch.is_away(0) && r.names(0) == ["..", "a.txt"]);
-        std::thread::sleep(std::time::Duration::from_millis(800));
-        r.settle();
+        until(|| {
+            r.settle();
+            r.names(0).len() == 3
+        });
         assert_eq!(r.names(0), ["..", "a.txt", "b.txt"]);
         // no such share: the system says so, it is not taken for one that does not answer
         r.app.goto(0, PathBuf::from(r"\\localhost\no-such-share\x"), None, None);

@@ -1509,8 +1509,8 @@ impl AttrWin {
         let conf = tools::note_conf();
         app.spawn(title, move |stop, note| {
             tools::note_conf_set(conf);
-            let all = all_targets(&paths, sub);
-            let errs = write_attrs(&all, when, flags, &rows, stop, note);
+            let (all, unread) = all_targets(&paths, sub);
+            let errs = [unread, write_attrs(&all, when, flags, &rows, stop, note)].concat();
             #[cfg(all(unix, not(target_os = "macos")))]
             let (refused, bad) = write_rights(&all, rights, stop);
             #[cfg(all(unix, not(target_os = "macos")))]
@@ -1530,20 +1530,21 @@ impl AttrWin {
 }
 
 /// The paths to change: the chosen ones, and with the subfolder check box also what lies below the folders. A link
-/// below them is left out: a change would hit its target, which may lie anywhere.
-fn all_targets(paths: &[PathBuf], sub: bool) -> Vec<PathBuf> {
-    let mut all = Vec::new();
+/// below them is left out: a change would hit its target, which may lie anywhere. Also the folders not listed.
+fn all_targets(paths: &[PathBuf], sub: bool) -> (Vec<PathBuf>, Vec<String>) {
+    let (mut all, mut unread) = (Vec::new(), Vec::new());
     for p in paths {
         all.push(p.clone());
         if sub && p.is_dir() {
-            fsops::walk(p, &mut |q, _| {
+            let res = fsops::walk(p, &mut |q, _| {
                 if q != p.as_path() && !q.is_symlink() {
                     all.push(q.to_path_buf());
                 }
             });
+            unread.extend(res.err().map(|e| e.to_string()));
         }
     }
-    all
+    (all, unread)
 }
 
 /// Changes the rights and the owner. What lies in a folder goes before it: the folder may be closed afterwards.
@@ -2070,6 +2071,11 @@ mod tests {
         assert_eq!(r.said(), (String::from("Aufspalten"), String::from("3 Teile erzeugt")));
         assert_eq!(r.names(1), ["..", "big.bin.001", "big.bin.002", "big.bin.003", "big.bin.crc"]);
         assert_eq!(std::fs::metadata(r.p("parts/big.bin.003")).unwrap().len(), 3000 - 2048);
+        // a folder under the cursor is nothing to split: the message of the file check, no window
+        r.on("..");
+        r.menu("Dateien", "Datei aufspalten...");
+        assert_eq!(r.said().0, "Datei");
+        r.on("big.bin");
         // "Automatisch": the parts are as big as the free space of the target, here one part
         r.menu("Dateien", "Datei aufspalten...");
         r.fill(0, AUTO);
@@ -2100,6 +2106,7 @@ mod tests {
         r.wait();
         assert_eq!(r.said().0, "Zusammenfügen");
         assert_eq!(r.read("back/big.bin"), body);
+        assert!(r.names(0).contains(&"big.bin"));
         // the name is taken now: never over a file that is there
         std::fs::write(r.p("back/big.bin"), "mine").unwrap();
         r.menu("Dateien", "Dateien zusammenfügen...");

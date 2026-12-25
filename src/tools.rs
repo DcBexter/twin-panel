@@ -11,6 +11,7 @@ use std::time::UNIX_EPOCH;
 
 use crate::codec::{self, Kind};
 use crate::hash::{Algo, Hasher};
+use crate::{cmds, fsops, mech};
 
 /// Set to true to cancel; functions then return `Err(Interrupted, "cancelled")`.
 pub type Stop = Arc<AtomicBool>;
@@ -238,7 +239,7 @@ pub fn decode_file(src: &Path, dst_dir: &Path, rename: bool) -> io::Result<PathB
     };
     let mut out = dst_dir.at(&name);
     if rename {
-        let (stem, ext) = split_ext(&name);
+        let (stem, ext) = mech::split_name(&name);
         let dot = if ext.is_empty() { "" } else { "." };
         let mut n = 2;
         while out.exists() {
@@ -500,14 +501,6 @@ fn sum_mark(
     })
 }
 
-/// Split at the last dot; a leading dot does not count.
-fn split_ext(s: &str) -> (&str, &str) {
-    match s.rfind('.') {
-        Some(i) if i > 0 => (&s[..i], &s[i + 1..]),
-        _ => (s, ""),
-    }
-}
-
 /// How file comments are kept: the settings of the page "Bedienung".
 #[derive(Clone, Copy)]
 pub struct NoteConf {
@@ -619,9 +612,13 @@ fn note_files(kind: u8) -> [&'static str; 2] {
 }
 
 /// ponytail: names are looked up as written; files.bbs from DOS with names in capitals only fits such files
-fn notes_in(file: &Path, dos: bool) -> HashMap<String, String> {
+/// Only a file that is not there has no comments; one that cannot be read is an error.
+fn notes_in(file: &Path, dos: bool) -> io::Result<HashMap<String, String>> {
     let mut m: HashMap<String, String> = HashMap::new();
-    let Ok(b) = fs::read(file) else { return m };
+    let b = match fs::read(file) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(m),
+        b => b?,
+    };
     let mut last = String::new();
     for l in note_text(&b, dos).lines() {
         // files.bbs: a line that begins with a blank goes on with the comment above
@@ -646,16 +643,17 @@ fn notes_in(file: &Path, dos: bool) -> HashMap<String, String> {
             last = name.to_string();
         }
     }
-    m
+    Ok(m)
 }
 
 /// File comments of `dir` (name -> comment), from descript.ion, files.bbs or both as the settings say.
+/// For showing them: a file that cannot be read shows none.
 pub fn notes(dir: &Path) -> HashMap<String, String> {
     let c = note_conf();
     let [first, second] = note_files(c.kind);
-    let mut m = notes_in(&dir.at(first), c.dos);
+    let mut m = notes_in(&dir.at(first), c.dos).unwrap_or_default();
     if c.both {
-        for (n, t) in notes_in(&dir.at(second), c.dos) {
+        for (n, t) in notes_in(&dir.at(second), c.dos).unwrap_or_default() {
             m.entry(n).or_insert(t);
         }
     }
@@ -697,7 +695,7 @@ pub fn set_note_as(dir: &Path, name: &str, text: &str, c: NoteConf) -> io::Resul
 /// Puts the comment `t` of `name` into the file `p`; empty `t` takes it out. Removes the file when it ends up empty.
 fn set_note_in(p: &Path, name: &str, t: &str, c: NoteConf) -> io::Result<()> {
     let gone = t.is_empty();
-    let mut m = notes_in(p, c.dos);
+    let mut m = notes_in(p, c.dos)?;
     if m.remove(name).is_none() && gone {
         return Ok(());
     }
@@ -710,7 +708,13 @@ fn set_note_in(p: &Path, name: &str, t: &str, c: NoteConf) -> io::Result<()> {
             _ => Ok(()),
         };
     }
-    fs::write(p, note_bytes(&note_file_text(m), c))
+    // other programs hide this file: it stays so
+    let flags = fsops::get_attrs(p);
+    cmds::replace_file(p, &note_bytes(&note_file_text(m), c))?;
+    if flags[2] || flags[3] {
+        fsops::set_attrs(p, flags.map(Some))?;
+    }
+    Ok(())
 }
 
 /// The lines of a comment file, sorted by name.
@@ -1303,6 +1307,24 @@ mod tests {
         assert_eq!(notes(&d).len(), 1);
         set_note(&d, "y z", "").unwrap();
         assert!(!d.join("descript.ion").exists());
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn comments_that_cannot_be_read_are_not_lost() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let d = tmp("notes-locked");
+        let file = d.join("descript.ion");
+        set_note(&d, "a.txt", "hello").unwrap();
+        fsops::set_attrs(&file, [None, None, Some(true), None]).unwrap();
+        // another program has it open: others may write (2) and delete (4) it, not read it
+        let lock = File::options().read(true).share_mode(2 | 4).open(&file).unwrap();
+        assert!(set_note(&d, "b.txt", "new").is_err() && set_note(&d, "a.txt", "").is_err());
+        drop(lock);
+        assert_eq!(notes(&d)["a.txt"], "hello");
+        set_note(&d, "b.txt", "new").unwrap();
+        assert!(notes(&d).len() == 2 && fsops::get_attrs(&file)[2], "a hidden file stays hidden");
         fs::remove_dir_all(&d).unwrap();
     }
 

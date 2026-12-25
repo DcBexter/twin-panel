@@ -209,12 +209,25 @@ pub struct Chain {
     beside: bool,
 }
 
+impl Busy {
+    /// Runs `f` in a thread of its own.
+    pub fn start(title: &str, f: impl FnOnce(&tools::Stop, &Mutex<String>) -> Out + Send + 'static) -> Busy {
+        let (tx, rx) = mpsc::channel();
+        let stop = tools::Stop::default();
+        let note = Arc::new(Mutex::new(String::new()));
+        let (s, n) = (stop.clone(), note.clone());
+        std::thread::spawn(move || {
+            let _ = tx.send(f(&s, &n));
+        });
+        Busy { can_background: false, chain: None, title: title.into(), note, stop, rx }
+    }
+}
+
 /// Whether this is a step of work that has its place in the queue.
 pub fn queued(b: &Busy) -> bool {
     b.chain.as_ref().is_some_and(|c| !c.beside)
 }
 
-/// Time and size of a file: what tells that it changed.
 /// The time and the size of a file, to see that it was changed.
 pub type Stamp = Option<(std::time::SystemTime, u64)>;
 
@@ -704,14 +717,7 @@ impl App {
 
     /// Runs `f` in a thread of its own; the window shows `title` and a cancel button meanwhile.
     pub fn spawn(&mut self, title: &str, f: impl FnOnce(&tools::Stop, &Mutex<String>) -> Out + Send + 'static) {
-        let (tx, rx) = mpsc::channel();
-        let stop = tools::Stop::default();
-        let note = Arc::new(Mutex::new(String::new()));
-        let (s, n) = (stop.clone(), note.clone());
-        std::thread::spawn(move || {
-            let _ = tx.send(f(&s, &n));
-        });
-        self.busy = Some(Busy { can_background: self.x.free, chain: None, title: title.into(), note, stop, rx });
+        self.busy = Some(Busy { can_background: self.x.free, ..Busy::start(title, f) });
         self.x.ftp_since = None;
     }
 
@@ -1073,8 +1079,9 @@ impl App {
             }
             Cmd::SelRestore => {
                 let p = &mut self.panels[a];
+                let saved: HashSet<&String> = p.saved.iter().collect();
                 for e in &mut p.entries {
-                    e.selected = p.saved.contains(&e.name);
+                    e.selected = saved.contains(&e.name);
                 }
             }
             Cmd::SelToFile => self.selection_to_file(s),
@@ -1138,7 +1145,7 @@ impl App {
 
     fn attr_dialog(&mut self, s: Scope) {
         let arg = self.x.arg.take().unwrap_or_default();
-        if s.names.is_empty() || self.in_zip() {
+        if self.in_zip() {
             return;
         }
         attrdlg::open_attr(self, s.names.iter().map(|n| s.dir.at(n)).collect(), &arg);
@@ -1171,7 +1178,7 @@ impl App {
 
     fn multi_rename(&mut self, s: Scope) {
         let arg = self.x.arg.take().unwrap_or_default();
-        if s.names.is_empty() || self.in_zip() || self.panels[s.a].remote.is_some() {
+        if self.in_zip() || self.panels[s.a].remote.is_some() {
             return;
         }
         let items = renamer::items(&self.panels[s.a], &s.names);
@@ -1200,7 +1207,7 @@ impl App {
     }
 
     fn sum_make(&mut self, s: Scope) {
-        if s.names.is_empty() || self.in_zip() {
+        if self.in_zip() {
             return;
         }
         let title = tr(s.de, "Prüfsummen erzeugen", "Create checksums");

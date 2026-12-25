@@ -9,15 +9,14 @@ use std::io;
 use std::sync::Mutex;
 use std::time::Instant;
 
-/// A file of an archive that a program outside has open: its copy, where it came from, the copy's state
-/// when it was last looked at, and when it was last the same as in the archive.
+/// A file of an archive that a program outside has open: its copy, where it came from, and the copy's state
+/// when it was last looked at.
 #[derive(Clone)]
 struct Edit {
     local: PathBuf,
     arc: PathBuf,
     name: String,
     seen: extra::Stamp,
-    safe: extra::Stamp,
 }
 
 thread_local! {
@@ -88,31 +87,23 @@ pub fn write_up(
         let c = Change { add: vec![(at.clone(), name.clone(), false)], clash: Clash::Replace, ..Default::default() };
         // the outer archive's own password locks the entry
         let how = ZipOpt { prefix: String::new(), pass: String::new(), ..how.clone() };
+        let sent = extra::stamp(&at);
         arcedit::change((&o, pack::Kind::Zip), conf, &c, &how, stop, note)?;
         pack::prepare(&o, conf, stop, note)?;
         let mark = fsops::entry_mark(&o, &name);
         if let Ok(mut v) = NEST.lock() {
             v.iter_mut().filter(|n| n.copy == at).for_each(|n| n.mark = mark);
         }
+        let _ = ftptemp::arc_safe(&at, sent); // else it only stays longer than needed
         at = o;
     }
     Ok(())
 }
 
-/// The end of the program: the copies nobody changed go, one that never got back into its archive stays.
-pub fn cleanup() {
-    for e in EDITS.with_borrow_mut(std::mem::take) {
-        if let (true, Some(dir)) = (extra::stamp(&e.local) == e.safe, e.local.parent()) {
-            let _ = std::fs::remove_dir_all(dir);
-        }
-    }
-}
-
-/// A new folder in the temp folder for the copies of one edit.
+/// A new folder in the temp folder for the copies of one edit. It goes at the end of the program, unless a copy in
+/// it never got back into its archive.
 fn edit_dir(conf: &pack::Conf) -> io::Result<PathBuf> {
-    let at = conf.temp.clone().unwrap_or_else(std::env::temp_dir);
-    std::fs::create_dir_all(&at)?;
-    ftptemp::private_dir("twin-panel-edit-", Some(&at)).map(|d| d.keep())
+    ftptemp::arc_dir(ftptemp::TAKEN, conf.temp.as_deref())
 }
 
 /// What a change that failed says.
@@ -205,12 +196,9 @@ impl App {
     fn arc_fetch(&mut self, arc: PathBuf, name: String, then: impl FnOnce(&mut App, PathBuf) + Send + 'static) {
         let (de, conf) = (self.de, self.pack_conf());
         self.spawn(tr(de, "Entpacken", "Unpack"), move |stop, note| {
-            pack::say(note, &name);
-            let got = edit_dir(&conf).and_then(|dir| {
-                fsops::take_out(&arc, &name, &dir, stop).inspect_err(|_| {
-                    let _ = std::fs::remove_dir_all(&dir);
-                })
-            });
+            extra::say(note, &name);
+            let got = edit_dir(&conf)
+                .and_then(|dir| fsops::take_out(&arc, &name, &dir, stop).inspect_err(|_| ftptemp::arc_clear(&dir)));
             match got {
                 Ok(local) => Out::Then(Box::new(move |app: &mut App| then(app, local))),
                 Err(e) => extra::fail(e),
@@ -245,8 +233,10 @@ impl App {
             return self.arc_then(copy.clone(), move |app| app.goto(a, dir, Some((copy, String::new())), None));
         }
         self.arc_fetch(arc.clone(), name.clone(), move |app, copy| {
-            // the folder goes with the other copies in the end
-            pack::temp_dir(copy.parent().unwrap_or(&copy));
+            // unless this is written down, a change that never got into the outer archive would go in the end
+            if let Err(e) = ftptemp::arc_safe(&copy, extra::stamp(&copy)) {
+                return app.error(e);
+            }
             let mark = fsops::entry_mark(&arc, &name);
             if let Ok(mut n) = NEST.lock() {
                 n.push(Nest { copy: copy.clone(), arc, name, mark });
@@ -258,8 +248,11 @@ impl App {
 
     /// Starts the program for the copy of a file (or the editor), and watches it for changes.
     fn arc_run(&mut self, local: PathBuf, arc: PathBuf, name: String, edit: bool) {
-        let now = extra::stamp(&local);
-        EDITS.with_borrow_mut(|v| v.push(Edit { local: local.clone(), arc, name, seen: now, safe: now }));
+        let seen = extra::stamp(&local);
+        if let Err(e) = ftptemp::arc_safe(&local, seen) {
+            return self.error(e);
+        }
+        EDITS.with_borrow_mut(|v| v.push(Edit { local: local.clone(), arc, name, seen }));
         // the test rig starts no programs
         let started = match edit {
             _ if self.shot.is_some() => Ok(()),
@@ -278,7 +271,6 @@ impl App {
         let job = edit_dir(&self.pack_conf()).and_then(|dir| Ok((Job::unpack(title, &arc, "", None, &dir)?, dir)));
         match job {
             Ok((j, dir)) => {
-                pack::temp_dir(&dir);
                 self.job = Some(j);
                 self.x.then = Some(Box::new(move |app: &mut App, _| {
                     let Some(rel) = fsops::safe_rel(&name) else { return };
@@ -309,10 +301,12 @@ impl App {
         }
         LOOK.set(Some(now + watch::POLL));
         let changed = EDITS.with_borrow_mut(|v| {
-            v.retain(|e| e.local.exists());
-            let e = v.iter_mut().find(|e| extra::stamp(&e.local) != e.seen)?;
-            e.seen = extra::stamp(&e.local);
-            Some(e.clone())
+            v.iter_mut().find_map(|e| {
+                // an editor that saves takes the file away for a moment
+                let now = extra::stamp(&e.local).filter(|t| Some(*t) != e.seen)?;
+                e.seen = Some(now);
+                Some(e.clone())
+            })
         });
         let Some(e) = changed else { return };
         let de = self.de;
@@ -334,7 +328,7 @@ impl App {
         let yes = move |app: &mut App| {
             let c = Change { add: vec![(e.local.clone(), e.name, false)], clash: Clash::Replace, ..Default::default() };
             app.arc_change(e.arc, c, None, move |_| {
-                EDITS.with_borrow_mut(|v| v.iter_mut().filter(|x| x.local == e.local).for_each(|x| x.safe = e.seen))
+                let _ = ftptemp::arc_safe(&e.local, e.seen); // else it only stays longer than needed
             });
         };
         self.dlg = Dlg::Confirm { title: title.into(), text, yes: Some(Box::new(yes)) };
@@ -384,12 +378,9 @@ impl App {
         });
         match made {
             Ok(p) => {
-                let c = Change { add: vec![(p.clone(), full.clone(), false)], ..Default::default() };
+                let c = Change { add: vec![(p, full.clone(), false)], ..Default::default() };
                 let to = arc.clone();
                 self.arc_change(arc, c, land, move |app| app.arc_edit(to, full));
-                if let Some(d) = p.parent() {
-                    pack::temp_dir(d);
-                }
             }
             Err(e) => self.error(e),
         }
@@ -432,7 +423,6 @@ impl App {
             edit_dir(&self.pack_conf()).and_then(|dir| Ok((Job::unpack(title, &arc, &pre, Some(names), &dir)?, dir)));
         match job {
             Ok((j, dir)) => {
-                pack::temp_dir(&dir);
                 self.job = Some(j);
                 self.x.then = Some(Box::new(move |app: &mut App, whole| {
                     // half of it is no use for what comes next

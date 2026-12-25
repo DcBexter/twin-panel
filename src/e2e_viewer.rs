@@ -58,6 +58,8 @@ fn a_long_file_in_the_viewer() {
     r.key(Key::PageUp, NONE);
     assert!(!r.sees(Role::Label, "line 0300000 of the long file"));
 
+    // a line can be jumped to once all are counted
+    until(&mut r, |r| shown(r).status(true).contains("/ 300000"));
     r.key(Key::G, CTRL);
     r.fill(0, ":200000");
     r.click(Role::Button, "OK", 0);

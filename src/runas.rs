@@ -23,29 +23,12 @@ fn split(line: &str) -> (&str, &str) {
     line.split_once(' ').map_or((line, ""), |(p, a)| (p, a.trim()))
 }
 
-#[cfg(windows)]
-#[link(name = "shell32")]
-extern "system" {
-    fn ShellExecuteW(
-        hwnd: isize,
-        verb: *const u16,
-        file: *const u16,
-        params: *const u16,
-        dir: *const u16,
-        show: i32,
-    ) -> isize;
-}
-
 /// Asks the system to start the program with the "runas" verb: it shows its own consent window.
 #[cfg(windows)]
 fn elevated(dir: &Path, line: &str, _de: bool) -> io::Result<()> {
-    let wide = |s: &std::ffi::OsStr| -> Vec<u16> {
-        use std::os::windows::ffi::OsStrExt;
-        s.encode_wide().chain([0]).collect()
-    };
+    use crate::sys::{wide, ShellExecuteW};
     let (prog, args) = split(line);
-    let (verb, file, params, at) =
-        (wide("runas".as_ref()), wide(prog.as_ref()), wide(args.as_ref()), wide(dir.as_os_str()));
+    let (verb, file, params, at) = (wide("runas"), wide(prog), wide(args), wide(dir));
     // SAFETY: all strings end with 0 and live through the call; the program is named, never run through a shell
     let r = unsafe { ShellExecuteW(0, verb.as_ptr(), file.as_ptr(), params.as_ptr(), at.as_ptr(), 1) };
     if r > 32 {
