@@ -1,9 +1,9 @@
 //! The settings: the store behind them, and the window that lays out the tables of conf_data.rs.
 use super::conf_data::{Ctl, Kind, Page, Place, COLORS_DE, DEFAULTS, PAGES};
 use super::{
-    arch, chevron, confx, ctl, egui, filter, icon, keys, locale, mech, modes, more, oplog, places, rgb, thumbs, tools,
-    tr, vec2, Align2, App, Arc, Cmd, Color32, Dlg, FontId, HashMap, Key, ListOpts, Opts, Ordering, Panel, Rect, Sense,
-    Stroke, StrokeKind, UiBuilder, RED,
+    address, arch, chevron, confpages, ctl, egui, filter, icon, keys, locale, mech, modes, more, oplog, rgb, thumbs,
+    tools, tr, vec2, Align2, App, Arc, Cmd, Color32, Dlg, FontId, HashMap, Key, ListOpts, Opts, Ordering, Panel, Rect,
+    Sense, Stroke, StrokeKind, UiBuilder, RED,
 };
 use crate::more::Tip as _;
 use crate::raw::{At, Raw};
@@ -318,7 +318,7 @@ pub fn opts(s: &Settings) -> Opts {
         quick_begin: s.on("schnellsuche.am_anfang_name"),
         quick_end: s.on("schnellsuche.am_ende_letztes"),
         log: s.on("log.erzeuge_eine_logdatei").then(|| oplog::LogConf {
-            file: places::expand(s.get("log.datei").trim()).into(),
+            file: address::expand(s.get("log.datei").trim()).into(),
             kinds: [
                 s.on("log.kopieren_verschieben_verknue"),
                 s.on("log.loeschen"),
@@ -344,7 +344,7 @@ pub fn opts(s: &Settings) -> Opts {
 pub fn opts_of(s: &Settings, rig: bool) -> Opts {
     let mut o = opts(s);
     if rig
-        && !std::path::Path::new(&places::expand(s.get("miniatur.datenbank").trim())).starts_with(std::env::temp_dir())
+        && !std::path::Path::new(&address::expand(s.get("miniatur.datenbank").trim())).starts_with(std::env::temp_dir())
     {
         o.th.store = None;
     }
@@ -511,7 +511,7 @@ pub struct Win {
     /// the picked row in the lists of column sets, view modes and rules
     pub sel: [usize; 3],
     /// a small window in front of this one
-    pub front: Option<confx::Front>,
+    pub front: Option<confpages::Front>,
     /// what is searched for; empty = the list shows the pages
     find: String,
     /// the hit shown: its place among the hits, and the control its row on the page begins with
@@ -536,7 +536,7 @@ fn rows(pg: &'static Page) -> impl Iterator<Item = (usize, &'static [Ctl])> {
     pg.ctls.chunk_by(|_, c| c.place == Place::Next).filter_map(move |row| {
         let first = j;
         j += row.len();
-        (!row.iter().any(|c| confx::elsewhere(c.key))).then_some((first, row))
+        (!row.iter().any(|c| confpages::elsewhere(c.key))).then_some((first, row))
     })
 }
 
@@ -944,7 +944,7 @@ impl Win {
                 let w = wide[n].unwrap_or(share.clamp(SHARE, if tall(c) { 2000.0 } else { 420.0 })).min(room);
                 let (r, _) = ui.allocate_exact_size(vec2(w, self.height(ui, c, w, de)), Sense::hover());
                 // a setting that cannot work here is greyed and says why under the mouse
-                let why = confx::limit(c.key, de);
+                let why = confpages::limit(c.key, de);
                 let on = why.is_none() && self.usable_in(row, n);
                 let name = row[..n].iter().rev().map(|k| tr(de, k.de, k.en)).find(|t| !t.is_empty()).unwrap_or("");
                 self.draw_kind(ui, cv, c, &Slot { r, id: (self.page, j + n), on, de, name }, act);
@@ -1459,7 +1459,7 @@ impl App {
             }
             _ => match field.filter(|f| slot(f).is_some()) {
                 // the file chooser starts where the field points, or in the folder of the active panel
-                Some(f) => win.front = Some(confx::Front::file(&f, win.set.get(&f), &pan.dir)),
+                Some(f) => win.front = Some(confpages::Front::file(&f, win.set.get(&f), &pan.dir)),
                 None => {
                     win.note = tr(
                         de,

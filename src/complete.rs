@@ -1,5 +1,5 @@
 //! Paths completed in the command line while they are typed.
-use super::{cmd_id, egui, fsops, more, places, pos2, Align2, App, Dlg, Key, Path, Rect};
+use super::{address, cmd_id, egui, fsops, more, pos2, Align2, App, Dlg, Key, Path, Rect};
 use crate::raw::{At, Raw};
 
 /// What the command line was last completed for.
@@ -38,7 +38,7 @@ pub fn completions(line: &str, dir: &Path) -> (usize, Vec<String>) {
         return (0, Vec::new());
     }
     let low = leaf.to_lowercase();
-    let from = places::typed_path(dir, base);
+    let from = address::typed_path(dir, base);
     let mut v: Vec<String> = Some(&from)
         .filter(|d| fsops::there(d))
         .and_then(|d| std::fs::read_dir(d).ok())
@@ -167,7 +167,7 @@ impl App {
         let Some(name) = c.list.1.get(k).cloned() else { return };
         (c.tail, c.pick, c.shown) = (0, None, false);
         let (cd, word) = word_start(&self.cmdline);
-        let from = places::typed_path(&self.panels[self.active].dir, &self.cmdline[word..c.list.0]);
+        let from = address::typed_path(&self.panels[self.active].dir, &self.cmdline[word..c.list.0]);
         self.cmdline.truncate(c.list.0);
         self.cmdline.push_str(&name);
         // a program would take a name with a space for two; the quote stays open while the path can go on

@@ -122,7 +122,7 @@ mod tests {
     fn logs_lie_in_the_temp_folder_from_the_start() {
         let s = crate::conf::Settings::default();
         for (key, name) in [("log.datei", "twinpanel.log"), ("ftp.logdatei", "twinpanel-ftp.log")] {
-            let file = PathBuf::from(crate::places::expand(s.get(key)));
+            let file = PathBuf::from(crate::address::expand(s.get(key)));
             assert!(file.file_name() == Some(name.as_ref()) && file.parent().unwrap().is_dir(), "{}", file.display());
         }
     }

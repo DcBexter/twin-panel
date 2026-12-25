@@ -1,8 +1,8 @@
 //! Thumbnails: who makes the small picture of a file, the store that keeps the pictures, the
 //! lines below them, and the buttons of their settings pages.
 use super::{
-    cmds, cmpdlg, conf, conf_path, confx, egui, fsops, hash, mech, modes, places, sys, tr, viewer, views, Duration,
-    Instant, Opts, Path, PathBuf,
+    address, cmds, cmpdlg, conf, conf_path, confpages, egui, fsops, hash, mech, modes, sys, tr, viewer, views,
+    Duration, Instant, Opts, Path, PathBuf,
 };
 use crate::raw::{self, Raw};
 use image::DynamicImage;
@@ -92,7 +92,7 @@ fn db_of(s: &conf::Settings) -> Option<PathBuf> {
         // the usual folder of the versions before 0.4.0, and on Linux before 0.4.3
         Some("\\TwinPanel" | "/twin-panel") => conf_path()?.with_file_name("Thumbnails"),
         Some(rest) => local().join(rest.trim_start_matches(['\\', '/'])),
-        None => conf_path()?.with_file_name(places::expand(text)),
+        None => conf_path()?.with_file_name(address::expand(text)),
     };
     (!text.is_empty() && dir.is_absolute()).then_some(dir)
 }
@@ -538,7 +538,7 @@ pub fn conf_push(win: &mut conf::Win, key: &str, de: bool, rig: bool) -> bool {
             let then: fn(&mut conf::Win, usize) =
                 if de { |w, n| add_field(w, n, true) } else { |w, n| add_field(w, n, false) };
             win.front =
-                Some(confx::Front::Pick { title: tr(de, "Feld anfügen", "Append a field").into(), items, then });
+                Some(confpages::Front::Pick { title: tr(de, "Feld anfügen", "Append a field").into(), items, then });
         }
         "miniatur.felder_typ" => {
             let heads = [
@@ -587,7 +587,7 @@ pub fn conf_push(win: &mut conf::Win, key: &str, de: bool, rig: bool) -> bool {
         }
         "plugins.wdx" => {
             let title = tr(de, "Eingebaute Dateidetails", "Built-in file details");
-            win.front = Some(confx::Front::Pick { title: title.into(), items: names(), then: |_, _| {} });
+            win.front = Some(confpages::Front::Pick { title: title.into(), items: names(), then: |_, _| {} });
             win.note = tr(
                 de,
                 "Für eigene Spalten, Tipps und die Vorschaubilder; Plugins fügen keine hinzu.",

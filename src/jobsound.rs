@@ -1,5 +1,5 @@
 //! The sound after a file operation, when the settings name one.
-use super::{conf, confx, fsops, App, PathBuf};
+use super::{conf, confpages, fsops, App, PathBuf};
 use crate::conf::Win;
 
 /// Settings (outside the pages) that hold the sound file per kind of operation.
@@ -51,7 +51,7 @@ impl Win {
         let Some(key) = SOUNDS.get(n) else { return };
         if self.set.free(key).is_empty() {
             let here = fsops::home().unwrap_or_default();
-            self.front = Some(confx::Front::file(key, "", &here));
+            self.front = Some(confpages::Front::file(key, "", &here));
         } else {
             self.set.set_free(key, "");
         }

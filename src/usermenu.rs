@@ -1,5 +1,5 @@
 //! The menu of the user's own: a file in the format of Total Commander's menus, or one started from the built-in menu.
-use super::{cmds, conf_path, egui, fsops, places, tr, App, Arc, Cmd, Path, PathBuf, MENUS};
+use super::{address, cmds, conf_path, egui, fsops, tr, App, Arc, Cmd, Path, PathBuf, MENUS};
 use crate::conf::Win;
 use crate::raw::Raw;
 use rust_bausteine::look;
@@ -81,7 +81,7 @@ pub fn parse_menu(text: &str) -> Vec<MenuItem> {
 
 /// The menu file of the settings; none, or one without entries, leaves the built-in menu.
 pub fn load_menu(path: &str) -> Option<Arc<Vec<MenuItem>>> {
-    let p = places::expand(path.trim());
+    let p = address::expand(path.trim());
     if p.is_empty() {
         return None;
     }
@@ -181,7 +181,7 @@ impl App {
 
     /// Opens the menu file of the settings; without one, a file with the built-in menu is started.
     pub fn edit_menu_file(&mut self, win: &mut Win, de: bool) {
-        let mut file = places::expand(win.set.get("sprache.menuedatei").trim());
+        let mut file = address::expand(win.set.get("sprache.menuedatei").trim());
         if file.is_empty() {
             // a start: the built-in menu as a file next to the settings
             match self.menu_start_file(de) {

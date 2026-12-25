@@ -1,5 +1,6 @@
 #![windows_subsystem = "windows"]
 //! Twin Panel: a two-panel file manager. Window, keys, menus and dialogs live here.
+mod address;
 mod admin;
 #[cfg(all(unix, not(target_os = "macos")))]
 mod apps;
@@ -21,7 +22,7 @@ mod complete;
 mod conf;
 #[rustfmt::skip]
 mod conf_data;
-mod confx;
+mod confpages;
 mod copydlg;
 mod dialogs;
 #[cfg(all(unix, not(target_os = "macos")))]
@@ -41,8 +42,8 @@ mod ftpcopy;
 mod ftpdlg;
 mod ftpget;
 mod ftplink;
+mod ftppanel;
 mod ftptemp;
-mod ftpx;
 mod hash;
 mod history;
 mod icons;
@@ -73,7 +74,6 @@ mod pack;
 mod panes;
 mod params;
 mod picks;
-mod places;
 #[rustfmt::skip]
 mod picks_data;
 mod place;

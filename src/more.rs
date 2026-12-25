@@ -1,7 +1,7 @@
 //! How the program looks: fonts, colours, icons and tips as the settings say, and the parts all windows are built of
 //! (title, buttons, tables, the folder list of the path line).
 use super::{
-    conf, confx, egui, fsops, mech, modes, pos2, rgb, tr, vec2, views, App, Arc, Color32, Entry, FontId, Key, Opts,
+    conf, confpages, egui, fsops, mech, modes, pos2, rgb, tr, vec2, views, App, Arc, Color32, Entry, FontId, Key, Opts,
     Panel, Path, PathBuf, Rect, Stroke, StrokeKind, Tree,
 };
 use crate::raw::{At, Raw};
@@ -1086,7 +1086,7 @@ impl conf::Win {
     pub fn table(&mut self, name: &str, title: &str, heads: &[(&str, u8)]) {
         let heads = heads.iter().map(|h| (h.0.to_string(), h.1)).collect();
         self.front =
-            Some(confx::Front::Table { name: name.into(), title: title.into(), heads, rows: self.set.recs(name) });
+            Some(confpages::Front::Table { name: name.into(), title: title.into(), heads, rows: self.set.recs(name) });
     }
 
     fn lock_set(&mut self, n: usize) {
@@ -1138,13 +1138,13 @@ impl conf::Win {
         let files = font_files();
         let now = font_of(self.set.free(FONT_KEYS[n]));
         let at = now.as_ref().and_then(|f| files.iter().position(|x| x.1 == f.0));
-        self.front = Some(confx::Front::Font { n, files, pick: at, pt: now.map_or(9.0, |f| f.2).to_string() });
+        self.front = Some(confpages::Front::Font { n, files, pick: at, pt: now.map_or(9.0, |f| f.2).to_string() });
     }
 
     /// The buttons of the pages wired last. False = not one of them.
     pub fn push_more(&mut self, key: &str, de: bool) -> bool {
         let pick = |title: &str, items: Vec<String>, then: fn(&mut conf::Win, usize)| {
-            Some(confx::Front::Pick { title: title.into(), items, then })
+            Some(confpages::Front::Pick { title: title.into(), items, then })
         };
         if let Some(n) =
             ["schrift.liste_aendern", "schrift.haupt_aendern", "schrift.dialog_aendern"].iter().position(|k| *k == key)
@@ -1173,7 +1173,7 @@ impl conf::Win {
             }
             "symbole.standard_symbolbibliothek_wa" => {
                 let here = std::env::current_dir().unwrap_or_default();
-                self.front = Some(confx::Front::file("icons.lib", self.set.free("icons.lib"), &here));
+                self.front = Some(confpages::Front::file("icons.lib", self.set.free("icons.lib"), &here));
                 self.note = tr(
                     de,
                     "Ein Bild mit quadratischen Symbolen nebeneinander.",

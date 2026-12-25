@@ -1,7 +1,8 @@
-//! The settings pages that keep lists of the user's own (columns, view modes, rules for them),
-//! and the small windows in front of the settings: a line of text, a choice, a file, a set of columns.
+//! The settings pages whose controls do more than hold a value: lists of the user's own (columns, view modes, rules for
+//! them), buttons, and what a change sets off; and the small windows in front of the settings: a line of text, a choice, a
+//! file, a set of columns.
 use super::{
-    arch, conf, conf_data, egui, fsops, history, jobsound, keys, modes, more, picks, places, text, thumbs, tools, tr,
+    address, arch, conf, conf_data, egui, fsops, history, jobsound, keys, modes, more, picks, text, thumbs, tools, tr,
     usermenu, vec2, viewer, Align2, App, Dlg, Key, Path, PathBuf, Rect,
 };
 use crate::more::Tip as _;
@@ -734,7 +735,7 @@ impl Win {
             }
             // the list on the page is the content of this file
             "ignorier.datei" => {
-                if let Some(t) = fsops::read_small(&places::expand(v.trim())) {
+                if let Some(t) = fsops::read_small(&address::expand(v.trim())) {
                     self.set.set("ignorier.liste", t);
                 }
             }
@@ -819,7 +820,7 @@ impl App {
     pub fn settings_apply(&mut self, s: &mut conf::Settings) {
         keys::form_clear(s);
         // the ignore list lives in its file when one is named
-        let file = places::expand(s.get("ignorier.datei").trim());
+        let file = address::expand(s.get("ignorier.datei").trim());
         if !file.is_empty() && fsops::read_small(&file).as_deref() != Some(s.get("ignorier.liste")) {
             if let Err(e) = std::fs::write(&file, s.get("ignorier.liste")) {
                 self.error(format!("{file}: {e}"));

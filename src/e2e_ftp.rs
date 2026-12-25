@@ -410,7 +410,7 @@ fn server_folders_stay_in_the_history_and_in_tabs_without_passwords() {
     again.app.conf_done();
     again.wait();
     assert_eq!((again.app.tab_name(0, 0), logins()), (want, n));
-    assert!(again.app.panels[0].hist.iter().any(|h| places::is_address(&h.display().to_string())));
+    assert!(again.app.panels[0].hist.iter().any(|h| address::is_address(&h.display().to_string())));
     again.app.tab_switch(0, 0);
     again.wait();
     assert!(again.calm());

@@ -3,10 +3,10 @@
 #[cfg(all(unix, not(target_os = "macos")))]
 use super::trashwin;
 use super::{
-    arcedit, bars, cmd_id, complete, conf_path, copydlg, drive_index, drive_name, egui, find, foldersizes, fsops,
-    ftpcopy, ftpget, ftplink, ftptemp, mech, more, pack, params, picks, places, sys, thumbs, tools, tr, usermenu,
-    watch, App, Arc, Ask, Busy, Cmd, Dlg, Duration, Entry, HashMap, Instant, Job, Key, Out, Panel, Path, PathBuf, Rect,
-    Tree, CMDS_DE, CMDS_EN, KEYS_DE, KEYS_EN,
+    address, arcedit, bars, cmd_id, complete, conf_path, copydlg, drive_index, drive_name, egui, find, foldersizes,
+    fsops, ftpcopy, ftpget, ftplink, ftptemp, mech, more, pack, params, picks, sys, thumbs, tools, tr, usermenu, watch,
+    App, Arc, Ask, Busy, Cmd, Dlg, Duration, Entry, HashMap, Instant, Job, Key, Out, Panel, Path, PathBuf, Rect, Tree,
+    CMDS_DE, CMDS_EN, KEYS_DE, KEYS_EN,
 };
 use crate::raw::{At, Raw};
 use std::collections::HashSet;
@@ -1647,7 +1647,7 @@ impl App {
         } else if k.ends_with("_path") {
             // only folders that exist, and no endless list
             let room = got[side].0.len() < 100;
-            if places::is_address(v) && room {
+            if address::is_address(v) && room {
                 let mut p = self.tab_for(side, self.panels[side].dir.clone());
                 p.x.far = Some(ftpget::clean(v));
                 got[side].0.push(p);

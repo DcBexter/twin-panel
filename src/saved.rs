@@ -1,6 +1,6 @@
 //! What the program remembers from one start to the next beside the settings: lists and columns, folders visited, tabs,
 //! buttons, connections and the place of the window. Each is a line `key=value` in the settings file.
-use super::{bars, egui, favs, fsops, ftpdlg, mech, modes, places, pos2, startargs, sys, tr, App, Panel, Path, TOOLS};
+use super::{address, bars, egui, favs, fsops, ftpdlg, mech, modes, pos2, startargs, sys, tr, App, Panel, Path, TOOLS};
 use crate::raw::{self, Raw};
 
 /// Writes one `key=value` line of the saved settings; line breaks in the value become spaces.
@@ -231,7 +231,7 @@ impl App {
             // earlier folders stand before the one the panel shows
             "hist0" | "hist1" => {
                 let p = &mut self.panels[side];
-                if (Path::new(v).is_absolute() || places::is_address(v)) && p.hist.len() < 10000 {
+                if (Path::new(v).is_absolute() || address::is_address(v)) && p.hist.len() < 10000 {
                     p.hist.insert(p.hist.len() - 1, raw::path(v));
                     p.hist_pos = p.hist.len() - 1;
                 }
@@ -321,7 +321,7 @@ impl App {
                 }
             }
             // the open tab stays on this computer: a start of the program connects to nothing
-            "tabr0" | "tabr1" if places::is_address(v) => {
+            "tabr0" | "tabr1" if address::is_address(v) => {
                 if let Some(p) = self.tabs[side].last_mut() {
                     p.x.far = Some(v.into());
                 }

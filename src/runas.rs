@@ -1,5 +1,5 @@
 //! Starting a line of the command line, a button or a favourite; a leading `*` starts it as administrator.
-use super::{places, App};
+use super::{address, App};
 use std::io;
 use std::path::Path;
 
@@ -48,7 +48,7 @@ fn elevated(dir: &Path, line: &str, de: bool) -> io::Result<()> {
 /// given. No shell reads them, and only what a window needs of this session goes along.
 #[cfg(all(unix, not(target_os = "macos")))]
 pub mod linux {
-    use super::super::{admin, apps, fsops, lnx, places, rights, tr};
+    use super::super::{address, admin, apps, fsops, lnx, rights, tr};
     use std::ffi::{OsStr, OsString};
     use std::io;
     use std::path::{Path, PathBuf};
@@ -70,7 +70,7 @@ pub mod linux {
     fn find(dir: &Path, word: &OsStr, de: bool) -> io::Result<PathBuf> {
         let prog = match word.to_str() {
             Some(name) if !name.contains('/') => lnx::on_path(name).unwrap_or_default(),
-            Some(path) => places::typed_path(dir, path),
+            Some(path) => address::typed_path(dir, path),
             None => dir.join(word),
         };
         if prog.is_file() {
@@ -297,13 +297,13 @@ impl App {
             _ => {}
         }
         // a typed absolute folder (or one with ~ or %VAR%) or a server is opened, as if "cd" stood before it
-        let typed = places::typed_path(&dir, line);
+        let typed = address::typed_path(&dir, line);
         let whole = line.starts_with(['~', '%']) || Path::new(line.trim_matches('"')).is_absolute();
         let again = line.to_string();
         if whole && self.waits_for(&typed, move |app| app.run_line(&again)) {
             return;
         }
-        if (whole && typed.is_dir()) || places::is_address(line) {
+        if (whole && typed.is_dir()) || address::is_address(line) {
             return self.open_place(a, line);
         }
         if let Err(e) = start(&dir, line, self.de) {

@@ -3411,7 +3411,7 @@ fn own_menu_keys_history_and_dragging() {
     // the sounds: one file per kind of work
     low(&mut r, "Töne auswählen …");
     assert!(
-        matches!(&win(&mut r).front, Some(confx::Front::Pick { items, .. }) if items.len() == 6 && items[0] == "Kopieren: –")
+        matches!(&win(&mut r).front, Some(confpages::Front::Pick { items, .. }) if items.len() == 6 && items[0] == "Kopieren: –")
     );
     win(&mut r).front = None;
     win(&mut r).put("sound.0", "ding.wav".into());
@@ -4188,7 +4188,7 @@ fn packers_and_the_pack_window() {
     r.settle();
     last(&mut r, Role::Button, "Packprogramme eintragen …");
     assert!(
-        matches!(&r.app.dlg, Dlg::Options(w) if matches!(&w.front, Some(confx::Front::Table { name, heads, .. }) if name == "packers" && heads.len() == 4))
+        matches!(&r.app.dlg, Dlg::Options(w) if matches!(&w.front, Some(confpages::Front::Table { name, heads, .. }) if name == "packers" && heads.len() == 4))
     );
 }
 
@@ -4246,7 +4246,9 @@ fn thumbnails_their_store_and_viewer_programs() {
 
     // the lines below the pictures: fields picked from the list, or by file type
     last(&mut r, Role::Button, "Angabe einfügen …");
-    assert!(matches!(&win(&r).front, Some(confx::Front::Pick { items, .. }) if items.len() == modes::FIELDS.len() + 1));
+    assert!(
+        matches!(&win(&r).front, Some(confpages::Front::Pick { items, .. }) if items.len() == modes::FIELDS.len() + 1)
+    );
     last(&mut r, Role::Button, "Bildgröße");
     assert!(win(&r).front.is_none());
     assert_eq!(win(&r).set.get("miniatur.felder"), "[Größe][Bildgröße]");
@@ -4257,7 +4259,7 @@ fn thumbnails_their_store_and_viewer_programs() {
     r.settle();
     last(&mut r, Role::Button, "Je Dateityp …");
     assert!(
-        matches!(&win(&r).front, Some(confx::Front::Table { name, heads, .. }) if name == "thumbfields" && heads.len() == 2)
+        matches!(&win(&r).front, Some(confpages::Front::Table { name, heads, .. }) if name == "thumbfields" && heads.len() == 2)
     );
 
     // the page of the plugins: what is built in instead, and the table of viewer programs
@@ -4265,13 +4267,13 @@ fn thumbnails_their_store_and_viewer_programs() {
     r.settle();
     last(&mut r, Role::Button, "Liste zeigen …");
     assert!(
-        matches!(&win(&r).front, Some(confx::Front::Pick { items, .. }) if items.contains(&"Bildgröße".to_string()))
+        matches!(&win(&r).front, Some(confpages::Front::Pick { items, .. }) if items.contains(&"Bildgröße".to_string()))
     );
     last(&mut r, Role::Button, "Länge des Namens");
     assert!(win(&r).front.is_none());
     last(&mut r, Role::Button, "Betrachterprogramme …");
     assert!(
-        matches!(&win(&r).front, Some(confx::Front::Table { name, heads, .. }) if name == "viewers" && heads.len() == 4)
+        matches!(&win(&r).front, Some(confpages::Front::Table { name, heads, .. }) if name == "viewers" && heads.len() == 4)
     );
     r.app.dlg = Dlg::None;
     r.settle();

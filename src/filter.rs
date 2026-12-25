@@ -1,7 +1,7 @@
 //! What a panel lists: the names it leaves out, the quick filter that works while its text is typed, saved searches as
 //! filters, and the colours that saved searches give.
 use super::{
-    cmds, conf, ctl, egui, find, fsops, mech, more, places, pos2, text, tools, tr, vec2, Align2, App, Arc, Cmd,
+    address, cmds, conf, ctl, egui, find, fsops, mech, more, pos2, text, tools, tr, vec2, Align2, App, Arc, Cmd,
     Duration, Entry, HashMap, Instant, ListOpts, Panel, Path, PathBuf, Rect, Sense, Stroke, StrokeKind,
 };
 use crate::raw::At;
@@ -291,7 +291,7 @@ impl App {
 
 /// The names the lists leave out: the lines of the file the settings name, else of the list kept in the settings.
 pub fn ignore_lines(s: &conf::Settings) -> Vec<String> {
-    let file = fsops::read_small(&places::expand(s.get("ignorier.datei").trim()))
+    let file = fsops::read_small(&address::expand(s.get("ignorier.datei").trim()))
         .filter(|_| !s.get("ignorier.datei").trim().is_empty());
     file.as_deref().unwrap_or(s.get("ignorier.liste")).lines().map(str::to_string).collect()
 }
