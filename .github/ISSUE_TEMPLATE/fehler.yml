@@ -1,0 +1,33 @@
+name: Fehler melden / Report a bug
+description: Etwas funktioniert nicht, wie es soll / Something does not work as it should
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Sicherheitslücken bitte nicht hier**, sondern vertraulich über [Report a vulnerability](https://github.com/DcBexter/twin-panel/security/advisories/new).
+        **Please do not report vulnerabilities here**, but privately through the same link.
+
+        Dieser Bericht ist öffentlich: keine Passwörter, private Dateinamen vorher unkenntlich machen.
+        This report is public: no passwords, and please hide private file names.
+  - type: textarea
+    id: fehler
+    attributes:
+      label: Was ist passiert? / What happened?
+      description: Die Schritte bis zum Fehler und was du erwartet hast / The steps to the problem and what you expected
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: Steht unter „Hilfe → Über Twin Panel“ / See “Help → About Twin Panel”
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: System
+      placeholder: Windows 11, Ubuntu 24.04 (GNOME, Wayland) …
+    validations:
+      required: true
