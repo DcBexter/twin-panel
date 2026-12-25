@@ -3,8 +3,8 @@
 #[cfg(windows)]
 use super::wide;
 use super::{
-    copy_link, count_until, dir_mode, free_name, get_attrs, mech, oe, over, persist_new, question, same_dev, set_attrs,
-    set_mtime, special, through_link, vol_info, Over, Unpack, LINKED,
+    copy_link, count_until, dir_mode, free_name, get_attrs, mech, oe, over, persist, persist_new, question, same_dev,
+    set_attrs, set_mtime, special, through_link, vol_info, Over, Unpack, LINKED,
 };
 use super::{
     fs, io, AtomicBool, Duration, HashSet, Instant, JobConf, OsString, Path, PathBuf, Plan, Read, SystemTime, Task,
@@ -850,7 +850,7 @@ fn copy(o: &Order, ctl: &Ctl) -> io::Result<Made> {
     drop(w);
     check(o, &stage, &md, from, ctl)?;
     place(&o.dst, o.aside, || match o.replace {
-        true => stage.persist(&o.dst).map_err(|e| e.error),
+        true => persist(stage, &o.dst),
         false => persist_new(stage, &o.dst),
     })?;
     if o.add == 0 {
@@ -1515,6 +1515,21 @@ mod tests {
             read_dir(d).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
         v.sort();
         v
+    }
+
+    /// As a virus scanner does, or the small picture beside the overwrite question.
+    #[test]
+    fn a_target_that_is_being_read_is_replaced_all_the_same() {
+        let t = tempfile::tempdir().unwrap();
+        let p = |n: &str| t.path().join(n);
+        write(p("a"), "new").unwrap();
+        write(p("b"), "old").unwrap();
+        let reader = std::fs::File::open(p("b")).unwrap();
+        let mut j = Job::copy("t", vec![(p("a"), p("b"))], false);
+        j.conf.ask_overwrite = false;
+        assert_eq!(run(&mut j), None, "{}", j.err_text);
+        drop(reader);
+        assert_eq!((names(t.path()), read(p("b")).unwrap()), (vec!["a".to_string(), "b".into()], b"new".to_vec()));
     }
 
     /// The settings can change while it runs: a count that begins then must not take the place of the work.

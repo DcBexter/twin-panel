@@ -905,6 +905,7 @@ fn copy_move_rename_delete() {
     // to the other panel, then the question when the file is there already
     r.key(Key::F5, NONE);
     r.click(Role::Button, "OK", 0);
+    assert!(r.calm(), "{:?}", r.labels(Role::Label));
     assert_eq!(r.read("b/one.txt"), "hello");
     assert!(r.names(1).contains(&"one.txt"));
     std::fs::write(r.p("a/one.txt"), "HELLO2").unwrap();

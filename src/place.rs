@@ -406,7 +406,7 @@ impl Haul {
             return Err(io::Error::other("the copy differs from the original"));
         }
         stamp(&tmp, p.mtime);
-        tmp.persist(to).map_err(|e| e.error)
+        fsops::persist(tmp, to)
     }
 
     fn finish(&self, mut job: Job, desk: &Desk) -> io::Result<()> {

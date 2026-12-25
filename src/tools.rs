@@ -348,7 +348,7 @@ pub fn checksum_create(
     drop(text);
     check(stop)?;
     if opt.overwrite {
-        temp.persist(out).map_err(|e| e.error)?;
+        fsops::persist(temp.into_temp_path(), out)?;
     } else {
         temp.persist_noclobber(out).map_err(|e| e.error)?;
     }

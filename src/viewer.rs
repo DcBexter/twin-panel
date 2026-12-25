@@ -2042,7 +2042,7 @@ impl Src {
             Src::Zip(z, n) => io::Write::write_all(&mut f, &fsops::read_head(z, Some(n.as_str()), u64::MAX)?)?,
             Src::Mem(_, b, _) => io::Write::write_all(&mut f, b)?,
         }
-        f.persist(to).map(|_| ()).map_err(|e| e.error)
+        fsops::persist(f.into_temp_path(), to)
     }
 }
 

@@ -235,7 +235,7 @@ pub fn change(
         return Err(oe("the archive was changed by another program meanwhile; nothing was written"));
     }
     match old {
-        true => stage.persist(&path).map_err(|e| e.error)?,
+        true => fsops::persist(stage, &path)?,
         false => fsops::persist_new(stage, &path)?,
     }
     // the copy for reading shows the old state

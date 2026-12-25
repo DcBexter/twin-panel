@@ -1451,6 +1451,13 @@ pub fn same_bytes_until(a: &Path, b: &Path, stop: &AtomicBool) -> io::Result<boo
     same_data(fs::File::open(a)?, fs::File::open(b)?, &mut go)
 }
 
+/// Gives a finished file its name; what has that name is replaced. The way of `tempfile` fails under Windows while
+/// anything reads the old file, be it a virus scanner or the small picture of the overwrite question; this one does not.
+pub fn persist(stage: tempfile::TempPath, dst: &Path) -> io::Result<()> {
+    let from = stage.keep().map_err(|e| e.error)?;
+    fs::rename(&from, dst).inspect_err(|_| _ = fs::remove_file(&from))
+}
+
 /// Gives a finished file its name, where nothing has that name yet.
 pub fn persist_new(stage: tempfile::TempPath, dst: &Path) -> io::Result<()> {
     let Err(e) = stage.persist_noclobber(dst) else { return Ok(()) };
@@ -1458,7 +1465,7 @@ pub fn persist_new(stage: tempfile::TempPath, dst: &Path) -> io::Result<()> {
     if fs::symlink_metadata(dst).is_ok() {
         return Err(io::Error::from(io::ErrorKind::AlreadyExists));
     }
-    e.path.persist(dst).map_err(|e| e.error)
+    persist(e.path, dst)
 }
 
 /// The longest target a link of an archive may have.
@@ -1605,7 +1612,7 @@ fn unpack_entry(
     if let Err(e) = got {
         if broken && !stop.load(Ordering::Relaxed) {
             drop(file);
-            stage.persist(dst).map_err(|e| e.error)?;
+            persist(stage, dst)?;
         }
         return Err(e);
     }
@@ -1614,7 +1621,7 @@ fn unpack_entry(
     }
     drop(file);
     set_unix_mode(&stage, mode);
-    stage.persist(dst).map_err(|e| e.error)
+    persist(stage, dst)
 }
 
 /// Makes `dst` a link that points where the link `src` points. An existing `dst` is replaced only once the new one is made.
@@ -1632,7 +1639,7 @@ fn copy_link(src: &Path, dst: &Path) -> io::Result<()> {
             std::os::windows::fs::symlink_file(&to, p)
         };
     })?;
-    made.into_temp_path().persist(dst).map_err(|e| e.error)
+    persist(made.into_temp_path(), dst)
 }
 
 /// Pipes, sockets and devices: opening one can wait for ever, and it has no content to copy.
@@ -2444,7 +2451,7 @@ impl Job {
         // the new link is made first: what is there now goes only when that worked
         let dir = dst.parent().unwrap_or(Path::new("."));
         let made = tempfile::Builder::new().prefix(".twin-").make_in(dir, |p| make_link(&target, p))?;
-        made.into_temp_path().persist(&dst).map_err(|e| e.error)?;
+        persist(made.into_temp_path(), &dst)?;
         Ok(true)
     }
 }

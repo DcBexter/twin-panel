@@ -282,8 +282,7 @@ fn save_list(path: &Path, text: &str) -> io::Result<()> {
     let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
     let mut f = tempfile::NamedTempFile::new_in(dir)?;
     f.write_all(text.lines().map(|l| clean(l) + "\n").collect::<String>().as_bytes())?;
-    f.persist(path).map_err(|e| e.error)?;
-    Ok(())
+    fsops::persist(f.into_temp_path(), path)
 }
 
 impl App {
