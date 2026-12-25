@@ -11,6 +11,10 @@ use std::time::SystemTime;
 /// renamed, by nobody, and no USB disk removed safely: that is worse than a listing a second
 pub const POLL: Duration = Duration::from_millis(if cfg!(test) { 30 } else { 1000 });
 
+/// A folder that is slow to read is looked at less often: the pause after a look is this many times as long. The tests
+/// wait for a change, however busy the computer is.
+const REST: u32 = if cfg!(test) { 1 } else { 20 };
+
 /// How long an answer of a share counts before it is asked again.
 const NET_FRESH: Duration = Duration::from_secs(30);
 
@@ -518,8 +522,7 @@ impl App {
         }
         match self.x.watch.rx.as_ref().map(|rx| rx.try_recv()) {
             Some(Ok((took, found))) => {
-                // a folder that is slow to read is looked at less often: at most a twentieth of the time goes into it
-                self.x.watch.next = self.x.watch.next.max(Some(Instant::now() + took * 20));
+                self.x.watch.next = self.x.watch.next.max(Some(Instant::now() + took * REST));
                 self.x.watch.rx = None;
                 self.take_found(found);
             }

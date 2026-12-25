@@ -3692,8 +3692,7 @@ fn panels_follow_the_disk() {
         std::thread::sleep(Duration::from_millis(20));
         r.run(vec![], NONE);
     };
-    // frames go by until `want` holds; a look at the folder that takes a second on a busy computer is followed by a
-    // pause of 20
+    // frames go by until `want` holds
     fn until(r: &mut Rig, want: impl Fn(&Rig) -> bool) {
         let t = Instant::now();
         while !want(r) {
