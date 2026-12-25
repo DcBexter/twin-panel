@@ -718,6 +718,9 @@ impl Panel {
     /// Puts the place shown now into the history, which keeps `most`.
     fn note_spot(&mut self, most: usize) {
         let spot = self.spot();
+        if let Some(n) = self.x.step.take().filter(|n| self.hist.get(*n) == Some(&spot)) {
+            self.hist_pos = n;
+        }
         if self.hist.get(self.hist_pos) != Some(&spot) {
             self.hist.truncate(self.hist_pos + 1);
             self.hist.push(spot);
@@ -2201,21 +2204,17 @@ impl App {
     /// Back or forward in the folder history of a panel; a folder that does not open leaves the history where it was.
     fn history_step(&mut self, a: usize, back: bool) {
         let p = &mut self.panels[a];
-        // a server or an archive that did not open after all left the position at its entry
+        // the side may have come to another folder by itself, up from one that is gone
         let here = p.spot();
         if p.hist.get(p.hist_pos) != Some(&here) {
             p.hist_pos = p.hist.iter().rposition(|h| *h == here).unwrap_or(p.hist_pos);
         }
         let pos = if back { p.hist_pos.checked_sub(1) } else { Some(p.hist_pos + 1).filter(|n| *n < p.hist.len()) };
         if let Some(pos) = pos {
-            let previous = p.hist_pos;
-            p.hist_pos = pos;
+            // the position moves once the folder is open: a slow one can be given up, an archive ask for its password
+            p.x.step = Some(pos);
             let d = p.hist[pos].clone();
             self.go_spot(a, &d);
-            // an archive may still be read, or ask for its password
-            if self.busy.is_none() && self.panels[a].spot() != d {
-                self.panels[a].hist_pos = previous;
-            }
         }
     }
 

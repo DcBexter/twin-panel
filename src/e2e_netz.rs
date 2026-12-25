@@ -121,6 +121,26 @@ fn given_up_or_gone_the_side_stays_where_it_is() {
     later(&mut r, shut);
     assert_eq!((r.dir(0), r.names(0)), (r.p("c"), vec![".."]));
 
+    // a step back that is given up leaves the history where it was
+    let last = r.app.panels[0].hist.len() - 1;
+    r.app.panels[0].hist.insert(last, r.p("netz-0"));
+    (r.app.panels[0].hist_pos, r.app.active) = (last + 1, 0);
+    let shut = Shut::new(&r.p("netz-0"));
+    r.key(Key::ArrowLeft, ALT);
+    assert!(r.app.busy.is_some());
+    r.click(Role::Button, "Abbrechen", 0);
+    until(&mut r, |r| r.app.busy.is_none());
+    drop(shut);
+    r.go(0, "");
+    let ends = [r.p("netz-0"), r.p("c"), r.base.clone()];
+    assert!(r.app.panels[0].hist.ends_with(&ends), "{:?}", r.app.panels[0].hist);
+    // one that is not given up goes there, and forward again
+    for (key, to) in [(Key::ArrowLeft, 1), (Key::ArrowLeft, 0), (Key::ArrowRight, 1)] {
+        r.key(key, ALT);
+        r.wait();
+        assert!(r.dir(0) == ends[to] && r.app.panels[0].hist.ends_with(&ends));
+    }
+
     // gone from the start: one that goes away meanwhile may have been listed just before
     let shut = Shut::new(&r.p("netz-1"));
     r.app.goto(0, r.p("netz-1"), None, None);
