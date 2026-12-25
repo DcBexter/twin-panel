@@ -545,3 +545,21 @@ fn no_menu_for_a_folder_whose_rows_are_still_to_come() {
     r.key(Key::F10, SHIFT);
     assert!(!r.calm());
 }
+
+/// Work behind the panels ends: the marks stay. The folder is gone by then: its marks do not go to the one above.
+#[test]
+fn marks_do_not_go_up_with_the_side() {
+    for sub in ["netz-0/sub", "c/sub"] {
+        let mut r = twins(&format!("net-marks-{}", &sub[..1]), "c");
+        std::fs::create_dir_all(r.p(sub)).unwrap();
+        std::fs::write(r.p(sub).join("same.txt"), "").unwrap();
+        r.go(0, sub);
+        r.app.panels[0].entries.iter_mut().filter(|e| e.name == "same.txt").for_each(|e| e.selected = true);
+        r.app.reload_keep();
+        assert_eq!(r.marked(0), ["same.txt"]);
+        std::fs::remove_dir_all(r.p(sub)).unwrap();
+        r.app.reload_keep();
+        until(&mut r, |r| r.names(0).contains(&"same.txt"));
+        assert_eq!((Some(r.dir(0).as_path()), r.marked(0)), (r.p(sub).parent(), vec![""; 0]), "{sub}");
+    }
+}

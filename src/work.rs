@@ -1,6 +1,6 @@
 //! Work that takes longer than a moment: in front of the panels with a window that waits, or behind them in the queue,
 //! and what follows when it is done.
-use super::{egui, mpsc, tools, tr, App, Arc, Busy, Dlg, Duration, Instant, Job, Mutex, Ordering, Out};
+use super::{egui, mpsc, tools, tr, App, Arc, Busy, Dlg, Duration, Instant, Job, Mutex, Ordering, Out, PathBuf};
 use std::collections::HashSet;
 use std::io;
 
@@ -297,16 +297,17 @@ impl App {
         self.mark_again(&marks);
     }
 
-    /// The names marked in both panels.
-    fn marks(&self) -> [HashSet<String>; 2] {
+    /// The names marked in both panels, and where.
+    fn marks(&self) -> [(PathBuf, HashSet<String>); 2] {
         [0, 1].map(|i| {
             let marked = self.panels[i].entries.iter().filter(|e| e.selected);
-            marked.map(|e| e.name.clone()).collect()
+            (self.panels[i].spot(), marked.map(|e| e.name.clone()).collect())
         })
     }
 
-    fn mark_again(&mut self, marks: &[HashSet<String>; 2]) {
-        for (p, m) in self.panels.iter_mut().zip(marks) {
+    /// Up from a folder that is gone, files of the same names are others.
+    fn mark_again(&mut self, marks: &[(PathBuf, HashSet<String>); 2]) {
+        for (p, (_, m)) in self.panels.iter_mut().zip(marks).filter(|(p, m)| p.spot() == m.0) {
             for e in &mut p.entries {
                 e.selected = m.contains(&e.name);
             }
