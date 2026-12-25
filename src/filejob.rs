@@ -1544,9 +1544,9 @@ mod tests {
         let paths: Vec<PathBuf> = (0..100).map(|n| t.path().join(n.to_string())).collect();
         paths.iter().for_each(|p| write(p, "x").unwrap());
         let mut j = Job::delete("t", paths, false);
-        while !j.work.busy() {
-            assert!(!j.step(Duration::from_micros(200)));
-        }
+        // the first look has no time for work, then the thread gets some
+        assert!(!j.step(Duration::ZERO));
+        assert!(j.start_run() && j.work.busy());
         j.conf.precount = true;
         assert_eq!((run(&mut j), j.errors.len(), names(t.path()).len()), (None, 0, 0));
         assert!(j.found.is_none(), "it began to count");
