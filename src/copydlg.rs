@@ -1796,6 +1796,8 @@ mod tests {
             // the name is taken as it is, without an ending
             assert_eq!(w.target, r.base.join("to/a.txt").display().to_string());
             (w.how, w.target) = (how, r.base.join("to").join(name).display().to_string());
+            // Enter counts once the window has been drawn
+            r.settle();
             r.key(egui::Key::Enter, NONE);
             r.wait();
             assert_eq!(r.read(&format!("to/{name}")), "a");
