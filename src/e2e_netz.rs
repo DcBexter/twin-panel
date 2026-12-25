@@ -145,6 +145,29 @@ fn read_again_the_rows_stay_until_the_new_ones_are_there() {
     until(&mut r, |r| r.dir(0) == r.base);
 }
 
+/// A file from the future, as a server with a fast clock makes them, does not have the folder read again and again.
+#[test]
+fn a_slow_folder_is_read_once_for_each_change() {
+    let mut r = Rig::plain("net-clock", &[("netz-300/a.txt", "")]);
+    r.set("refresh.refresh_beim_erzeugen", "1");
+    r.set("refresh.auch_bei_aenderungen", "1");
+    let far = r.p("netz-300");
+    let ahead = std::fs::File::options().write(true).open(far.join("a.txt")).unwrap();
+    ahead.set_modified(std::time::SystemTime::now() + Duration::from_secs(3600)).unwrap();
+    r.app.goto(0, far.clone(), None, None);
+    r.wait();
+    let mut times = std::collections::HashSet::new();
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(3) {
+        std::thread::sleep(Duration::from_millis(5));
+        r.run(vec![], NONE);
+        times.insert(r.app.panels[0].x.read_at);
+    }
+    assert!(times.len() <= 2, "read {} times", times.len());
+    std::fs::write(far.join("b.txt"), "").unwrap();
+    until(&mut r, |r| r.names(0) == ["..", "a.txt", "b.txt"]);
+}
+
 #[test]
 fn tabs_with_a_slow_folder_come_to_the_front_at_once() {
     let mut r = rig("net-tabs");

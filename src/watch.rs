@@ -674,10 +674,8 @@ impl App {
     fn take_found(&mut self, found: [Option<Seen>; 2]) {
         for (i, (f, dir)) in found.into_iter().zip(self.watched()).enumerate() {
             let p = &self.panels[i];
-            let Some(f) = f.filter(|f| dir.is_some_and(|d| d == f.0)) else {
-                self.x.watch.seen[i] = None;
-                continue;
-            };
+            // none of a side that was being read when the scan began: the one before stays to compare with
+            let Some(f) = f.filter(|f| dir.is_some_and(|d| d == f.0)) else { continue };
             let changed = match self.x.watch.seen[i].as_ref().filter(|s| s.0 == f.0 && s.1 == f.1) {
                 Some(s) => s.2 .0 != f.2 .0,
                 // the first picture is younger than the list: what happened in between shows in the times.
@@ -694,9 +692,11 @@ impl App {
     /// Starts a scan of the watched folders in a thread of its own, and sets the next time to look.
     fn start_scan(&mut self) {
         let (deep, dirs) = (self.set.on("refresh.auch_bei_aenderungen"), self.watched());
-        // a side that is not watched has no picture
-        for (seen, _) in self.x.watch.seen.iter_mut().zip(&dirs).filter(|(_, d)| d.is_none()) {
-            *seen = None;
+        // a side that is not watched has no picture; one that is only being read keeps its own
+        for (i, dir) in dirs.iter().enumerate() {
+            if dir.is_none() && !self.x.watch.reads(i) {
+                self.x.watch.seen[i] = None;
+            }
         }
         if dirs.iter().any(Option::is_some) {
             let (tx, rx) = mpsc::channel();
