@@ -118,14 +118,26 @@ fn follow_link(de: &fs::DirEntry, name: &str, md: &mut fs::Metadata, attr: &mut 
 }
 
 /// The tests' slow folder on the network: "netz-600" takes 600 ms to list, wherever it lies.
+/// While a file "netz-600.zu" lies beside it, it does not list at all.
 #[cfg(test)]
 pub fn slow_dir(dir: &Path) -> Option<Duration> {
     dir.file_name()?.to_str()?.strip_prefix("netz-")?.parse().ok().map(Duration::from_millis)
 }
 
+#[cfg(test)]
+fn list_slowly(dir: &Path) {
+    let Some(slow) = slow_dir(dir) else { return };
+    std::thread::sleep(slow);
+    // a window that waits for the list goes on after a while, and its test fails
+    let start = std::time::Instant::now();
+    while dir.with_extension("zu").exists() && start.elapsed() < Duration::from_secs(20) {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
 pub fn list_dir(dir: &Path, show_hidden: bool) -> io::Result<Vec<Entry>> {
     #[cfg(test)]
-    std::thread::sleep(slow_dir(dir).unwrap_or_default());
+    list_slowly(dir);
     let mut out = Vec::new();
     for de in fs::read_dir(dir)?.flatten() {
         let name = de.file_name().text();
