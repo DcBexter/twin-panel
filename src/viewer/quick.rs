@@ -3,7 +3,7 @@ use super::super::{cmds::X, ctl, extra, ftplink::Link, mech, pos2, text, Align2,
 use super::win::view_colors;
 use super::{egui, more, tr, vec2, Act, App, Key, Rect, Sense, Src, Stroke, Viewer, QUICK_MAX};
 use crate::raw::{At, Raw};
-use rust_bausteine::look::step;
+use rust_bausteine::look::{self, step};
 use std::io;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
@@ -227,10 +227,10 @@ impl App {
             p.hline(more_at.shrink2(vec2(5.0, 0.0)).x_range(), more_at.center().y + y, Stroke::new(1.5, ink));
         }
         p.hline(area.x_range(), band.bottom() - 0.5, Stroke::new(1.0, pal.edge));
-        egui::Popup::menu(&menu).show(|ui| q.v.menus(ui, de, &mut acts));
+        egui::Popup::menu(&menu).show(|ui| look::menu_rows(ui, Some(menu.rect), |ui| q.v.menus(ui, de, &mut acts)));
         let body = Rect::from_min_max(pos2(area.left(), band.bottom()), area.max);
         let resp = ui.interact(body, ui.scope_id().with(("quickbody", i)), Sense::click());
-        resp.context_menu(|ui| q.v.menus(ui, de, &mut acts));
+        look::context_menu(&resp, |ui| q.v.menus(ui, de, &mut acts));
 
         q.v.poll_work(de);
         let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(body));

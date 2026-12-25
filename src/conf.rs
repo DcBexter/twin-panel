@@ -1033,11 +1033,13 @@ impl Win {
         chevron(ui.painter(), b.rect.center());
         let mut pick = None;
         egui::Popup::menu(&b).show(|ui| {
-            for it in list.iter().filter(|it| !it.is_empty()) {
-                if ui.selectable_label(*it == s, *it).clicked() {
-                    pick = Some(it.to_string());
+            look::menu_rows(ui, Some(b.rect), |ui| {
+                for it in list.iter().filter(|it| !it.is_empty()) {
+                    if ui.selectable_label(*it == s, *it).clicked() {
+                        pick = Some(it.to_string());
+                    }
                 }
-            }
+            })
         });
         if let Some(it) = pick {
             self.put(c.key, swap(&it, to, from).to_string());

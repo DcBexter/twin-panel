@@ -9,7 +9,7 @@ use crate::place::Place;
 use crate::raw::{self, At, Raw};
 use chrono::Datelike;
 use regex::{Regex, RegexBuilder};
-use rust_bausteine::look::step;
+use rust_bausteine::look::{self, step};
 use std::collections::BTreeSet;
 use std::io::Read as _;
 use std::sync::atomic::{AtomicBool, AtomicUsize};
@@ -1080,7 +1080,7 @@ pub struct Find {
 
 /// A "+" with the properties to tick; `list` holds their English names with "," between them.
 fn prop_menu(ui: &mut egui::Ui, de: bool, list: &mut String, text_only: bool) {
-    let r = ui.menu_button("+", |ui| {
+    let r = look::menu_button(ui, "+", |ui| {
         more::framed_boxes(ui);
         egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| prop_checks(ui, de, list, text_only));
     });
@@ -1120,7 +1120,7 @@ fn day_menu(ui: &mut egui::Ui, de: bool, s: &mut String) {
         (tr(de, "Monatsanfang", "Start of the month"), today.with_day(1).unwrap_or(today)),
         (tr(de, "Jahresanfang", "Start of the year"), today.with_ordinal(1).unwrap_or(today)),
     ];
-    ui.menu_button(">>", |ui| {
+    look::menu_button(ui, ">>", |ui| {
         for (label, d) in days {
             if ui.button(label).clicked() {
                 *s = d.format("%d.%m.%Y").to_string();
@@ -1706,7 +1706,7 @@ impl Find {
             self.sel = i;
             *act = Act::Goto;
         }
-        r.context_menu(|ui| hit_menu(ui, de, act));
+        look::context_menu(&r, |ui| hit_menu(ui, de, act));
     }
 
     fn hit_list(&mut self, ui: &mut egui::Ui, de: bool, counts: &str, act: &mut Act) {

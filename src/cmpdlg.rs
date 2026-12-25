@@ -7,6 +7,7 @@ use crate::place::{at, Place};
 use crate::raw::{self, Raw};
 use crate::tools::{self, CmpOpts, DiffRow};
 use eframe::egui::{self, text::LayoutJob, Color32, FontId, Sense, Stroke, StrokeKind};
+use rust_bausteine::look;
 use std::fs;
 use std::io::{self, Read, Seek, Write};
 use std::sync::{atomic::Ordering, mpsc, Arc};
@@ -1809,7 +1810,7 @@ impl Cmp {
             &mut self.often,
             tr(de, "Häufige Zeilen nicht zum Ausrichten nehmen", "Do not align by frequent lines"),
         );
-        ui.menu_button(tr(de, "Weitere Regeln", "More rules"), |ui| {
+        look::menu_button(ui, tr(de, "Weitere Regeln", "More rules"), |ui| {
             more::framed_boxes(ui);
             let names = [
                 tr(de, "Leerzeichen ganz übergehen", "Pass over all spaces"),
@@ -1940,9 +1941,9 @@ impl Cmp {
     fn encoding_menu(&mut self, ui: &mut egui::Ui, app: &mut App, de: bool) {
         // once a file is read the button tells what it was read as
         let name = |s: usize| enc_name(if self.loaded { self.sides[s].enc } else { self.enc[s] }, de);
-        ui.menu_button(format!("{}<->{}", name(0), name(1)), |ui| {
+        look::menu_button(ui, format!("{}<->{}", name(0), name(1)), |ui| {
             for s in 0..2 {
-                ui.menu_button(tr(de, ["Links", "Rechts"][s], ["Left", "Right"][s]), |ui| {
+                look::menu_button(ui, tr(de, ["Links", "Rechts"][s], ["Left", "Right"][s]), |ui| {
                     self.encoding_entries(ui, app, s);
                 });
             }

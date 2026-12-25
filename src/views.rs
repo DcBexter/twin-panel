@@ -7,6 +7,7 @@ use super::{
 use crate::more::Tip as _;
 use crate::raw::{At, Raw};
 use egui::Role;
+use rust_bausteine::look;
 use std::fmt::Debug;
 use std::hash::Hash;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
@@ -216,15 +217,17 @@ fn other_drives(ui: &egui::Ui, p: &egui::Painter, key: usize, b: Rect, rest: &[P
     let more_btn = ctl(ui, b, ("other_drives", key), Sense::click(), Role::Button, "…");
     text(p, b.center().x, b.center().y, Align2::CENTER_CENTER, "…", black);
     egui::Popup::menu(&more_btn).show(|ui| {
-        for root in rest {
-            let resp = ui.button(drive_name(root));
-            if resp.clicked() {
-                *chosen = Some(root.clone());
+        look::menu_rows(ui, Some(more_btn.rect), |ui| {
+            for root in rest {
+                let resp = ui.button(drive_name(root));
+                if resp.clicked() {
+                    *chosen = Some(root.clone());
+                }
+                if resp.clicked() || super::drivelist::right_click(&resp, key, root) {
+                    ui.close();
+                }
             }
-            if resp.clicked() || super::drivelist::right_click(&resp, key, root) {
-                ui.close();
-            }
-        }
+        })
     });
 }
 

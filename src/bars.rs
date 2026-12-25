@@ -6,6 +6,7 @@ use super::{
 };
 use crate::more::Tip as _;
 use crate::raw::Raw;
+use rust_bausteine::look;
 use std::{fs, io};
 
 pub const MAX: usize = 100;
@@ -494,8 +495,9 @@ impl App {
         let mut act = None;
         // the column between the panels lies on the line that divides them, and the line has a menu of its own
         if k == 0 {
-            ctl(ui, room, "toolroom", Sense::click(), egui::Role::Toolbar, tr(self.de, "Symbolleiste", "Toolbar"))
-                .context_menu(|ui| button_menu(ui, None, state, list.len(), &mut act));
+            let free = tr(self.de, "Symbolleiste", "Toolbar");
+            let resp = ctl(ui, room, "toolroom", Sense::click(), egui::Role::Toolbar, free);
+            look::context_menu(&resp, |ui| button_menu(ui, None, state, list.len(), &mut act));
         }
         for (n, b) in list.iter().enumerate() {
             let rect = bar_place(ui, (k, n), b.gap(), s, at, &mut x);
@@ -504,7 +506,7 @@ impl App {
                 continue;
             }
             let resp = self.bar_button(ui, rect, (k, n), b, &lk);
-            resp.context_menu(|ui| button_menu(ui, Some(b), state, n, &mut act));
+            look::context_menu(&resp, |ui| button_menu(ui, Some(b), state, n, &mut act));
             if resp.clicked() {
                 hit = Some(n);
             }
@@ -543,8 +545,8 @@ impl App {
         act: &mut Option<(usize, Act)>,
     ) {
         dnd::zone(rect, dnd::Zone::Btn(k, n));
-        ctl(ui, rect, ("tool", k * 100 + n), Sense::click(), egui::Role::Splitter, &b.tip(self.de))
-            .context_menu(|ui| button_menu(ui, Some(b), state, n, act));
+        let resp = ctl(ui, rect, ("tool", k * 100 + n), Sense::click(), egui::Role::Splitter, &b.tip(self.de));
+        look::context_menu(&resp, |ui| button_menu(ui, Some(b), state, n, act));
     }
 
     /// What the menu of a button was asked for.

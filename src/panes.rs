@@ -2,6 +2,7 @@
 use super::{
     ctl, egui, more, pos2, text, tr, vec2, views, Align2, App, Key, Pos2, Rect, Sense, Stroke, StrokeKind, Tree,
 };
+use rust_bausteine::look;
 use std::path::PathBuf;
 
 /// What the line's menu offers: the first panel's share in percent.
@@ -260,7 +261,7 @@ impl App {
 
     /// The right-click menu of the line: the shares to pick from.
     fn split_menu(&mut self, resp: &egui::Response) {
-        resp.context_menu(|ui| {
+        look::context_menu(resp, |ui| {
             for p in SHARES {
                 if ui.button(format!("{p}%")).clicked() {
                     self.split_set(p as f32);

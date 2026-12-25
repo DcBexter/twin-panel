@@ -6,6 +6,7 @@ use super::{
 use crate::more::Tip as _;
 use crate::raw::{At, Raw};
 use page::Enc;
+use rust_bausteine::look;
 use std::borrow::Cow;
 use std::cell::Cell;
 use std::io;
@@ -1526,28 +1527,26 @@ impl Viewer {
 
     /// The menus: side by side when `ui` is a menu bar, one below the other in a popup.
     fn menus(&self, ui: &mut egui::Ui, de: bool, acts: &mut Vec<Act>) {
-        let r = ui.menu_button(tr(de, "Datei", "File"), |ui| self.menu_list(ui, de, acts, &FILE)).response;
+        let r = look::menu_button(ui, tr(de, "Datei", "File"), |ui| self.menu_list(ui, de, acts, &FILE)).response;
         Self::menu_item(ui, r);
-        let r = ui.menu_button(tr(de, "Bearbeiten", "Edit"), |ui| self.menu_list(ui, de, acts, &EDIT)).response;
+        let r = look::menu_button(ui, tr(de, "Bearbeiten", "Edit"), |ui| self.menu_list(ui, de, acts, &EDIT)).response;
         Self::menu_item(ui, r);
-        let r = ui
-            .menu_button(tr(de, "Optionen", "Options"), |ui| {
-                self.menu_list(ui, de, acts, &OPTS);
-                self.menu_entry(ui, de, acts, tr(de, "Einstellungen merken", "Keep these settings"), "", Act::SavePos);
-            })
-            .response;
+        let r = look::menu_button(ui, tr(de, "Optionen", "Options"), |ui| {
+            self.menu_list(ui, de, acts, &OPTS);
+            self.menu_entry(ui, de, acts, tr(de, "Einstellungen merken", "Keep these settings"), "", Act::SavePos);
+        })
+        .response;
         Self::menu_item(ui, r);
-        let r = ui.menu_button(tr(de, "Codierung", "Encoding"), |ui| self.menu_codes(ui, de, acts)).response;
+        let r = look::menu_button(ui, tr(de, "Codierung", "Encoding"), |ui| self.menu_codes(ui, de, acts)).response;
         Self::menu_item(ui, r);
-        let r = ui.menu_button(tr(de, "Hilfe", "Help"), |ui| Self::menu_help(ui, de)).response;
+        let r = look::menu_button(ui, tr(de, "Hilfe", "Help"), |ui| Self::menu_help(ui, de)).response;
         Self::menu_item(ui, r);
-        let r = ui
-            .menu_button(format!("{} %", self.zoom), |ui| {
-                for z in ZOOMS {
-                    self.menu_entry(ui, de, acts, &format!("{z} %"), "", Act::Zoom(z));
-                }
-            })
-            .response;
+        let r = look::menu_button(ui, format!("{} %", self.zoom), |ui| {
+            for z in ZOOMS {
+                self.menu_entry(ui, de, acts, &format!("{z} %"), "", Act::Zoom(z));
+            }
+        })
+        .response;
         Self::menu_item(ui, r);
     }
 

@@ -1124,7 +1124,7 @@ impl SyncWin {
 
     /// The folder row: the saved settings, the left folder, the mask, the right folder.
     fn folder_row(&mut self, ui: &mut egui::Ui, acts: &mut Acts, f: &MainFrame) {
-        let star = ui.menu_button("⭐", |ui| saved_menu(ui, acts, f.de, f.sets));
+        let star = look::menu_button(ui, "⭐", |ui| saved_menu(ui, acts, f.de, f.sets));
         star.response.tip(tr(f.de, "Gespeicherte Einstellungen", "Saved settings"));
         form::field(ui, "sync-l", tr(f.de, "Linker Ordner", "Left folder"), &mut self.l, &f.hist[0], 200.0);
         if ui.button(">>").tip(tr(f.de, "Ordner wählen", "Choose a folder")).clicked() {
@@ -1314,7 +1314,7 @@ impl SyncWin {
             } else if rr.secondary_clicked() && !self.sel.contains(&i) {
                 out.clicks.push(Click::Select(i, false, false));
             }
-            rr.context_menu(|ui| self.row_menu(ui, k, out));
+            look::context_menu(&rr, |ui| self.row_menu(ui, k, out));
         });
     }
 
@@ -1718,7 +1718,7 @@ fn saved_menu(ui: &mut egui::Ui, acts: &mut Acts, de: bool, sets: &[String]) {
         ui.close();
     }
     ui.add_enabled_ui(!sets.is_empty(), |ui| {
-        ui.menu_button(tr(de, "Eintrag löschen", "Delete entry"), |ui| {
+        look::menu_button(ui, tr(de, "Eintrag löschen", "Delete entry"), |ui| {
             for s in sets {
                 if ui.button(s.as_str()).clicked() {
                     acts.drop = Some(s.clone());

@@ -4,6 +4,7 @@ use super::renamer::{made_name, Rule, Src};
 use super::{egui, tr, wire, Path};
 use crate::more::Tip as _;
 use regex::{Captures, Regex};
+use rust_bausteine::look;
 use std::sync::LazyLock;
 
 /// As many names one text may stand for, and as many numbers are tried for a free one.
@@ -115,7 +116,7 @@ impl<'a> Mask<'a> {
 
 /// The button with the placeholders; a chosen one goes to the end of the text.
 pub fn menu(ui: &mut egui::Ui, de: bool, text: &mut String) {
-    ui.menu_button("[ ]", |ui| {
+    look::menu_button(ui, "[ ]", |ui| {
         for (token, what_de, what_en) in [
             ("[Y]-[M]-[D]", "Datum", "Date"),
             ("[h]-[m]-[s]", "Uhrzeit", "Time"),

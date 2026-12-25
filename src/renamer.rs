@@ -6,7 +6,7 @@ use crate::more::Tip as _;
 use crate::raw::{self, At, Raw};
 use crate::{extra, form, fsops, mech, more, tools};
 use chrono::TimeZone;
-use rust_bausteine::look::step;
+use rust_bausteine::look::{self, step};
 use std::cell::RefCell;
 use std::collections::HashSet;
 use std::fmt::Write as _;
@@ -2302,36 +2302,38 @@ fn saved_entries(de: bool, names: &[String]) -> (Vec<String>, usize) {
 
 /// The plugin menu of the name mask: each property puts its placeholder into the name.
 fn plugin_menu(ui: &mut egui::Ui, de: bool, edits: &mut MaskEdits) {
-    let b = egui::containers::menu::MenuButton::from_button(
-        egui::Button::new("[=?] Plugin").min_size(egui::vec2(94.0, 20.0)),
-    );
+    let b = egui::Button::new("[=?] Plugin").min_size(egui::vec2(94.0, 20.0));
     // in a row of its own: the text stands in the middle then
     ui.horizontal(|ui| {
-        b.ui(ui, |ui| {
-            for (i, name) in props::names(de, false) {
-                if ui.button(name).clicked() {
-                    edits.ins.push((0, format!("[={}.{}]", props::SOURCE, props::PROPS[i].en)));
-                    ui.close();
+        let b = ui.add(b);
+        egui::Popup::menu(&b).show(|ui| {
+            look::menu_rows(ui, Some(b.rect), |ui| {
+                for (i, name) in props::names(de, false) {
+                    if ui.button(name).clicked() {
+                        edits.ins.push((0, format!("[={}.{}]", props::SOURCE, props::PROPS[i].en)));
+                        ui.close();
+                    }
                 }
-            }
+            })
         })
     });
 }
 
 /// The menu with all the other placeholders of mask `k`.
 fn more_menu(ui: &mut egui::Ui, de: bool, k: usize, edits: &mut MaskEdits) {
-    let b = egui::containers::menu::MenuButton::from_button(
-        egui::Button::new(tr(de, "Weitere ...", "More ...")).min_size(egui::vec2(94.0, 20.0)),
-    );
+    let b = egui::Button::new(tr(de, "Weitere ...", "More ...")).min_size(egui::vec2(94.0, 20.0));
     // in a row of its own: the text stands in the middle then
     ui.horizontal(|ui| {
-        b.ui(ui, |ui| {
-            for (t, g, e) in MORE {
-                if ui.button(format!("{t}   {}", tr(de, g, e))).clicked() {
-                    edits.ins.push((k, t.into()));
-                    ui.close();
+        let b = ui.add(b);
+        egui::Popup::menu(&b).show(|ui| {
+            look::menu_rows(ui, Some(b.rect), |ui| {
+                for (t, g, e) in MORE {
+                    if ui.button(format!("{t}   {}", tr(de, g, e))).clicked() {
+                        edits.ins.push((k, t.into()));
+                        ui.close();
+                    }
                 }
-            }
+            })
         })
     });
 }
