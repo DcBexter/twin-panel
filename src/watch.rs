@@ -32,6 +32,8 @@ pub struct Watch {
     seen: [Option<Seen>; 2],
     rx: Option<mpsc::Receiver<Scan>>,
     next: Option<Instant>,
+    /// how long the last look took
+    took: Duration,
     /// sides whose folder on the network does not answer yet: the folder, and where the answer comes in
     away: [Option<(PathBuf, mpsc::Receiver<fsops::Net>)>; 2],
     /// what the shares said, and when
@@ -44,6 +46,11 @@ impl Watch {
     /// Side `i` waits for a folder on the network.
     pub fn is_away(&self, i: usize) -> bool {
         self.away[i].is_some()
+    }
+
+    /// The pause after a look that took this long. One slow look alone is no reason: the disk may have been asleep.
+    fn rest(&mut self, took: Duration) -> Duration {
+        took.min(std::mem::replace(&mut self.took, took)) * REST
     }
 
     /// The two sides change places.
@@ -522,7 +529,8 @@ impl App {
         }
         match self.x.watch.rx.as_ref().map(|rx| rx.try_recv()) {
             Some(Ok((took, found))) => {
-                self.x.watch.next = self.x.watch.next.max(Some(Instant::now() + took * REST));
+                let rest = self.x.watch.rest(took);
+                self.x.watch.next = self.x.watch.next.max(Some(Instant::now() + rest));
                 self.x.watch.rx = None;
                 self.take_found(found);
             }
@@ -602,6 +610,13 @@ impl App {
         }
         self.x.watch.next = Some(Instant::now() + POLL);
     }
+}
+
+#[test]
+fn only_a_second_slow_look_in_a_row_makes_a_pause() {
+    let (mut w, slow, fast) = (Watch::default(), Duration::from_secs(10), Duration::from_millis(1));
+    let pauses = [slow, fast, slow, slow, fast].map(|took| w.rest(took));
+    assert_eq!(pauses, [Duration::ZERO, fast * REST, fast * REST, slow * REST, fast * REST]);
 }
 
 #[cfg(all(test, windows))]
