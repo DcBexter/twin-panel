@@ -1,3 +1,13 @@
+## Neu in 0.10.0
+
+- **Linux:** Das Programm läuft jetzt auch auf Red Hat Enterprise Linux, AlmaLinux und Rocky Linux ab Version 9.
+- Kleine Verbesserungen im Hintergrund
+
+## New in 0.10.0
+
+- **Linux:** The program now also runs on Red Hat Enterprise Linux, AlmaLinux and Rocky Linux from version 9 on.
+- Small improvements behind the scenes
+
 ## Neu in 0.9.1
 
 - **Fenster „Über“:** In kleinen Programmfenstern stehen die Knöpfe zum Schließen und zum Suchen nach Updates immer unten im Blick. Nur der Text darüber wird gescrollt.
