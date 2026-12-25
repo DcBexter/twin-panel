@@ -306,8 +306,9 @@ pub fn shell_image(path: &Path, size: u32, kind: u32) -> Option<(u32, u32, Vec<u
     type GetImage = unsafe extern "system" fn(*mut c_void, Size, u32, *mut isize) -> i32;
     type Release = unsafe extern "system" fn(*mut c_void) -> u32;
     // once per thread; 0 = the kind that needs no message loop while a call waits
-    // SAFETY: the reserved pointer has to be null; on a thread already set up otherwise the call only fails
-    thread_local!(static COM: i32 = unsafe { CoInitializeEx(std::ptr::null_mut(), 0) });
+    thread_local!(static COM: i32 =
+        // SAFETY: the reserved pointer has to be null; on a thread already set up otherwise the call only fails
+        unsafe { CoInitializeEx(std::ptr::null_mut(), 0) });
     COM.with(|_| ());
     // IShellItemImageFactory
     let iid = Guid(0xbcc1_8b79, 0xba16, 0x442f, [0x80, 0xc4, 0x8a, 0x59, 0xc3, 0x0c, 0x46, 0x3b]);
@@ -791,9 +792,10 @@ pub fn run_keep(dir: &Path, line: &str) -> io::Result<()> {
 /// The number of the code page behind 0 and 1, the system's Windows and DOS sets.
 pub fn page(cp: u32) -> u32 {
     #[cfg(all(windows, not(test)))]
-    // SAFETY: the calls take nothing
     return match cp {
+        // SAFETY: the call takes nothing
         0 => unsafe { GetACP() },
+        // SAFETY: the call takes nothing
         1 => unsafe { GetOEMCP() },
         n => n,
     };
