@@ -11,7 +11,7 @@
 - **Fehlermeldungen:** Viele sind verständlicher und erscheinen in der Sprache des Programms. Wer einen Vergleich von Ordnern abbricht, bekommt keine Fehlermeldung mehr.
 - **Besser zu erkennen:** Markierte Dateien und Fehlertexte haben mehr Kontrast. Gekürzte Namen und Pfade zeigen „…“, und der freie Speicher ist nie mitten in der Zahl abgeschnitten.
 - **Protokolle unter Linux:** Schaltest du sie ein, entstehen sie jetzt auch ohne eigenen Speicherort. Neue Protokolle kannst nur du lesen.
-- **Konsole:** `twin-panel --help` zeigt alle Startangaben, `twin-panel --version` die Version.
+- **Konsole:** Mit `--help` zeigt das Programm die Angaben für den Start, mit `--version` seine Version, ohne sein Fenster zu öffnen.
 
 ## New
 
@@ -26,4 +26,4 @@
 - **Error messages:** Many are clearer and appear in the language of the program. Cancelling a comparison of folders no longer shows an error.
 - **Easier to see:** Marked files and error texts have more contrast. Shortened names and paths show “…”, and the free space is never cut off in the middle of a number.
 - **Logs on Linux:** When you switch them on, they are now also written without a location of your own. New logs can only be read by you.
-- **Console:** `twin-panel --help` shows all start options, `twin-panel --version` the version.
+- **Console:** With `--help` the program shows its start options, with `--version` its version, without opening its window.
