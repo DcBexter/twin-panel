@@ -231,8 +231,12 @@ fn whole(file: &str) -> Option<PathBuf> {
     std::env::split_paths(&std::env::var_os("PATH")?).map(|d| d.join(&p)).find(|f| f.is_file())
 }
 
-/// The picture of a button's file (None = that file gives none), or where it comes in.
-pub type FilePic = Result<Option<egui::TextureHandle>, mpsc::Receiver<Option<egui::ColorImage>>>;
+/// The picture of a button's file; None = that file gives none.
+pub enum FilePic {
+    /// it is still being read, and comes in here
+    Coming(mpsc::Receiver<Option<egui::ColorImage>>),
+    Here(Option<egui::TextureHandle>),
+}
 
 /// Reads the picture of a file; one on the network beside the window, for a server that is away takes 20 seconds to
 /// fail. The button shows the plain picture meanwhile.
@@ -478,13 +482,14 @@ impl App {
                 continue;
             }
             if !self.x.bar_pics.contains_key(file) {
-                self.x.bar_pics.insert(file.into(), Err(ask_pic(ctx, file)));
+                self.x.bar_pics.insert(file.into(), FilePic::Coming(ask_pic(ctx, file)));
             }
             let Some(pic) = self.x.bar_pics.get_mut(file) else { continue };
-            if let Some(img) = pic.as_ref().err().and_then(|rx| rx.try_recv().ok()) {
-                *pic = Ok(img.map(|img| ctx.load_texture("button", img, Default::default())));
+            if let FilePic::Coming(rx) = pic {
+                let Ok(img) = rx.try_recv() else { continue };
+                *pic = FilePic::Here(img.map(|img| ctx.load_texture("button", img, Default::default())));
             }
-            if let Ok(Some(t)) = pic {
+            if let FilePic::Here(Some(t)) = pic {
                 return Pic::Tex(t.clone());
             }
         }

@@ -1453,7 +1453,8 @@ pub fn same_bytes_until(a: &Path, b: &Path, stop: &AtomicBool) -> io::Result<boo
 }
 
 /// Gives a finished file its name; what has that name is replaced. The way of `tempfile` fails under Windows while
-/// anything reads the old file, be it a virus scanner or the small picture of the overwrite question; this one does not.
+/// anything reads the old file; this one only when the reader does not let others delete it. Virus scanners and the
+/// small picture of the overwrite question do let them.
 pub fn persist(stage: tempfile::TempPath, dst: &Path) -> io::Result<()> {
     let from = stage.keep().map_err(|e| e.error)?;
     fs::rename(&from, dst).inspect_err(|_| _ = fs::remove_file(&from))
