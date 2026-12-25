@@ -4326,7 +4326,7 @@ fn arrow(p: &egui::Painter, c: Pos2, down: bool) {
 impl eframe::App for App {
     /// The folders, the order and the cursor as they are now; of several copies only the first one, so that a window
     /// left open for long does not undo what was changed in another.
-    fn on_exit(&mut self) {
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         #[cfg(all(unix, not(target_os = "macos")))]
         clip::real::hand_over();
         if self.x.first {
@@ -4503,7 +4503,7 @@ fn main() -> eframe::Result {
         ftptemp::sweep(&std::env::temp_dir(), ftptemp::DAY);
     }
     viewport = saved_position(viewport, &conf);
-    let mut options = eframe::NativeOptions { wgpu_options: graphics(), ..Default::default() };
+    let mut options = eframe::NativeOptions { renderer: eframe::Renderer::Glow, ..Default::default() };
     #[cfg(windows)]
     wired::watch_num_star(&mut options);
     if let Some(path) = &shot {
@@ -4524,6 +4524,8 @@ fn main() -> eframe::Result {
                 app.x.osdrag = osdrag::Sys::new(cc);
             }
             apply_args(&mut app, &args, page, search);
+            app.look(&cc.egui_ctx);
+            title_bar(cc);
             startargs::apply(&mut app, &start);
             app.x.first = first || updated;
             if app.x.first {
@@ -4534,23 +4536,25 @@ fn main() -> eframe::Result {
     );
     // all that came out of archives goes, but for what never got back into them
     ftptemp::arc_clear(Path::new(""));
+    // without a console the error would stay unseen
+    #[cfg(windows)]
+    if let Err(e) = &done {
+        sys::message("Twin Panel startet nicht", &e.to_string());
+    }
     done
 }
 
-/// Lists and text need little of the graphics card. The defaults are those of a game: they wake the fast card of a
-/// laptop and reserve memory in blocks of 64 and 128 MB. WGPU_POWER_PREF still chooses the card.
-fn graphics() -> eframe::WgpuConfiguration {
-    use eframe::egui_wgpu::{WgpuSetup, WgpuSetupCreateNew};
-    use eframe::wgpu::{MemoryHints, PowerPreference};
-    let mut setup = WgpuSetupCreateNew::without_display_handle();
-    setup.power_preference = PowerPreference::from_env().unwrap_or(PowerPreference::LowPower);
-    let device = setup.device_descriptor;
-    setup.device_descriptor = Arc::new(move |card| {
-        let mut wanted = device(card);
-        wanted.memory_hints = MemoryHints::MemoryUsage;
-        wanted
-    });
-    eframe::WgpuConfiguration { wgpu_setup: WgpuSetup::CreateNew(setup), ..Default::default() }
+/// Gives the title bar the colours of the program before the window shows: set later, Windows may keep it half dark.
+fn title_bar(cc: &eframe::CreationContext<'_>) {
+    use winit::window::Theme;
+    let theme = match cc.egui_ctx.options(|o| o.theme_preference) {
+        egui::ThemePreference::Dark => Some(Theme::Dark),
+        egui::ThemePreference::Light => Some(Theme::Light),
+        egui::ThemePreference::System => None,
+    };
+    if let Some(window) = cc.winit_window() {
+        window.set_theme(theme);
+    }
 }
 
 fn run_window(options: eframe::NativeOptions, app: eframe::AppCreator<'_>) -> eframe::Result {
@@ -4558,7 +4562,20 @@ fn run_window(options: eframe::NativeOptions, app: eframe::AppCreator<'_>) -> ef
     if wldrag::must_be_first() {
         return wldrag::run_first("Twin Panel", options, app);
     }
-    eframe::run_native("Twin Panel", options, app)
+    #[cfg(windows)]
+    let viewport = options.viewport.clone();
+    let mut app = Some(app);
+    let done = eframe::run_native("Twin Panel", options, Box::new(|cc| app.take().ok_or("opened once")?(cc)));
+    // without a graphics driver Windows has only OpenGL 1.1, but DirectX 12 in software
+    #[cfg(windows)]
+    let done = match (done, app) {
+        (Err(eframe::Error::OpenGL(_) | eframe::Error::Glutin(_) | eframe::Error::NoGlutinConfigs(..)), Some(app)) => {
+            let options = eframe::NativeOptions { viewport, renderer: eframe::Renderer::Wgpu, ..Default::default() };
+            eframe::run_native("Twin Panel", options, app)
+        }
+        (done, _) => done,
+    };
+    done
 }
 
 /// The window comes back at the size and place it had when the settings were saved (a place is not known everywhere).

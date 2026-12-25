@@ -8,7 +8,7 @@ license = "MIT"
 repository = "https://github.com/DcBexter/twin-panel"
 
 [dependencies]
-eframe = "0.38.1"
+eframe = { version = "0.38.1", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "glow", "links", "system_fonts", "wayland", "x11"] }
 rust-bausteine = { git = "https://github.com/DcBexter/rust-bausteine", tag = "v0.4.5", features = ["look", "settings", "update"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "bmp", "webp", "tiff", "tga", "pnm", "qoi", "ico"] }
 zip = { version = "9.3", default-features = false, features = ["deflate-flate2-zlib-rs", "chrono", "aes-crypto", "bzip2", "deflate64", "lzma", "ppmd", "xz", "zstd"] }
@@ -37,20 +37,22 @@ lzma-rust2 = "0.27"
 sevenz-rust2 = "0.30"
 bzip2 = "0.6"
 zstd = "0.14"
+# with its defaults, which eframe leaves out here: the title bar under GNOME on Wayland
+winit = "0.30"
 
 [dev-dependencies]
 rcgen = { version = "0.14", default-features = false, features = ["ring", "crypto"] }
 
+[target.'cfg(windows)'.dependencies]
+eframe = { version = "0.38.1", default-features = false, features = ["wgpu_no_default_features"] }
+wgpu = { version = "30", default-features = false, features = ["dx12"] }
+
 [target.'cfg(windows)'.build-dependencies]
 winresource = { version = "0.1", default-features = false }
-
-[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
-winit = "0.30"
 
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
 libc = "0.2"
 wayland-client = { version = "0.31", features = ["system"] }
-winit = { version = "0.30", default-features = false }
 x11rb = "0.13"
 wl-clipboard-rs = "0.9"
 zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }

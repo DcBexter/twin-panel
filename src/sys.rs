@@ -189,6 +189,18 @@ pub(crate) fn wide(s: impl AsRef<std::ffi::OsStr>) -> Vec<u16> {
     s.as_ref().encode_wide().chain([0]).collect()
 }
 
+/// A window of Windows itself with an error, for when there is none of this program.
+#[cfg(windows)]
+pub fn message(title: &str, text: &str) {
+    #[link(name = "user32")]
+    extern "system" {
+        fn MessageBoxW(owner: isize, text: *const u16, title: *const u16, kind: u32) -> i32;
+    }
+    const ICON_ERROR: u32 = 0x10;
+    // SAFETY: both texts end with 0 and live until the window is closed
+    unsafe { MessageBoxW(0, wide(text).as_ptr(), wide(title).as_ptr(), ICON_ERROR) };
+}
+
 fn no() -> io::Error {
     io::Error::new(io::ErrorKind::Unsupported, "not available on this system")
 }
