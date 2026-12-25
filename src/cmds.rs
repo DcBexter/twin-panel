@@ -175,6 +175,8 @@ pub type Order = (u8, bool);
 pub struct PanelX {
     /// when the list was read from the disk
     pub read_at: Option<std::time::SystemTime>,
+    /// the name the cursor was on when the rows went; it goes back there once new ones are read
+    pub under: Option<String>,
     /// only files fitting this pattern are listed
     pub filter: String,
     /// only programs are listed

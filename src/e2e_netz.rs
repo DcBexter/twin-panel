@@ -212,7 +212,148 @@ fn tabs_with_a_slow_folder_come_to_the_front_at_once() {
     std::fs::remove_file(far.join("a.txt")).unwrap();
     let shut = Shut::new(&far);
     r.app.tab_switch(0, 1);
-    assert_eq!((r.dir(0), r.names(0)), (far, vec!["..", "a.txt", "b.txt"]));
+    // what it showed before may be long out of date
+    assert_eq!((r.dir(0), r.names(0)), (far, vec![]));
     drop(shut);
     until(&mut r, |r| r.names(0) == ["..", "b.txt"]);
+}
+
+/// Every row shown is a file of the folder shown, whatever way a side came there.
+fn rows_belong_here(r: &Rig) {
+    for i in 0..2 {
+        for n in r.names(i).iter().filter(|n| **n != ".." && !n.ends_with(".zu")) {
+            assert!(r.dir(i).join(n).exists(), "{n} is not in {}", r.dir(i).display());
+        }
+    }
+}
+
+/// `same.txt` lies in every folder, and each has one file more that tells it from the others. The share has answered
+/// already, and a second tab, locked on the slow folder, stands in the folder `at`.
+fn twins(name: &str, at: &str) -> Rig {
+    let dirs = ["", "c/", "netz-0/", "netz-0/sub/", "netz-1/"];
+    let files = dirs.map(|d| [format!("{d}same.txt"), format!("{d}only in {}.txt", d.replace('/', " "))]).concat();
+    let mut r = Rig::plain(name, &files.iter().map(|f| (f.as_str(), "")).collect::<Vec<_>>());
+    r.app.x.watch_off = true;
+    r.app.goto(0, r.p("netz-0"), None, None);
+    r.wait();
+    r.go(0, "");
+    let tab = r.app.tab_for(0, r.p(at));
+    r.app.tab_add(0, tab, true);
+    until(&mut r, |r| r.names(0).len() > 1);
+    (r.app.panels[0].x.lock, r.app.panels[0].x.base) = (2, r.p("netz-0"));
+    r.app.tab_switch(0, 0);
+    r.settle();
+    r
+}
+
+#[test]
+fn a_locked_tab_that_goes_back_to_its_slow_folder_deletes_nothing_there() {
+    let mut r = twins("net-locked", "netz-0/sub");
+    let shut = Shut::new(&r.p("netz-0"));
+    r.app.tab_switch(0, 1);
+    assert!(r.app.x.watch.reads(0));
+    assert_eq!((r.dir(0), r.names(0)), (r.p("netz-0"), vec![]));
+    r.app.active = 0;
+    r.key(Key::Delete, SHIFT);
+    r.key(Key::Enter, NONE);
+    drop(shut);
+    until(&mut r, |r| !r.app.x.watch.reads(0));
+    r.wait();
+    assert!(r.has("netz-0/same.txt") && r.has("netz-0/sub/same.txt"));
+    assert_eq!(r.names(0), ["..", "sub", "only in netz-0 .txt", "same.txt"]);
+}
+
+/// The folder of a side is gone, and the one above it takes long.
+#[test]
+fn up_from_a_folder_that_is_gone_the_rows_do_not_come_along() {
+    for tab in [true, false] {
+        let mut r = twins(&format!("net-up-{tab}"), "c");
+        r.go(0, "netz-0/sub");
+        r.on("same.txt");
+        if tab {
+            r.app.tab_switch(0, 1);
+            r.settle();
+        }
+        std::fs::remove_dir_all(r.p("netz-0/sub")).unwrap();
+        let shut = Shut::new(&r.p("netz-0"));
+        if tab {
+            r.app.tab_switch(0, 0);
+        } else {
+            r.app.reload_keep();
+        }
+        assert!(r.app.x.watch.reads(0));
+        assert_eq!((r.dir(0), r.names(0)), (r.p("netz-0"), vec![]));
+        drop(shut);
+        until(&mut r, |r| !r.app.x.watch.reads(0));
+        assert_eq!((r.names(0), r.cur(0)), (vec!["..", "only in netz-0 .txt", "same.txt"], "same.txt"));
+    }
+}
+
+/// All ways a side changes its folder, one after the other: with the lists still to come, and before the last one is in.
+#[test]
+fn no_way_leaves_rows_of_another_folder() {
+    type Way = fn(&mut Rig);
+    // the name, whether the lists come later on this way, and what is done
+    let ways: [(&str, bool, Way); 16] = [
+        ("tab", true, |r| r.app.step_tab(0, 1)),
+        ("goto", true, |r| r.app.goto(0, r.p("c"), None, None)),
+        ("swap", true, |r| r.app.todo.push(Cmd::Swap)),
+        ("swap back", true, |r| r.app.todo.push(Cmd::Swap)),
+        ("other tab", true, |r| r.app.step_tab(0, 1)),
+        ("history", true, |r| r.app.go_spot(0, &r.p("netz-0/sub"))),
+        ("up", true, |r| r.app.parent()),
+        ("branch", false, |r| r.app.toggle_branch(0)),
+        ("away from the branch", true, |r| r.app.step_tab(0, 1)),
+        ("tab with a branch", false, |r| r.app.step_tab(0, 1)),
+        ("branch off", false, |r| r.app.toggle_branch(0)),
+        ("hidden", true, |r| {
+            r.app.hidden = !r.app.hidden;
+            r.app.reload_keep();
+        }),
+        ("tree", false, |r| r.app.toggle_tree(0)),
+        ("tree off", false, |r| r.app.toggle_tree(0)),
+        ("feed", true, |r| r.app.feed(1, vec![r.p("netz-0/same.txt"), r.p("netz-0/sub/same.txt")])),
+        ("forgotten", true, |r| r.app.panels[0].dir = r.p("c")),
+    ];
+    let mut r = twins("net-ways", "netz-1");
+    for wait in [false, true] {
+        for (name, later, way) in &ways {
+            println!("{name}, wait: {wait}");
+            r.app.active = 0;
+            let shut = later.then(|| [Shut::new(&r.p("netz-0")), Shut::new(&r.p("netz-1"))]);
+            let start = Instant::now();
+            way(&mut r);
+            for _ in 0..3 {
+                r.run(vec![], NONE);
+                rows_belong_here(&r);
+            }
+            assert!(start.elapsed() < Duration::from_secs(15), "the window waited for the list");
+            drop(shut);
+            if wait || r.app.busy.is_some() {
+                until(&mut r, |r| r.app.busy.is_none() && [0, 1].iter().all(|i| !r.app.x.watch.reads(*i)));
+                rows_belong_here(&r);
+            }
+        }
+        r.app.reload();
+    }
+}
+
+/// A side nobody watched is read before anything can be done with its rows, as it always was.
+#[test]
+fn back_in_the_window_unwatched_rows_are_not_used() {
+    let mut r = rig("net-front");
+    r.app.goto(0, r.p("netz-0"), None, Some("b.txt"));
+    r.wait();
+    let ctx = r.ctx.clone();
+    r.app.watch_frame(&ctx, false);
+    std::fs::remove_file(r.p("netz-0/a.txt")).unwrap();
+    // longer than the window waits before it goes on without a list
+    let shut = Shut::new(&r.p("netz-0"));
+    let opens = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(1));
+        drop(shut);
+    });
+    r.app.watch_frame(&ctx, true);
+    assert_eq!((r.names(0), r.cur(0)), (vec!["..", "b.txt"], "b.txt"));
+    opens.join().unwrap();
 }

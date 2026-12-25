@@ -651,12 +651,17 @@ struct ListOpts {
     looks: filter::Looks,
 }
 
+/// What `Panel` keeps in `dir`, `zip` and `remote`.
+type Place = (PathBuf, Option<(PathBuf, String)>, Option<(String, String)>);
+
 #[derive(Clone, Default)]
 struct Panel {
     dir: PathBuf,
     /// archive file and the folder inside it ("" or "a/b/") while browsing a ZIP
     zip: Option<(PathBuf, String)>,
     entries: listing::Entries,
+    /// where the rows are from: folder, archive, server. None: they may be long out of date
+    rows_of: Option<Place>,
     cursor: usize,
     top: usize,
     rows: usize,
@@ -695,6 +700,21 @@ impl Panel {
         Panel { dir: dir.clone(), hist: vec![dir], ..Default::default() }
     }
 
+    /// Whether the rows are those of the place shown.
+    fn rows_fit(&self) -> bool {
+        matches!(&self.rows_of, Some((d, z, r)) if *d == self.dir && *z == self.zip && *r == self.remote)
+    }
+
+    /// Rows of another place go: with this folder in front, their names are other files or none. While a slow folder is
+    /// read the list is empty instead.
+    fn own_rows(&mut self) {
+        if !self.rows_fit() && !self.entries.is_empty() {
+            self.x.under = self.cur().map(|e| e.name.clone());
+            (self.entries, self.x.all) = (Default::default(), None);
+            (self.cursor, self.top) = (0, 0);
+        }
+    }
+
     /// Puts the place shown now into the history, which keeps `most`.
     fn note_spot(&mut self, most: usize) {
         let spot = self.spot();
@@ -727,7 +747,7 @@ impl Panel {
         };
         (self.x.cut, self.x.part) = (cut, cut);
         // names with a path: the rows are those of this view. They stay until all of it is read again
-        if cut && self.entries.iter().any(|e| e.name.contains(std::path::MAIN_SEPARATOR)) {
+        if cut && self.rows_fit() && self.entries.iter().any(|e| e.name.contains(std::path::MAIN_SEPARATOR)) {
             return Ok(());
         }
         let (list, dir) = (self.list.clone(), self.dir.clone());
@@ -746,8 +766,10 @@ impl Panel {
         if !self.at_root() {
             v.push(Entry { name: "..".into(), is_dir: true, ..Default::default() });
         }
-        let keep = focus.map(str::to_string).or_else(|| self.cur().map(|e| e.name.clone()));
+        let under = self.x.under.take();
+        let keep = focus.map(str::to_string).or_else(|| self.cur().map(|e| e.name.clone())).or(under);
         self.entries = v.into();
+        self.rows_of = Some((dir, self.zip.clone(), self.remote.clone()));
         self.x.times.clear();
         self.x.dims.clear();
         self.x.versions.clear();
@@ -1434,6 +1456,7 @@ impl App {
         self.drives = fsops::drives();
         for i in 0..2 {
             self.read_side(i, later);
+            self.panels[i].own_rows();
         }
     }
 
@@ -1488,7 +1511,7 @@ impl App {
         let hidden = self.hidden;
         let list = self.x.watch.listed(&dir, hidden).filter(|_| zip.is_none() && remote.is_none());
         let p = &mut self.panels[i];
-        p.x.live = false;
+        (p.x.live, p.x.under) = (false, None);
         if p.zip != zip || p.remote != remote {
             // into an archive and out of it: what was filtered in the folder stays there
             p.x.quick.clear();
@@ -4438,6 +4461,7 @@ impl eframe::App for App {
         }
         // While the window is minimized or hidden only this runs, not `ui`: what goes on without being looked at belongs
         // here, and nothing here may draw.
+        self.panels.iter_mut().for_each(Panel::own_rows);
         #[cfg(all(unix, not(target_os = "macos")))]
         self.bus_frame(ctx);
         self.work(ctx);

@@ -462,9 +462,13 @@ impl App {
         let old = (watcher && at_end).then(|| names(p, false));
         let totals = (watcher && !foot).then(|| p.x.totals.unwrap_or_else(|| p.entries.counts().0));
         let vol = p.vol.clone();
+        let under = p.cur().map(|e| e.name.clone());
         if p.load(hidden, None, list).is_err() {
             // the folder is gone: the usual way up
             return self.reload();
+        }
+        if i == self.active && p.cur().map(|e| &e.name) != under.as_ref() {
+            self.rename = None; // the new name was meant for a file that is gone
         }
         if !marked.is_empty() {
             for e in &mut p.entries {
@@ -673,9 +677,18 @@ impl App {
 
     /// The panels that are watched and local are read again when the window comes to the front.
     fn reread_on_focus(&mut self) {
+        let on = |k: &str| self.set.on(k);
+        let behind = !self.x.watch_off && on("refresh.refresh_beim_erzeugen") && !on("refresh.im_hintergrund_nicht");
+        let kept = self.watched().map(|d| behind && d.is_some());
         for i in 0..2 {
-            if local(&self.panels[i]) && !listed(self.set.get("refresh.nicht_lesen"), &self.panels[i].dir) {
+            if !local(&self.panels[i]) || listed(self.set.get("refresh.nicht_lesen"), &self.panels[i].dir) {
+                continue;
+            }
+            if kept[i] || self.x.watch.reads(i) {
                 self.reread(i, false);
+            } else if self.answers(i) {
+                // nobody watched the folder meanwhile: nothing is done with rows that old, so the window waits
+                self.reread_from(i, false, None);
             }
         }
         self.x.watch.seen = Default::default();
