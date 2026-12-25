@@ -279,7 +279,7 @@ pub const GROUPS: &[(&str, &str, &[Row])] = &[
         ("cm_ImportSettings", "Einstellungen aus Total Commander übernehmen", "take over the settings of Total Commander"),
         ("cm_OwnCommands", "Eigene Befehle (em_...) bearbeiten", "edit commands of your own (em_...)"),
         ("cm_OtherVersion", "Andere Version installieren", "install another version"),
-        ("cm_VisitHomepage", "Was ist neu? (Internet)", "what is new? (web)"),
+        ("cm_VisitHomepage", "Was ist neu?", "what is new?"),
     ]),
     ("Konfiguration", "Configuration", &[
         ("cm_7ZipPackerConfig", "Einstellungen: 7-Zip-Packer", "settings: 7-Zip packer"),
