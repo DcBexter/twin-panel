@@ -709,10 +709,18 @@ impl Panel {
     /// read the list is empty instead.
     fn own_rows(&mut self) {
         if !self.rows_fit() && !self.entries.is_empty() {
-            self.x.under = self.cur().map(|e| e.name.clone());
-            (self.entries, self.x.all) = (Default::default(), None);
-            (self.cursor, self.top) = (0, 0);
+            self.hide_rows();
+            self.x.held = None;
         }
+    }
+
+    /// Empties the list until its folder is read. Marks and cursor come back with the new rows.
+    fn hide_rows(&mut self) {
+        let marked = self.entries.iter().filter(|e| e.selected).map(|e| e.name.clone()).collect();
+        self.x.held = Some((marked, self.top));
+        self.x.under = self.cur().map(|e| e.name.clone());
+        (self.entries, self.x.all) = (Default::default(), None);
+        (self.cursor, self.top) = (0, 0);
     }
 
     /// Puts the place shown now into the history, which keeps `most`.
@@ -771,6 +779,10 @@ impl Panel {
         }
         let under = self.x.under.take();
         let keep = focus.map(str::to_string).or_else(|| self.cur().map(|e| e.name.clone())).or(under);
+        if let Some((marked, top)) = self.x.held.take().filter(|_| self.rows_fit()) {
+            v.iter_mut().for_each(|e| e.selected = marked.contains(&e.name));
+            self.top = top;
+        }
         self.entries = v.into();
         self.rows_of = Some((dir, self.zip.clone(), self.remote.clone()));
         self.x.times.clear();
@@ -1529,7 +1541,7 @@ impl App {
         let hidden = self.hidden;
         let list = self.x.watch.listed(&dir, hidden).filter(|_| zip.is_none() && remote.is_none());
         let p = &mut self.panels[i];
-        (p.x.live, p.x.under) = (false, None);
+        p.x.live = false;
         if p.zip != zip || p.remote != remote {
             // into an archive and out of it: what was filtered in the folder stays there
             p.x.quick.clear();
@@ -1542,6 +1554,7 @@ impl App {
             std::mem::take(&mut p.entries),
         );
         let old_more = (std::mem::replace(&mut p.remote, remote), std::mem::replace(&mut p.branch, false));
+        let old_wait = (p.x.read_at, p.x.under.take());
         p.cursor = 0;
         match p.load(hidden, focus, list) {
             Ok(()) => {
@@ -1560,6 +1573,8 @@ impl App {
                 let shown = p.shown();
                 (p.dir, p.zip, p.cursor, p.entries) = old;
                 (p.remote, p.branch) = old_more;
+                // a list on its way for the side is still the right one
+                (p.x.read_at, p.x.under) = old_wait;
                 self.error(format!("{shown}\n{e}"));
             }
         }

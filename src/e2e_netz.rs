@@ -363,14 +363,57 @@ fn no_way_leaves_rows_of_another_folder() {
     }
 }
 
-/// A side nobody watched is read before anything can be done with its rows, as it always was.
+/// The window goes behind another program and comes back.
+fn behind_and_back(r: &mut Rig) {
+    let ctx = r.ctx.clone();
+    r.app.watch_frame(&ctx, false);
+    r.app.watch_frame(&ctx, true);
+}
+
+/// A side nobody watched shows no old rows when the window comes back. Marks and cursor come with the new ones.
 #[test]
 fn back_in_the_window_unwatched_rows_are_not_used() {
     let mut r = rig("net-front");
+    (0..90).for_each(|n| std::fs::write(r.p("netz-0").join(format!("c{n:02}.txt")), "").unwrap());
+    r.app.goto(0, r.p("netz-0"), None, Some("c80.txt"));
+    r.wait();
+    for e in &mut r.app.panels[0].entries {
+        e.selected = ["a.txt", "b.txt"].contains(&e.name.as_str());
+    }
+    let top = r.app.panels[0].top;
+    assert!(top > 0);
+    std::fs::remove_file(r.p("netz-0/a.txt")).unwrap();
+    let shut = Shut::new(&r.p("netz-0"));
+    behind_and_back(&mut r);
+    assert!(r.app.x.watch.reads(0) && r.names(0).is_empty());
+    r.run(vec![], NONE);
+    assert!(r.labels(Role::Label).iter().any(|l| l.contains("wird gelesen")));
+    // a job behind the panels ends, and a folder does not open: neither takes the marks along
+    r.app.reload_keep();
+    r.app.goto(0, r.p("not here"), None, None);
+    r.said();
+    assert!(r.app.x.watch.reads(0) && r.names(0).is_empty());
+    drop(shut);
+    until(&mut r, |r| !r.names(0).is_empty());
+    assert_eq!((r.names(0).len(), r.marked(0), r.cur(0)), (92, vec!["b.txt"], "c80.txt"));
+    assert!(r.app.panels[0].top.abs_diff(top) <= 1, "{} {top}", r.app.panels[0].top);
+
+    // the marks belong to the folder: elsewhere there are none
+    let shut = Shut::new(&r.p("netz-0"));
+    behind_and_back(&mut r);
+    r.go(0, "");
+    drop(shut);
+    assert_eq!((r.dir(0), r.marked(0)), (r.base.clone(), vec![""; 0]));
+}
+
+/// Whoever works with the rows keeps them: the window waits for the new ones, as it always did.
+#[test]
+fn back_in_the_window_a_new_name_being_typed_stays() {
+    let mut r = rig("net-front-name");
     r.app.goto(0, r.p("netz-0"), None, Some("b.txt"));
     r.wait();
-    let ctx = r.ctx.clone();
-    r.app.watch_frame(&ctx, false);
+    r.app.active = 0;
+    r.app.rename_one(&["b.txt".to_string()]);
     std::fs::remove_file(r.p("netz-0/a.txt")).unwrap();
     // longer than the window waits before it goes on without a list
     let shut = Shut::new(&r.p("netz-0"));
@@ -378,8 +421,8 @@ fn back_in_the_window_unwatched_rows_are_not_used() {
         std::thread::sleep(Duration::from_secs(1));
         drop(shut);
     });
-    r.app.watch_frame(&ctx, true);
-    assert_eq!((r.names(0), r.cur(0)), (vec!["..", "b.txt"], "b.txt"));
+    behind_and_back(&mut r);
+    assert_eq!((r.names(0), r.cur(0), r.app.rename.is_some()), (vec!["..", "b.txt"], "b.txt", true));
     opens.join().unwrap();
 }
 

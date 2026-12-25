@@ -684,12 +684,25 @@ impl App {
             }
             if kept[i] || self.x.watch.reads(i) {
                 self.reread(i, false);
-            } else if self.answers(i) {
-                // nobody watched the folder meanwhile: nothing is done with rows that old, so the window waits
-                self.reread_from(i, false, None);
+            } else {
+                self.reread_unwatched(i);
             }
         }
         self.x.watch.seen = Default::default();
+    }
+
+    /// Nobody watched the folder of side `i` for a while: nothing is done with rows that old. A slow one shows none
+    /// until it is read.
+    fn reread_unwatched(&mut self, i: usize) {
+        if !self.answers(i) {
+            return;
+        }
+        // a window in front or a new name being typed works with the rows: then the window waits
+        let used = self.rename.is_some() || !matches!(self.dlg, super::Dlg::None);
+        match if used { Some(None) } else { self.list_side(i, false) } {
+            Some(list) => self.reread_from(i, false, list),
+            None => self.panels[i].hide_rows(),
+        }
     }
 
     /// The folders that are watched: on the disk, and not on a drive that is left alone.

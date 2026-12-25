@@ -179,6 +179,8 @@ pub struct PanelX {
     pub step: Option<usize>,
     /// the name the cursor was on when the rows went; it goes back there once new ones are read
     pub under: Option<String>,
+    /// the marked names and the first row in view, when they are to come back with the new rows of the same folder
+    pub held: Option<(HashSet<String>, usize)>,
     /// only files fitting this pattern are listed
     pub filter: String,
     /// only programs are listed
