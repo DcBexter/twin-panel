@@ -2520,6 +2520,59 @@ mod tests {
         done(&d);
     }
 
+    /// Names that lead up or name a place of their own, and links out of the folder: all of it stays inside.
+    #[test]
+    fn nothing_of_an_archive_lands_outside() {
+        let d = scratch("outside");
+        let far = d.join("evil").text();
+        let files = ["good.txt", "../evil", "a/../../evil", "..\\evil", "/evil", &far, "up/evil", "deep/up/evil"];
+        let up = d.text();
+        let links = [("up", ".."), ("deep/up", "../.."), ("there", up.as_str()), ("loop", "a/../../evil")];
+
+        let mut zip = zip::ZipWriter::new(fs::File::create(d.join("x.zip")).unwrap());
+        let mut tar = Vec::new();
+        for (name, to) in links {
+            zip.add_symlink(name, to, SimpleFileOptions::default()).unwrap();
+            let hd = Hd { typ: b'2', size: 0, secs: 0, mode: 0o777, link: to.as_bytes() };
+            tar.extend(tar_head(name.as_bytes(), b"", &hd, true));
+        }
+        let mut seven = sevenz_rust2::ArchiveWriter::create(d.join("x.7z")).unwrap();
+        for name in files {
+            zip.start_file(name, SimpleFileOptions::default()).unwrap();
+            zip.write_all(b"!").unwrap();
+            tar.extend(tar_head(
+                name.as_bytes(),
+                b"",
+                &Hd { typ: b'0', size: 1, secs: 0, mode: 0o644, link: &[] },
+                true,
+            ));
+            tar.push(b'!');
+            tar.resize(tar.len().next_multiple_of(512), 0);
+            seven.push_archive_entry(sevenz_rust2::ArchiveEntry::new_file(name), Some(&b"!"[..])).unwrap();
+        }
+        zip.finish().unwrap();
+        seven.finish().unwrap();
+        tar.extend([0u8; 1024]);
+        fs::write(d.join("x.tar"), tar).unwrap();
+
+        for arc in ["x.zip", "x.tar", "x.7z"] {
+            let to = d.join(format!("{arc}-box/to"));
+            fs::create_dir_all(&to).unwrap();
+            let zip = prepare(&d.join(arc), &conf(&d), &AtomicBool::new(false), &Mutex::new(String::new())).unwrap();
+            // the names are in there as they were written, or nothing is tested
+            assert!(arc != "x.zip" || fs::read(&zip).unwrap().windows(7).any(|w| w == b"../evil"));
+            let mut j = crate::fsops::Job::unpack("t", &zip, "", None, &to).unwrap();
+            while !j.step(std::time::Duration::from_millis(50)) {
+                assert!(j.ask.is_none(), "{arc}: {:?}", j.ask);
+            }
+            assert_eq!(fs::read(to.join("good.txt")).unwrap(), b"!", "{arc}");
+            assert_eq!(fs::read_dir(to.parent().unwrap()).unwrap().count(), 1, "{arc}");
+            assert!(!d.join("evil").exists() && !Path::new("/evil").exists(), "{arc}");
+            crate::fsops::walk(&to, &mut |p, _| assert!(!p.is_symlink(), "{}", p.display())).unwrap();
+        }
+        done(&d);
+    }
+
     #[test]
     fn tar_and_gz_go_both_ways() {
         let d = scratch("tar");
