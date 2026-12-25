@@ -309,7 +309,7 @@ fn parse_epsv(l: &str) -> Option<u16> {
 fn log(conf: &Conf, line: &str) {
     if let Some(file) = &conf.log {
         // a log that cannot be written must not stop the transfer
-        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(file) {
+        if let Ok(mut f) = crate::wire::open_log(file) {
             let _ = writeln!(f, "{} {line}", chrono::Local::now().format("%d.%m.%Y %H:%M:%S"));
         }
     }

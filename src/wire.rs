@@ -84,9 +84,35 @@ fn append(c: &LogConf, now: chrono::NaiveDateTime, result: usize, text: &str) ->
             }
         }
     }
-    let mut f = fs::OpenOptions::new().create(true).append(true).open(&c.file)?;
+    let mut f = open_log(&c.file)?;
     let mark = ["", "Error: ", "Skipped: "][result];
     writeln!(f, "{}: {mark}{text}", now.format("%d.%m.%Y %H:%M:%S"))
+}
+
+/// Opens a log to write at its end. A new one is for this user's eyes only. In a folder that belongs to everybody
+/// (`/tmp`) that goes for an old one too, and what somebody else put there under its name, file or link, is not touched.
+pub fn open_log(file: &Path) -> std::io::Result<fs::File> {
+    let mut how = fs::OpenOptions::new();
+    how.create(true).append(true);
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+        how.mode(0o600);
+        // the sticky bit marks the folders of everybody
+        if file.parent().and_then(|d| fs::metadata(d).ok()).is_some_and(|m| m.mode() & 0o1000 != 0) {
+            let f = how.custom_flags(libc::O_NOFOLLOW).open(file)?;
+            let m = f.metadata()?;
+            // SAFETY: the call takes nothing and cannot fail
+            if m.uid() != unsafe { libc::geteuid() } {
+                return Err(std::io::ErrorKind::PermissionDenied.into());
+            }
+            if m.mode() & 0o077 != 0 {
+                f.set_permissions(fs::Permissions::from_mode(0o600))?;
+            }
+            return Ok(f);
+        }
+    }
+    how.open(file)
 }
 
 /// Ignore list: an entry with a path separator is held against the whole path, any other against the name.
@@ -315,6 +341,40 @@ mod tests {
         assert_eq!(expand("a%TWIN_PANEL_T%b%"), "avb%");
         assert_eq!(expand("100% %NO_SUCH_VAR_HERE%"), "100% %NO_SUCH_VAR_HERE%");
         assert!(!expand("%TEMP%").contains('%'));
+    }
+
+    #[test]
+    fn logs_lie_in_the_temp_folder_from_the_start() {
+        let s = crate::conf::Settings::default();
+        for (key, name) in [("log.datei", "twinpanel.log"), ("ftp.logdatei", "twinpanel-ftp.log")] {
+            let file = PathBuf::from(expand(s.get(key)));
+            assert!(file.file_name() == Some(name.as_ref()) && file.parent().unwrap().is_dir(), "{}", file.display());
+        }
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    #[test]
+    fn logs_are_for_this_user_only() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let t = tempfile::tempdir().unwrap();
+        let p = |n: &str| t.path().join(n);
+        let rights = |n: &str, m: u32| fs::set_permissions(p(n), fs::Permissions::from_mode(m)).unwrap();
+        let mode = |n: &str| fs::metadata(p(n)).unwrap().permissions().mode() & 0o777;
+        for d in ["mine", "all"] {
+            fs::create_dir(p(d)).unwrap();
+            open_log(&p(d).join("new")).unwrap();
+            assert_eq!(mode(&format!("{d}/new")), 0o600);
+            fs::write(p(d).join("old"), "x").unwrap();
+            rights(&format!("{d}/old"), 0o644);
+            symlink(p("mine/old"), p(d).join("link")).unwrap();
+        }
+        rights("all", 0o1777);
+        // a folder for everybody: an old log is closed to the others, a link is not followed
+        open_log(&p("all/old")).unwrap();
+        assert_eq!((mode("all/old"), open_log(&p("all/link")).is_err()), (0o600, true));
+        // anywhere else the person's own choice stands
+        open_log(&p("mine/link")).unwrap();
+        assert_eq!(mode("mine/old"), 0o644);
     }
 
     #[test]
