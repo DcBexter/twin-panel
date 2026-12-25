@@ -675,34 +675,12 @@ impl App {
 
     /// The panels that are watched and local are read again when the window comes to the front.
     fn reread_on_focus(&mut self) {
-        let on = |k: &str| self.set.on(k);
-        let behind = !self.x.watch_off && on("refresh.refresh_beim_erzeugen") && !on("refresh.im_hintergrund_nicht");
-        let kept = self.watched().map(|d| behind && d.is_some());
         for i in 0..2 {
-            if !local(&self.panels[i]) || listed(self.set.get("refresh.nicht_lesen"), &self.panels[i].dir) {
-                continue;
-            }
-            if kept[i] || self.x.watch.reads(i) {
+            if local(&self.panels[i]) && !listed(self.set.get("refresh.nicht_lesen"), &self.panels[i].dir) {
                 self.reread(i, false);
-            } else {
-                self.reread_unwatched(i);
             }
         }
         self.x.watch.seen = Default::default();
-    }
-
-    /// Nobody watched the folder of side `i` for a while: nothing is done with rows that old. A slow one shows none
-    /// until it is read.
-    fn reread_unwatched(&mut self, i: usize) {
-        if !self.answers(i) {
-            return;
-        }
-        // a window in front or a new name being typed works with the rows: then the window waits
-        let used = self.rename.is_some() || !matches!(self.dlg, super::Dlg::None);
-        match if used { Some(None) } else { self.list_side(i, false) } {
-            Some(list) => self.reread_from(i, false, list),
-            None => self.panels[i].hide_rows(),
-        }
     }
 
     /// The folders that are watched: on the disk, and not on a drive that is left alone.

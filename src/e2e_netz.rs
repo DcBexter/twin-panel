@@ -363,67 +363,65 @@ fn no_way_leaves_rows_of_another_folder() {
     }
 }
 
-/// The window goes behind another program and comes back.
-fn behind_and_back(r: &mut Rig) {
-    let ctx = r.ctx.clone();
-    r.app.watch_frame(&ctx, false);
-    r.app.watch_frame(&ctx, true);
-}
-
-/// A side nobody watched shows no old rows when the window comes back. Marks and cursor come with the new ones.
+/// The window comes back while the folder is slow: rows, marks and a new name being typed stay until the new ones are in.
 #[test]
-fn back_in_the_window_unwatched_rows_are_not_used() {
+fn back_in_the_window_the_rows_stay_until_the_new_ones_are_there() {
     let mut r = rig("net-front");
-    (0..90).for_each(|n| std::fs::write(r.p("netz-0").join(format!("c{n:02}.txt")), "").unwrap());
-    r.app.goto(0, r.p("netz-0"), None, Some("c80.txt"));
-    r.wait();
-    for e in &mut r.app.panels[0].entries {
-        e.selected = ["a.txt", "b.txt"].contains(&e.name.as_str());
-    }
-    let top = r.app.panels[0].top;
-    assert!(top > 0);
-    std::fs::remove_file(r.p("netz-0/a.txt")).unwrap();
-    let shut = Shut::new(&r.p("netz-0"));
-    behind_and_back(&mut r);
-    assert!(r.app.x.watch.reads(0) && r.names(0).is_empty());
-    r.run(vec![], NONE);
-    assert!(r.labels(Role::Label).iter().any(|l| l.contains("wird gelesen")));
-    // a job behind the panels ends, and a folder does not open: neither takes the marks along
-    r.app.reload_keep();
-    r.app.goto(0, r.p("not here"), None, None);
-    r.said();
-    assert!(r.app.x.watch.reads(0) && r.names(0).is_empty());
-    drop(shut);
-    until(&mut r, |r| !r.names(0).is_empty());
-    assert_eq!((r.names(0).len(), r.marked(0), r.cur(0)), (92, vec!["b.txt"], "c80.txt"));
-    assert!(r.app.panels[0].top.abs_diff(top) <= 1, "{} {top}", r.app.panels[0].top);
-
-    // the marks belong to the folder: elsewhere there are none
-    let shut = Shut::new(&r.p("netz-0"));
-    behind_and_back(&mut r);
-    r.go(0, "");
-    drop(shut);
-    assert_eq!((r.dir(0), r.marked(0)), (r.base.clone(), vec![""; 0]));
-}
-
-/// Whoever works with the rows keeps them: the window waits for the new ones, as it always did.
-#[test]
-fn back_in_the_window_a_new_name_being_typed_stays() {
-    let mut r = rig("net-front-name");
     r.app.goto(0, r.p("netz-0"), None, Some("b.txt"));
     r.wait();
     r.app.active = 0;
+    r.app.panels[0].entries.iter_mut().for_each(|e| e.selected = e.name != "..");
     r.app.rename_one(&["b.txt".to_string()]);
     std::fs::remove_file(r.p("netz-0/a.txt")).unwrap();
-    // longer than the window waits before it goes on without a list
     let shut = Shut::new(&r.p("netz-0"));
-    let opens = std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_secs(1));
+    let ctx = r.ctx.clone();
+    r.app.watch_frame(&ctx, false);
+    r.app.watch_frame(&ctx, true);
+    assert!(r.app.x.watch.reads(0) && r.app.rename.is_some());
+    assert_eq!((r.names(0), r.marked(0)), (vec!["..", "a.txt", "b.txt"], vec!["a.txt", "b.txt"]));
+    drop(shut);
+    until(&mut r, |r| r.names(0) == ["..", "b.txt"]);
+    assert_eq!((r.marked(0), r.cur(0), r.app.rename.is_some()), (vec!["b.txt"], "b.txt", true));
+}
+
+/// The click that brings the window back is for the row it hits, however slow the folder is.
+#[test]
+fn the_click_back_into_the_window_hits_its_row() {
+    use egui::PointerButton::{Primary, Secondary};
+    // whether the right button marks, the button, how often, and what the cursor is on then, is marked, and in front
+    let clicks = [
+        ("0", Primary, 1, "c.txt", vec![], false),
+        ("0", Primary, 2, "..", vec![], false),
+        ("0", Secondary, 1, "c.txt", vec!["c.txt"], false),
+        ("1", Primary, 1, "c.txt", vec![], false),
+        ("1", Primary, 2, "..", vec![], false),
+        ("1", Secondary, 1, "c.txt", vec![], true),
+    ];
+    for (n, (rmb, button, times, cur, marked, menu)) in clicks.into_iter().enumerate() {
+        let mut r = Rig::plain(&format!("net-click{n}"), &["a.txt", "c.txt", "sub/x.txt"].map(|f| (f, "")));
+        std::fs::create_dir_all(r.p("netz-0/sub")).unwrap();
+        ["a.txt", "c.txt"].iter().for_each(|f| std::fs::write(r.p("netz-0").join(f), "").unwrap());
+        r.set("operation.markieren_mit_der", rmb);
+        r.app.goto(0, r.p("netz-0"), None, Some("a.txt"));
+        r.wait();
+        let at = r.row(if times == 2 { "sub" } else { "c.txt" }, 0);
+        let shut = Shut::new(&r.p("netz-0"));
+        r.run(vec![egui::Event::PointerMoved(at)], NONE);
+        let ctx = r.ctx.clone();
+        r.app.watch_frame(&ctx, false);
+        for pressed in [true, false].repeat(times) {
+            // as the system tells it: the window is in front, and the button is down
+            r.run(vec![egui::Event::PointerButton { pos: at, button, pressed, modifiers: NONE }], NONE);
+            assert!(r.app.x.watch.reads(0) || times == 2, "{n}");
+        }
+        r.run(vec![], NONE);
+        let to = if times == 2 { "netz-0/sub" } else { "netz-0" };
+        assert_eq!((r.dir(0), r.cur(0), r.marked(0)), (r.p(to), cur, marked.clone()), "{n}");
         drop(shut);
-    });
-    behind_and_back(&mut r);
-    assert_eq!((r.names(0), r.cur(0), r.app.rename.is_some()), (vec!["..", "b.txt"], "b.txt", true));
-    opens.join().unwrap();
+        until(&mut r, |r| !r.app.x.watch.reads(0));
+        assert_eq!((r.dir(0), r.cur(0), r.marked(0)), (r.p(to), cur, marked), "{n}");
+        assert_eq!(!matches!(r.app.dlg, Dlg::None), menu, "{n}");
+    }
 }
 
 /// The file whose new name is being typed goes away: the name does not go to its neighbour, whoever reads the side again.

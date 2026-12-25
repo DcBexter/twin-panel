@@ -300,9 +300,8 @@ impl App {
     /// The names marked in both panels.
     fn marks(&self) -> [HashSet<String>; 2] {
         [0, 1].map(|i| {
-            let p = &self.panels[i];
-            let held = p.x.held.iter().flat_map(|h| h.0.iter().cloned());
-            p.entries.iter().filter(|e| e.selected).map(|e| e.name.clone()).chain(held).collect()
+            let marked = self.panels[i].entries.iter().filter(|e| e.selected);
+            marked.map(|e| e.name.clone()).collect()
         })
     }
 
