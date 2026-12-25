@@ -1,9 +1,9 @@
 //! The settings: the store behind them, and the window that lays out the tables of conf_data.rs.
 use super::conf_data::{Ctl, Kind, Page, Place, COLORS_DE, DEFAULTS, PAGES};
 use super::{
-    arch, chevron, confx, ctl, egui, filter, icon, keys, mech, modes, more, rgb, thumbs, tools, tr, vec2, wire, Align2,
-    App, Arc, Cmd, Color32, Dlg, FontId, HashMap, Key, ListOpts, Opts, Ordering, Panel, Rect, Sense, Stroke,
-    StrokeKind, UiBuilder, RED,
+    arch, chevron, confx, ctl, egui, filter, icon, keys, locale, mech, modes, more, oplog, places, rgb, thumbs, tools,
+    tr, vec2, Align2, App, Arc, Cmd, Color32, Dlg, FontId, HashMap, Key, ListOpts, Opts, Ordering, Panel, Rect, Sense,
+    Stroke, StrokeKind, UiBuilder, RED,
 };
 use crate::more::Tip as _;
 use crate::raw::{At, Raw};
@@ -216,7 +216,7 @@ pub fn look(s: &Settings) -> Look {
 pub fn opts(s: &Settings) -> Opts {
     let editor = s.get("viewer.editor").trim();
     let viewer = s.get("viewer.extern").trim();
-    let sys = wire::sys_fmt();
+    let sys = locale::sys_fmt();
     // a separator field: its first character; empty or "<Standard>" = what the system uses
     let sep = |k: &str, d: char| s.get(k).trim().chars().next().filter(|c| *c != '<').unwrap_or(d);
     let num = |k: &str, lo: usize, hi: usize| s.num(k, lo, hi);
@@ -317,8 +317,8 @@ pub fn opts(s: &Settings) -> Opts {
         quick: num("schnellsuche.schnelle_suche_im", 0, 4) as u8,
         quick_begin: s.on("schnellsuche.am_anfang_name"),
         quick_end: s.on("schnellsuche.am_ende_letztes"),
-        log: s.on("log.erzeuge_eine_logdatei").then(|| wire::LogConf {
-            file: wire::expand(s.get("log.datei").trim()).into(),
+        log: s.on("log.erzeuge_eine_logdatei").then(|| oplog::LogConf {
+            file: places::expand(s.get("log.datei").trim()).into(),
             kinds: [
                 s.on("log.kopieren_verschieben_verknue"),
                 s.on("log.loeschen"),
@@ -343,7 +343,8 @@ pub fn opts(s: &Settings) -> Opts {
 /// thumbnails out of the person's own store.
 pub fn opts_of(s: &Settings, rig: bool) -> Opts {
     let mut o = opts(s);
-    if rig && !std::path::Path::new(&wire::expand(s.get("miniatur.datenbank").trim())).starts_with(std::env::temp_dir())
+    if rig
+        && !std::path::Path::new(&places::expand(s.get("miniatur.datenbank").trim())).starts_with(std::env::temp_dir())
     {
         o.th.store = None;
     }
@@ -1390,7 +1391,7 @@ impl App {
     /// The settings were read or changed: everything that works from them gets the new values.
     pub fn opts_changed(&mut self) {
         self.opts = opts_of(&self.set, self.shot.is_some());
-        wire::log_set(self.opts.log.clone());
+        oplog::log_set(self.opts.log.clone());
         #[cfg(all(unix, not(target_os = "macos")))]
         super::lnx::set_terminal(self.set.get("viewer.terminal"));
         tools::HOUR_OFF.store(self.opts.hour_diff, Ordering::Relaxed);

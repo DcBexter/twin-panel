@@ -66,7 +66,7 @@ pub fn facts(path: &Path, link: &str, de: bool) -> String {
     }
     s += &format!("{} {}\n", tr(de, "Typ:", "Type:"), super::sys::type_name(path));
     if m.is_file() {
-        let room = super::mech::thousands(m.blocks() * 512, &super::wire::sys_fmt());
+        let room = super::mech::thousands(m.blocks() * 512, &super::locale::sys_fmt());
         s += &format!("{} {room} Bytes\n", tr(de, "Belegt auf dem Datenträger:", "Room on the disk:"));
     }
     if let Ok(t) = m.created() {

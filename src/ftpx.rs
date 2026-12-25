@@ -1,8 +1,8 @@
 //! What the panels do with a server: showing its folders, copying from and to it, changing things on it, and the
 //! FTP commands of the menus. All talk with the server happens in threads.
 use super::{
-    cmds, copydlg, egui, fsops, ftp, ftpcopy, ftplink, ftptemp, mech, names, tools, tr, watch, wire, work, App, Arc,
-    Ask, Cmd, Dlg, Duration, Entry, Instant, Mutex, Out, PathBuf, VIEW_MAX,
+    cmds, copydlg, egui, fsops, ftp, ftpcopy, ftplink, ftptemp, mech, names, oplog, places, tools, tr, watch, work,
+    App, Arc, Ask, Cmd, Dlg, Duration, Entry, Instant, Mutex, Out, PathBuf, VIEW_MAX,
 };
 use crate::raw::At;
 use ftp::{split_path, Item};
@@ -477,7 +477,7 @@ impl App {
             tr(self.de, "Neuer Ordner", "New folder"),
             move |stop, _| {
                 let res = link.run(stop, |c| c.mkdir(&new));
-                wire::log(4, res.is_err() as usize, &format!("FTP NewDir: {new}"));
+                oplog::log(4, res.is_err() as usize, &format!("FTP NewDir: {new}"));
                 res
             },
             move |app| app.panels[a].resort(Some(&name)),
@@ -627,7 +627,7 @@ impl App {
             pack: (s.on("ftp.komprimieren_waehrend_des"), s.on("ftp.nicht_im_lan")),
             hidden: s.free("ftp_hidden") == "1",
             resume: s.on("ftp.autom_wiederaufnahme_des").then(|| s.num("ftp.wieder_sek", 1, 3600) as u64),
-            log: Some(wire::expand(s.get("ftp.logdatei").trim()))
+            log: Some(places::expand(s.get("ftp.logdatei").trim()))
                 .filter(|f| s.on("ftp.erzeuge_eine_logdatei") && !f.is_empty())
                 .map(PathBuf::from),
             ..base
@@ -768,7 +768,7 @@ fn rename(link: &Link, stop: &tools::Stop, from: &str, to: &str, de: bool) -> io
         }
         c.rename(from, to)
     });
-    wire::log(4, res.is_err() as usize, &format!("FTP rename: {from} -> {to}"));
+    oplog::log(4, res.is_err() as usize, &format!("FTP rename: {from} -> {to}"));
     res
 }
 

@@ -1,7 +1,7 @@
 //! Downloads by address: one web or FTP address typed into a window, or a list of them that is kept, loaded and
 //! saved as a text file. One line is "ADDRESS" or "ADDRESS -> target here"; a line with "#" in front is a note.
 use super::{
-    egui, form, fsops, ftp, ftpcopy, ftpdlg, ftplink::Link, more, names, tools, tr, wire, work, App, Arc, Dlg,
+    egui, form, fsops, ftp, ftpcopy, ftpdlg, ftplink::Link, more, names, oplog, tools, tr, work, App, Arc, Dlg,
 };
 use super::{Duration, Instant, Out, Path, PathBuf};
 use crate::raw::Raw;
@@ -187,7 +187,7 @@ impl Web {
         let res = ftpcopy::finish(res, &file, &to, time);
         // what is behind "?" may be a key
         let shown = self.url.split('?').next().unwrap_or_default();
-        wire::log(4, res.is_err() as usize, &format!("Download: {shown} -> {}", to.display()));
+        oplog::log(4, res.is_err() as usize, &format!("Download: {shown} -> {}", to.display()));
         res
     }
 

@@ -379,7 +379,7 @@ impl Drop for Worker {
         for (t, skipped) in self.ctl.did.lock().unwrap_or_else(|e| e.into_inner()).drain(..) {
             let (kind, line) = t.line();
             if !line.is_empty() {
-                crate::wire::log(kind, 2 * skipped as usize, &line);
+                crate::oplog::log(kind, 2 * skipped as usize, &line);
             }
         }
     }

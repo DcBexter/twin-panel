@@ -58,7 +58,7 @@ fn start() {
     if ON.load(Relaxed) && window != 0 && !RUNS.swap(true, Relaxed) {
         std::thread::spawn(move || {
             if let Err(e) = Screen::new(window).and_then(run) {
-                super::wire::log(0, 1, &format!("Infobereich / tray: {e}"));
+                super::oplog::log(0, 1, &format!("Infobereich / tray: {e}"));
             }
         });
     }

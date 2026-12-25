@@ -1,7 +1,7 @@
 //! The two button bars: buttons of the user's own, bar files, and the window that changes them.
 use super::{
-    cmds, conf, ctl, dnd, egui, favs, folder, fsops, icons, more, mpsc, ops, picks, pos2, rgb, runas, text, tr, vec2,
-    wire, Align2, App, Ask, Cmd, Color32, Dlg, FontId, HashMap, Path, PathBuf, Pos2, Rect, Sense, Stroke, StrokeKind,
+    cmds, conf, ctl, dnd, egui, favs, folder, fsops, icons, more, mpsc, ops, picks, places, pos2, rgb, runas, text, tr,
+    vec2, Align2, App, Ask, Cmd, Color32, Dlg, FontId, HashMap, Path, PathBuf, Pos2, Rect, Sense, Stroke, StrokeKind,
     Tool, GAP, SIDE, TOOLS,
 };
 use crate::more::Tip as _;
@@ -84,7 +84,7 @@ impl Btn {
     /// The folder a button goes to, when that is all it does.
     pub fn folder(&self) -> Option<PathBuf> {
         let line = format!("{} {}", self.cmd.trim(), self.par.trim());
-        favs::folder(line.trim()).map(|d| PathBuf::from(wire::expand(d))).filter(|d| d.is_dir())
+        favs::folder(line.trim()).map(|d| PathBuf::from(places::expand(d))).filter(|d| d.is_dir())
     }
 
     /// The button works on the marked files by itself: a command of the program, or a program told their names.
@@ -221,7 +221,7 @@ fn frame(p: &egui::Painter, r: Rect, lk: &Look, down: bool, hover: bool) {
 
 /// A program by its name alone is looked for where the system looks for programs.
 fn whole(file: &str) -> Option<PathBuf> {
-    let p = PathBuf::from(wire::expand(file.trim().trim_matches('"')));
+    let p = PathBuf::from(places::expand(file.trim().trim_matches('"')));
     if p.is_absolute() {
         return p.is_file().then_some(p);
     }
@@ -238,7 +238,7 @@ pub type FilePic = Result<Option<egui::TextureHandle>, mpsc::Receiver<Option<egu
 /// fail. The button shows the plain picture meanwhile.
 fn ask_pic(ctx: &egui::Context, file: &str) -> mpsc::Receiver<Option<egui::ColorImage>> {
     let (tx, rx) = mpsc::channel();
-    let far = ops::on_net(Path::new(&wire::expand(file.trim().trim_matches('"'))));
+    let far = ops::on_net(Path::new(&places::expand(file.trim().trim_matches('"'))));
     let (ctx, file) = (ctx.clone(), file.to_string());
     let read = move || {
         let _ = tx.send(load_pic(&file));
@@ -334,7 +334,7 @@ fn bar_title(de: bool, k: usize) -> &'static str {
 impl App {
     /// A bar file by its name: as it stands, or beside the settings file.
     fn bar_path(&self, file: &str) -> PathBuf {
-        let p = PathBuf::from(wire::expand(file.trim().trim_matches('"')));
+        let p = PathBuf::from(places::expand(file.trim().trim_matches('"')));
         match folder::beside(&p) {
             Some(b) if p.is_relative() => b,
             _ => p,
@@ -444,7 +444,7 @@ impl App {
         // a leading `*` starts the program as administrator; a window size cannot go with that
         let admin = cmd.starts_with('*');
         // a program whose path has blanks in it goes between quotes
-        let prog = wire::expand(cmd.trim_start_matches('*'));
+        let prog = places::expand(cmd.trim_start_matches('*'));
         let prog = if prog.contains(' ') && !prog.contains('"') && Path::new(&prog).exists() {
             format!("\"{prog}\"")
         } else {
@@ -459,7 +459,7 @@ impl App {
         }
         let dir = match b.dir.trim() {
             "" => self.panels[self.active].dir.clone(),
-            d => PathBuf::from(wire::expand(d)),
+            d => PathBuf::from(places::expand(d)),
         };
         if let Err(e) = runas::start(&dir, &line, self.de) {
             self.error(e);

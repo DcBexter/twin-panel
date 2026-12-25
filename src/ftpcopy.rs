@@ -1,7 +1,7 @@
 //! Copies between this computer and servers, file by file: what happens to files that exist is asked, broken
 //! copies go on where they stopped, files keep their time, and the speed limit of the transfers holds.
 use super::{
-    copydlg, ftp, ftplink::Link, mech, more, names, tools, tr, watch, wire, work, App, Arc, Dlg, Duration, Instant,
+    copydlg, ftp, ftplink::Link, mech, more, names, oplog, tools, tr, watch, work, App, Arc, Dlg, Duration, Instant,
     Mutex,
 };
 use super::{egui, Path, PathBuf};
@@ -491,7 +491,7 @@ impl Flow<'_> {
         if res.is_ok() {
             self.made.insert(to.display().to_string().to_lowercase());
         }
-        wire::log(4, res.is_err() as usize, &format!("FTP download: {from} -> {}", to.display()));
+        oplog::log(4, res.is_err() as usize, &format!("FTP download: {from} -> {}", to.display()));
         res.map(|_| Some(got))
     }
 
@@ -564,7 +564,7 @@ impl Flow<'_> {
                     }
                     false => c.delete(&path),
                 });
-                wire::log(4, res.is_err() as usize, &format!("FTP delete: {path}"));
+                oplog::log(4, res.is_err() as usize, &format!("FTP delete: {path}"));
                 self.each(&path, Some(link), res)?;
             }
         }
@@ -748,7 +748,7 @@ impl Flow<'_> {
             // what a broken upload left there is looked up again
             _ => drop(self.here.remove(dir)),
         }
-        wire::log(4, res.is_err() as usize, &format!("FTP upload: {from} -> {to}"));
+        oplog::log(4, res.is_err() as usize, &format!("FTP upload: {from} -> {to}"));
         res
     }
 
@@ -811,7 +811,7 @@ impl Flow<'_> {
                 return Err(e);
             }
             self.kit.fxp = false;
-            wire::log(4, 1, &format!("FTP {} -> {}: {e}", a.end, b.end));
+            oplog::log(4, 1, &format!("FTP {} -> {}: {e}", a.end, b.end));
             return Ok(false);
         }
         self.done.set(self.done.get() + size * 2);

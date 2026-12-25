@@ -2146,7 +2146,7 @@ impl Job {
             return;
         }
         for (src, dst) in f.moved {
-            crate::wire::log(0, 0, &copy_line(&src, &dst, true));
+            crate::oplog::log(0, 0, &copy_line(&src, &dst, true));
             if let Some(t) = &self.thumbs {
                 crate::thumbs::follow(t, &src, Some(&dst), true);
             }
@@ -2180,7 +2180,7 @@ impl Job {
                 self.kept |= skipped;
                 let (kind, line) = task.line();
                 if !line.is_empty() {
-                    crate::wire::log(kind, 2 * skipped as usize, &line);
+                    crate::oplog::log(kind, 2 * skipped as usize, &line);
                 }
             }
             Err(e) => self.fail(task, e),
@@ -2214,7 +2214,7 @@ impl Job {
         self.denied.extend(refused);
         let (kind, line) = task.line();
         if !line.is_empty() {
-            crate::wire::log(kind, 1, &line);
+            crate::oplog::log(kind, 1, &line);
         }
         if let Task::MkDir(d) | Task::DirLike { dst: d, .. } | Task::Folder { dst: d, .. } = &task {
             let (gone, rest) = std::mem::take(&mut self.tasks).into_iter().partition(|t: &Task| t.below(d));

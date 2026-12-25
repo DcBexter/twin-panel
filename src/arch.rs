@@ -1,7 +1,7 @@
 //! Archives in the window: the pack dialog, passwords, entering, testing and changing archives,
 //! and what the three packer pages of the settings mean for `pack`.
 use super::{
-    arcwin, cmds, conf, conf_data, egui, fsops, mech, more, names, pack, preselect, tr, watch, wire, work, App, Dlg,
+    arcwin, cmds, conf, conf_data, egui, fsops, mech, more, names, pack, places, preselect, tr, watch, work, App, Dlg,
     Job, Out, Path, PathBuf, Tree,
 };
 use crate::arcedit::Clash;
@@ -174,7 +174,7 @@ const PROGS: [&str; 8] = [
 
 /// What the settings say about archives. `rig`: see `pack::Conf::rig`.
 pub fn conf_of(s: &conf::Settings, rig: bool) -> pack::Conf {
-    let prog = |k: &str| wire::expand(s.get(k).trim());
+    let prog = |k: &str| places::expand(s.get(k).trim());
     let other_temp = s.get("zip.verzeichnis_fuer_temporaere") == "1";
     pack::Conf {
         progs: PROGS.map(prog),

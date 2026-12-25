@@ -4,8 +4,8 @@
 //! `plan` only reads and sorts by area; `App::import_apply` saves a copy of the own settings first and then takes
 //! the areas ticked. What has no counterpart here is named in the report at the end.
 use super::{
-    bars, cmds, conf_path, drive_name, drivelist, egui, favs, find, form, ftp, ftpdlg, keys, more, props, renamer,
-    saved, startargs, tools, tr, wire, App, Dlg, HashMap, Out, Path, PathBuf,
+    bars, cmds, conf_path, drive_name, drivelist, egui, favs, find, form, ftp, ftpdlg, keys, more, places, props,
+    renamer, saved, startargs, tools, tr, App, Dlg, HashMap, Out, Path, PathBuf,
 };
 use crate::raw::At;
 use rust_bausteine::look::step;
@@ -165,7 +165,7 @@ impl Places {
     }
 
     fn file(&self, name: &str) -> PathBuf {
-        let p = PathBuf::from(wire::expand(&self.put(name.trim().trim_matches('"'))));
+        let p = PathBuf::from(places::expand(&self.put(name.trim().trim_matches('"'))));
         if p.is_absolute() {
             p
         } else {
@@ -233,9 +233,9 @@ fn places() -> Vec<PathBuf> {
     let env = |k: &str| std::env::var_os(k).map(PathBuf::from);
     let windir = env("WINDIR").unwrap_or_default();
     // a name without a folder lies in the folder of Windows
-    let named = registry("IniFileName").map(|f| windir.join(wire::expand(&f)));
+    let named = registry("IniFileName").map(|f| windir.join(places::expand(&f)));
     let roaming = env("APPDATA").map(|d| d.join("GHISLER").join("wincmd.ini"));
-    let beside = registry("InstallDir").map(|d| PathBuf::from(wire::expand(&d)).join("wincmd.ini"));
+    let beside = registry("InstallDir").map(|d| PathBuf::from(places::expand(&d)).join("wincmd.ini"));
     [env("COMMANDER_INI"), named, roaming, beside, Some(windir.join("wincmd.ini"))].into_iter().flatten().collect()
 }
 
@@ -1153,7 +1153,7 @@ fn bare_dir(s: &str) -> &str {
 }
 
 fn folders(ini: &Ini, plan: &mut Plan, titles: &[String]) {
-    let dir = |plan: &Plan, s: &str| PathBuf::from(wire::expand(&plan.at.put(bare_dir(s))));
+    let dir = |plan: &Plan, s: &str| PathBuf::from(places::expand(&plan.at.put(bare_dir(s))));
     for (i, side) in ["left", "right"].into_iter().enumerate() {
         let open = ini.get(side, "path").map(|p| dir(plan, p));
         if let Some(d) = &open {
@@ -1228,7 +1228,7 @@ fn tabs(ini: &Ini, plan: &mut Plan, i: usize, side: &str, open: Option<PathBuf>)
     for n in nums {
         let g = |k: &str| ini.get(&sec, &format!("{n}_{k}")).unwrap_or_default();
         let lock = g("options").split('|').nth(5).unwrap_or_default();
-        list.push((PathBuf::from(wire::expand(&plan.at.put(g("path")))), extra(lock, g("caption"))));
+        list.push((PathBuf::from(places::expand(&plan.at.put(g("path")))), extra(lock, g("caption"))));
     }
     let g = |k: &str| ini.get(&sec, k).unwrap_or_default();
     let Some(open) = open.filter(|_| !list.is_empty()) else { return };

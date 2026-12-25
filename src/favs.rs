@@ -2,7 +2,7 @@
 //!
 //! An entry is `[title, command, folder]`. The title alone says what it is: `-` a line, `-Name` opens a
 //! submenu, `--` closes it. A `&` marks the letter that picks the entry.
-use super::{egui, marks, more, places, runas, tr, usermenu, wire, App, Dlg, Path};
+use super::{egui, marks, more, places, runas, tr, usermenu, App, Dlg, Path};
 use crate::more::Tip as _;
 use crate::raw::{self, Raw};
 use rust_bausteine::look::step;
@@ -122,7 +122,7 @@ impl App {
             Ok(l) => l,
             Err(e) => return self.error(e),
         };
-        let dir = wire::expand(folder(&f[2]).unwrap_or(&f[2]));
+        let dir = places::expand(folder(&f[2]).unwrap_or(&f[2]));
         if hot && !dir.is_empty() {
             self.open_place(1 - a, &dir);
         }

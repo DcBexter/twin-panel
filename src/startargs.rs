@@ -1,8 +1,9 @@
 //! Arguments the program takes when it starts: what the panels show, how, in which copy, and other settings files.
 //! The switches are those people know from Total Commander, with `/` or `--` in front, in any letter case.
-//! A copy that runs already gets them over a small file beside the settings.
-use super::{cmds, cmpdlg, conf_path, egui, folder, syncdlg, viewer, wire, App, Cmd, Dlg, Path, PathBuf};
+//! A copy that runs already gets them over a small file beside the settings, see `only_copy`.
+use super::{cmds, cmpdlg, conf_path, egui, folder, syncdlg, viewer, App, Cmd, Dlg, Path, PathBuf};
 use crate::raw::{self, At, Raw};
+use std::fs;
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
@@ -318,7 +319,7 @@ pub fn listen(ctx: egui::Context, first: bool) {
     std::thread::spawn(move || {
         let mut lock = None;
         for _ in 0..if first { 0 } else { 60 } {
-            lock = wire::only_copy().ok();
+            lock = only_copy().ok();
             if lock.is_some() {
                 break;
             }
@@ -362,6 +363,48 @@ pub fn frame(app: &mut App, ctx: &egui::Context) {
     if app.x.alone && matches!(app.dlg, Dlg::None) && app.busy.is_none() && app.todo.is_empty() {
         app.x.alone = false;
         app.todo.push(Cmd::Exit);
+    }
+}
+
+/// Takes the "one running copy" lock. `Err(true)`: another copy holds it; `Err(false)`: there is no lock
+/// to take here, which stands in nobody's way. The file must stay open.
+pub fn only_copy() -> Result<fs::File, bool> {
+    let f = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(std::env::temp_dir().join("twinpanel.lock"))
+        .map_err(|_| false)?;
+    match f.try_lock() {
+        Ok(()) => Ok(f),
+        Err(e) => Err(matches!(e, fs::TryLockError::WouldBlock)),
+    }
+}
+
+/// Brings the window of the copy that is already running to the front.
+#[cfg(any(windows, target_os = "macos"))]
+pub fn show_other() {
+    // ponytail: Windows only; on macOS the second copy just ends
+    #[cfg(windows)]
+    {
+        #[link(name = "user32")]
+        extern "system" {
+            fn FindWindowW(class: *const u16, title: *const u16) -> isize;
+            fn IsIconic(w: isize) -> i32;
+            fn ShowWindow(w: isize, how: i32) -> i32;
+            fn SetForegroundWindow(w: isize) -> i32;
+        }
+        let title: Vec<u16> = "Twin Panel\0".encode_utf16().collect();
+        // SAFETY: the title ends with 0; a window closed in between makes the calls after it fail, no more
+        unsafe {
+            let w = FindWindowW(std::ptr::null(), title.as_ptr());
+            if w != 0 {
+                if IsIconic(w) != 0 {
+                    ShowWindow(w, 9);
+                }
+                SetForegroundWindow(w);
+            }
+        }
     }
 }
 

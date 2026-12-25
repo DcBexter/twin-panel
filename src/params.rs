@@ -600,7 +600,7 @@ impl App {
             list = self.panels[self.active].cur().filter(|e| !e.is_dir).map(|e| e.name.clone()).into_iter().collect();
         }
         let Some(list) = self.made_names(list) else { return };
-        let like = sw(&s, 'T').map(|t| super::wire::expand(t.trim()));
+        let like = sw(&s, 'T').map(|t| super::places::expand(t.trim()));
         let make = like.is_some() || sw(&s, 'C').is_some();
         let verb = sw(&s, 'V').unwrap_or_default();
         let how = sw(&s, 'L').unwrap_or(if make && list.len() > 1 { "0" } else { "1" });

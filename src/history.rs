@@ -1,5 +1,5 @@
 //! The list behind the history button: the folders visited, and the often used ones, which are kept in a file.
-use super::{conf, egui, fsops, icon_at, mech, more, tr, vec2, wire, App, Path, PathBuf};
+use super::{conf, egui, fsops, icon_at, mech, more, places, tr, vec2, App, Path, PathBuf};
 use crate::conf::Win;
 use crate::raw::{self, Raw};
 
@@ -25,7 +25,7 @@ pub fn often_file(set: &conf::Settings) -> Option<PathBuf> {
     } else if v.is_empty() || beside.iter().any(|b| v.starts_with(b)) {
         own_folder()?
     } else {
-        PathBuf::from(wire::expand(v))
+        PathBuf::from(places::expand(v))
     };
     Some(dir.join("twin-panel.often"))
 }

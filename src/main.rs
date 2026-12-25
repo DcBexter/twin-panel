@@ -51,6 +51,7 @@ mod listing;
 mod lists;
 #[cfg(all(unix, not(target_os = "macos")))]
 mod lnx;
+mod locale;
 mod marks;
 mod mech;
 mod menucmds;
@@ -61,6 +62,7 @@ mod names;
 #[cfg(all(unix, not(target_os = "macos")))]
 mod net;
 mod newnames;
+mod oplog;
 mod ops;
 mod osdrag;
 mod overask;
@@ -96,7 +98,6 @@ mod usermenu;
 mod viewer;
 mod views;
 mod watch;
-mod wire;
 #[cfg(all(unix, not(target_os = "macos")))]
 mod wldrag;
 mod work;
@@ -610,8 +611,8 @@ struct Opts {
     quick_begin: bool,
     quick_end: bool,
     /// operation log: file, what to write (copy, delete, folders, archives; done, failed, skipped), rotation
-    log: Option<wire::LogConf>,
-    /// the settings wired last
+    log: Option<oplog::LogConf>,
+    /// how the program looks
     m: more::More,
 }
 
@@ -762,7 +763,7 @@ impl Panel {
         let use_ignore = plain && !list.ignore.is_empty();
         v.retain(|e| {
             (!e.sys || list.system)
-                && !(use_ignore && wire::ignored(&list.ignore, dir, &e.name))
+                && !(use_ignore && filter::ignored(&list.ignore, dir, &e.name))
                 && (e.name == ".." || visible(e))
         });
     }
@@ -4555,7 +4556,7 @@ fn main() -> eframe::Result {
     // "save position": the window comes back where and as big as it was
     let conf = conf_path().filter(|_| shot.is_none()).map(|p| folder::peek(&p)).unwrap_or_default();
     // only one copy at a time, when the settings say so: the running one comes to the front
-    let lock = (shot.is_none() && !start.new_copy && start.alone.is_none()).then(wire::only_copy);
+    let lock = (shot.is_none() && !start.new_copy && start.alone.is_none()).then(startargs::only_copy);
     let first = matches!(lock, Some(Ok(_)));
     let updated = args.iter().any(|a| a == update::FLAG);
     if matches!(lock, Some(Err(true)))
@@ -4565,7 +4566,7 @@ fn main() -> eframe::Result {
     {
         startargs::send(&args, &cwd);
         #[cfg(any(windows, target_os = "macos"))]
-        wire::show_other();
+        startargs::show_other();
         return Ok(());
     }
     if start.old_copy == Some(false) && first {

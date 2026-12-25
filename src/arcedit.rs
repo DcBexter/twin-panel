@@ -95,7 +95,7 @@ impl Plan<'_> {
             // the archive does not go into itself, and pipes and sockets have no content
             let odd = !is_dir && (fsops::special(&fs::symlink_metadata(path)?) || fs::canonicalize(path).ok() == me);
             match old.get(&fold(name)) {
-                _ if odd => crate::wire::log(3, 2, &format!("Pack: {}", path.display())),
+                _ if odd => crate::oplog::log(3, 2, &format!("Pack: {}", path.display())),
                 None => add.push(item.clone()),
                 // a folder that is there takes the new files in
                 Some(true) if *is_dir => {}
