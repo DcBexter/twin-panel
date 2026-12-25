@@ -63,6 +63,7 @@ const DE: &[(&str, &str)] = &[
     ("joined CRC32 does not match the .crc file", "die Teile passen nicht zur Prüfsumme in der .crc-Datei"),
     ("nothing to decode", "in der Datei ist nichts zum Dekodieren"),
     ("Checksum output is also an input file", "die Prüfsummendatei gehört selbst zu den geprüften Dateien"),
+    (crate::tools::TOO_MANY, "zu viele Dateien, höchstens 200000 lassen sich vergleichen"),
     ("not a checksum file", "das ist keine Datei mit Prüfsummen"),
     ("invalid file name for a comment", "eine Datei mit diesem Namen kann keinen Kommentar haben"),
     // archives

@@ -1189,9 +1189,7 @@ fn clash_files(ui: &mut egui::Ui, de: bool, c: &Clash, fmt: &mech::Fmt) {
         ui.add(egui::Label::new(name.as_str()).truncate());
         ui.label(side(s));
     }
-    if !c.why.is_empty() {
-        ui.colored_label(ui.visuals().error_fg_color, c.why);
-    }
+    more::wrong(ui, de, c.why);
 }
 
 /// The answers that are one click.

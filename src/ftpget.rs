@@ -470,9 +470,7 @@ impl form::Tool for GetOne {
             }
             ui.label(tr(de, "In den Ordner:", "To the folder:"));
             ui.add(egui::TextEdit::singleline(&mut self.dir).desired_width(460.0));
-            if !self.err.is_empty() {
-                ui.colored_label(ui.visuals().error_fg_color, self.err.as_str());
-            }
+            more::wrong(ui, de, &self.err);
             more::buttons(ui, |ui| {
                 go |= more::push(ui, "OK");
                 list = more::push(ui, tr(de, "In die Liste", "Add to list"));
@@ -581,9 +579,7 @@ impl form::Tool for GetList {
                 load = more::push(ui, tr(de, "Laden", "Load"));
                 save = more::push(ui, tr(de, "Speichern", "Save"));
             });
-            if !self.err.is_empty() {
-                ui.colored_label(ui.visuals().error_fg_color, self.err.as_str());
-            }
+            more::wrong(ui, de, &self.err);
             more::buttons(ui, |ui| {
                 go = more::push(ui, tr(de, "Alle herunterladen", "Download all"));
                 keep = more::push(ui, "OK");

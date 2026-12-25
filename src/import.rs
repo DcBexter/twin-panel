@@ -1715,9 +1715,7 @@ impl Import {
             let r = ui.add(egui::TextEdit::singleline(&mut self.file).desired_width(280.0));
             *read = more::push(ui, tr(de, "Lesen", "Read")) || r.lost_focus() && r.changed();
         });
-        if !self.bad.is_empty() {
-            ui.colored_label(ui.visuals().error_fg_color, &self.bad);
-        }
+        more::wrong(ui, de, &self.bad);
         ui.separator();
         for (a, (d, e)) in AREAS.iter().enumerate() {
             let n = self.plan.as_ref().map_or(0, |p| p.parts[a].len());
@@ -1792,9 +1790,7 @@ impl form::Tool for Report {
             }
             ui.separator();
             ui.label(format!("{} {}", tr(de, "Vorherige Einstellungen:", "Settings before:"), self.copy.display()));
-            if !self.undone.is_empty() {
-                ui.colored_label(ui.visuals().error_fg_color, &self.undone);
-            }
+            more::wrong(ui, de, &self.undone);
             ui.separator();
             more::buttons(ui, |ui| {
                 ok |= more::push(ui, "OK");

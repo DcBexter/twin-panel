@@ -27,7 +27,6 @@ const DEL_R: u8 = 4;
 /// delete the file on the left (only from the row menu: a file that is on the left side)
 const DEL_L: u8 = 5;
 
-const MAX_FILES: usize = 200_000;
 /// the saved settings of the window: name, left folder, right folder, mask, the five boxes as 0 or 1
 const SETS: &str = "syncsets";
 
@@ -142,8 +141,8 @@ fn walk(dir: &Path, rel: &str, o: &Opts, top: bool, stop: &tools::Stop, out: &mu
             return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
         }
         visit(&e?, rel, o, top, stop, out)?;
-        if out.len() > MAX_FILES {
-            return Err(io::Error::other(format!("more than {MAX_FILES} files")));
+        if out.len() > tools::MAX_FILES {
+            return Err(io::Error::other(tools::TOO_MANY));
         }
     }
     Ok(())
@@ -192,8 +191,8 @@ fn read(p: &Place, o: &Opts, tmp: &Path, desk: &mut Desk) -> io::Result<Vec<Item
         for e in list {
             take(e, &dir, o, tmp, &mut out, &mut stack);
         }
-        if out.len() > MAX_FILES {
-            return Err(io::Error::other(format!("more than {MAX_FILES} files")));
+        if out.len() > tools::MAX_FILES {
+            return Err(io::Error::other(tools::TOO_MANY));
         }
     }
     Ok(out)
@@ -784,9 +783,7 @@ impl Run {
                 ),
             );
         }
-        if !self.err.is_empty() {
-            ui.colored_label(ui.visuals().error_fg_color, self.err.as_str());
-        }
+        more::wrong(ui, de, &self.err);
         more::buttons(ui, |ui| {
             c.go = more::push(ui, "OK");
             c.behind = more::push(ui, tr(de, "Hintergrund", "Background"));
@@ -1115,9 +1112,7 @@ impl SyncWin {
         });
         ui.separator();
         self.list_ui(ui, f.de, f.fmt);
-        if !self.err.is_empty() {
-            ui.colored_label(ui.visuals().error_fg_color, self.err.as_str());
-        }
+        more::wrong(ui, f.de, &self.err);
         ui.label(self.summary(f.de));
     }
 
@@ -2424,5 +2419,10 @@ mod tests {
         r.click(Role::Button, "Vergleichen", 0);
         r.settle();
         assert_eq!(win(&mut r).err, "Links und rechts ist derselbe Ordner.");
+        // what went wrong below the window is said in its language, too
+        win(&mut r).finish(Err(format!("a.txt: {}", tools::TOO_MANY)));
+        r.settle();
+        let said = "a.txt: zu viele Dateien, höchstens 200000 lassen sich vergleichen";
+        assert!(r.sees(egui::Role::Label, said), "{:?}", r.labels(egui::Role::Label));
     }
 }

@@ -2079,7 +2079,7 @@ impl Renamer {
                     .clicked();
             });
             if let Some((s, true)) = &self.status {
-                ui.colored_label(ui.visuals().error_fg_color, s);
+                more::wrong(ui, de, s);
             }
             more::buttons(ui, |ui| {
                 ok = more::push(ui, "OK");

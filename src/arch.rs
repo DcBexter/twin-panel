@@ -515,9 +515,7 @@ fn pass_field(ui: &mut egui::Ui, de: bool, (arc, bad): (&Path, &str), text: &mut
     ui.set_width(420.0);
     more::title(ui, tr(de, "Passwort", "Password"));
     ui.add(egui::Label::new(arc.display().to_string()).truncate());
-    if !bad.is_empty() {
-        ui.colored_label(ui.visuals().error_fg_color, bad);
-    }
+    more::wrong(ui, de, bad);
     ui.label(tr(de, "Passwort für dieses Archiv:", "Password for this archive:"));
     let te = ui.add(egui::TextEdit::singleline(text).password(true).desired_width(f32::INFINITY));
     if ui.memory(|m| m.focused().is_none()) {

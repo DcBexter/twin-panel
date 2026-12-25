@@ -518,9 +518,7 @@ impl Assoc {
                 self.buttons(ui, ready, enter, de, act);
             });
         });
-        if !self.msg.is_empty() {
-            ui.colored_label(ui.visuals().error_fg_color, self.msg.as_str());
-        }
+        more::wrong(ui, de, &self.msg);
     }
 
     /// The extension field with the drop down of the known extensions.
@@ -743,9 +741,7 @@ impl TypeEdit {
                 }
             });
         });
-        if !self.msg.is_empty() {
-            ui.colored_label(ui.visuals().error_fg_color, self.msg.as_str());
-        }
+        more::wrong(ui, de, &self.msg);
     }
 
     /// The fields of a system type: icon, name (read only), description.
@@ -885,9 +881,7 @@ impl TypeEdit {
                     pick = true;
                 }
             });
-            if !v.msg.is_empty() {
-                ui.colored_label(ui.visuals().error_fg_color, v.msg.as_str());
-            }
+            more::wrong(ui, de, &v.msg);
             more::buttons(ui, |ui| {
                 if more::push(ui, "OK") || enter {
                     vact = Some(Act::Ok);
@@ -1034,9 +1028,7 @@ impl Internal {
                 "File type, e.g. *.txt, or a regular expression starting with '<':",
             ));
             form::field(ui, "assoc.pat", tr(de, "Dateiart", "File type"), &mut text, &hist, 360.0);
-            if !msg.is_empty() {
-                ui.colored_label(ui.visuals().error_fg_color, msg.as_str());
-            }
+            more::wrong(ui, de, &msg);
             more::buttons(ui, |ui| {
                 ok = more::push(ui, "OK") || enter;
                 cancel = more::push(ui, tr(de, "Abbrechen", "Cancel"));

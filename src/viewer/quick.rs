@@ -1,5 +1,5 @@
 //! The quick view: the viewer in place of a panel (or in a window) for the file under the cursor of the other one.
-use super::super::{cmds::X, ctl, extra, ftplink::Link, mech, pos2, text, Align2, Cmd};
+use super::super::{cmds::X, ctl, extra, ftplink::Link, mech, own_words, pos2, text, Align2, Cmd};
 use super::win::view_colors;
 use super::{egui, more, tr, vec2, Act, App, Key, Rect, Sense, Src, Stroke, Viewer, QUICK_MAX};
 use crate::raw::{At, Raw};
@@ -247,8 +247,8 @@ impl App {
         let foot = Rect::from_min_max(pos2(body.left(), body.bottom() - BAND), body.max);
         p.rect_filled(foot, 0.0, pal.chrome);
         let note = match q.wait {
-            Some(_) => tr(de, "Wird vom Server geholt …", "Fetching from the server …"),
-            None => q.v.note.as_str(),
+            Some(_) => tr(de, "Wird vom Server geholt …", "Fetching from the server …").into(),
+            None => own_words(&q.v.note, de),
         };
         let line = format!("{}   {note}", q.v.status(de));
         text(&p.with_clip_rect(foot), foot.left() + 4.0, foot.center().y, Align2::LEFT_CENTER, &line, pal.ink);

@@ -569,7 +569,7 @@ pub fn conf_push(win: &mut conf::Win, key: &str, de: bool, rig: bool) -> bool {
                     .into(),
                 Some(Ok((went, stay))) if de => format!("{went} Vorschaubilder entfernt, {stay} behalten."),
                 Some(Ok((went, stay))) => format!("{went} thumbnails removed, {stay} kept."),
-                Some(Err(e)) => e.to_string(),
+                Some(Err(e)) => super::own_words(&e.to_string(), de),
             };
         }
         "plugins.wlx" => {

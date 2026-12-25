@@ -234,9 +234,7 @@ impl Win {
                 ui.checkbox(&mut self.l.keep, text);
             }
         });
-        if !self.err.is_empty() {
-            ui.colored_label(ui.visuals().error_fg_color, &self.err);
-        }
+        more::wrong(ui, de, &self.err);
     }
 }
 

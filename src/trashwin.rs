@@ -141,9 +141,7 @@ impl form::Tool for Win {
             let ready = self.work.is_none();
             self.head(ui, ready, de);
             self.rows(ui);
-            if !self.note.is_empty() {
-                ui.colored_label(ui.visuals().error_fg_color, self.note.as_str());
-            }
+            more::wrong(ui, de, &self.note);
             if let Some(all) = self.ask {
                 return self.sure(ui, all, de);
             }

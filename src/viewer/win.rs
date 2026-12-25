@@ -1,6 +1,6 @@
 //! Where the viewer shows: in windows of its own beside the main one, or in front of the panels when the
 //! settings or the system want that.
-use super::super::app_icon;
+use super::super::{app_icon, own_words};
 use super::{egui, more, sys, tr, val, vec2, Act, App, Dlg, Key, Sense, Viewer};
 use egui::{ViewportBuilder, ViewportClass, ViewportId};
 
@@ -169,7 +169,7 @@ impl App {
         });
         ui.horizontal(|ui| {
             ui.label(v.status(de));
-            ui.add(egui::Label::new(v.note.as_str()).truncate());
+            ui.add(egui::Label::new(own_words(&v.note, de)).truncate());
         });
     }
 

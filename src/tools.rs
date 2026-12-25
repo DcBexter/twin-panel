@@ -18,7 +18,9 @@ pub type Stop = Arc<AtomicBool>;
 
 const BLOCK: usize = 64 * 1024;
 const CAP: u64 = 256 * 1024 * 1024;
-const MAX_FILES: usize = 200_000;
+/// So many files are compared or synchronized at most.
+pub const MAX_FILES: usize = 200_000;
+pub const TOO_MANY: &str = "too many files, at most 200000 can be compared";
 
 fn check(stop: &Stop) -> io::Result<()> {
     if stop.load(Ordering::Relaxed) {
@@ -310,7 +312,7 @@ fn walk(
             }
         } else if let Some(m) = entry_file(&e).ok().filter(|m| m.is_file()) {
             if out.len() >= max {
-                return Err(io::Error::other(format!("more than {MAX_FILES} files")));
+                return Err(io::Error::other(TOO_MANY));
             }
             out.push((r, p, m));
         }

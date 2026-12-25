@@ -889,9 +889,7 @@ impl form::Tool for FolderName {
             if self.old.is_none() && self.text.is_empty() {
                 te.request_focus();
             }
-            if !self.err.is_empty() {
-                ui.colored_label(ui.visuals().error_fg_color, self.err.as_str());
-            }
+            more::wrong(ui, de, &self.err);
             more::buttons(ui, |ui| {
                 ok |= more::push(ui, "OK");
                 cancel = more::push(ui, tr(de, "Abbrechen", "Cancel"));
@@ -1649,9 +1647,7 @@ impl form::Tool for Details {
             } else {
                 self.advanced(ui, de, &mut f);
             }
-            if !self.err.is_empty() {
-                ui.colored_label(ui.visuals().error_fg_color, self.err.as_str());
-            }
+            more::wrong(ui, de, &self.err);
             ui.horizontal(|ui| {
                 f.ok = ui.add(egui::Button::new("OK").min_size(egui::vec2(90.0, 23.0))).clicked();
                 f.cancel =
@@ -1706,9 +1702,7 @@ impl form::Tool for Firewall {
                 label(ui, tr(de, "Passwort:", "Password:"));
                 ui.add(egui::TextEdit::singleline(&mut self.e.pass).password(true).desired_width(250.0));
             });
-            if !self.err.is_empty() {
-                ui.colored_label(ui.visuals().error_fg_color, self.err.as_str());
-            }
+            more::wrong(ui, de, &self.err);
             more::buttons(ui, |ui| {
                 ok |= more::push(ui, "OK");
                 cancel = more::push(ui, tr(de, "Abbrechen", "Cancel"));
@@ -1823,9 +1817,7 @@ impl form::Tool for Quick {
                 ui.add_space(step::XL);
                 proxy_row(ui, de, "ftp_quick_proxy", &names, &mut self.proxy, self.proxy_on, &mut f);
             });
-            if !self.err.is_empty() {
-                ui.colored_label(ui.visuals().error_fg_color, self.err.as_str());
-            }
+            more::wrong(ui, de, &self.err);
             more::buttons(ui, |ui| {
                 ok |= more::push(ui, "OK");
                 cancel = more::push(ui, tr(de, "Abbrechen", "Cancel"));

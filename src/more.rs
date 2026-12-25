@@ -403,6 +403,13 @@ pub fn heads(ui: &egui::Ui, r: Rect) {
     ui.painter().rect_filled(r.expand2(vec2(step::XS, 0.0)).with_min_y(r.top() - step::XS), 0.0, pal().soft);
 }
 
+/// The line of a window that says what went wrong, in the language of the window; nothing while there is nothing to say.
+pub fn wrong(ui: &mut egui::Ui, de: bool, text: &str) {
+    if !text.is_empty() {
+        ui.colored_label(ui.visuals().error_fg_color, super::own_words(text, de));
+    }
+}
+
 /// A button that ends a dialog or starts its work: all of them are equally big. True = clicked.
 pub fn push(ui: &mut egui::Ui, text: &str) -> bool {
     push_if(ui, true, text)

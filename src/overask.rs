@@ -1,5 +1,5 @@
 //! The questions of a running job: a target that exists (with both files side by side), a failure, and the rest.
-use super::{attrdlg, dialogs, egui, fsops, mech, more, thumbs, tr, App, Dlg, Path, PathBuf};
+use super::{attrdlg, dialogs, egui, fsops, mech, more, own_words, thumbs, tr, App, Dlg, Path, PathBuf};
 use crate::raw::Raw;
 use rust_bausteine::look::step;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
@@ -118,10 +118,10 @@ impl Pair {
             c.end = c.rx.try_recv().ok();
         }
         ui.label(match &c.end {
-            None => tr(de, "wird verglichen ...", "comparing ..."),
-            Some(Ok(true)) => tr(de, "Der Inhalt ist gleich.", "The contents are the same."),
-            Some(Ok(false)) => tr(de, "Der Inhalt ist verschieden.", "The contents differ."),
-            Some(Err(e)) => e.as_str(),
+            None => tr(de, "wird verglichen ...", "comparing ...").into(),
+            Some(Ok(true)) => tr(de, "Der Inhalt ist gleich.", "The contents are the same.").into(),
+            Some(Ok(false)) => tr(de, "Der Inhalt ist verschieden.", "The contents differ.").into(),
+            Some(Err(e)) => own_words(e, de),
         });
     }
 }
@@ -211,7 +211,7 @@ pub fn show(ui: &mut egui::Ui, de: bool, job: &mut fsops::Job, th: &thumbs::Conf
 fn failed(ui: &mut egui::Ui, de: bool, job: &fsops::Job, path: &Path, got: &mut Option<Click>) {
     ui.label(tr(de, "Das ging nicht:", "This did not work:"));
     ui.add(egui::Label::new(path.text()).wrap());
-    ui.add(egui::Label::new(fsops::say(de, &job.err_text)).wrap());
+    ui.add(egui::Label::new(own_words(&job.err_text, de)).wrap());
     let items = vec![
         (tr(de, "Wiederholen", "Retry"), Click::Plain(true, false)),
         (tr(de, "Überspringen", "Skip"), Click::Plain(false, false)),
