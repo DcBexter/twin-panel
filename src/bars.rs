@@ -1,8 +1,8 @@
 //! The two button bars: buttons of the user's own, bar files, and the window that changes them.
 use super::{
-    cmds, conf, ctl, dnd, egui, favs, folder, icons, more, picks, pos2, rgb, runas, text, tr, vec2, wire, wired,
-    Align2, App, Ask, Cmd, Color32, Dlg, FontId, HashMap, Path, PathBuf, Pos2, Rect, Sense, Stroke, StrokeKind, Tool,
-    GAP, SIDE, TOOLS,
+    cmds, conf, ctl, dnd, egui, favs, folder, icons, more, mpsc, ops, picks, pos2, rgb, runas, text, tr, vec2, wire,
+    wired, Align2, App, Ask, Cmd, Color32, Dlg, FontId, HashMap, Path, PathBuf, Pos2, Rect, Sense, Stroke, StrokeKind,
+    Tool, GAP, SIDE, TOOLS,
 };
 use crate::more::Tip as _;
 use crate::raw::Raw;
@@ -231,8 +231,29 @@ fn whole(file: &str) -> Option<PathBuf> {
     std::env::split_paths(&std::env::var_os("PATH")?).map(|d| d.join(&p)).find(|f| f.is_file())
 }
 
+/// The picture of a button's file (None = that file gives none), or where it comes in.
+pub type FilePic = Result<Option<egui::TextureHandle>, mpsc::Receiver<Option<egui::ColorImage>>>;
+
+/// Reads the picture of a file; one on the network beside the window, for a server that is away takes 20 seconds to
+/// fail. The button shows the plain picture meanwhile.
+fn ask_pic(ctx: &egui::Context, file: &str) -> mpsc::Receiver<Option<egui::ColorImage>> {
+    let (tx, rx) = mpsc::channel();
+    let far = ops::on_net(Path::new(&wire::expand(file.trim().trim_matches('"'))));
+    let (ctx, file) = (ctx.clone(), file.to_string());
+    let read = move || {
+        let _ = tx.send(load_pic(&file));
+        ctx.request_repaint();
+    };
+    if far {
+        std::thread::spawn(read);
+    } else {
+        read();
+    }
+    rx
+}
+
 /// The picture in a file, or on Windows the symbol the system shows for it.
-fn load_pic(ctx: &egui::Context, file: &str) -> Option<egui::TextureHandle> {
+fn load_pic(file: &str) -> Option<egui::ColorImage> {
     // "file,3" is a symbol inside a program or library
     let (file, nth) = match file.rsplit_once(',').and_then(|(f, n)| Some((f, n.trim().parse::<i32>().ok()?))) {
         Some((f, n)) => (f, Some(n)),
@@ -240,10 +261,10 @@ fn load_pic(ctx: &egui::Context, file: &str) -> Option<egui::TextureHandle> {
     };
     let path = whole(file)?;
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or_default().to_lowercase();
-    let img = if ["png", "jpg", "jpeg", "gif", "bmp"].contains(&ext.as_str()) {
+    if ["png", "jpg", "jpeg", "gif", "bmp"].contains(&ext.as_str()) {
         fs::metadata(&path).ok().filter(|m| m.len() < 5 << 20)?;
         let im = image::open(&path).ok()?.thumbnail(64, 64).to_rgba8();
-        egui::ColorImage::from_rgba_unmultiplied([im.width() as usize, im.height() as usize], im.as_raw())
+        Some(egui::ColorImage::from_rgba_unmultiplied([im.width() as usize, im.height() as usize], im.as_raw()))
     } else {
         #[cfg(windows)]
         {
@@ -252,15 +273,14 @@ fn load_pic(ctx: &egui::Context, file: &str) -> Option<egui::TextureHandle> {
                 Some(n) => super::sys::icon_at(&path, n, 32)?,
                 None => super::sys::shell_image(&path, 32, 4)?,
             };
-            egui::ColorImage::from_rgba_premultiplied([w as usize, h as usize], &px)
+            Some(egui::ColorImage::from_rgba_premultiplied([w as usize, h as usize], &px))
         }
         #[cfg(not(windows))]
         {
             let _ = nth;
-            return None;
+            None
         }
-    };
-    Some(ctx.load_texture("button", img, Default::default()))
+    }
 }
 
 pub enum Pic {
@@ -458,11 +478,14 @@ impl App {
                 continue;
             }
             if !self.x.bar_pics.contains_key(file) {
-                // ponytail: read once while the bar is drawn; a slow drive holds the window up for that moment
-                self.x.bar_pics.insert(file.into(), load_pic(ctx, file));
+                self.x.bar_pics.insert(file.into(), Err(ask_pic(ctx, file)));
             }
-            if let Some(t) = self.x.bar_pics.get(file).and_then(|t| t.clone()) {
-                return Pic::Tex(t);
+            let Some(pic) = self.x.bar_pics.get_mut(file) else { continue };
+            if let Some(img) = pic.as_ref().err().and_then(|rx| rx.try_recv().ok()) {
+                *pic = Ok(img.map(|img| ctx.load_texture("button", img, Default::default())));
+            }
+            if let Ok(Some(t)) = pic {
+                return Pic::Tex(t.clone());
             }
         }
         Pic::N(own.unwrap_or(PLAIN))
@@ -1092,6 +1115,16 @@ struct Shortcut<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The program of a button lies on a server that is away: the bar is drawn all the same.
+    #[test]
+    fn a_picture_on_a_server_that_is_away_holds_up_nobody() {
+        let (ctx, t) = (egui::Context::default(), std::time::Instant::now());
+        // an address kept for examples, where nobody answers
+        let _rx = ask_pic(&ctx, "\\\\192.0.2.1\\w\\tool.exe");
+        assert!(t.elapsed() < std::time::Duration::from_secs(5));
+        assert_eq!(ask_pic(&ctx, "no-such-file.png").try_recv(), Ok(None), "one of this computer is read at once");
+    }
 
     #[test]
     fn bar_lines_and_files() {

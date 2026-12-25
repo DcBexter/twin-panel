@@ -402,8 +402,8 @@ pub struct AppX {
     pub mods: egui::Modifiers,
     /// how many commands of the user's own are running one inside the other
     pub own_deep: u8,
-    /// pictures of buttons by the file they come from; None = that file gives none
-    pub bar_pics: HashMap<String, Option<egui::TextureHandle>>,
+    /// pictures of buttons by the file they come from
+    pub bar_pics: HashMap<String, super::bars::FilePic>,
     /// what was typed behind a command that opens a window, until that window takes it
     pub arg: Option<String>,
     /// the quick view shows in a window of its own
