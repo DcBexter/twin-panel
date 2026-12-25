@@ -1,9 +1,9 @@
 //! The settings: the store behind them, and the window that lays out the tables of conf_data.rs.
 use super::conf_data::{Ctl, Kind, Page, Place, COLORS_DE, DEFAULTS, PAGES};
 use super::{
-    arch, chevron, confx, ctl, egui, icon, mech, modes, more, rgb, thumbs, tools, tr, vec2, wire, wired, Align2, App,
-    Arc, Cmd, Color32, Dlg, FontId, HashMap, Key, ListOpts, Opts, Ordering, Panel, Rect, Sense, Stroke, StrokeKind,
-    UiBuilder, RED,
+    arch, chevron, confx, ctl, egui, filter, icon, keys, mech, modes, more, rgb, thumbs, tools, tr, vec2, wire, Align2,
+    App, Arc, Cmd, Color32, Dlg, FontId, HashMap, Key, ListOpts, Opts, Ordering, Panel, Rect, Sense, Stroke,
+    StrokeKind, UiBuilder, RED,
 };
 use crate::more::Tip as _;
 use crate::raw::{At, Raw};
@@ -359,7 +359,7 @@ pub fn list_opts(s: &Settings) -> ListOpts {
         root_parent: s.on("ansicht.zeige_vaterverzeichnis_auch"),
         method: s.num("ansicht.sortiermethode", 0, 3) as u8,
         dirs_like: s.get("ansicht.sortieren_von_verzeichnissen") == "1",
-        ignore: if s.on("ignorier.folgende_dateien_und") { wired::ignore_lines(s) } else { vec![] },
+        ignore: if s.on("ignorier.folgende_dateien_und") { filter::ignore_lines(s) } else { vec![] },
         margin: if s.on("operation.extra_zeilen_unterhalb") { s.num("operation.extra_zeilen", 0, 99) } else { 0 },
         views: modes::parse(s),
         saved: super::find::saved(s),
@@ -535,7 +535,7 @@ fn rows(pg: &'static Page) -> impl Iterator<Item = (usize, &'static [Ctl])> {
     pg.ctls.chunk_by(|_, c| c.place == Place::Next).filter_map(move |row| {
         let first = j;
         j += row.len();
-        (!row.iter().any(|c| wired::elsewhere(c.key))).then_some((first, row))
+        (!row.iter().any(|c| confx::elsewhere(c.key))).then_some((first, row))
     })
 }
 
@@ -657,7 +657,7 @@ impl Win {
     }
 
     fn val(&self, key: &str) -> String {
-        if let Some(v) = self.own_val(key).or_else(|| self.wired_val(key)) {
+        if let Some(v) = self.own_val(key).or_else(|| self.form_val(key)) {
             v
         } else if key == OTHER {
             let n = self.set.get("farben.andere");
@@ -673,7 +673,7 @@ impl Win {
             return self.set.set_free(key, &v);
         }
         self.put_raw(key, v.clone());
-        self.wired_put(key, &v);
+        self.value_changed(key, &v);
     }
 
     fn put_raw(&mut self, key: &str, v: String) {
@@ -943,7 +943,7 @@ impl Win {
                 let w = wide[n].unwrap_or(share.clamp(SHARE, if tall(c) { 2000.0 } else { 420.0 })).min(room);
                 let (r, _) = ui.allocate_exact_size(vec2(w, self.height(ui, c, w, de)), Sense::hover());
                 // a setting that cannot work here is greyed and says why under the mouse
-                let why = wired::limit(c.key, de);
+                let why = confx::limit(c.key, de);
                 let on = why.is_none() && self.usable_in(row, n);
                 let name = row[..n].iter().rev().map(|k| tr(de, k.de, k.en)).find(|t| !t.is_empty()).unwrap_or("");
                 self.draw_kind(ui, cv, c, &Slot { r, id: (self.page, j + n), on, de, name }, act);
@@ -1022,7 +1022,7 @@ impl Win {
         // text field with a list of ready-made values; kept as the German entry, shown in the window's language
         let (from, to) = if sl.de { (c.items_de, c.items_de) } else { (c.items_de, c.items_en) };
         let mut s = swap(&self.val(c.key), from, to).to_string();
-        let own = self.wired_items(c.key);
+        let own = self.form_items(c.key);
         let list: Vec<&str> = own.as_ref().map_or(to.split('|').collect(), |o| o.iter().map(String::as_str).collect());
         let mut ui = cell(ui, sl.r, sl.id, sl.on);
         let field = egui::TextEdit::singleline(&mut s).char_limit(2000).align(egui::Align2::LEFT_CENTER);
@@ -1120,7 +1120,7 @@ impl Win {
         let field = egui::TextEdit::singleline(&mut s)
             .char_limit(2000)
             .align(egui::Align2::LEFT_CENTER)
-            .hint_text(Win::wired_hint(c.key, sl.de));
+            .hint_text(Win::form_hint(c.key, sl.de));
         let field = cell(ui, sl.r, sl.id, sl.on).add_sized(sl.r.size(), field);
         more::describe(&field, sl.name);
         if field.changed() {
@@ -1359,11 +1359,11 @@ impl App {
         let mut s = self.set.clone();
         s.set(LANG, if self.de { "1" } else { "0" });
         s.set(HIDDEN, if self.hidden { "1" } else { "0" });
-        wired::form_clear(&mut s);
+        keys::form_clear(&mut s);
         let mut win = Win::new(s, page_of(page));
         // the ignore list shows what its file holds
         let file = win.set.get("ignorier.datei").to_string();
-        win.wired_put("ignorier.datei", &file);
+        win.value_changed("ignorier.datei", &file);
         win.applied();
         let px = &self.panels[self.active].x;
         (win.sel[0], win.sel[1]) = (px.cols, px.vmode);
@@ -1373,7 +1373,7 @@ impl App {
     /// OK or Apply: the window's copy becomes what the program works with.
     pub fn conf_apply(&mut self, set: &Settings) {
         let mut s = set.clone();
-        self.wired_apply(&mut s);
+        self.settings_apply(&mut s);
         self.de = s.get(LANG) == "1";
         super::update::set_german(self.de);
         self.hidden = s.on(HIDDEN);
@@ -1394,7 +1394,7 @@ impl App {
         #[cfg(all(unix, not(target_os = "macos")))]
         super::lnx::set_terminal(self.set.get("viewer.terminal"));
         tools::HOUR_OFF.store(self.opts.hour_diff, Ordering::Relaxed);
-        self.wired_changed();
+        self.settings_changed();
         let mut list = list_opts(&self.set);
         // what was found in files stays known
         list.looks = self.panels[0].list.looks.clone();
@@ -1418,7 +1418,7 @@ impl App {
         let (group, name) = key.split_once('.').unwrap_or((key, ""));
         let field = name.strip_prefix("pick_").map(|f| format!("{group}.{f}"));
         win.note.clear();
-        if let Some(close) = self.wired_conf_push(win, key) {
+        if let Some(close) = self.push_in_program(win, key) {
             return close;
         }
         let pan = &self.panels[self.active];

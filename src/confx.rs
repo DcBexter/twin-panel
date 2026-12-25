@@ -1,6 +1,9 @@
 //! The settings pages that keep lists of the user's own (columns, view modes, rules for them),
 //! and the small windows in front of the settings: a line of text, a choice, a file, a set of columns.
-use super::{conf, conf_data, egui, fsops, modes, more, text, tr, vec2, viewer, Align2, Key, Path, PathBuf, Rect};
+use super::{
+    arch, conf, conf_data, egui, fsops, history, jobsound, keys, modes, more, picks, text, thumbs, tr, usermenu, vec2,
+    viewer, wire, Align2, App, Dlg, Key, Path, PathBuf, Rect,
+};
 use crate::more::Tip as _;
 use crate::raw::{At, Raw};
 use conf::Win;
@@ -183,7 +186,7 @@ impl Win {
             "spalten.bearbeiten" | "spalten.kopieren" | "spalten.loeschen" => {
                 Some(self.sel[0] < self.set.recs("cols").len())
             }
-            _ => self.wired_live(c),
+            _ => self.form_live(c),
         }
     }
 
@@ -361,7 +364,7 @@ impl Win {
                 let items = modes::tab_icons(de).into_iter().map(|i| i.1).collect();
                 self.front = pick(tr(de, "Symbol für den Tab", "Symbol for the tab"), items, Win::icon_set);
             }
-            // the command chooser opens from the settings window itself (wired_conf_push)
+            // the command chooser opens from the settings window itself (push_in_program)
             "modus.befehle_plus" => return false,
             "automodus.hinzu" => {
                 self.front = ask(tr(de, "Name der neuen Regel:", "Name of the new rule:"), "", Win::rule_add)
@@ -685,5 +688,167 @@ fn field_choices(ui: &mut egui::Ui, de: bool, c: &mut ColRow, field: Option<usiz
     if ui.selectable_label(field.is_none(), own).clicked() {
         // begins with the field that was chosen
         c.3 = field.map_or(c.3.clone(), |f| format!("[{}]", field_name(de, f)));
+    }
+}
+
+/// Why a setting cannot work in this program or on this system; its control is greyed and says so.
+pub fn limit(key: &str, de: bool) -> Option<&'static str> {
+    match key {
+        "kopieren.usb_speichersticks" if cfg!(target_os = "macos") => Some(tr(
+            de,
+            "Wechsellaufwerke erkennt Twin Panel nur unter Windows und Linux; ein * im Feld gilt für alle Laufwerke.",
+            "Twin Panel recognises removable drives on Windows and Linux only; a * in the field stands for all drives.",
+        )),
+        #[cfg(all(unix, not(target_os = "macos")))]
+        "operation.bewege_symbol_in" if std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty()) => Some(tr(
+            de,
+            "Unter Wayland kann kein Programm sein verkleinertes Fenster zurückholen; es bleibt in der Taskleiste.",
+            "On Wayland no program can bring its minimised window back; it stays in the task bar.",
+        )),
+        _ => None,
+    }
+}
+
+/// A setting that means something on other systems only; the settings window leaves it out.
+pub fn elsewhere(key: &str) -> bool {
+    match key {
+        "kopieren.benutze_explorer_loeschmetho" => cfg!(not(windows)),
+        "operation.bewege_symbol_in" => cfg!(target_os = "macos"),
+        "viewer.terminal" => cfg!(any(windows, target_os = "macos")),
+        // plocate knows no sizes
+        "operation.everything" => cfg!(all(unix, not(target_os = "macos"))),
+        _ => false,
+    }
+}
+
+impl Win {
+    /// After a control's value changed.
+    pub fn value_changed(&mut self, key: &str, v: &str) {
+        match key {
+            "diverses.strg" | "diverses.alt" | "diverses.umschalt" | "diverses.win" | "diverses.taste"
+            | "diverses.alias" => self.form_load(),
+            "verlauf.schrift" if v == "2" => self.font_front(3),
+            "verlauf.oft_ort" if v.starts_with("Benutzerdefiniert") => {
+                let here = history::own_folder().unwrap_or_default();
+                self.front = Some(Front::file("verlauf.oft_ort", "", &here));
+            }
+            // the list on the page is the content of this file
+            "ignorier.datei" => {
+                if let Some(t) = fsops::read_small(&wire::expand(v.trim())) {
+                    self.set.set("ignorier.liste", t);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// The buttons of this file that need nothing but the window. False = not one of them.
+    pub fn push_in_window(&mut self, key: &str, de: bool) -> bool {
+        let pick = |title: &str, items: Vec<String>, then: fn(&mut Win, usize)| {
+            Some(Front::Pick { title: title.into(), items, then })
+        };
+        match key {
+            "diverses.tasten_liste" => {
+                let items: Vec<String> = keys::lines_of(&self.set, self.form_id().0)
+                    .into_iter()
+                    .map(|l| format!("{}  →  {}", l.0, l.1))
+                    .collect();
+                if items.is_empty() {
+                    self.note = tr(de, "Noch ist nichts umdefiniert.", "Nothing is redefined yet.").into();
+                } else {
+                    self.front = pick(tr(de, "Eigene Definitionen", "Definitions of your own"), items, Win::form_pick);
+                }
+            }
+            // the command chooser opens from the settings window itself (push_in_program)
+            "diverses.befehl_suchen" => return false,
+            "diverses.befehl_setzen" => self.form_store(de),
+            "diverses.klang" => {
+                let name = |(n, k): (usize, &&str)| {
+                    let f = self.set.free(k);
+                    let what = tr(de, jobsound::SOUND_NAMES[n].0, jobsound::SOUND_NAMES[n].1);
+                    if f.is_empty() {
+                        format!("{what}: –")
+                    } else {
+                        format!("{what}: {f}  ({})", tr(de, "wählen entfernt", "pick to remove"))
+                    }
+                };
+                let items = jobsound::SOUNDS.iter().enumerate().map(name).collect();
+                self.front =
+                    pick(tr(de, "Klang (Klangdatei) nach …", "Sound (sound file) after …"), items, Win::sound_pick);
+            }
+            "sprache.herunterladen" => {
+                self.note = tr(
+                    de,
+                    "Deutsch und Englisch sind eingebaut; weitere Sprachen gibt es nicht.",
+                    "German and English are built in; there are no other languages.",
+                )
+                .into();
+            }
+            _ => return false,
+        }
+        true
+    }
+}
+
+impl App {
+    /// The settings changed: the menu file, the key table and the aliases are read anew.
+    pub fn settings_changed(&mut self) {
+        self.x.own_menu = usermenu::load_menu(self.set.get("sprache.menuedatei"));
+        self.x.keys = keys::lines_of(&self.set, "keys");
+        self.x.alias = keys::lines_of(&self.set, "alias");
+        self.ops_changed();
+        // the page "FTP" counts for the connection that is open, too
+        self.each_conf(|c| *c = self.ftp_conf(c.clone()));
+        let max = self.set.num("verlauf.oft_max", 1, 10000);
+        if self.x.often.len() > max {
+            self.x.often.sort_by_key(|o| std::cmp::Reverse(o.1));
+            self.x.often.truncate(max);
+        }
+    }
+
+    /// OK or Apply: what the window holds besides settings goes where it belongs.
+    pub fn settings_apply(&mut self, s: &mut conf::Settings) {
+        keys::form_clear(s);
+        // the ignore list lives in its file when one is named
+        let file = wire::expand(s.get("ignorier.datei").trim());
+        if !file.is_empty() && fsops::read_small(&file).as_deref() != Some(s.get("ignorier.liste")) {
+            if let Err(e) = std::fs::write(&file, s.get("ignorier.liste")) {
+                self.error(format!("{file}: {e}"));
+            }
+        }
+    }
+
+    /// The buttons of this file that reach into the program. None = not one of them.
+    pub fn push_in_program(&mut self, win: &mut Win, key: &str) -> Option<bool> {
+        let de = self.de;
+        let here = self.panels[self.active].dir.clone();
+        match key {
+            "viewer.internen_viewer_konfiguriere" => win.front = Some(Front::View(viewer::Draft::of(&win.set))),
+            "sprache.menue_waehlen" => {
+                win.front = Some(Front::file("sprache.menuedatei", win.set.get("sprache.menuedatei"), &here))
+            }
+            "sprache.menue_bearbeiten" => self.edit_menu_file(win, de),
+            "verlauf.oft_speichern" => self.save_often(win, de),
+            "verlauf.oft_loeschen" => self.clear_often(win, de),
+            // the chooser writes into the settings window, which waits behind it
+            "diverses.befehl_suchen" => {
+                picks::pick_command(self, |app, name| {
+                    if let Some(Dlg::Options(w)) = app.x.back.last_mut() {
+                        w.form_cmd(name);
+                    }
+                });
+            }
+            "modus.befehle_plus" => {
+                picks::pick_command(self, |app, name| {
+                    if let Some(Dlg::Options(w)) = app.x.back.last_mut() {
+                        w.cmd_add(name);
+                    }
+                });
+            }
+            _ if arch::conf_push(win, key, de) => {}
+            _ if thumbs::conf_push(win, key, de, self.shot.is_some()) => {}
+            _ => return None,
+        }
+        Some(false)
     }
 }

@@ -1,8 +1,8 @@
 //! What a panel lists: the quick filter that works while its text is typed, saved searches as filters, and the colours
 //! that saved searches give.
 use super::{
-    cmds, ctl, egui, find, more, pos2, text, tools, tr, vec2, Align2, App, Arc, Cmd, Duration, Entry, HashMap, Instant,
-    ListOpts, Panel, Path, PathBuf, Rect, Sense, Stroke, StrokeKind,
+    cmds, conf, ctl, egui, find, fsops, more, pos2, text, tools, tr, vec2, wire, Align2, App, Arc, Cmd, Duration,
+    Entry, HashMap, Instant, ListOpts, Panel, Path, PathBuf, Rect, Sense, Stroke, StrokeKind,
 };
 use std::collections::{HashSet, VecDeque};
 use std::sync::{atomic::Ordering, Mutex, MutexGuard};
@@ -286,4 +286,11 @@ impl App {
         show(words.left() + 4.0, words.shrink(2.0), &label);
         show(cross.left() + 5.0, cross, "×");
     }
+}
+
+/// The names the lists leave out: the lines of the file the settings name, else of the list kept in the settings.
+pub fn ignore_lines(s: &conf::Settings) -> Vec<String> {
+    let file = fsops::read_small(&wire::expand(s.get("ignorier.datei").trim()))
+        .filter(|_| !s.get("ignorier.datei").trim().is_empty());
+    file.as_deref().unwrap_or(s.get("ignorier.liste")).lines().map(str::to_string).collect()
 }

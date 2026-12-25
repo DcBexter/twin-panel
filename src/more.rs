@@ -1188,7 +1188,7 @@ impl conf::Win {
                 ];
                 self.table("types", tr(de, "Farben nach Dateityp", "Colours by file type"), &heads);
             }
-            _ => return self.wired_push(key, de),
+            _ => return self.push_in_window(key, de),
         }
         true
     }

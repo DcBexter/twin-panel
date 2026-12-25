@@ -3331,12 +3331,12 @@ fn look_settings_reach_the_lists() {
     assert_eq!((more::pal().bar[0].0, more::other(27)), (rgb(0, 255, 0), Some(rgb(1, 2, 3))));
 }
 
-/// The settings wired last: a menu file, redefined keys and aliases, the history list, sounds, the ignore file,
+/// Settings that reach beyond their page: a menu file, redefined keys and aliases, the history list, sounds, the ignore file,
 /// and the mouse that drags files and draws a rubber band.
 #[test]
 fn own_menu_keys_history_and_dragging() {
     let mut r =
-        Rig::plain("wired", &[("a.txt", "1"), ("b.txt", "22"), ("c.txt", "333"), ("sub/deep/x", ""), ("to/", "")]);
+        Rig::plain("reach", &[("a.txt", "1"), ("b.txt", "22"), ("c.txt", "333"), ("sub/deep/x", ""), ("to/", "")]);
     fn win(r: &mut Rig) -> &mut conf::Win {
         match &mut r.app.dlg {
             Dlg::Options(w) => w,
@@ -3383,7 +3383,7 @@ fn own_menu_keys_history_and_dragging() {
     r.settle();
     low(&mut r, "Menü bearbeiten");
     let own = win(&mut r).set.get("sprache.menuedatei").to_string();
-    assert_eq!(wired::load_menu(&own).map(|m| m.len()), Some(MENUS.len()), "{own}");
+    assert_eq!(usermenu::load_menu(&own).map(|m| m.len()), Some(MENUS.len()), "{own}");
     let _ = std::fs::remove_file(&own);
     r.key(Key::Escape, NONE);
 
@@ -3404,7 +3404,7 @@ fn own_menu_keys_history_and_dragging() {
     );
     // the list of definitions brings one back into the form
     win(&mut r).put("diverses.taste", "5".into());
-    assert_eq!(win(&mut r).wired_val("diverses.befehl"), Some(String::new()));
+    assert_eq!(win(&mut r).form_val("diverses.befehl"), Some(String::new()));
     low(&mut r, "Vorhandene …");
     assert!(win(&mut r).front.is_some());
     win(&mut r).front = None;
@@ -3893,7 +3893,7 @@ fn ftp_page_settings() {
 
     // the page counts for the open connection, too: text travels with the net's line ends
     r.app.set.set("ftp.modus", "2");
-    r.app.wired_changed();
+    r.app.settings_changed();
     r.key(Key::Tab, NONE);
     r.on("up.txt");
     r.key(Key::F5, NONE);
@@ -3904,7 +3904,7 @@ fn ftp_page_settings() {
     assert_eq!(on_server("/pub/up.txt").as_deref(), Some("a\r\nb"));
     assert!(talk().contains("> TYPE A"));
     r.app.set.set("ftp.modus", "1");
-    r.app.wired_changed();
+    r.app.settings_changed();
     r.key(Key::Tab, NONE);
 
     // F4 on a file of the server: a copy for the editor; once it changes, the question - or no question

@@ -40,10 +40,13 @@ mod ftplink;
 mod ftptemp;
 mod ftpx;
 mod hash;
+mod history;
 mod icons;
 mod import;
+mod jobsound;
 #[cfg(all(unix, not(target_os = "macos")))]
 mod keyring;
+mod keys;
 mod listing;
 mod lists;
 #[cfg(all(unix, not(target_os = "macos")))]
@@ -89,11 +92,11 @@ mod trashwin;
 mod tray;
 mod tree;
 mod update;
+mod usermenu;
 mod viewer;
 mod views;
 mod watch;
 mod wire;
-mod wired;
 #[cfg(all(unix, not(target_os = "macos")))]
 mod wldrag;
 mod work;
@@ -1756,7 +1759,7 @@ impl App {
     }
 
     fn keys(&mut self, ctx: &egui::Context) {
-        let star = wired::num_star();
+        let star = keys::num_star();
         if !self.idle(ctx)
             || self.rename.is_some()
             || self.x.update.updater.is_open()
@@ -1826,7 +1829,7 @@ impl App {
 
     fn key(&mut self, ctx: &egui::Context, key: Key, m: egui::Modifiers) {
         let c = m.ctrl || m.command;
-        let m = wired::with_super(ctx, m);
+        let m = keys::with_super(ctx, m);
         if (m.is_none() && self.comp_key(key)) || self.own_key(None, key, m) {
             return;
         }
@@ -2714,7 +2717,7 @@ impl App {
             if let Some(own) = self.x.own_menu.clone() {
                 let mut run = None;
                 let lists = [favs::menu(&self.starts, None), favs::menu(&self.hot, None)];
-                self.x.menu = wired::menu_bar(ui, &own, &lists, self.de, &mut run);
+                self.x.menu = usermenu::menu_bar(ui, &own, &lists, self.de, &mut run);
                 if let Some(line) = run {
                     self.menu_run(&line);
                 }
@@ -2743,7 +2746,7 @@ impl App {
         // the start menu lists the person's own entries first
         if items.iter().any(|it| it.3 == Some(Cmd::EditStart)) && !self.starts.is_empty() {
             let mut run = None;
-            wired::menu_rows(ui, &favs::menu(&self.starts, None), &Default::default(), &mut run);
+            usermenu::menu_rows(ui, &favs::menu(&self.starts, None), &Default::default(), &mut run);
             self.todo.extend(run.and_then(|n| n.parse().ok()).map(Cmd::Start));
             ui.separator();
         }
@@ -3455,8 +3458,8 @@ impl App {
             look::menu_rows(ui, Some(resp.rect), |ui| {
                 let thin = self.set.on("verlauf.verzeichnisverlauf_ausduenne");
                 let pan = &self.panels[i];
-                let rows = wired::hist_rows(&pan.hist, pan.hist_pos, &self.x.often, &self.set, thin);
-                if let Some(d) = wired::hist_menu(ui, &rows, &self.set, &mut self.x.hist_scroll) {
+                let rows = history::hist_rows(&pan.hist, pan.hist_pos, &self.x.often, &self.set, thin);
+                if let Some(d) = history::hist_menu(ui, &rows, &self.set, &mut self.x.hist_scroll) {
                     self.go = Some((i, d));
                 }
                 ui.separator();
@@ -4579,7 +4582,7 @@ fn main() -> eframe::Result {
     let options = || {
         let (mut viewport, mut options) = (viewport.clone(), eframe::NativeOptions::default());
         #[cfg(windows)]
-        wired::watch_num_star(&mut options);
+        keys::watch_num_star(&mut options);
         if picture {
             (viewport, options) = picture_mode(viewport, options);
         }

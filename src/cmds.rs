@@ -4,9 +4,9 @@
 use super::trashwin;
 use super::{
     arcedit, bars, cmd_id, conf_path, copydlg, drive_index, drive_name, egui, find, fsops, ftpcopy, ftpget, ftplink,
-    ftptemp, mech, more, ops, pack, params, picks, places, sys, thumbs, tools, tr, watch, wired, App, Arc, Ask, Busy,
-    Cmd, Dlg, Duration, Entry, HashMap, Instant, Job, Key, Out, Panel, Path, PathBuf, Rect, Tree, CMDS_DE, CMDS_EN,
-    KEYS_DE, KEYS_EN,
+    ftptemp, mech, more, ops, pack, params, picks, places, sys, thumbs, tools, tr, usermenu, watch, App, Arc, Ask,
+    Busy, Cmd, Dlg, Duration, Entry, HashMap, Instant, Job, Key, Out, Panel, Path, PathBuf, Rect, Tree, CMDS_DE,
+    CMDS_EN, KEYS_DE, KEYS_EN,
 };
 use crate::raw::{At, Raw};
 use std::collections::HashSet;
@@ -347,7 +347,7 @@ pub struct AppX {
     /// the list of folders open under a part of a path line
     pub crumb: Option<more::Crumb>,
     /// the menu bar from the user's menu file
-    pub own_menu: Option<Arc<Vec<wired::MenuItem>>>,
+    pub own_menu: Option<Arc<Vec<usermenu::MenuItem>>>,
     /// redefined keys ("CTRL+F5") and aliases of the command line, each with the line it runs
     pub keys: Vec<(String, String)>,
     pub alias: Vec<(String, String)>,

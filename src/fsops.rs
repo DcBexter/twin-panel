@@ -2466,6 +2466,12 @@ pub fn zip_up(srcs: &[PathBuf], zip: &Path, level: i64) {
     arcedit::change((zip, pack::Kind::Zip), &pack::Conf::default(), &c, &how, &stop, &note).unwrap();
 }
 
+pub fn read_small(path: &str) -> Option<String> {
+    // a file the settings name: read whole, so never a big one
+    std::fs::metadata(path).ok().filter(|m| m.is_file() && m.len() < 1 << 20)?;
+    Some(String::from_utf8_lossy(&std::fs::read(path).ok()?).into_owned())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

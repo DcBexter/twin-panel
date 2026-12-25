@@ -1,7 +1,7 @@
 //! The two button bars: buttons of the user's own, bar files, and the window that changes them.
 use super::{
-    cmds, conf, ctl, dnd, egui, favs, folder, icons, more, mpsc, ops, picks, pos2, rgb, runas, text, tr, vec2, wire,
-    wired, Align2, App, Ask, Cmd, Color32, Dlg, FontId, HashMap, Path, PathBuf, Pos2, Rect, Sense, Stroke, StrokeKind,
+    cmds, conf, ctl, dnd, egui, favs, folder, fsops, icons, more, mpsc, ops, picks, pos2, rgb, runas, text, tr, vec2,
+    wire, Align2, App, Ask, Cmd, Color32, Dlg, FontId, HashMap, Path, PathBuf, Pos2, Rect, Sense, Stroke, StrokeKind,
     Tool, GAP, SIDE, TOOLS,
 };
 use crate::more::Tip as _;
@@ -343,7 +343,7 @@ impl App {
 
     fn bar_read(&self, file: &str) -> io::Result<Vec<Btn>> {
         let path = self.bar_path(file);
-        let text = wired::read_small(&path.display().to_string());
+        let text = fsops::read_small(&path.display().to_string());
         let list = file_read(&text.ok_or_else(|| {
             io::Error::other(format!(
                 "{}: {}",

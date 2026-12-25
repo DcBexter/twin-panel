@@ -4,8 +4,8 @@
 //! `plan` only reads and sorts by area; `App::import_apply` saves a copy of the own settings first and then takes
 //! the areas ticked. What has no counterpart here is named in the report at the end.
 use super::{
-    bars, cmds, conf_path, drive_name, drivelist, egui, favs, find, form, ftp, ftpdlg, more, props, renamer, saved,
-    startargs, tools, tr, wire, wired, App, Dlg, HashMap, Out, Path, PathBuf,
+    bars, cmds, conf_path, drive_name, drivelist, egui, favs, find, form, ftp, ftpdlg, keys, more, props, renamer,
+    saved, startargs, tools, tr, wire, App, Dlg, HashMap, Out, Path, PathBuf,
 };
 use crate::raw::At;
 use rust_bausteine::look::step;
@@ -800,12 +800,12 @@ fn key(name: &str, win: bool) -> Option<String> {
         k => match k.strip_prefix("OEM_") {
             // alone these keys type their sign
             Some(_) if !marks.contains(['C', 'A']) => return None,
-            Some(oem) => wired::sign_of(oem_number(oem)?)?,
+            Some(oem) => keys::sign_of(oem_number(oem)?)?,
             None => k,
         },
     };
     let on = |c: char| marks.contains(c);
-    wired::key_names().contains(&key).then(|| wired::combo(on('C'), on('A'), on('S'), win || on('W'), key))
+    keys::key_names().contains(&key).then(|| keys::combo(on('C'), on('A'), on('S'), win || on('W'), key))
 }
 
 /// The system's number of the key `OEM_name`: by its sign on a US keyboard (`US[{`) or by the name Windows has for it.
