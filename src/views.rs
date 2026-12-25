@@ -318,8 +318,8 @@ impl Pics {
             self.map.retain(|_, (_, seen)| in_view(seen, now));
         }
         if self.tx.is_none() {
-            let (tx, rx) = spawn_maker(ctx.clone());
-            (self.tx, self.rx) = (Some(tx), Some(rx));
+            let (tx, jobs) = mpsc::channel();
+            (self.tx, self.rx) = (Some(tx), Some(spawn_makers(ctx, jobs)));
         }
         let seen = Arc::new(AtomicU64::new(now));
         let job = (key.clone(), conf.map(|_| self.conf.clone()), seen.clone());
@@ -378,8 +378,7 @@ fn next_job(line: &Line) -> Option<Job> {
 }
 
 /// The threads that make pictures: jobs come in, the made pictures go out.
-fn spawn_maker(ctx: egui::Context) -> (mpsc::Sender<Job>, mpsc::Receiver<Done>) {
-    let (tx, jobs) = mpsc::channel::<Job>();
+fn spawn_makers(ctx: &egui::Context, jobs: mpsc::Receiver<Job>) -> mpsc::Receiver<Done> {
     let (out, rx) = mpsc::channel();
     let line = Arc::new(Mutex::new((jobs, Vec::new())));
     // one core stays free
@@ -398,7 +397,7 @@ fn spawn_maker(ctx: egui::Context) -> (mpsc::Sender<Job>, mpsc::Receiver<Done>) 
             }
         });
     }
-    (tx, rx)
+    rx
 }
 
 fn unit_uv() -> Rect {
@@ -881,27 +880,26 @@ mod tests {
     fn only_thumbnails_in_view_are_made_and_kept() {
         let dir = std::env::temp_dir().join(format!("twin-panel-pics-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        // big enough to keep the threads busy while the rest is asked for and left
-        let big: Vec<PathBuf> = (0..MAKERS).map(|n| dir.join(format!("big{n}.png"))).collect();
-        image::RgbImage::new(5000, 5000).save(&big[0]).unwrap();
-        for b in &big[1..] {
-            std::fs::copy(&big[0], b).unwrap();
-        }
+        let here = [dir.join("here.png")];
+        image::RgbImage::new(2, 2).save(&here[0]).unwrap();
         let names = |a: usize, b: usize| (a..b).map(|n| dir.join(format!("{n}.png"))).collect::<Vec<_>>();
         let (ctx, mut pics) = (egui::Context::default(), Pics::default());
-        show(&ctx, &mut pics, &big);
+        // a folder is asked for and left before the threads get to it
+        let (tx, jobs) = mpsc::channel();
+        pics.tx = Some(tx);
         show(&ctx, &mut pics, &names(0, 50));
         for _ in 0..3 {
-            show(&ctx, &mut pics, &[]);
+            show(&ctx, &mut pics, &here);
         }
+        pics.rx = Some(spawn_makers(&ctx, jobs));
         let t = std::time::Instant::now();
         while pics.pending > 0 {
             assert!(t.elapsed() < Duration::from_secs(60));
             std::thread::sleep(Duration::from_millis(5));
             pics.take_done(&ctx);
         }
-        // a thread that began late may have made a few
-        assert!(pics.map.len() < 25, "{} of a folder that was left", pics.map.len());
+        let kept: Vec<_> = pics.map.iter().map(|(k, v)| (&k.0, v.0.is_some())).collect();
+        assert_eq!(kept, [(&here[0], true)]);
 
         // what is in view stays, however much is scrolled past beside it
         let view = names(0, 10);
