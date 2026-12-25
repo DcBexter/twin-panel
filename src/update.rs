@@ -159,12 +159,12 @@ impl App {
         self.x.update.updater.button(ui, &read(&self.set));
     }
 
-    /// 0 looks for an update, 1 offers all versions, 2 shows on the web what is new.
+    /// 0 looks for an update, 1 offers all versions, 2 shows what is new in all versions.
     pub fn update_cmd(&mut self, ctx: &egui::Context, what: u8) {
         match what {
             0 => self.x.update.updater.look(ctx),
             1 => self.x.update.updater.list_versions(ctx),
-            _ => self.web(&format!("{REPO}/releases")),
+            _ => self.x.update.updater.whats_new(ctx),
         }
     }
 
@@ -185,14 +185,6 @@ impl App {
             }
         }
         self.x.update.updater.install(ctx, version);
-    }
-
-    fn web(&mut self, url: &str) {
-        if self.shot.is_none() {
-            if let Err(e) = open::that_detached(url) {
-                self.error(e);
-            }
-        }
     }
 }
 

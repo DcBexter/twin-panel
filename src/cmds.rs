@@ -124,7 +124,7 @@ pub enum X {
     Version,
     /// run the command line in a window that stays open
     Keep,
-    /// 0 look for an update, 1 all versions, 2 the web page that says what is new
+    /// 0 look for an update, 1 all versions, 2 what is new in them
     Update(u8),
     /// says why something does not apply here; see `note_text`
     Note(u8),
