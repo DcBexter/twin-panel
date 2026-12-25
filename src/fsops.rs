@@ -744,7 +744,8 @@ fn label(_p: &Path) -> String {
 
 /// (volume label, free bytes, total bytes)
 pub fn vol_info(p: &Path) -> (String, u64, u64) {
-    (label(p), fs4::available_space(p).unwrap_or(0), fs4::total_space(p).unwrap_or(0))
+    let (free, all) = fs4::statvfs(p).map_or((0, 0), |s| (s.available_space(), s.total_space()));
+    (label(p), free, all)
 }
 
 /// F4: the text editor; `editor` names another program than the system's.
