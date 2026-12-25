@@ -450,10 +450,11 @@ fn a_new_name_is_for_the_file_it_was_typed_for() {
     }
 }
 
-/// Commands in a row wait for the list of a slow folder. They go on when it cannot be read, or the person left it.
+/// Commands in a row wait for the list of a slow folder. When it cannot be read, or the person goes elsewhere, they end:
+/// they were not meant for what is shown then.
 #[test]
 fn commands_in_a_row_wait_for_the_list() {
-    for way in 0..3 {
+    for way in 0..4 {
         let mut r = twins(&format!("net-chain{way}"), "netz-0/sub");
         let shut = Shut::new(&r.p("netz-0"));
         r.app.active = 0;
@@ -465,14 +466,15 @@ fn commands_in_a_row_wait_for_the_list() {
         match way {
             1 => std::fs::remove_dir_all(r.p("netz-0")).unwrap(),
             2 => r.go(0, "c"),
+            3 => r.key(Key::Tab, NONE),
             _ => {}
         }
-        // left: it goes on although the list never came
-        let shut = (way == 2).then_some(shut);
+        // the person went elsewhere: they end although the list never came
+        let shut = (way > 1).then_some(shut);
         until(&mut r, |r| r.app.x.chain.is_empty());
         r.settle();
-        assert_eq!(r.dir(0), [r.p("netz-0"), r.base.clone(), r.p("c")][way]);
-        assert!(r.marked(0).contains(&"same.txt"), "{way}: {:?}", r.marked(0));
+        assert_eq!((r.app.active, r.marked(0).contains(&"same.txt")), (usize::from(way == 3), way == 0), "{way}");
+        assert!(r.marked(1).is_empty(), "{way}");
         drop(shut);
     }
 }

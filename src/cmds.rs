@@ -379,6 +379,8 @@ pub struct AppX {
     pub bar_back: [Vec<(String, Vec<bars::Btn>)>; 2],
     /// commands that wait for the one before them, until when, and how many ran in this row
     pub chain: std::collections::VecDeque<String>,
+    /// the side and the place whose list they wait for
+    pub chain_at: Option<(usize, PathBuf)>,
     pub wake: Option<Instant>,
     pub chain_n: u16,
     /// the command whose text is being asked for

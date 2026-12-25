@@ -736,11 +736,20 @@ impl App {
     /// no list of the active side on its way.
     pub fn chain_next(&mut self, ctx: &egui::Context) {
         if self.x.chain.is_empty() {
-            self.x.chain_n = 0;
+            (self.x.chain_n, self.x.chain_at) = (0, None);
             return;
         }
         let busy = self.job.is_some() || self.busy.is_some() || self.go.is_some() || self.drive_to.is_some();
-        if busy || self.x.watch.reads(self.active) || !self.todo.is_empty() || !matches!(self.dlg, Dlg::None) {
+        if busy || !self.todo.is_empty() || !matches!(self.dlg, Dlg::None) {
+            return;
+        }
+        // the person went elsewhere, or the folder is gone: the rest was not meant for what is shown now
+        let here = (self.active, self.panels[self.active].spot());
+        if self.x.chain_at.take().is_some_and(|at| at != here) {
+            return self.x.chain.clear();
+        }
+        if self.x.watch.reads(self.active) {
+            self.x.chain_at = Some(here);
             return;
         }
         if let Some(rest) = self.x.wake.map(|w| w.saturating_duration_since(Instant::now())).filter(|d| !d.is_zero()) {
