@@ -224,6 +224,7 @@ pub fn shell_delete(path: &Path) -> io::Result<()> {
             map: std::ptr::null_mut(),
             title: std::ptr::null(),
         };
+        // SAFETY: `list` ends with two zeros and lives as long as `op`, the pointers left null are optional
         let code = unsafe { SHFileOperationW(&mut op) };
         let aborted = op.aborted;
         if code != 0 || aborted != 0 {
@@ -243,6 +244,7 @@ pub fn shell_delete(path: &Path) -> io::Result<()> {
 pub fn removable(p: &Path) -> bool {
     #[cfg(windows)]
     {
+        // SAFETY: the name ends with a zero and lives until the call is over
         p.ancestors().last().is_some_and(|root| unsafe { GetDriveTypeW(wide(root).as_ptr()) } == 2)
     }
     #[cfg(all(unix, not(target_os = "macos")))]
@@ -259,6 +261,7 @@ pub fn removable(p: &Path) -> bool {
 pub fn fixed(root: &Path) -> bool {
     #[cfg(windows)]
     {
+        // SAFETY: the name ends with a zero and lives until the call is over
         unsafe { GetDriveTypeW(wide(root).as_ptr()) == 3 }
     }
     #[cfg(all(unix, not(target_os = "macos")))]
@@ -275,6 +278,7 @@ pub fn fixed(root: &Path) -> bool {
 pub fn optical(root: &Path) -> bool {
     #[cfg(windows)]
     {
+        // SAFETY: the name ends with a zero and lives until the call is over
         unsafe { GetDriveTypeW(wide(root).as_ptr()) == 5 }
     }
     #[cfg(all(unix, not(target_os = "macos")))]
@@ -302,6 +306,7 @@ pub fn shell_image(path: &Path, size: u32, kind: u32) -> Option<(u32, u32, Vec<u
     type GetImage = unsafe extern "system" fn(*mut c_void, Size, u32, *mut isize) -> i32;
     type Release = unsafe extern "system" fn(*mut c_void) -> u32;
     // once per thread; 0 = the kind that needs no message loop while a call waits
+    // SAFETY: the reserved pointer has to be null; on a thread already set up otherwise the call only fails
     thread_local!(static COM: i32 = unsafe { CoInitializeEx(std::ptr::null_mut(), 0) });
     COM.with(|_| ());
     // IShellItemImageFactory

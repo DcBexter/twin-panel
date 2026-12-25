@@ -211,6 +211,7 @@ pub fn sweep(at: &Path, age: std::time::Duration) {
 /// A folder, no link, and of this user: the temp folder of Linux belongs to everybody.
 fn own_dir(p: &Path) -> bool {
     let Ok(m) = fs::symlink_metadata(p) else { return false };
+    // SAFETY: the call takes nothing and cannot fail
     #[cfg(all(unix, not(target_os = "macos")))]
     if std::os::unix::fs::MetadataExt::uid(&m) != unsafe { libc::geteuid() } {
         return false;

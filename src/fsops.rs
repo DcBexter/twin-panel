@@ -630,6 +630,7 @@ extern "system" {
 
 #[cfg(windows)]
 pub fn drives() -> Vec<PathBuf> {
+    // SAFETY: the call takes nothing
     let mask = unsafe { GetLogicalDrives() };
     (0..26u8).filter(|i| mask >> i & 1 == 1).map(|i| PathBuf::from(format!("{}:\\", (b'A' + i) as char))).collect()
 }
@@ -724,6 +725,7 @@ fn label(p: &Path) -> String {
     let w = wide(root);
     let mut buf = [0u16; 261];
     let null = std::ptr::null_mut();
+    // SAFETY: the name ends with a zero, the buffer has the 261 places given, and the pointers left null are optional
     let ok =
         unsafe { GetVolumeInformationW(w.as_ptr(), buf.as_mut_ptr(), 261, null, null, null, std::ptr::null_mut(), 0) };
     if ok == 0 {
@@ -931,6 +933,7 @@ pub fn set_attrs(path: &Path, flags: [Option<bool>; 4]) -> io::Result<()> {
             }
         }
         // writing them takes as long as making a small file, and most files of a copy have the right ones already
+        // SAFETY: the name ends with a zero and lives until the call is over
         if a != was && unsafe { SetFileAttributesW(wide(path).as_ptr(), if a == 0 { 0x80 } else { a }) } == 0 {
             return Err(io::Error::last_os_error());
         }
@@ -976,6 +979,7 @@ pub fn set_label(p: &Path, name: &str) -> io::Result<()> {
     #[cfg(windows)]
     {
         let root = p.ancestors().last().unwrap_or(p);
+        // SAFETY: both texts end with a zero and live until the call is over
         if unsafe { SetVolumeLabelW(wide(root).as_ptr(), wide(name).as_ptr()) } == 0 {
             return Err(io::Error::last_os_error());
         }
@@ -1017,6 +1021,7 @@ pub fn net_drive(connect: bool, arg: &str) -> io::Result<()> {
     {
         let _ = arg;
         // the system window blocks its caller until it is closed
+        // SAFETY: plain numbers; no owner window (0), and 1 = drives
         std::thread::spawn(move || unsafe {
             if connect {
                 WNetConnectionDialog(0, 1)

@@ -166,6 +166,7 @@ pub fn sys_fmt() -> mech::Fmt {
     *F.get_or_init(|| {
         let get = |kind: u32| {
             let mut b = [0u16; 16];
+            // SAFETY: null = the user's own locale, and the buffer has the 16 places given
             let n = unsafe { GetLocaleInfoEx(std::ptr::null(), kind, b.as_mut_ptr(), 16) };
             String::from_utf16_lossy(&b[..(n.clamp(1, 16) - 1) as usize])
         };
@@ -310,6 +311,7 @@ pub fn show_other() {
             fn SetForegroundWindow(w: isize) -> i32;
         }
         let title: Vec<u16> = "Twin Panel\0".encode_utf16().collect();
+        // SAFETY: the title ends with 0; a window closed in between makes the calls after it fail, no more
         unsafe {
             let w = FindWindowW(std::ptr::null(), title.as_ptr());
             if w != 0 {
