@@ -65,17 +65,28 @@ type Yes = Option<Box<dyn FnOnce(&mut App)>>;
 /// The action a choice runs with the option picked.
 type Then = Option<Box<dyn FnOnce(&mut App, usize)>>;
 
-/// Tab moves the focus once a frame, and only for the frames after it: what was typed behind it in the same one waits
-/// in `late` for the next. Without that a quick "Tab, Enter" pressed the button before "No". True = something waits.
-pub fn after_tab(late: &mut Vec<egui::Event>, events: &mut Vec<egui::Event>) -> bool {
-    if !late.is_empty() {
-        events.splice(0..0, late.drain(..));
+/// What was typed right behind a Tab, for the next frame.
+#[derive(Default)]
+pub struct Typed {
+    late: Vec<egui::Event>,
+    /// So many events came before those. A frame that is drawn takes them and sets this back to 0; one that is not
+    /// (`App::logic` alone) leaves them, and they stand first in the next input once more.
+    pub before: usize,
+}
+
+impl Typed {
+    /// Tab moves the focus once a frame, and only for the frames after it: what was typed behind it in the same one
+    /// waits. Without that a quick "Tab, Enter" pressed the button before "No". True = something waits.
+    pub fn after_tab(&mut self, events: &mut Vec<egui::Event>) -> bool {
+        let at = self.before.min(events.len());
+        events.splice(at..at, self.late.drain(..));
+        let tab = |e: &egui::Event| matches!(e, egui::Event::Key { key: egui::Key::Tab, pressed: true, .. });
+        if let Some(n) = events.iter().position(tab) {
+            self.late = events.split_off(n + 1);
+        }
+        self.before = events.len();
+        !self.late.is_empty()
     }
-    let tab = |e: &egui::Event| matches!(e, egui::Event::Key { key: egui::Key::Tab, pressed: true, .. });
-    if let Some(n) = events.iter().position(tab) {
-        *late = events.split_off(n + 1);
-    }
-    !late.is_empty()
 }
 
 /// Enter was pressed and means the OK button of the window in front. A button that has the focus takes it for
@@ -307,9 +318,12 @@ mod tests {
                 |key| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: NONE };
             let mut keys = vec![press(Key::Tab); tabs];
             keys.push(press(Key::Enter));
-            let mut late = vec![];
+            let mut typed = Typed::default();
             loop {
-                let more = after_tab(&mut late, &mut keys);
+                let mut more = typed.after_tab(&mut keys);
+                // a window that is not drawn leaves its input for the next frame
+                more |= typed.after_tab(&mut keys);
+                typed.before = 0;
                 r.run(std::mem::take(&mut keys), NONE);
                 if !more {
                     break;
@@ -318,6 +332,27 @@ mod tests {
             r.wait();
             assert!(r.calm() && r.has("a.txt") != gone, "{tabs}");
         }
+    }
+
+    /// The window was closed while a question was open and a copy ran: Enter does not reach the question behind.
+    #[test]
+    fn enter_waits_for_the_question_whether_to_quit() {
+        let mut r = Rig::new("enter-quit", &[("a.txt", "a"), ("in/b.txt", "b"), ("to/", "")]);
+        r.app.bg_pause = true;
+        r.app.bg.push(crate::fsops::Job::copy("t", vec![(r.p("in"), r.p("to/in"))], false));
+        r.on("a.txt");
+        r.key(Key::Delete, SHIFT);
+        let mut input = egui::RawInput::default();
+        input.viewports.entry(egui::ViewportId::ROOT).or_default().events.push(egui::ViewportEvent::Close);
+        r.hidden_frame(&input);
+        r.settle();
+        r.key(Key::Enter, NONE);
+        assert!(r.app.x.quit && r.app.job.is_none() && r.has("a.txt"));
+        r.click(Role::Button, "Weiterarbeiten", 0);
+        r.key(Key::Enter, NONE);
+        r.app.bg.clear();
+        r.wait();
+        assert!(r.calm() && !r.has("a.txt"));
     }
 
     #[test]

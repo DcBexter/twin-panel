@@ -3748,7 +3748,8 @@ impl App {
         }
         self.pop_back_window();
         let mut dlg = std::mem::replace(&mut self.dlg, Dlg::None);
-        let enter = self.x.had_dlg && dialogs::enter(ctx);
+        // the question whether to quit stands before all others
+        let enter = self.x.had_dlg && !self.x.quit && dialogs::enter(ctx);
         let mut keep = true;
         match &mut dlg {
             Dlg::None => {}
@@ -4386,7 +4387,7 @@ impl eframe::App for App {
         if !files.is_empty() {
             self.dropped(files);
         }
-        if raw.viewport_id == egui::ViewportId::ROOT && dialogs::after_tab(&mut self.x.typed, &mut raw.events) {
+        if raw.viewport_id == egui::ViewportId::ROOT && self.x.typed.after_tab(&mut raw.events) {
             ctx.request_repaint();
         }
     }
@@ -4414,6 +4415,7 @@ impl eframe::App for App {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        self.x.typed.before = 0;
         self.look(&ctx);
         self.place_window(&ctx);
         self.screenshot(&ctx);

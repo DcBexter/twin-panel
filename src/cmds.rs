@@ -363,8 +363,7 @@ pub struct AppX {
     pub drag: Option<super::dnd::Drag>,
     /// how files leave the window, and those that left it last
     pub osdrag: Option<super::osdrag::Sys>,
-    /// what was typed right behind a Tab, for the next frame (see `dialogs::after_tab`)
-    pub typed: Vec<egui::Event>,
+    pub typed: super::dialogs::Typed,
     pub out: Option<super::osdrag::Out>,
     pub comp: ops::Comp,
     pub sizes: [Option<ops::Sizes>; 2],
