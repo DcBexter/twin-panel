@@ -422,21 +422,63 @@ pub fn list_packed(zip: &Path, prefix: &str, branch: bool) -> io::Result<Vec<Ent
         if first.is_empty() || (deeper && !dirs.insert(first.to_string())) {
             continue;
         }
-        // a folder that only its files tell of has no time
-        let (mtime, date) = f.last_modified().filter(|_| !deeper || f.is_dir()).map(entry_time).unwrap_or_default();
-        let size = if deeper { 0 } else { f.size() };
-        out.push(Entry {
-            name: first.into(),
-            is_dir: deeper,
-            size,
-            mtime,
-            date,
-            attr: "----".into(),
-            order: out.len(),
-            ..Default::default()
-        });
+        out.push(packed_entry(&f, first, deeper, out.len()));
     }
     Ok(out)
+}
+
+/// The row `name` that the archive's entry `f` makes in a list; `deeper`: `f` is that folder or lies below it.
+fn packed_entry(f: &zip::read::ZipFileEntry<'_>, name: &str, deeper: bool, order: usize) -> Entry {
+    // a folder that only its files tell of has no time
+    let (mtime, date) = f.last_modified().filter(|_| !deeper || f.is_dir()).map(entry_time).unwrap_or_default();
+    let size = if deeper { 0 } else { f.size() };
+    Entry { name: name.into(), is_dir: deeper, size, mtime, date, attr: "----".into(), order, ..Default::default() }
+}
+
+/// All folders of a ZIP file, read from it in one go, for those who go through more than one. The first is its root.
+pub struct ZipTree(Vec<ZipDir>);
+
+/// What lies directly in a folder, and where in the tree its folders are.
+#[derive(Default)]
+struct ZipDir {
+    list: Vec<Entry>,
+    subs: HashMap<String, usize>,
+}
+
+impl ZipTree {
+    pub fn read(zip: &Path) -> io::Result<ZipTree> {
+        let (ar, cp) = (open_zip(zip)?, zip_cp(zip));
+        let mut all = vec![ZipDir::default()];
+        for i in 0..ar.len() {
+            let Ok(f) = ar.by_index_data(i) else { continue };
+            let Some(name) = zname(&f, cp) else { continue };
+            let name = name.replace('\\', "/");
+            let (mut at, mut rest) = (0, name.as_str());
+            while let Some((dir, more)) = rest.split_once('/').filter(|(dir, _)| !dir.is_empty()) {
+                at = all[at].subs.get(dir).copied().unwrap_or_else(|| {
+                    let new = all.len();
+                    let up = &mut all[at];
+                    up.list.push(packed_entry(&f, dir, true, up.list.len()));
+                    up.subs.insert(dir.into(), new);
+                    all.push(ZipDir::default());
+                    new
+                });
+                rest = more;
+            }
+            // left: the name of a file, nothing after a folder's "/", or a part without a name, which no list shows
+            if !rest.is_empty() && !rest.starts_with('/') {
+                let list = &mut all[at].list;
+                list.push(packed_entry(&f, rest, false, list.len()));
+            }
+        }
+        Ok(ZipTree(all))
+    }
+
+    /// What `list_zip` gives for the folder `prefix` ("" or "folder/sub/").
+    pub fn list(&self, prefix: &str) -> &[Entry] {
+        let mut dirs = prefix.split_terminator('/');
+        dirs.try_fold(0, |at, dir| self.0[at].subs.get(dir).copied()).map_or(&[], |at| &self.0[at].list)
+    }
 }
 
 /// Relative path from an archive that cannot leave the target folder; None for one that tries to.

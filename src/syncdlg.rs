@@ -178,11 +178,10 @@ fn read(p: &Place, o: &Opts, tmp: &Path, desk: &mut Desk) -> io::Result<Vec<Item
         walk(d, "", o, true, desk.stop, &mut out)?;
         return Ok(out);
     }
-    // ponytail: the whole archive is gone through once per folder in it
-    let mut stack = vec![(String::new(), None)];
+    let (mut stack, mut tree) = (vec![(String::new(), None)], None);
     while let Some((dir, item)) = stack.pop() {
         extra::say(desk.note, &dir);
-        let list = p.list(&dir, desk)?;
+        let list = p.list(&dir, &mut tree, desk)?;
         if let Some(i) = item {
             let up: &mut Item = &mut out[i];
             up.empty = list.is_empty();
@@ -1963,17 +1962,54 @@ mod tests {
         (t, base.join("l"), base.join("r"))
     }
 
-    fn planned(l: &Path, r: &Path, o: &Opts, stop: &tools::Stop) -> io::Result<Vec<Row>> {
-        let mut desk = Desk {
+    fn desk(stop: &tools::Stop) -> Desk<'_> {
+        static NOTE: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+        Desk {
             kit: Default::default(),
             conf: Default::default(),
             how: Default::default(),
             seen: Default::default(),
             sent: false,
             stop,
-            note: &Default::default(),
+            note: &NOTE,
+        }
+    }
+
+    fn planned(l: &Path, r: &Path, o: &Opts, stop: &tools::Stop) -> io::Result<Vec<Row>> {
+        plan(&Place::Dir(l.into()), &Place::Dir(r.into()), o, &mut desk(stop))
+    }
+
+    /// Every folder of an archive comes from one look into it: the same rows as folder by folder, empty ones too.
+    #[test]
+    fn an_archive_lists_as_its_folders_do() {
+        let (t, _, _) = pair(&[]);
+        let zip = t.path().join("a.zip");
+        let mut w = zip::ZipWriter::new(fs::File::create(&zip).unwrap());
+        let how = zip::write::SimpleFileOptions::default();
+        w.start_file("d/deep/x.txt", how).unwrap();
+        w.add_directory("d", how).unwrap();
+        w.add_directory("d/none", how).unwrap();
+        w.start_file("d\\y.txt", how).unwrap();
+        w.start_file("d//odd.txt", how).unwrap();
+        w.start_file("top.txt", how).unwrap();
+        w.finish().unwrap();
+        let tree = fsops::ZipTree::read(&zip).unwrap();
+        let row = |e: &fsops::Entry| (e.name.clone(), e.is_dir, e.size, e.mtime, e.date.clone(), e.order);
+        for pre in ["", "d/", "d/deep/", "d/none/", "no/such/"] {
+            let old = fsops::list_zip(&zip, pre).unwrap();
+            assert_eq!(tree.list(pre).iter().map(row).collect::<Vec<_>>(), old.iter().map(row).collect::<Vec<_>>());
+        }
+        let stop = stop();
+        let mut desk = desk(&stop);
+        let o = Opts { empty: true, sub: true, ..opts() };
+        let mut items = |pre: &str| {
+            let v = read(&Place::Arc(zip.clone(), pre.into()), &o, t.path(), &mut desk).unwrap();
+            let mut v: Vec<_> = v.into_iter().map(|i| (i.rel, i.empty)).collect();
+            v.sort();
+            v.into_iter().map(|(rel, empty)| format!("{rel}{}", if empty { " leer" } else { "" })).collect::<Vec<_>>()
         };
-        plan(&Place::Dir(l.into()), &Place::Dir(r.into()), o, &mut desk)
+        assert_eq!(items(""), ["d", "d/deep", "d/deep/x.txt", "d/none leer", "d/y.txt", "top.txt"]);
+        assert_eq!(items("d/"), ["deep", "deep/x.txt", "none leer", "y.txt"]);
     }
 
     fn rows(l: &Path, r: &Path, o: &Opts) -> Vec<(String, u8)> {

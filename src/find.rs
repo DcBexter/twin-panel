@@ -755,16 +755,16 @@ impl Walk {
 
     /// The files inside an archive, from the folder `pre` on ("" or "a/b/"), `depth` folders deep.
     fn archive(&mut self, zip: &Path, pre: String, depth: i32) {
-        // ponytail: the list is read once per folder in the archive (the text of its files needs it open only once), and
-        // other formats than ZIP are copied first; sort one list into folders if archives with many folders get slow
+        *self.sh.at.lock().unwrap() = zip.join(&pre).text();
+        // ponytail: other formats than ZIP are copied first
+        let Ok(tree) = fsops::ZipTree::read(zip) else { return };
         let mut stack = vec![(pre, 0)];
         while let Some((pre, level)) = stack.pop() {
             if self.stopped() {
                 return;
             }
             *self.sh.at.lock().unwrap() = zip.join(&pre).text();
-            let Ok(list) = fsops::list_zip(zip, &pre) else { continue };
-            for e in list {
+            for e in tree.list(&pre) {
                 if e.is_dir && (depth < 0 || level < depth) {
                     stack.push((format!("{pre}{}/", e.name), level + 1));
                 }
@@ -783,7 +783,7 @@ impl Walk {
     }
 
     /// One entry of an archive by name, size, time and text.
-    fn packed(&mut self, zip: &Path, pre: &str, e: Entry) {
+    fn packed(&mut self, zip: &Path, pre: &str, e: &Entry) {
         if !self.job.plain() || !self.job.light(&e.name, e.is_dir, e.size, e.mtime) {
             return;
         }
@@ -802,7 +802,7 @@ impl Walk {
         let up = if up.is_empty() { String::new() } else { format!("{up}/") };
         let own = fsops::list_zip(zip, &up).ok().and_then(|l| l.into_iter().find(|e| e.name == name));
         match own {
-            Some(e) if flat || !e.is_dir => self.packed(zip, &up, e),
+            Some(e) if flat || !e.is_dir => self.packed(zip, &up, &e),
             None if !inner.is_empty() => {}
             _ => {
                 let pre = if inner.is_empty() { String::new() } else { format!("{inner}/") };

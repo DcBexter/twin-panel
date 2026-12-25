@@ -187,13 +187,20 @@ impl Place {
         }
     }
 
-    /// What lies directly in the folder `rel` of this place ("" = the place itself).
-    pub fn list(&self, rel: &str, desk: &mut Desk) -> io::Result<Vec<Entry>> {
+    /// What lies directly in the folder `rel` of this place ("" = the place itself). `tree` keeps the list of an
+    /// archive from one folder of the place to the next.
+    pub fn list(&self, rel: &str, tree: &mut Option<fsops::ZipTree>, desk: &mut Desk) -> io::Result<Vec<Entry>> {
         desk.halted()?;
         let mut list = match self {
             Place::Dir(d) => return fsops::list_dir(&at(d, rel), true),
-            Place::Arc(zip, pre) if rel.is_empty() => fsops::list_zip(zip, pre)?,
-            Place::Arc(zip, pre) => fsops::list_zip(zip, &format!("{pre}{rel}/"))?,
+            Place::Arc(zip, pre) => {
+                let tree = match tree {
+                    Some(t) => t,
+                    None => tree.insert(fsops::ZipTree::read(zip)?),
+                };
+                let end = if rel.is_empty() { "" } else { "/" };
+                tree.list(&format!("{pre}{rel}{end}")).to_vec()
+            }
             Place::Ftp(link, dir) => {
                 let dir = if rel.is_empty() { dir.clone() } else { rjoin(dir, rel) };
                 let mut items = link.run(desk.stop, |c| c.list(&dir))?;
