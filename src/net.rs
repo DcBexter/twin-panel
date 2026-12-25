@@ -283,7 +283,7 @@ impl App {
         let title = tr(self.de, "Netzlaufwerk verbinden", "Connect network drive");
         #[cfg(test)]
         let fake = FAKE.with(|f| f.borrow().clone());
-        self.spawn_reading(title, move |stop, _| {
+        self.spawn(title, move |stop, _| {
             #[cfg(test)]
             FAKE.with(|f| *f.borrow_mut() = fake);
             let res = connect(&l, &|| stop.load(Relaxed));
