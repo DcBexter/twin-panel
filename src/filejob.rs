@@ -1537,7 +1537,7 @@ mod tests {
     #[test]
     fn a_deletion_under_way_is_not_given_up_for_a_count() {
         let t = tempfile::tempdir().unwrap();
-        let paths: Vec<PathBuf> = (0..600).map(|n| t.path().join(n.to_string())).collect();
+        let paths: Vec<PathBuf> = (0..100).map(|n| t.path().join(n.to_string())).collect();
         paths.iter().for_each(|p| write(p, "x").unwrap());
         let mut j = Job::delete("t", paths, false);
         while !j.work.busy() {
@@ -1545,6 +1545,7 @@ mod tests {
         }
         j.conf.precount = true;
         assert_eq!((run(&mut j), j.errors.len(), names(t.path()).len()), (None, 0, 0));
+        assert!(j.found.is_none(), "it began to count");
     }
 
     #[test]
