@@ -358,8 +358,11 @@ mod notes {
 }
 
 /// The share a folder is in, or its drive.
-fn share(dir: &Path) -> &Path {
-    dir.ancestors().last().unwrap_or(dir)
+fn share(dir: &Path) -> PathBuf {
+    #[cfg(all(unix, not(target_os = "macos")))]
+    return crate::disks::root_of(dir);
+    #[cfg(not(all(unix, not(target_os = "macos"))))]
+    dir.ancestors().last().unwrap_or(dir).to_path_buf()
 }
 
 /// A panel that is read from the disk itself: not a server, an archive or the folder tree.
@@ -474,7 +477,7 @@ impl App {
 
     /// What the share of `dir` said lately; asked now, it gets a moment for its answer. Without one: where it comes in.
     fn net_says(&mut self, dir: &Path) -> Result<fsops::Net, mpsc::Receiver<fsops::Net>> {
-        let known = self.x.watch.shares.get(share(dir)).filter(|(_, at)| at.elapsed() < NET_FRESH);
+        let known = self.x.watch.shares.get(&share(dir)).filter(|(_, at)| at.elapsed() < NET_FRESH);
         if let Some((is, _)) = known {
             return Ok(*is);
         }
@@ -491,7 +494,7 @@ impl App {
 
     /// Keeps an answer. What is done next reads the folder without asking again, however slow the network is.
     fn net_said(&mut self, dir: &Path, is: fsops::Net) {
-        self.x.watch.shares.insert(share(dir).to_path_buf(), (is, Instant::now()));
+        self.x.watch.shares.insert(share(dir), (is, Instant::now()));
     }
 
     /// True: `dir` is on the network and takes its time to answer or to list. The window shows that it waits and offers

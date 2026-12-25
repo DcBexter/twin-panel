@@ -2506,6 +2506,10 @@ pub fn on_net(dir: &Path) -> bool {
     if slow_dir(dir).is_some() {
         return true;
     }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    if crate::disks::is_share(dir) {
+        return true;
+    }
     let s = sys::net_name(dir);
     s.starts_with("\\\\") || s.starts_with("//")
 }
