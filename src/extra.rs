@@ -1564,6 +1564,14 @@ mod tests {
         assert_eq!(rjoin("/pub/", "a"), "/pub/a");
     }
 
+    /// A `\` is a character like any other in a name on Linux.
+    #[test]
+    fn the_name_behind_the_folders() {
+        assert_eq!(leaf(&Path::new("sub").join("a.txt").text()), "a.txt");
+        assert_eq!(leaf("plain"), "plain");
+        assert_eq!(leaf("a\\b.txt"), if cfg!(windows) { "b.txt" } else { "a\\b.txt" });
+    }
+
     #[test]
     fn command_lines_refuse_active_characters() {
         assert!(shell_safe("C:\\Users\\me\\My Files") || !cfg!(windows));

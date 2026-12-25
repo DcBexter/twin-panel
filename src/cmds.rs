@@ -1098,11 +1098,6 @@ fn quoted(s: String) -> String {
     }
 }
 
-/// The last part of a name that may carry a path (branch view).
-fn leaf(name: &str) -> &str {
-    name.rsplit(['/', '\\']).next().unwrap_or(name)
-}
-
 fn fail(e: io::Error) -> Out {
     Out::Err(e.to_string())
 }
@@ -1540,7 +1535,8 @@ impl App {
     /// Pasted text: a list of names to mark, when that was asked for.
     pub fn paste_text(&mut self, s: &str) -> bool {
         if std::mem::take(&mut self.x.paste_sel) {
-            let names: HashSet<&str> = s.lines().map(|l| leaf(l.trim())).collect();
+            // the list may come from another system: both separators end a folder here
+            let names: HashSet<&str> = s.lines().filter_map(|l| l.trim().rsplit(['/', '\\']).next()).collect();
             for e in &mut self.panels[self.active].entries {
                 if names.contains(e.name.as_str()) {
                     e.selected = true;
@@ -2283,7 +2279,10 @@ impl App {
     }
 
     fn mark_ext(&mut self, a: usize, on: bool) {
-        let ext = self.panels[a].cur().map(|e| mech::split_name(leaf(&e.name)).1.to_string()).unwrap_or_default();
+        let ext = self.panels[a]
+            .cur()
+            .map(|e| mech::split_name(super::extra::leaf(&e.name)).1.to_string())
+            .unwrap_or_default();
         let ext = ext.trim_start_matches('.');
         self.tool(find::Group::new(Some(on), format!("*.{}", if ext.is_empty() { "*" } else { ext })));
     }

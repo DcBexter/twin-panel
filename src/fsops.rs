@@ -808,7 +808,7 @@ pub fn list_paths(dir: &Path, names: &[String]) -> Vec<Entry> {
     let mut out: Vec<Entry> = Vec::new();
     for name in names {
         let Ok(md) = fs::metadata(dir.at(name)) else { continue };
-        let (hidden, sys, attr) = attrs(name.rsplit(['/', '\\']).next().unwrap_or(name), &md);
+        let (hidden, sys, attr) = attrs(crate::extra::leaf(name), &md);
         let (mtime, date) = md.modified().map(stamp).unwrap_or_default();
         let size = if md.is_dir() { 0 } else { md.len() };
         out.push(Entry {
