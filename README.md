@@ -18,7 +18,7 @@ Kopieren, vergleichen, synchronisieren, packen, umbenennen und FTP, alles auch �
 - **Windows 10/11:** [Twin-Panel-Setup.exe](../../releases/latest/download/Twin-Panel-Setup.exe) herunterladen, starten, den Ordner übernehmen oder ändern und auf **Installieren** klicken. Danach liegt das Programm auf dem Desktop und im Startmenü. Warnt Windows vorher: „Weitere Informationen“ → „Trotzdem ausführen“.
 - **Windows ohne Installation:** [Twin-Panel.exe](../../releases/latest/download/Twin-Panel.exe) herunterladen und starten.
 - **Ubuntu ab 22.04, Debian ab 12:** [Twin-Panel-Linux-amd64.deb](../../releases/latest/download/Twin-Panel-Linux-amd64.deb) herunterladen und mit `sudo apt install ./Twin-Panel-Linux-amd64.deb` installieren.
-- **Fedora, openSUSE:** [Twin-Panel-Linux-x86_64.rpm](../../releases/latest/download/Twin-Panel-Linux-x86_64.rpm) herunterladen und mit `sudo dnf install ./Twin-Panel-Linux-x86_64.rpm` installieren, in openSUSE mit `sudo zypper install --allow-unsigned-rpm ./Twin-Panel-Linux-x86_64.rpm`.
+- **Fedora, openSUSE, Red Hat Enterprise Linux, AlmaLinux und Rocky Linux ab 9:** [Twin-Panel-Linux-x86_64.rpm](../../releases/latest/download/Twin-Panel-Linux-x86_64.rpm) herunterladen und mit `sudo dnf install ./Twin-Panel-Linux-x86_64.rpm` installieren, in openSUSE mit `sudo zypper install --allow-unsigned-rpm ./Twin-Panel-Linux-x86_64.rpm`.
 - **Anderes Linux:** [Twin-Panel-Linux-x86_64.tar.gz](../../releases/latest/download/Twin-Panel-Linux-x86_64.tar.gz) entpacken und `bin/twin-panel` starten. Für RAR-, CAB- und ISO-Dateien wird zusätzlich `bsdtar` gebraucht (Debian/Ubuntu: `libarchive-tools`).
 
 ## So geht’s
