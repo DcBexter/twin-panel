@@ -2093,7 +2093,7 @@ impl App {
     /// connection of the other panel stays as it is.
     pub fn ftp_open(&mut self, login: ftp::Login, cd: Option<String>, i: usize) {
         let de = self.de;
-        self.ftp_spawn(&format!("FTP: {}", login.host), move |stop, _| {
+        self.ftp_spawn_reading(&format!("FTP: {}", login.host), move |stop, _| {
             let link = Link::to(login.clone());
             let got = link.run(stop, |c| {
                 let (dir, note) = start_in(c, cd.as_deref(), de);

@@ -171,7 +171,7 @@ impl App {
     fn view_remote(&mut self, link: Arc<Link>, path: &str, e: Entry) {
         let from = rjoin(path, &e.name);
         let kit = self.ftp_kit(0, "");
-        self.ftp_spawn(&format!("FTP: {from}"), move |stop, note| {
+        self.ftp_spawn_reading(&format!("FTP: {from}"), move |stop, note| {
             let mut flow = kit.flow(stop, note);
             flow.begin(e.size.min(VIEW_MAX));
             let mut buf = Vec::new();
@@ -199,7 +199,7 @@ impl App {
         let (de, fmt) = (self.de, self.opts.fmt);
         let items = self.panels[a].picked();
         let title = tr(de, "Speicherbedarf", "Occupied space");
-        self.ftp_spawn(title, move |stop, note| {
+        self.ftp_spawn_reading(title, move |stop, note| {
             let (files, dirs, bytes, mut errs) = match held(&link, &path, items, stop, note) {
                 Ok(h) => h,
                 Err(e) => return work::fail(e),

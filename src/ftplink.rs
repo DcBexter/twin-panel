@@ -253,6 +253,16 @@ impl App {
         self.x.ftp_since = Some(Instant::now());
     }
 
+    /// The same for work that only finds out something to show.
+    pub fn ftp_spawn_reading(
+        &mut self,
+        title: &str,
+        f: impl FnOnce(&tools::Stop, &Mutex<String>) -> Out + Send + 'static,
+    ) {
+        self.spawn_reading(title, f);
+        self.x.ftp_since = Some(Instant::now());
+    }
+
     /// The work that runs is one on a server that has only just begun.
     pub fn ftp_brief(&self) -> bool {
         self.x.ftp_since.is_some_and(|t| t.elapsed() < GRACE)
@@ -261,12 +271,11 @@ impl App {
     /// Shows the folder `path` of a server in panel `i`, once the server has listed it.
     pub fn ftp_show(&mut self, i: usize, link: Arc<Link>, path: &str, focus: Option<String>) {
         let (l, p) = (link.clone(), path.to_string());
-        self.spawn_reading(&format!("FTP: {path}"), move |stop, _| match l.run(stop, |c| c.list(&p)) {
+        self.ftp_spawn_reading(&format!("FTP: {path}"), move |stop, _| match l.run(stop, |c| c.list(&p)) {
             Ok(items) => Out::Then(Box::new(move |app| app.ftp_shown(i, link, p, items, focus.as_deref()))),
             Err(e) if stop.load(Relaxed) => work::fail(io::Error::new(io::ErrorKind::Interrupted, e)),
             Err(e) => Out::Err(format!("{p}\n{e}")),
         });
-        self.x.ftp_since = Some(Instant::now());
     }
 
     /// The listing of a folder arrived: panel `i` shows it.
@@ -325,6 +334,7 @@ impl App {
     pub fn ftp_reread(&mut self) {
         if self.panels.iter().any(|p| p.server().is_some()) {
             self.ftp_work("FTP", |_, _| Ok(()), |_| {});
+            self.busy.iter_mut().for_each(|b| b.reads = true);
         } else {
             self.reload();
         }
