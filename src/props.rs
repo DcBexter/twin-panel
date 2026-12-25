@@ -570,15 +570,7 @@ pub fn set(i: usize, path: &Path, value: &str) -> io::Result<()> {
         1 => times.set_modified(t),
         _ => times.set_accessed(t),
     };
-    #[cfg(windows)]
-    let f = {
-        use std::os::windows::fs::OpenOptionsExt;
-        // only the right to change attributes, and folders too
-        fs::File::options().access_mode(0x100).custom_flags(0x0200_0000).open(path)?
-    };
-    #[cfg(not(windows))]
-    let f = if path.is_dir() { fs::File::open(path)? } else { fs::File::options().write(true).open(path)? };
-    f.set_times(times)
+    crate::fsops::open_for_times(path)?.set_times(times)
 }
 
 #[cfg(test)]

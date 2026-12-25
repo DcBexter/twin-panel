@@ -218,7 +218,7 @@ pub fn change(
     b.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o666));
     let (file, stage) = b.tempfile_in(dir)?.into_parts();
     let w = Work { arc, path: &path, old, conf, plan: &plan, how, stop, note };
-    pack::say(note, path.display());
+    crate::extra::say(note, path.display());
     let done = match kind {
         Kind::Zip => w.zip(file),
         Kind::Seven => w.seven(file),
@@ -360,7 +360,7 @@ impl Work<'_> {
         }
         for (path, name, is_dir) in &self.plan.add {
             pack::stopped(self.stop)?;
-            pack::say(self.note, path.display());
+            crate::extra::say(self.note, path.display());
             match is_dir {
                 true => fsops::zip_dir(&mut w, name, Some(path), &how)?,
                 false => fsops::zip_put(&mut w, path, name, &how, self.stop)?,
@@ -659,7 +659,7 @@ impl<R: Read> Read for Watch<'_, R> {
         let now = (self.seen * 100 / self.len).min(100);
         if self.shown != Some(now) {
             self.shown = Some(now);
-            pack::say(self.note, format!("{} %   {}", now, self.name));
+            crate::extra::say(self.note, format!("{} %   {}", now, self.name));
         }
         Ok(n)
     }
@@ -726,7 +726,7 @@ mod tests {
         }
 
         fn add(&self, names: &[&str]) -> Vec<(PathBuf, String, bool)> {
-            pack::items(&names.iter().map(|n| self.p(n)).collect::<Vec<_>>(), true, true, false, false)
+            pack::items(&names.iter().map(|n| self.p(n)).collect::<Vec<_>>(), true, true, false, false).unwrap()
         }
 
         fn go(&self, arc: &Path, kind: Kind, c: &Change, how: &ZipOpt) -> io::Result<()> {

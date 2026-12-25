@@ -28,6 +28,6 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
-      - uses: DcBexter/rust-bausteine/ablauf/pruefen@13ecd634e42159b1c568ba8ece73ef5cbe7f5f8d # v0.4.4
+      - uses: DcBexter/rust-bausteine/ablauf/pruefen@df19234e72517fc370743f31924ac52605660097 # v0.4.5
         with:
           apt: libarchive-tools # bsdtar für die 7z-Tests

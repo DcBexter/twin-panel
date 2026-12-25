@@ -693,11 +693,16 @@ impl Panel {
             return Ok(());
         }
         let plain = self.remote.is_none() && self.zip.is_none();
+        self.x.part = false;
         let mut v = match self.x.full.take().filter(|_| self.branch && plain) {
             Some(v) => v,
             None => {
-                let v = self.read_source(hidden)?;
-                self.x.cut = plain && self.branch && self.x.feed.is_empty() && v.len() >= fsops::BRANCH_FIRST;
+                let (v, cut) = self.read_source(hidden)?;
+                (self.x.cut, self.x.part) = (cut, cut);
+                // names with a path: the rows are those of this view. They stay until all of it is read again
+                if cut && self.entries.iter().any(|e| e.name.contains(std::path::MAIN_SEPARATOR)) {
+                    return Ok(());
+                }
                 v
             }
         };
@@ -729,16 +734,17 @@ impl Panel {
         Ok(())
     }
 
-    /// The files of the folder: from the FTP server, from a ZIP, a branch view or the disk.
-    fn read_source(&self, hidden: bool) -> std::io::Result<Vec<Entry>> {
-        match (&self.remote, &self.zip) {
+    /// The files of the folder: from the FTP server, from a ZIP, a branch view or the disk. True = there are more.
+    fn read_source(&self, hidden: bool) -> std::io::Result<(Vec<Entry>, bool)> {
+        let all = match (&self.remote, &self.zip) {
             (Some(_), _) if self.link.is_none() => Err(std::io::Error::other("FTP: not connected")),
             (Some(_), _) => Ok(ftplink::entries(&self.listed)),
             (None, Some((z, pre))) => fsops::list_packed(z, pre, self.branch),
             (None, None) if self.branch && !self.x.feed.is_empty() => Ok(fsops::list_paths(&self.dir, &self.x.feed)),
-            (None, None) if self.branch => fsops::list_branch(&self.dir, hidden, fsops::BRANCH_FIRST, |_| true),
+            (None, None) if self.branch => return first_files(&self.dir, hidden, BRANCH_WAIT),
             (None, None) => fsops::list_dir(&self.dir, hidden),
-        }
+        };
+        all.map(|v| (v, false))
     }
 
     /// Drops what the settings hide: system files, ignored names, and what the view of the folder leaves out.
@@ -852,6 +858,30 @@ impl Panel {
             s += pre.trim_end_matches('/').replace('/', &sep.to_string()).as_str();
         }
         s
+    }
+}
+
+/// So long the window waits for the files of a branch view.
+const BRANCH_WAIT: Duration = Duration::from_millis(400);
+
+/// The files of a branch view that can be read within `wait`, and whether there are more: those are read beside the
+/// window's work.
+fn first_files(dir: &Path, hidden: bool, wait: Duration) -> std::io::Result<(Vec<Entry>, bool)> {
+    let (start, had) = (Instant::now(), std::cell::Cell::new(0));
+    let in_time = |n| {
+        had.set(n);
+        start.elapsed() < wait
+    };
+    match fsops::list_branch(dir, hidden, fsops::BRANCH_FIRST, in_time) {
+        // what was read so far is fetched once more: a local drive has it in memory by now, a network drive may take
+        // as long as the first time
+        Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {
+            fsops::list_branch(dir, hidden, had.get(), |_| true).map(|v| (v, true))
+        }
+        v => v.map(|v| {
+            let more = v.len() >= fsops::BRANCH_FIRST;
+            (v, more)
+        }),
     }
 }
 
@@ -1249,6 +1279,9 @@ impl App {
         for p in &app.panels {
             app.last_dir.insert(current_drive(&p.dir, &app.drives), p.dir.clone());
         }
+        if app.shot.is_none() {
+            app.conf_files().into_iter().for_each(|(file, lines)| folder::started(&file, lines));
+        }
         if let Some(problem) = lost.first() {
             app.settings_lost(problem);
         }
@@ -1302,6 +1335,19 @@ impl App {
         }
     }
 
+    /// The settings file and, when they have one of their own, that of the servers, each with its lines.
+    fn conf_files(&self) -> Vec<(PathBuf, String)> {
+        let lines = format!(
+            "lang={}\nhidden={}\nleft={}\nright={}\n",
+            if self.de { "de" } else { "en" },
+            self.x.unsaved.get("hidden").map_or(self.hidden, |u| u.1) as u8,
+            self.kept_dir(0).display(),
+            self.kept_dir(1).display()
+        ) + &self.conf_extra();
+        let servers = startargs::SERVERS.get().map(|p| (p.clone(), self.servers_text()));
+        conf_path().map(|p| (p, lines)).into_iter().chain(servers).collect()
+    }
+
     fn save_conf(&self) {
         let _ = self.try_save_conf();
     }
@@ -1310,21 +1356,12 @@ impl App {
         if self.shot.is_some() {
             return Ok(());
         }
-        if let Some(p) = conf_path() {
-            std::fs::create_dir_all(p.parent().unwrap_or(Path::new(".")))?;
-            let s = format!(
-                "lang={}\nhidden={}\nleft={}\nright={}\n",
-                if self.de { "de" } else { "en" },
-                self.x.unsaved.get("hidden").map_or(self.hidden, |u| u.1) as u8,
-                self.kept_dir(0).display(),
-                self.kept_dir(1).display()
-            ) + &self.conf_extra();
-            folder::save(&p, &s)?;
-            if let Some(p) = startargs::SERVERS.get() {
-                folder::save(p, &self.servers_text())?;
-            }
-        } else {
+        let files = self.conf_files();
+        if files.is_empty() {
             return Err(std::io::Error::other("No settings directory"));
+        }
+        for (file, lines) in files {
+            folder::save(&file, &lines)?;
         }
         self.often_save();
         Ok(())
@@ -1992,6 +2029,14 @@ impl App {
         let dir = self.panels[a].dir.clone();
         let names = self.panels[a].targets();
         let other = self.panels[o].dir.clone();
+        if names.is_empty() && needs_files(c) {
+            self.x.arg = None;
+            let text = "Bitte zuerst Dateien markieren oder den Cursor auf eine Datei stellen.";
+            return self.info(
+                tr(de, "Nichts markiert", "Nothing marked"),
+                tr(de, text, "Please mark files first or put the cursor on a file."),
+            );
+        }
         if self.panels[a].remote.is_some() && self.run_remote(c) {
             return;
         }
@@ -2016,8 +2061,8 @@ impl App {
             Cmd::ViewCur => self.view(true),
             Cmd::ViewExt => self.view_ext(a, &dir),
             Cmd::Edit => self.edit_cur(a, &dir),
-            Cmd::Copy => self.copy_move(false, &names, o),
-            Cmd::Move => self.copy_move(true, &names, o),
+            Cmd::Copy => self.copy_move(false, o),
+            Cmd::Move => self.copy_move(true, o),
             Cmd::MkDir => self.make_folder(),
             Cmd::Delete => self.delete(true, a, &dir, names),
             Cmd::DeleteHard => self.delete(false, a, &dir, names),
@@ -2135,10 +2180,7 @@ impl App {
     }
 
     /// Copy or move to the other panel; into an archive it is packing.
-    fn copy_move(&mut self, mv: bool, names: &[String], o: usize) {
-        if names.is_empty() {
-            return;
-        }
+    fn copy_move(&mut self, mv: bool, o: usize) {
         if self.panels[o].zip.is_some() {
             return self.pack_open(mv); // copying into an archive is packing
         }
@@ -2163,9 +2205,6 @@ impl App {
 
     /// Delete the names with the dialog; inside an archive they are removed from it. F8 goes to the bin when the settings say so.
     fn delete(&mut self, to_bin: bool, a: usize, dir: &Path, names: Vec<String>) {
-        if names.is_empty() {
-            return;
-        }
         if let Some((zip, pre)) = self.panels[a].zip.clone() {
             return self.arc_delete(zip, pre, names);
         }
@@ -2241,7 +2280,7 @@ impl App {
 
     /// Counts the files, folders and bytes of the marked names in the background.
     fn calc_space(&mut self, names: &[String], dir: &Path) {
-        if names.is_empty() || self.in_zip() {
+        if self.in_zip() {
             return;
         }
         let (de, fmt) = (self.de, self.opts.fmt);
@@ -2740,15 +2779,17 @@ impl App {
             self.tool_bar(ui, &p, (l, r, t));
         }
 
-        let mut top = t + if show_bar { 20.0 + self.bar_h() } else { 20.0 };
+        let tall = self.opts.m.tall;
+        let mut top = t + 20.0 + tall + if show_bar { self.bar_h() } else { 0.0 };
         // one row of drive buttons, for the active panel
         if self.opts.drive_bar == 1 {
-            self.active_drives(ui, &p, Rect::from_min_max(pos2(l, top), pos2(r, top + 24.0)));
-            top += 24.0;
+            self.active_drives(ui, &p, Rect::from_min_max(pos2(l, top), pos2(r, top + 24.0 + tall)));
+            top += 24.0 + tall;
         }
         // The narrow divider precedes the optional vertical button strip.
         let gap = 3.0 + if self.opts.side_bar { self.side_w() } else { 0.0 };
-        let bottom = full.bottom() - if show_cmd { 27.0 } else { 0.0 } - if show_fkeys { 24.0 } else { 0.0 };
+        let line = |on: bool, h: f32| if on { h + tall } else { 0.0 };
+        let bottom = full.bottom() - line(show_cmd, 27.0) - line(show_fkeys, 24.0);
         let strip = self.panes(ui, Rect::from_min_max(pos2(l, top), pos2(r, bottom)), gap);
         if self.opts.side_bar {
             self.bar_draw(ui, 1, pos2(strip + 3.0, top));
@@ -2763,17 +2804,18 @@ impl App {
 
     /// The menu line on top of the window; the themed background gives it the paper colour and an edge.
     fn menu_band(&mut self, ui: &mut egui::Ui, p: &egui::Painter, full: Rect) {
-        let menu = Rect::from_min_max(full.min, pos2(full.right(), full.top() + 19.0));
+        let menu = Rect::from_min_max(full.min, pos2(full.right(), full.top() + 19.0 + self.opts.m.tall));
         // without the themed background the menu sits on the window's grey
         if self.opts.m.themed {
             p.rect_filled(menu, 0.0, more::pal().paper);
-            p.hline(full.left()..=full.right(), full.top() + 19.5, Stroke::new(1.0, more::pal().edge));
+            p.hline(full.left()..=full.right(), menu.bottom() + 0.5, Stroke::new(1.0, more::pal().edge));
         }
         ui.scope_builder(UiBuilder::new().max_rect(menu), |ui| self.menu(ui));
     }
 
     /// The first bar of buttons under the menu, on the themed band when the settings want it.
     fn tool_bar(&mut self, ui: &mut egui::Ui, p: &egui::Painter, (l, r, t): (f32, f32, f32)) {
+        let t = t + self.opts.m.tall;
         if self.opts.m.themed {
             let edge = t + 19.0 + self.bar_h();
             p.rect_filled(Rect::from_min_max(pos2(l, t + 20.0), pos2(r, edge)), 0.0, more::pal().paper);
@@ -2798,7 +2840,10 @@ impl App {
         let full = ui.max_rect();
         let p = ui.painter().clone();
         let (l, r, w) = (full.left(), full.right(), full.width());
-        let cmd = Rect::from_min_max(pos2(l + (w / 3.0).round() + 2.0, bottom + 3.0), pos2(r - 1.0, bottom + 26.0));
+        let cmd = Rect::from_min_max(
+            pos2(l + (w / 3.0).round() + 2.0, bottom + 3.0),
+            pos2(r - 1.0, bottom + 26.0 + self.opts.m.tall),
+        );
         let prompt = self.panels[self.active].shown() + ">";
         ctl(
             ui,
@@ -2896,7 +2941,7 @@ impl App {
         let seg = (w / FKEYS.len() as f32).floor();
         for (n, (kd, ke, cmd)) in FKEYS.iter().enumerate() {
             let b = Rect::from_min_max(
-                pos2(l + n as f32 * seg, full.bottom() - 24.0),
+                pos2(l + n as f32 * seg, full.bottom() - 24.0 - self.opts.m.tall),
                 pos2(if n + 1 == FKEYS.len() { r } else { l + (n + 1) as f32 * seg }, full.bottom()),
             );
             let resp = ctl(ui, b, ("fkey", n), Sense::click(), egui::Role::Button, tr(de, kd, ke));
@@ -3117,9 +3162,9 @@ impl App {
             (p.layout_no_wrap(caption.clone(), more::font(), black).size().x + 44.0)
                 .clamp(54.0, (b.width() * 0.4).max(54.0))
         };
-        let combo = Rect::from_min_size(b.min + vec2(1.0, 1.0), vec2(width, 22.0));
+        let combo = Rect::from_min_size(b.min + vec2(1.0, 1.0), vec2(width, b.height() - 2.0));
         p.rect(combo, 0.0, more::pal().paper, Stroke::new(1.0, more::pal().edge), StrokeKind::Inside);
-        icon(p, Rect::from_min_size(combo.min + vec2(3.0, 3.0), vec2(16.0, 16.0)), 25);
+        icon(p, views::drive_icon(combo), 25);
         text(
             &p.with_clip_rect(Rect::from_min_max(combo.min, combo.max - vec2(16.0, 0.0))),
             combo.left() + 23.0,
@@ -3238,7 +3283,14 @@ impl App {
         );
         let free_rect = Rect::from_min_max(pos2(combo_right + 1.0, b.top()), pos2(b.right() - 48.0, b.bottom()));
         ctl(ui, free_rect, ("free", i), Sense::hover(), egui::Role::Label, &free);
-        text(&p.with_clip_rect(free_rect), free_rect.left() + 2.0, b.top() + 11.0, Align2::LEFT_CENTER, &free, black);
+        text(
+            &p.with_clip_rect(free_rect),
+            free_rect.left() + 2.0,
+            b.center().y - 1.0,
+            Align2::LEFT_CENTER,
+            &free,
+            black,
+        );
     }
 
     /// The folder tabs: a click switches, a double or middle click closes; a tab's menu gives commands.
@@ -3570,7 +3622,10 @@ impl App {
         let (i, o, p, r, black) = (pass.i, &pass.o, &pass.p, pass.r, pass.black);
         if o.status {
             let pan = &self.panels[i];
-            let foot = mech::footer(&pan.entries, pass.de, o.size_foot, &o.fmt, o.count_dirs, pan.x.totals);
+            let mut foot = mech::footer(&pan.entries, pass.de, o.size_foot, &o.fmt, o.count_dirs, pan.x.totals);
+            if pan.branch && pan.x.part {
+                foot = format!("{} – {foot}", tr(pass.de, "Liste unvollständig", "List incomplete"));
+            }
             ctl(
                 ui,
                 Rect::from_min_max(pos2(list.left(), list.bottom()), pos2(list.right(), r.bottom() - 2.0)),
@@ -3881,8 +3936,8 @@ fn stack_bands(r: Rect, o: &Opts, show_tabs: bool, tab_rows: usize) -> Bands {
             Rect::from_min_max(pos2(r.left(), y - h), pos2(r.right(), y))
         })
     };
-    let drive = band(o.drive_bar == 2, 24.0);
-    let list = band(o.drive_list, 24.0);
+    let drive = band(o.drive_bar == 2, 24.0 + o.m.tall);
+    let list = band(o.drive_list, 24.0 + o.m.tall);
     // a bigger font makes the bands with text higher
     let tab_h = 20.0 + o.m.fat;
     let tab = band(show_tabs, tab_h * tab_rows as f32);
@@ -3989,7 +4044,14 @@ fn header_cell(cx: &views::ListCx, pan: &Panel, head: Rect, (mode, x0, x1, hd, h
         more::raise(p, b);
     }
     let tx = x0 + 2.0 + modes::sort_mark(p, b.min, pan, mode);
-    text(&p.with_clip_rect(b), tx, head.top() + 10.0, Align2::LEFT_CENTER, tr(cx.de, hd, he), more::pal().ink);
+    text(
+        &p.with_clip_rect(b),
+        tx,
+        head.top() + 10.0 + (opts.m.fat / 2.0).floor(),
+        Align2::LEFT_CENTER,
+        tr(cx.de, hd, he),
+        more::pal().ink,
+    );
     if mode != 9 {
         modes::sort_clicks(cx.ui, &resp, cx.de, mode, pan, todo);
     }
@@ -4035,7 +4097,9 @@ fn full_row(cx: &views::ListCx, pan: &Panel, g: &FullGeo, n: usize, e: &Entry, y
         row_ext(p, g, opts, e, (y, cy), size_edge, color);
         text(p, g.size_end, cy, Align2::RIGHT_CENTER, &size, color);
     }
-    text(p, g.date_x - 1.5, cy, Align2::LEFT_CENTER, &mech::date_text(e.mtime, &e.date, &opts.fmt), color);
+    // a date too long for its column ends there: it must not lie under the attributes
+    let date = p.with_clip_rect(Rect::from_min_max(pos2(g.date_x - 2.0, y), pos2(g.attr_x - 1.0, y + rh)));
+    text(&date, g.date_x - 1.5, cy, Align2::LEFT_CENTER, &mech::date_text(e.mtime, &e.date, &opts.fmt), color);
     text(p, g.attr_x - 0.5, cy, Align2::LEFT_CENTER, &e.attr, color);
     if cur && !look.inv_cursor {
         p.rect_stroke(row, 0.0, Stroke::new(1.0, look.cursor.unwrap_or(rgb(96, 96, 96))), StrokeKind::Inside);
@@ -4133,6 +4197,23 @@ fn paint_menu_cell(
     if let Some(ic) = pic {
         icon_at(p, b, ic, size / 16.0);
     }
+}
+
+/// The commands that work on what is marked or under the cursor: the row [..] is neither.
+fn needs_files(c: Cmd) -> bool {
+    matches!(
+        c,
+        Cmd::Copy
+            | Cmd::Move
+            | Cmd::Delete
+            | Cmd::DeleteHard
+            | Cmd::Pack
+            | Cmd::Attr
+            | Cmd::MultiRename
+            | Cmd::SumMake
+            | Cmd::CalcSpace
+            | Cmd::X(cmds::X::CopySame | cmds::X::PackMove | cmds::X::Shortcut | cmds::X::BranchSel)
+    )
 }
 
 /// The commands the FTP server in the other panel refuses: only copying (F5) goes there.
@@ -4451,8 +4532,8 @@ fn main() -> eframe::Result {
             Ok(Box::new(app))
         }),
     );
-    arcwin::cleanup();
-    pack::cleanup();
+    // all that came out of archives goes, but for what never got back into them
+    ftptemp::arc_clear(Path::new(""));
     done
 }
 

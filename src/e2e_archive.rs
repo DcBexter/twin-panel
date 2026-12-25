@@ -13,7 +13,7 @@ fn rig(name: &str, files: &[(&str, &str)], arcs: &[(&str, &[&str])]) -> Rig {
     r.set("kopieren.f8_entf_loescht", "0");
     for (arc, srcs) in arcs {
         let srcs: Vec<PathBuf> = srcs.iter().map(|s| r.p(s)).collect();
-        let add = pack::items(&srcs, true, true, false, false);
+        let add = pack::items(&srcs, true, true, false, false).unwrap();
         let c = arcedit::Change { add, ..Default::default() };
         let (conf, to) = (r.app.pack_conf(), r.p(arc));
         let kind = conf.kind(arc).unwrap();
@@ -178,7 +178,8 @@ fn what_stays_behind_is_not_removed_from_the_archive() {
 fn archives_in_archives_and_from_one_to_another() {
     let files = [("a.txt", "alpha"), ("b.txt", "beta"), ("deep/c.txt", "gamma")];
     let mut r = rig("arcnest", &files, &[("deep/in.7z", &["a.txt", "b.txt"])]);
-    let c = arcedit::Change { add: pack::items(&[r.p("deep")], true, true, false, false), ..Default::default() };
+    let c =
+        arcedit::Change { add: pack::items(&[r.p("deep")], true, true, false, false).unwrap(), ..Default::default() };
     let conf = r.app.pack_conf();
     let none = (Default::default(), Default::default(), Default::default());
     arcedit::change((&r.p("outer.tgz"), pack::Kind::Tgz), &conf, &c, &none.0, &none.1, &none.2).unwrap();
@@ -662,4 +663,79 @@ fn an_archive_changed_meanwhile_keeps_what_was_moved_out() {
     assert!(r.app.job.is_none() && r.app.bg_open);
     behind(&mut r);
     assert_eq!((r.names(0), r.read("out/a.txt")), (vec!["..", "b.txt"], "alpha".into()));
+}
+
+/// The end of the program: a copy that holds the only state of what was changed stays, the others go.
+#[test]
+fn changes_that_never_got_back_into_an_archive_stay() {
+    let files = [("a.txt", "alpha"), ("d/b.txt", "beta"), ("in/c.txt", "gamma")];
+    let mut r = rig("arcrescue", &files, &[("in/in.zip", &["a.txt"]), ("x.zip", &["a.txt", "d", "in"])]);
+    enter(&mut r, 0, "x.zip");
+    let mut whole = |answer: &str| {
+        r.on("a.txt");
+        r.key(Key::Enter, NONE);
+        r.click(Role::Button, "Ganzes Archiv entpacken und öffnen", 0);
+        r.wait();
+        let local = arcwin::edited().last().unwrap().clone();
+        std::fs::write(&local, format!("changed: {answer}")).unwrap();
+        asked(&mut r);
+        r.click(Role::Button, answer, 0);
+        r.wait();
+        local
+    };
+    let (sent, kept) = (whole("Ja"), whole("Nein"));
+
+    // an inner archive that is changed, while the outer one was changed another way
+    r.on("in");
+    r.key(Key::Enter, NONE);
+    r.on("in.zip");
+    r.key(Key::Enter, NONE);
+    r.wait();
+    let inner = r.app.panels[0].zip.clone().unwrap().0;
+    let c = arcedit::Change { remove: vec!["in/in.zip".into()], ..Default::default() };
+    let none = (Default::default(), Default::default(), Default::default());
+    let conf = r.app.pack_conf();
+    arcedit::change((&r.p("x.zip"), pack::Kind::Zip), &conf, &c, &none.0, &none.1, &none.2).unwrap();
+    r.key(Key::F7, NONE);
+    r.fill(0, "neu");
+    r.key(Key::Enter, NONE);
+    r.wait();
+    assert!(r.said().1.contains("in.zip"));
+
+    ftptemp::arc_clear(&r.p("tmp"));
+    assert_eq!(std::fs::read_to_string(kept).unwrap(), "changed: Nein");
+    assert!(inner.exists() && !sent.exists());
+}
+
+/// A folder that nobody can list: what lies in it is not in the archive, so there is none, and nothing is deleted.
+#[test]
+fn a_folder_that_cannot_be_read_is_not_packed_and_deleted() {
+    let mut r = rig("arcclosed", &[("src/a.txt", "alpha"), ("src/closed/b.txt", "beta"), ("out/", "")], &[]);
+    r.app.opts.trash = false;
+    let closed = r.p("src/closed");
+    #[cfg(windows)]
+    let shut = {
+        use std::os::windows::fs::OpenOptionsExt;
+        // FILE_FLAG_BACKUP_SEMANTICS opens a folder, and no share mode keeps the others out
+        std::fs::File::options().read(true).share_mode(0).custom_flags(0x0200_0000).open(&closed).unwrap()
+    };
+    #[cfg(unix)]
+    let rights = |m| std::fs::set_permissions(&closed, std::os::unix::fs::PermissionsExt::from_mode(m)).unwrap();
+    #[cfg(unix)]
+    rights(0);
+    if std::fs::read_dir(&closed).is_ok() {
+        return; // the administrator reads everything
+    }
+    r.go(1, "out");
+    side(&mut r, 0);
+    r.on("src");
+    r.key(Key::F5, ALT | SHIFT);
+    push(&mut r, "OK");
+    r.wait();
+    #[cfg(windows)]
+    drop(shut);
+    #[cfg(unix)]
+    rights(0o700);
+    assert!(r.said().1.contains("closed"));
+    assert!(r.has("src/a.txt") && r.has("src/closed/b.txt") && !r.has("out/src.zip"));
 }

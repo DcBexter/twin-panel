@@ -111,10 +111,6 @@ fn parent(rel: &str) -> &str {
     rel.rsplit_once('/').map_or("", |x| x.0)
 }
 
-fn leaf(rel: &str) -> &str {
-    rel.rsplit_once('/').map_or(rel, |x| x.1)
-}
-
 fn key(it: &Item) -> (bool, String) {
     (it.dir, if cfg!(windows) { it.rel.to_lowercase() } else { it.rel.clone() })
 }
@@ -299,7 +295,7 @@ fn same_content(x: &Item, y: &Item, stop: &tools::Stop) -> io::Result<bool> {
 
 /// Pairs the files and empty folders of two places and sets the action of each row.
 pub fn plan(l: &Place, r: &Place, o: &Opts, desk: &mut Desk) -> io::Result<Vec<Row>> {
-    let tmp = crate::ftptemp::private_dir("twin-panel-", None)?;
+    let tmp = crate::ftptemp::passing_dir(None)?;
     let (lt, rt) = (tmp.path().join("l"), tmp.path().join("r"));
     let lv = read(l, o, &lt, desk)?;
     let rv = read(r, o, &rt, desk)?;
@@ -315,7 +311,7 @@ pub fn plan(l: &Place, r: &Place, o: &Opts, desk: &mut Desk) -> io::Result<Vec<R
     let lk: HashSet<(bool, String)> = lv.iter().map(key).collect();
     let mut rows = left_rows(&lv, &rm, o, desk.stop)?;
     rows.extend(right_rows(&rv, &lk, o));
-    rows.sort_by_cached_key(|x| (parent(&x.rel).to_lowercase(), leaf(&x.rel).to_lowercase(), x.rel.clone()));
+    rows.sort_by_cached_key(|x| (parent(&x.rel).to_lowercase(), extra::leaf(&x.rel).to_lowercase(), x.rel.clone()));
     Ok(rows)
 }
 
@@ -460,19 +456,16 @@ pub enum Next {
     Behind,
 }
 
-/// The folders above `to` that do not exist yet, topmost first (no duplicates).
-fn missing(to: &Path, out: &mut Vec<PathBuf>) {
+/// The folders above `to` that do not exist yet, topmost first. `seen` holds the folders looked at already: they are
+/// there or in `out`, and so are the ones above them.
+fn missing(to: &Path, seen: &mut HashSet<PathBuf>, out: &mut Vec<PathBuf>) {
     let mut chain = Vec::new();
     let mut p = to.parent();
-    while let Some(d) = p.filter(|d| !d.exists()) {
+    while let Some(d) = p.filter(|d| seen.insert(d.to_path_buf()) && !d.exists()) {
         chain.push(d.to_path_buf());
         p = d.parent();
     }
-    for d in chain.into_iter().rev() {
-        if !out.contains(&d) {
-            out.push(d);
-        }
-    }
+    out.extend(chain.into_iter().rev());
 }
 
 /// The target of a copy as typed: created when missing; a file in its place is refused.
@@ -594,9 +587,9 @@ impl Run {
         if items.is_empty() && dels.is_empty() {
             return None;
         }
-        let mut dirs = Vec::new();
+        let (mut seen, mut dirs) = (HashSet::new(), Vec::new());
         for (_, to) in &items {
-            missing(to, &mut dirs);
+            missing(to, &mut seen, &mut dirs);
         }
         let mut job = Job::copy(tr(app.de, "Ordner abgleichen", "Match folders"), items, false);
         // the folders the copies need come first, topmost first
@@ -1301,7 +1294,7 @@ impl SyncWin {
         let x = &self.rows[i];
         let sel = self.sel.contains(&i);
         let col = row_color(x, ui);
-        let name = leaf(&x.rel);
+        let name = extra::leaf(&x.rel);
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
             let h = k.h;
@@ -1499,7 +1492,7 @@ impl SyncWin {
     }
 
     fn ask_name(&mut self) {
-        self.renaming = self.can_rename().map(|i| (i, leaf(&self.rows[i].rel).to_string()));
+        self.renaming = self.can_rename().map(|i| (i, extra::leaf(&self.rows[i].rel).to_string()));
     }
 
     /// Opens the file of row `i` in the viewer, or the two files in the comparison. The window of the
@@ -1951,10 +1944,11 @@ mod tests {
         fs::write(dir.join(name), vec![b'x'; n]).unwrap();
     }
 
-    /// Two folders "l" and "r" below a fresh temp folder; `files` as in Rig ("x/" = folder, else the content).
-    fn pair(name: &str, files: &[(&str, &str)]) -> (PathBuf, PathBuf) {
-        let base = std::env::temp_dir().join(format!("twin-panel-syncdlg-{name}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&base);
+    /// Two folders "l" and "r" below a fresh temp folder, which goes with the first value; `files` as in Rig
+    /// ("x/" = folder, else the content).
+    fn pair(files: &[(&str, &str)]) -> (tempfile::TempDir, PathBuf, PathBuf) {
+        let t = tempfile::Builder::new().prefix("twin-panel-syncdlg-").tempdir().unwrap();
+        let base = t.path().to_path_buf();
         for (rel, content) in files {
             let p = rel.split('/').filter(|c| !c.is_empty()).fold(base.clone(), |p, c| p.join(c));
             if rel.ends_with('/') {
@@ -1966,7 +1960,7 @@ mod tests {
         }
         fs::create_dir_all(base.join("l")).unwrap();
         fs::create_dir_all(base.join("r")).unwrap();
-        (base.join("l"), base.join("r"))
+        (t, base.join("l"), base.join("r"))
     }
 
     fn planned(l: &Path, r: &Path, o: &Opts, stop: &tools::Stop) -> io::Result<Vec<Row>> {
@@ -1991,8 +1985,7 @@ mod tests {
     }
 
     /// An example: a.txt on both sides (same time, 23 and 10 bytes), seven files only on the left.
-    fn example(name: &str) -> (PathBuf, PathBuf) {
-        let (l, r) = pair(name, &[]);
+    fn fill_example(l: &Path, r: &Path) {
         for (n, s) in [
             ("a.sfv", 16),
             ("a.txt", 23),
@@ -2003,17 +1996,17 @@ mod tests {
             ("pack.zip", 116),
             ("Report 2024.doc", 1),
         ] {
-            fill(&l, n, s);
+            fill(l, n, s);
         }
-        fill(&r, "a.txt", 10);
+        fill(r, "a.txt", 10);
         set_time(&l.join("a.txt"), 500);
         set_time(&r.join("a.txt"), 500);
-        (l, r)
     }
 
     #[test]
     fn example_numbers_of_the_original() {
-        let (l, r) = example("numbers");
+        let (_t, l, r) = pair(&[]);
+        fill_example(&l, &r);
         let list = planned(&l, &r, &opts(), &stop()).unwrap();
         let t = tally(&list);
         assert_eq!((t.found, t.same, t.diff, t.left, t.right), (8, 0, 1, 7, 0));
@@ -2025,22 +2018,19 @@ mod tests {
 
     #[test]
     fn options_change_the_plan() {
-        let (l, r) = pair(
-            "options",
-            &[
-                ("l/same.txt", "s"),
-                ("l/newer.txt", "NEW"),
-                ("l/only.txt", "only-l"),
-                ("l/sub/deep.txt", "deep"),
-                ("l/empty/", ""),
-                ("l/tw.txt", "AAAA"),
-                ("r/same.txt", "s"),
-                ("r/newer.txt", "old"),
-                ("r/right.txt", "only-r"),
-                ("r/tw.txt", "BB"),
-                ("r/empty/", ""),
-            ],
-        );
+        let (_t, l, r) = pair(&[
+            ("l/same.txt", "s"),
+            ("l/newer.txt", "NEW"),
+            ("l/only.txt", "only-l"),
+            ("l/sub/deep.txt", "deep"),
+            ("l/empty/", ""),
+            ("l/tw.txt", "AAAA"),
+            ("r/same.txt", "s"),
+            ("r/newer.txt", "old"),
+            ("r/right.txt", "only-r"),
+            ("r/tw.txt", "BB"),
+            ("r/empty/", ""),
+        ]);
         set_time(&l.join("same.txt"), 0);
         set_time(&r.join("same.txt"), 0);
         set_time(&l.join("newer.txt"), 500);
@@ -2085,8 +2075,7 @@ mod tests {
 
     #[test]
     fn content_compare_ignores_the_date() {
-        let (l, r) =
-            pair("content", &[("l/a.txt", "same"), ("r/a.txt", "same"), ("l/b.txt", "1234"), ("r/b.txt", "5678")]);
+        let (_t, l, r) = pair(&[("l/a.txt", "same"), ("r/a.txt", "same"), ("l/b.txt", "1234"), ("r/b.txt", "5678")]);
         set_time(&l.join("a.txt"), 900);
         set_time(&r.join("a.txt"), 10);
         set_time(&l.join("b.txt"), 10);
@@ -2099,18 +2088,15 @@ mod tests {
 
     #[test]
     fn asymmetric_mirrors_the_left_side() {
-        let (l, r) = pair(
-            "asym",
-            &[
-                ("l/copy.txt", "c"),
-                ("l/diff.txt", "new"),
-                ("r/diff.txt", "old-data"),
-                ("r/extra.txt", "x"),
-                ("r/dir/", ""),
-                ("l/hold/", ""),
-                ("r/hold/", ""),
-            ],
-        );
+        let (_t, l, r) = pair(&[
+            ("l/copy.txt", "c"),
+            ("l/diff.txt", "new"),
+            ("r/diff.txt", "old-data"),
+            ("r/extra.txt", "x"),
+            ("r/dir/", ""),
+            ("l/hold/", ""),
+            ("r/hold/", ""),
+        ]);
         set_time(&l.join("diff.txt"), 10);
         set_time(&r.join("diff.txt"), 999);
         let o = Opts { asym: true, empty: true, ..opts() };
@@ -2124,8 +2110,7 @@ mod tests {
 
     #[test]
     fn folder_filter_skips_other_folders() {
-        let (l, r) =
-            pair("dirfilter", &[("l/keep/a.txt", "a"), ("l/skip/b.txt", "b"), ("r/keep/", ""), ("r/skip/", "")]);
+        let (_t, l, r) = pair(&[("l/keep/a.txt", "a"), ("l/skip/b.txt", "b"), ("r/keep/", ""), ("r/skip/", "")]);
         let o = Opts { sub: true, dirs: "keep".into(), ..opts() };
         assert_eq!(rows(&l, &r, &o), [row("keep/a.txt", TO_R)], "the other folder is not walked");
         let all = Opts { sub: true, dirs: "*.*".into(), ..opts() };
@@ -2160,7 +2145,7 @@ mod tests {
 
     #[test]
     fn empty_folders_only_when_asked() {
-        let (l, r) = pair("empty", &[("l/e/", ""), ("l/full/x.txt", "x"), ("r/d/", "")]);
+        let (_t, l, r) = pair(&[("l/e/", ""), ("l/full/x.txt", "x"), ("r/d/", "")]);
         assert_eq!(rows(&l, &r, &Opts { empty: true, ..opts() }), [row("d", TO_L), row("e", TO_R)]);
         assert!(rows(&l, &r, &opts()).is_empty());
         assert!(!rows(&l, &r, &opts()).iter().any(|x| x.0 == "e" || x.0 == "d"));
@@ -2196,7 +2181,7 @@ mod tests {
 
     #[test]
     fn plan_stops_on_request() {
-        let (l, r) = pair("stop", &[("l/a.txt", "a")]);
+        let (_t, l, r) = pair(&[("l/a.txt", "a")]);
         let st: tools::Stop = Arc::new(AtomicBool::new(true));
         assert_eq!(planned(&l, &r, &opts(), &st).unwrap_err().kind(), io::ErrorKind::Interrupted);
     }
@@ -2225,22 +2210,7 @@ mod tests {
     /// The example in the panels: 7 files only on the left (their sizes add up to 332 bytes), a.txt on both sides.
     fn example_rig(name: &str) -> Rig {
         let mut r = Rig::plain(name, &[("l/", ""), ("r/", "")]);
-        let (l, rr) = (r.p("l"), r.p("r"));
-        for (n, s) in [
-            ("a.sfv", 16),
-            ("a.txt", 23),
-            ("b.txt", 27),
-            ("big.001", 100),
-            ("big.crc", 40),
-            ("mail.uue", 32),
-            ("pack.zip", 116),
-            ("Report 2024.doc", 1),
-        ] {
-            fill(&l, n, s);
-        }
-        fill(&rr, "a.txt", 10);
-        set_time(&l.join("a.txt"), 500);
-        set_time(&rr.join("a.txt"), 500);
+        fill_example(&r.p("l"), &r.p("r"));
         r.app.opts.trash = false;
         r.go(0, "l");
         r.go(1, "r");

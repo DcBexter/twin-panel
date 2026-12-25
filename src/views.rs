@@ -1,14 +1,15 @@
 //! The list styles besides the full one, the folder tree, the quick view, and the parts all lists share.
 use super::{
     ctl, dnd, drive_caption, drive_name, egui, icon, icon_at, modes, more, mpsc, pos2, rgb, text, thumbs, tr, vec2,
-    Align2, Arc, Cmd, Color32, Duration, Entry, FontId, HashMap, Opts, Panel, Path, PathBuf, Rect, Sense, Stroke,
-    StrokeKind, Tree, RED,
+    Align2, Arc, Cmd, Color32, Duration, Entry, FontId, HashMap, Key, Opts, Panel, Path, PathBuf, Rect, Sense, Stroke,
+    StrokeKind, Tree, RED, ROW,
 };
 use crate::more::Tip as _;
 use crate::raw::{At, Raw};
 use egui::Role;
 use std::fmt::Debug;
 use std::hash::Hash;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 /// File types shown as pictures (thumbnails, viewer).
 pub const PIC_EXT: [&str; 15] =
@@ -172,11 +173,11 @@ pub fn drive_buttons(
         let w = p.layout_no_wrap(caption.clone(), more::font(), black).size().x + 26.0;
         let reserve = if n + 1 == drives.len() { 43.0 } else { 68.0 };
         if x + w > band.right() - reserve {
-            let b = Rect::from_min_size(pos2(x, band.top() + 1.0), vec2(24.0, 22.0));
+            let b = Rect::from_min_size(pos2(x, band.top() + 1.0), vec2(24.0, band.height() - 2.0));
             other_drives(ui, p, key, b, &drives[n..], &mut chosen);
             break;
         }
-        let b = Rect::from_min_size(pos2(x, band.top() + 1.0), vec2(w, 22.0));
+        let b = Rect::from_min_size(pos2(x, band.top() + 1.0), vec2(w, band.height() - 2.0));
         let resp = ctl(ui, b, ("drivebtn", key, n), Sense::click(), Role::Button, &name);
         dnd::zone(b, dnd::Zone::Drive(d.clone()));
         drive_btn_paint(p, b, name == cur || resp.hovered(), &caption, opts);
@@ -200,8 +201,13 @@ fn drive_btn_paint(p: &egui::Painter, b: Rect, lit: bool, caption: &str, opts: &
     } else if !opts.flat {
         p.rect_stroke(b, 2.0, Stroke::new(1.0, more::pal().edge), StrokeKind::Inside);
     }
-    icon(p, Rect::from_min_size(b.min + vec2(3.0, 3.0), vec2(16.0, 16.0)), if opts.m.drive_icons { 25 } else { 31 });
+    icon(p, drive_icon(b), if opts.m.drive_icons { 25 } else { 31 });
     text(p, b.left() + 21.0, b.center().y - 1.0, Align2::LEFT_CENTER, caption, black);
+}
+
+/// The place of the icon in a drive button or the drive box.
+pub fn drive_icon(b: Rect) -> Rect {
+    Rect::from_min_size(b.min + vec2(3.0, ((b.height() - 16.0) / 2.0).floor()), vec2(16.0, 16.0))
 }
 
 /// The "…" button for the drives that do not fit; its menu picks one of `rest` into `chosen`.
@@ -224,10 +230,13 @@ fn other_drives(ui: &egui::Ui, p: &egui::Painter, key: usize, b: Rect, rest: &[P
 
 /// The buttons for the drive's root and the parent folder, at the right end of `band`.
 pub fn nav_buttons(ui: &egui::Ui, p: &egui::Painter, key: usize, band: Rect, todo: &mut Vec<Cmd>) {
-    p.vline(band.right() - 42.5, (band.top() + 2.0)..=(band.top() + 22.0), Stroke::new(1.0, more::pal().edge));
+    p.vline(band.right() - 42.5, (band.top() + 2.0)..=(band.bottom() - 2.0), Stroke::new(1.0, more::pal().edge));
     let root_text = if cfg!(windows) { "\\" } else { "/" };
     for (n, (s, cmd)) in [(root_text, Cmd::Root), ("..", Cmd::Parent)].into_iter().enumerate() {
-        let b = Rect::from_min_size(pos2(band.right() - 41.0 + n as f32 * 20.0, band.top() + 1.0), vec2(20.0, 22.0));
+        let b = Rect::from_min_size(
+            pos2(band.right() - 41.0 + n as f32 * 20.0, band.top() + 1.0),
+            vec2(20.0, band.height() - 2.0),
+        );
         let resp = ctl(ui, b, ("nav", key, n), Sense::click(), Role::Button, s);
         if resp.hovered() {
             p.rect(b, 2.0, more::pal().hot, Stroke::new(1.0, more::pal().hot_edge), StrokeKind::Inside);
@@ -249,21 +258,31 @@ pub enum Kept {
     Text(String),
 }
 
-/// A picture to make: the file, its size and its time, the settings (None for the quick view) and the settings' turn.
-type Job = (Thumb, Option<Arc<thumbs::Conf>>, u32);
-/// A made picture with the turn it was asked in.
-type Done = (Thumb, thumbs::Got, u32);
+/// The pass of the window that asked for a picture last. It also tells apart two orders for the same picture.
+type Seen = Arc<AtomicU64>;
+/// A picture to make: the file, its size and its time, the settings (None for the quick view) and when it was in view.
+type Job = (Thumb, Option<Arc<thumbs::Conf>>, Seen);
+/// A made picture; None = it went out of view before its turn came.
+type Done = (Thumb, Option<thumbs::Got>, Seen);
+
+/// The passes of the window so far: what is in view was asked for in this one or the one before.
+fn pass(ctx: &egui::Context) -> u64 {
+    ctx.cumulative_pass_nr_for(egui::ViewportId::ROOT)
+}
+
+fn in_view(seen: &Seen, now: u64) -> bool {
+    seen.load(Relaxed) + 1 >= now
+}
 
 /// Small pictures of files, made in a thread of their own.
 #[derive(Default)]
 pub struct Pics {
-    map: HashMap<Thumb, Option<Kept>>,
+    map: HashMap<Thumb, (Option<Kept>, Seen)>,
     tx: Option<mpsc::Sender<Job>>,
     rx: Option<mpsc::Receiver<Done>>,
     pending: usize,
-    /// the settings the kept pictures were made with, and how often they changed
+    /// the settings the kept pictures were made with
     conf: Arc<thumbs::Conf>,
-    turn: u32,
 }
 
 impl Pics {
@@ -279,39 +298,51 @@ impl Pics {
     ) -> Option<Kept> {
         self.take_done(ctx);
         if let Some(c) = conf.filter(|c| **c != *self.conf) {
-            (self.conf, self.turn) = (Arc::new(c.clone()), self.turn + 1);
+            self.conf = Arc::new(c.clone());
             self.map.clear();
         }
         if self.pending > 0 {
             ctx.request_repaint_after(Duration::from_millis(100));
         }
         let key = (path.to_path_buf(), size, mtime);
-        if let Some(t) = self.map.get(&key) {
+        let now = pass(ctx);
+        if let Some((t, seen)) = self.map.get(&key) {
+            seen.store(now, Relaxed);
             return t.clone();
         }
-        // ponytail: everything is dropped once 500 pictures are kept; a least-recently-used list if folders get bigger
+        // ponytail: all that is out of view is dropped once 500 pictures are kept; a least-recently-used list if folders get bigger
         if self.map.len() > 500 {
-            self.map.clear();
+            self.map.retain(|_, (_, seen)| in_view(seen, now));
         }
         if self.tx.is_none() {
-            let (tx, rx) = spawn_maker();
+            let (tx, rx) = spawn_maker(ctx.clone());
             (self.tx, self.rx) = (Some(tx), Some(rx));
         }
-        let job = (key.clone(), conf.map(|_| self.conf.clone()), self.turn);
+        let seen = Arc::new(AtomicU64::new(now));
+        let job = (key.clone(), conf.map(|_| self.conf.clone()), seen.clone());
         if self.tx.as_ref().is_some_and(|tx| tx.send(job).is_ok()) {
             self.pending += 1;
         }
-        self.map.insert(key, None);
+        self.map.insert(key, (None, seen));
         None
     }
 
-    /// Takes in the pictures made since the last frame; ones made with settings that changed meanwhile are not kept.
+    /// Takes in the pictures made since the last frame. One that is no longer waited for is not kept: the settings
+    /// changed meanwhile, or it was dropped or forgotten.
     fn take_done(&mut self, ctx: &egui::Context) {
         let Some(rx) = &self.rx else {
             return;
         };
-        while let Ok((key, got, turn)) = rx.try_recv() {
+        while let Ok((key, got, seen)) = rx.try_recv() {
             self.pending = self.pending.saturating_sub(1);
+            if !self.map.get(&key).is_some_and(|k| Arc::ptr_eq(&k.1, &seen)) {
+                continue;
+            }
+            let Some(got) = got else {
+                // asked for again when it is in view
+                self.map.remove(&key);
+                continue;
+            };
             let kept = match got {
                 thumbs::Got::Pic(im, dims) => {
                     Some(Kept::Pic(ctx.load_texture(key.0.display().to_string(), im, Default::default()), dims))
@@ -319,9 +350,7 @@ impl Pics {
                 thumbs::Got::Text(t) => Some(Kept::Text(t)),
                 thumbs::Got::None => None,
             };
-            if turn == self.turn {
-                self.map.insert(key, kept);
-            }
+            self.map.insert(key, (kept, seen));
         }
     }
 
@@ -332,17 +361,17 @@ impl Pics {
 }
 
 /// The thread that makes pictures: jobs come in, the made pictures go out.
-fn spawn_maker() -> (mpsc::Sender<Job>, mpsc::Receiver<Done>) {
+fn spawn_maker(ctx: egui::Context) -> (mpsc::Sender<Job>, mpsc::Receiver<Done>) {
     let (tx, jobs) = mpsc::channel::<Job>();
     let (out, rx) = mpsc::channel();
     std::thread::spawn(move || {
         let mut todo: Vec<Job> = Vec::new();
-        // what was asked for last is in view now; what was scrolled past waits
-        while let Some((key, conf, turn)) = todo.pop().or_else(|| jobs.recv().ok()) {
+        // what was asked for last comes first; what was scrolled past or left is not made
+        while let Some((key, conf, seen)) = todo.pop().or_else(|| jobs.recv().ok()) {
             // a broken picture must not end the thread
-            let got =
-                std::panic::catch_unwind(|| thumbs::make(&key.0, key.1, conf.as_deref())).unwrap_or(thumbs::Got::None);
-            if out.send((key, got, turn)).is_err() {
+            let make = || thumbs::make(&key.0, key.1, conf.as_deref());
+            let got = in_view(&seen, pass(&ctx)).then(|| std::panic::catch_unwind(make).unwrap_or(thumbs::Got::None));
+            if out.send((key, got, seen)).is_err() {
                 break;
             }
             let new: Vec<Job> = jobs.try_iter().collect();
@@ -390,7 +419,7 @@ fn brief_cells(pan: &Panel, list: Rect, opts: &Opts) -> (f32, f32, usize, usize,
     let len = pan.entries.len();
     let longest = pan.entries.longest_name();
     // ponytail: column width from the longest name's character count, not from measured text
-    let cw = (longest as f32 * 6.2 + 10.0 + opts.m.name_dx).clamp(100.0, list.width().max(100.0));
+    let cw = (longest as f32 * 6.2 * opts.m.wide + 10.0 + opts.m.name_dx).clamp(100.0, list.width().max(100.0));
     // estimated: the settings' limit is taken as points
     let cw = opts.brief_max.map_or(cw, |m| cw.min(m));
     let cols = fit_count(list.width(), cw);
@@ -461,14 +490,15 @@ fn alt_header(cx: &AltCx, head: Rect, pan: &Panel, todo: &mut Vec<Cmd>) {
         p.rect_filled(b, 0.0, if sorted { more::pal().sorted } else { more::pal().hot });
     }
     let tx = b.left() + 2.0 + crate::modes::sort_mark(p, b.min, pan, 0);
-    text(&p.with_clip_rect(b), tx, head.top() + 10.0, Align2::LEFT_CENTER, "Name", black);
+    let y = head.top() + 10.0 + (cx.opts.m.fat / 2.0).floor();
+    text(&p.with_clip_rect(b), tx, y, Align2::LEFT_CENTER, "Name", black);
     if cx.opts.m.raised {
         more::raise(p, b);
     }
     crate::modes::sort_clicks(cx.ui, &resp, cx.de, 0, pan, todo);
     if cx.mode == 2 {
         p.vline(cx.split - 0.5, (head.top() + 1.0)..=(head.bottom() - 2.0), Stroke::new(1.0, more::pal().soft));
-        text(p, cx.split + 2.0, head.top() + 10.0, Align2::LEFT_CENTER, tr(cx.de, "Kommentar", "Comment"), black);
+        text(p, cx.split + 2.0, y, Align2::LEFT_CENTER, tr(cx.de, "Kommentar", "Comment"), black);
         crate::modes::edge((cx.ui, cx.i, cx.de), head, cx.split, (4, more::TAB_UNIT), todo);
     }
     p.hline(head.x_range(), head.bottom() - 0.5, Stroke::new(1.0, more::pal().edge));
@@ -720,6 +750,27 @@ pub struct TreeCx {
     pub rh: f32,
 }
 
+/// The folder tree of a window, moved by its clicks and keys: the arrows and paging always; Home, End and Left/Right
+/// only while no text is typed. The rows are as high as the font needs.
+pub fn tree_box(ui: &egui::Ui, area: Rect, tree: &mut Tree, hidden: bool, typing: bool) {
+    let rh = ui.fonts_mut(|f| f.row_height(&more::font())).ceil().max(ROW);
+    let cx = TreeCx { active: true, wheel_on: true, rh };
+    let (click, toggle) = tree_ui(ui, ui.painter(), ("tree", 9usize), area, tree, cx);
+    if let Some(n) = click.or(toggle) {
+        tree.cur = n;
+    }
+    if let Some(n) = toggle {
+        tree.toggle(n, hidden);
+    }
+    let text_keys = [Key::Home, Key::End, Key::ArrowLeft, Key::ArrowRight];
+    let moves = [Key::ArrowUp, Key::ArrowDown, Key::PageUp, Key::PageDown];
+    for k in moves.into_iter().chain(text_keys.into_iter().filter(|_| !typing)) {
+        if ui.input(|i| i.key_pressed(k)) {
+            tree.key(k, hidden);
+        }
+    }
+}
+
 /// The folder tree in `area`. Returns the row that was clicked and the row whose branch was opened or closed.
 pub fn tree_ui(
     ui: &egui::Ui,
@@ -768,4 +819,55 @@ pub fn tree_ui(
         scrollbar(ui, p, track, (key, "scroll"), &mut tree.top, Extent { total: len, vis, horizontal: false });
     }
     (click, toggle)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// One pass of the window in which `names` are in view; how many of them are kept or waited for already.
+    fn show(ctx: &egui::Context, pics: &mut Pics, names: &[PathBuf]) -> usize {
+        let mut known = 0;
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            for n in names {
+                known += pics.map.contains_key(&(n.clone(), 64, 0)) as usize;
+                pics.get(ui.ctx(), n, 64, 0, None);
+            }
+        });
+        out.textures_delta.clear();
+        known
+    }
+
+    #[test]
+    fn only_thumbnails_in_view_are_made_and_kept() {
+        let dir = std::env::temp_dir().join(format!("twin-panel-pics-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // big enough to keep the thread busy while the rest is asked for and left
+        image::RgbImage::new(5000, 5000).save(dir.join("big.png")).unwrap();
+        let names = |a: usize, b: usize| (a..b).map(|n| dir.join(format!("{n}.png"))).collect::<Vec<_>>();
+        let (ctx, mut pics) = (egui::Context::default(), Pics::default());
+        show(&ctx, &mut pics, &[dir.join("big.png")]);
+        show(&ctx, &mut pics, &names(0, 50));
+        for _ in 0..3 {
+            show(&ctx, &mut pics, &[]);
+        }
+        let t = std::time::Instant::now();
+        while pics.pending > 0 {
+            assert!(t.elapsed() < Duration::from_secs(60));
+            std::thread::sleep(Duration::from_millis(5));
+            pics.take_done(&ctx);
+        }
+        assert!(pics.map.len() <= 1, "{} of a folder that was left", pics.map.len());
+
+        // what is in view stays, however much is scrolled past beside it
+        let view = names(0, 10);
+        show(&ctx, &mut pics, &view);
+        for n in 1..20 {
+            let mut all = view.clone();
+            all.extend(names(n * 100, n * 100 + 100));
+            assert_eq!(show(&ctx, &mut pics, &all), 10);
+            assert!(pics.map.len() <= 611, "{}", pics.map.len());
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

@@ -249,11 +249,11 @@ impl Feed<'_> {
             From7::Nothing => Box::new(io::empty()),
             From7::Text(t) => Box::new(io::Cursor::new(t.clone())),
             From7::File(p) => {
-                pack::say(self.note, p.display());
+                crate::extra::say(self.note, p.display());
                 Box::new(BufReader::new(fs::File::open(p)?))
             }
             From7::Part(p, at, len) => {
-                pack::say(self.note, &self.name);
+                crate::extra::say(self.note, &self.name);
                 let mut f = fs::File::open(p)?;
                 f.seek(SeekFrom::Start(*at))?;
                 Box::new(BufReader::new(f.take(*len)))
@@ -425,7 +425,7 @@ pub fn join_parts(parts: &[PathBuf], out: &Path, stop: &AtomicBool, note: &Mutex
     let mut at = 0;
     for p in parts {
         pack::stopped(stop)?;
-        pack::say(note, p.display());
+        crate::extra::say(note, p.display());
         starts.push(at);
         at += io::copy(&mut fs::File::open(p)?, &mut w)?;
     }
@@ -605,7 +605,7 @@ mod tests {
         let make = |arc: &Path, kind: Kind| {
             fs::write(p("a.txt"), want).unwrap();
             fs::write(p("b.txt"), &long).unwrap();
-            let add = pack::items(&[p("a.txt"), p("b.txt")], true, true, false, false);
+            let add = pack::items(&[p("a.txt"), p("b.txt")], true, true, false, false).unwrap();
             let c = crate::arcedit::Change { add, ..Default::default() };
             let how = crate::fsops::ZipOpt { level: Some(0), ..Default::default() };
             crate::arcedit::change((arc, kind), &conf, &c, &how, &AtomicBool::new(false), &Mutex::default()).unwrap();

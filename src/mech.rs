@@ -144,7 +144,6 @@ pub fn size_text(bytes: u64, fmt: u8, f: &Fmt) -> String {
     }
 }
 
-/// Name and extension as the list shows and sorts them: cut at the last dot, a leading dot does not count.
 /// An old 8.3 name: at most 8 + 3 characters, capital letters only, no blanks.
 pub fn old83(name: &str) -> bool {
     let (stem, ext) = name.split_once('.').unwrap_or((name, ""));
@@ -155,6 +154,7 @@ pub fn old83(name: &str) -> bool {
         && name.bytes().any(|b| b.is_ascii_uppercase())
 }
 
+/// Name and extension as the list shows and sorts them: cut at the last dot, a leading dot does not count.
 pub fn split_name(name: &str) -> (&str, &str) {
     match name.rfind('.') {
         Some(0) => (name, ""),

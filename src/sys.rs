@@ -6,7 +6,7 @@ use std::process::Command;
 #[cfg(windows)]
 #[link(name = "shell32")]
 extern "system" {
-    fn ShellExecuteW(
+    pub(crate) fn ShellExecuteW(
         hwnd: isize,
         verb: *const u16,
         file: *const u16,
@@ -182,8 +182,9 @@ extern "system" {
     fn GetShortPathNameW(long: *const u16, short: *mut u16, cap: u32) -> u32;
 }
 
+/// The text as the system reads it: UTF-16 with a 0 at its end.
 #[cfg(windows)]
-fn wide(s: impl AsRef<std::ffi::OsStr>) -> Vec<u16> {
+pub(crate) fn wide(s: impl AsRef<std::ffi::OsStr>) -> Vec<u16> {
     use std::os::windows::ffi::OsStrExt;
     s.as_ref().encode_wide().chain([0]).collect()
 }
@@ -398,11 +399,12 @@ unsafe fn bitmap_px(bmp: isize) -> Option<(u32, u32, Vec<u8>)> {
 }
 
 /// Lets the system open `file` with one of its verbs ("open", "runasuser", ...).
+/// `show` 1 shows its window, 0 hides it.
 #[cfg(windows)]
-fn shell(verb: &str, file: impl AsRef<std::ffi::OsStr>) -> io::Result<()> {
+pub(crate) fn shell(verb: &str, file: impl AsRef<std::ffi::OsStr>, show: i32) -> io::Result<()> {
     let (v, f) = (wide(verb), wide(file));
     // SAFETY: both strings end with 0 and live through the call
-    let r = unsafe { ShellExecuteW(0, v.as_ptr(), f.as_ptr(), std::ptr::null(), std::ptr::null(), 1) };
+    let r = unsafe { ShellExecuteW(0, v.as_ptr(), f.as_ptr(), std::ptr::null(), std::ptr::null(), show) };
     if r > 32 {
         Ok(())
     } else {
@@ -414,7 +416,7 @@ fn shell(verb: &str, file: impl AsRef<std::ffi::OsStr>) -> io::Result<()> {
 /// ponytail: only Windows names such ways, elsewhere the file just opens
 pub fn open_verb(p: &Path, verb: &str) -> io::Result<()> {
     #[cfg(windows)]
-    return shell(verb, p);
+    return shell(verb, p, 1);
     #[cfg(not(windows))]
     {
         let _ = verb;
@@ -473,7 +475,7 @@ pub fn place(kind: u8) -> io::Result<Option<PathBuf>> {
             2 => explorer("shell:NetworkPlacesFolder"),
             3 => explorer("shell:PrintersFolder"),
             4 => explorer("shell:RecycleBinFolder"),
-            6 => shell("open", "compmgmt.msc").map(|_| None),
+            6 => shell("open", "compmgmt.msc", 1).map(|_| None),
             _ => Err(no()),
         }
     }
@@ -566,7 +568,7 @@ pub fn shortcut(target: &Path, link: &Path) -> io::Result<()> {
 #[cfg(any(windows, target_os = "macos"))]
 pub fn open_as(path: &Path) -> io::Result<()> {
     #[cfg(windows)]
-    return shell("runasuser", path);
+    return shell("runasuser", path, 1);
     #[cfg(not(windows))]
     {
         let _ = path;
@@ -1338,14 +1340,20 @@ pub fn reg_has(user: bool, path: &str) -> bool {
     class_key(user, path).is_some()
 }
 
-/// Writes a string value of a key below the per-user classes, creating the key. Nothing else is ever written.
+/// The key `path` below the per-user classes. An empty path is refused: it would be all associations of the user.
 #[cfg(windows)]
-pub fn reg_set(path: &str, name: &str, value: &str) -> io::Result<()> {
+fn user_class(path: &str) -> io::Result<Vec<u16>> {
     let p = path.trim_matches('\\');
     if p.is_empty() {
         return Err(io::ErrorKind::InvalidInput.into());
     }
-    let sub = wide(format!("Software\\Classes\\{p}"));
+    Ok(wide(format!("Software\\Classes\\{p}")))
+}
+
+/// Writes a string value of a key below the per-user classes, creating the key. Nothing else is ever written.
+#[cfg(windows)]
+pub fn reg_set(path: &str, name: &str, value: &str) -> io::Result<()> {
+    let sub = user_class(path)?;
     let (mut key, mut disp) = (0isize, 0u32);
     // SAFETY: the name ends with 0 and lives through the call; the handle is closed by RegKey
     let r = unsafe {
@@ -1378,11 +1386,7 @@ pub fn reg_set(path: &str, name: &str, value: &str) -> io::Result<()> {
 /// it would delete every association of the user.
 #[cfg(windows)]
 pub fn reg_remove(path: &str) -> io::Result<()> {
-    let p = path.trim_matches('\\');
-    if p.is_empty() {
-        return Err(io::ErrorKind::InvalidInput.into());
-    }
-    let sub = wide(format!("Software\\Classes\\{p}"));
+    let sub = user_class(path)?;
     // SAFETY: the name ends with 0; a missing key (2) is not an error
     match unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, sub.as_ptr()) } {
         0 | 2 => Ok(()),
@@ -1394,11 +1398,7 @@ pub fn reg_remove(path: &str) -> io::Result<()> {
 /// The rest of the key stays; a missing key or value is not an error. An empty path is refused.
 #[cfg(windows)]
 pub fn reg_unset(path: &str, name: &str) -> io::Result<()> {
-    let p = path.trim_matches('\\');
-    if p.is_empty() {
-        return Err(io::ErrorKind::InvalidInput.into());
-    }
-    let sub = wide(format!("Software\\Classes\\{p}"));
+    let sub = user_class(path)?;
     let n = wide(name);
     // SAFETY: both names end with 0 and live through the call; a missing key or value (2) is not an error
     match unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, sub.as_ptr(), n.as_ptr()) } {

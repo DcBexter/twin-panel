@@ -157,11 +157,6 @@ mod tests {
     use crate::*;
     use egui::{PointerButton, Role};
 
-    fn cmd(r: &mut Rig, line: &str) {
-        r.text(line);
-        r.key(Key::Enter, NONE);
-    }
-
     #[test]
     fn right_button_marks_or_opens_the_menu() {
         let mut r = Rig::plain("menus-click", &[("a.txt", "1"), ("b.txt", "2")]);
@@ -181,7 +176,7 @@ mod tests {
         r.key(Key::F10, SHIFT);
         assert!(matches!(&r.app.dlg, Dlg::Choice { title, .. } if title == "Datei"));
         r.key(Key::Escape, NONE);
-        cmd(&mut r, "cm_DriveContextMenu");
+        typed(&mut r, "cm_DriveContextMenu");
         assert!(r.popup());
     }
 
@@ -208,8 +203,8 @@ mod tests {
         assert!(!r.app.x.sepq);
 
         // the command line, clicked into
-        cmd(&mut r, "cd sub");
-        cmd(&mut r, "cd..");
+        typed(&mut r, "cd sub");
+        typed(&mut r, "cd..");
         let line = r.find(Role::TextInput, "", 0).unwrap().1.center();
         r.mouse(line, PointerButton::Primary, 1);
         r.text("eins zwei  drei");
@@ -254,19 +249,19 @@ mod tests {
         fs::write(&zp, b).unwrap();
 
         // outside an archive the command only says what it is for
-        cmd(&mut r, "cm_ChangeArchiveEncoding");
+        typed(&mut r, "cm_ChangeArchiveEncoding");
         assert!(matches!(r.app.dlg, Dlg::Info { .. }));
         r.key(Key::Escape, NONE);
         let dir = r.dir(0);
         r.app.goto(0, dir, Some((zp.clone(), String::new())), None);
         r.settle();
         assert!(!r.names(0).contains(&"für.txt"), "{:?}", r.names(0));
-        cmd(&mut r, "cm_ChangeArchiveEncoding");
+        typed(&mut r, "cm_ChangeArchiveEncoding");
         r.click(Role::Button, "1252 Westeuropa", 0);
         assert_eq!(r.names(0), ["..", "für.txt"]);
         assert_eq!(fsops::read_head(&zp, Some("für.txt"), 100).unwrap(), b"inhalt");
         // and back to the names as the archive has them
-        cmd(&mut r, "cm_ChangeArchiveEncoding");
+        typed(&mut r, "cm_ChangeArchiveEncoding");
         r.click(Role::Button, "Auto-Erkennung", 0);
         assert!(!r.names(0).contains(&"für.txt"));
         assert!(fsops::ZIP_CP.lock().unwrap().is_none());
@@ -278,47 +273,49 @@ mod tests {
             [("a.txt", "1"), ("b.txt", "2"), ("list.txt", "\"b.txt\"\r\nnope.txt\r\n"), ("none.txt", "nope.txt\r\n")];
         let mut r = Rig::plain("menus-args", &files);
         // a list that names nothing: an error, or silence with the 0
-        cmd(&mut r, "LOADLIST0 none.txt");
-        cmd(&mut r, "LOADLIST0 missing.txt");
+        typed(&mut r, "LOADLIST0 none.txt");
+        typed(&mut r, "LOADLIST0 missing.txt");
         assert!(r.calm());
-        cmd(&mut r, "LOADLIST none.txt");
+        typed(&mut r, "LOADLIST none.txt");
         assert!(matches!(r.app.dlg, Dlg::Info { .. }));
         r.key(Key::Escape, NONE);
-        cmd(&mut r, "LOADLIST0 \"list.txt\"");
+        typed(&mut r, "LOADLIST0 \"list.txt\"");
         assert_eq!(r.names(0), ["..", "b.txt"]);
         r.go(0, "");
 
         // saved settings of the rename tool: "==" renames at once and closes the window
         renamer::store(&mut r.app.set, "neu", &renamer::Rule { name: "x[N]".into(), ..Default::default() });
         r.on("a.txt");
-        cmd(&mut r, "MULTIRENAME ==neu");
+        typed(&mut r, "MULTIRENAME ==neu");
+        r.wait();
         assert!(r.calm() && r.has("xa.txt") && !r.has("a.txt"), "{:?}", r.names(0));
         // "=" renames and leaves the window open; settings that are missing rename nothing
         r.on("b.txt");
-        cmd(&mut r, "MULTIRENAME =neu");
+        typed(&mut r, "MULTIRENAME =neu");
+        r.wait();
         assert!(matches!(r.app.dlg, Dlg::Tool(_)) && r.has("xb.txt"));
         r.key(Key::Escape, NONE);
         r.on("xb.txt");
-        cmd(&mut r, "MULTIRENAME =fehlt");
+        typed(&mut r, "MULTIRENAME =fehlt");
         assert!(matches!(r.app.dlg, Dlg::Info { .. }) && r.has("xb.txt"));
         r.key(Key::Escape, NONE);
 
         // attributes at once, and the window filled in
         let locked = |r: &Rig| fs::metadata(r.p("xb.txt")).unwrap().permissions().readonly();
-        cmd(&mut r, "OPENATTRIBUTES =+r");
+        typed(&mut r, "OPENATTRIBUTES =+r");
         r.wait();
         assert!(r.calm() && locked(&r));
-        cmd(&mut r, "OPENATTRIBUTES =-r");
+        typed(&mut r, "OPENATTRIBUTES =-r");
         r.wait();
         assert!(!locked(&r));
-        cmd(&mut r, "OPENATTRIBUTES +r");
+        typed(&mut r, "OPENATTRIBUTES +r");
         assert!(matches!(r.app.dlg, Dlg::Tool(_)) && !locked(&r));
         r.key(Key::Escape, NONE);
 
         // the language: German by its file, the built-in one without a file
-        cmd(&mut r, "OPENLANGUAGEFILE");
+        typed(&mut r, "OPENLANGUAGEFILE");
         assert!(!r.app.de);
-        cmd(&mut r, "OPENLANGUAGEFILE deutsch.lng");
+        typed(&mut r, "OPENLANGUAGEFILE deutsch.lng");
         assert!(r.app.de);
     }
 

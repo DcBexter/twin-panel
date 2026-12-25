@@ -207,7 +207,7 @@ fn registry(name: &str) -> Option<String> {
             len: *mut u32,
         ) -> i32;
     }
-    let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+    use crate::sys::wide;
     let (sub, name) = (wide("Software\\Ghisler\\Total Commander"), wide(name));
     // the user's own key, then the computer's
     [0x8000_0001u32, 0x8000_0002].into_iter().find_map(|root| {

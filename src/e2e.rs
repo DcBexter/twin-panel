@@ -363,6 +363,27 @@ impl Rig {
         }
     }
 
+    /// The dialogs with a font of this many dots per inch, 96 is the normal one.
+    pub fn dpi(&mut self, dpi: &str) {
+        self.app.set.load("schrift.punkte_pro_zoll", "1");
+        self.app.set.load("schrift.dpi", dpi);
+        self.app.opts_changed();
+        self.settle();
+    }
+
+    /// The font of the lists and the main window in this many points; 9 are the size of the normal one.
+    pub fn font(&mut self, pt: &str) {
+        let fonts = egui::FontDefinitions::default();
+        let font = &fonts.font_data[&fonts.families[&egui::FontFamily::Proportional][0]];
+        let file = self.p("big.ttf");
+        std::fs::write(&file, (*font.font).as_ref()).unwrap();
+        for k in ["font.list", "font.main"] {
+            self.app.set.set_free(k, &format!("{}\tBig\t{pt}", file.display()));
+        }
+        self.app.opts_changed();
+        self.settle();
+    }
+
     /// One setting, as if picked in the settings window and applied (a set-up shortcut; the window has its own check).
     pub fn set(&mut self, k: &str, v: &str) {
         self.app.set.set(k, v);
@@ -374,7 +395,7 @@ impl Rig {
 }
 
 /// What a control says: its label; a plain text carries its words as the value.
-fn words(n: &Node) -> &str {
+pub fn words(n: &Node) -> &str {
     let plain = n.role() == Role::Label;
     let text = n.label().or(n.value().filter(|_| plain)).unwrap_or("").trim();
     text.strip_prefix("✔ ").unwrap_or(text)
@@ -398,6 +419,35 @@ fn age(p: &Path, secs: u64) {
     let t = std::time::UNIX_EPOCH + Duration::from_secs(1_600_000_000 + secs);
     let f = std::fs::File::options().write(true).open(p).unwrap();
     f.set_modified(t).unwrap();
+}
+
+/// Runs a command line as the program does it.
+pub fn cmd(r: &mut Rig, line: &str) {
+    r.app.command(line);
+    r.settle();
+}
+
+/// Types a command line and sends it.
+pub fn typed(r: &mut Rig, line: &str) {
+    r.text(line);
+    r.key(Key::Enter, NONE);
+}
+
+/// Clicks the lowest control with these words: the one of the window in front, not of the button bar.
+fn last(r: &mut Rig, role: Role, label: &str) {
+    let b = *r.all(role, label).last().unwrap_or_else(|| panic!("no {role:?} {label:?}"));
+    r.act(b.0, Action::Click, None);
+}
+
+fn low(r: &mut Rig, label: &str) {
+    last(r, Role::Button, label);
+}
+
+fn win(r: &Rig) -> &conf::Win {
+    match &r.app.dlg {
+        Dlg::Options(w) => w,
+        _ => panic!("the settings are not open"),
+    }
 }
 
 #[test]
@@ -547,7 +597,8 @@ fn navigation() {
     r.click(Role::Button, if cfg!(windows) { "\\" } else { "/" }, 0);
     assert_eq!((r.app.active, r.dir(0)), (0, root.clone()));
 
-    // folder history
+    // folder history, wide enough for any temp folder
+    r.set("verlauf.breite", "2000");
     r.click(Role::Button, "Verlauf", 0);
     assert!(r.popup());
     r.click(Role::Button, &sub.display().to_string(), 0);
@@ -969,7 +1020,7 @@ fn copy_move_rename_delete() {
     r.set("diverses.loeschen_von_nicht", "1");
     r.on("..");
     r.key(Key::F8, NONE);
-    assert!(r.calm());
+    assert_eq!(r.said().0, "Nichts markiert");
     r.on("two.txt"); // F8 without Shift: into the recycle bin
     r.key(Key::F8, NONE);
     assert!(crate::copydlg::delete_of(&r.app.dlg)
@@ -1727,6 +1778,7 @@ fn multi_rename_and_comments() {
     r.fill(1, "[E]");
     assert!(r.sees(Role::ListBoxOption, "one.txt -> doc1.txt") && r.sees(Role::ListBoxOption, "two.txt -> doc2.txt"));
     r.click(Role::Button, "Start!", 0);
+    r.wait();
     assert!(matches!(r.app.dlg, Dlg::Tool(_)), "the window stays open after Start!");
     r.click(Role::Button, "Schließen", 0);
     assert!(r.calm());
@@ -1762,89 +1814,6 @@ fn multi_rename_and_comments() {
     assert!(r.calm() && !r.has("descript.ion"));
     r.key(Key::F2, CTRL);
     assert_eq!(r.app.panels[0].mode, 0);
-}
-
-#[test]
-fn split_combine_encode_decode() {
-    let body = "0123456789".repeat(300);
-    let mut r = Rig::plain("split", &[("src/big.bin", &body), ("parts/", ""), ("back/", ""), ("dec/", "")]);
-    r.go(0, "src");
-    r.go(1, "parts");
-    r.on("big.bin");
-    r.menu("Dateien", "Datei aufspalten...");
-    assert!(form::state::<attrdlg::Files>(&mut r.app.dlg).is_some());
-    r.fill(0, "viel");
-    r.click(Role::Button, "OK", 0);
-    assert_eq!(r.info().0, "Fehler");
-    r.key(Key::Escape, NONE); // the window waits behind the message
-    r.fill(0, "1 k");
-    r.click(Role::Button, "OK", 0);
-    r.wait();
-    assert_eq!(r.said(), (String::from("Aufspalten"), String::from("3 Teile erzeugt")));
-    assert_eq!(r.names(1), ["..", "big.bin.001", "big.bin.002", "big.bin.003", "big.bin.crc"]);
-    assert_eq!(std::fs::metadata(r.p("parts/big.bin.003")).unwrap().len(), 3000 - 2048);
-    // a folder under the cursor is nothing to split: the message of the file check, no window
-    r.on("..");
-    r.menu("Dateien", "Datei aufspalten...");
-    assert_eq!(r.said().0, "Datei");
-
-    // joining: from the first part or the .crc file, into the other panel, never over a file that is there
-    r.key(Key::Tab, NONE);
-    r.go(0, "back");
-    r.on("big.bin.002");
-    r.menu("Dateien", "Dateien zusammenfügen...");
-    r.click(Role::Button, "OK", 0);
-    assert_eq!(r.info().0, "Fehler");
-    r.key(Key::Escape, NONE);
-    r.fill(0, "big.bin.crc");
-    r.click(Role::Button, "OK", 0);
-    r.wait();
-    assert_eq!(r.said().0, "Zusammenfügen");
-    assert_eq!(r.read("back/big.bin"), body);
-    assert!(r.names(0).contains(&"big.bin"));
-    std::fs::write(r.p("back/big.bin"), "mine").unwrap();
-    r.menu("Dateien", "Dateien zusammenfügen...");
-    r.fill(0, "big.bin.001");
-    r.click(Role::Button, "OK", 0);
-    r.wait();
-    assert_eq!(r.said().0, "Fehler");
-    assert_eq!(r.read("back/big.bin"), "mine");
-
-    // coding a file as text and back: the kind is a radio choice, the target the other panel
-    r.key(Key::Tab, NONE);
-    r.go(0, "src");
-    r.on("big.bin");
-    r.menu("Dateien", "Datei codieren...");
-    r.click(Role::Button, "Abbrechen", 0);
-    assert!(r.calm() && r.names(1).len() == 5);
-    for (kind, ext) in [("MIME (Base64)", "b64"), ("UUE", "uue"), ("XXE", "xxe")] {
-        r.on("big.bin");
-        r.menu("Dateien", "Datei codieren...");
-        r.click(Role::RadioButton, kind, 0);
-        r.click(Role::Button, "OK", 0);
-        r.wait();
-        assert_eq!(r.said().0, "Codieren", "{kind}");
-        assert!(r.has(&format!("parts/big.bin.{ext}")), "{kind}");
-    }
-    r.key(Key::Tab, NONE);
-    for ext in ["b64", "uue", "xxe"] {
-        let name = format!("big.bin.{ext}");
-        r.go(0, "src"); // the name is taken there: refused
-        r.on(&name);
-        r.menu("Dateien", "Datei decodieren...");
-        r.click(Role::Button, "OK", 0);
-        r.wait();
-        assert_eq!(r.said().0, "Fehler", "{ext}");
-        assert_eq!(r.read("src/big.bin"), body);
-        let _ = std::fs::remove_file(r.p("dec/big.bin"));
-        r.go(0, "dec");
-        r.on(&name);
-        r.menu("Dateien", "Datei decodieren...");
-        r.click(Role::Button, "OK", 0);
-        r.wait();
-        assert_eq!(r.said().0, "Decodieren", "{ext}");
-        assert_eq!(r.read("dec/big.bin"), body, "{ext}");
-    }
 }
 
 #[test]
@@ -2288,6 +2257,7 @@ fn branch_view_and_background_queue() {
     r.fill(0, "g[N]");
     assert!(r.sees(Role::ListBoxOption, "f.txt -> gf.txt"), "{:?}", r.labels(Role::ListBoxOption));
     r.click(Role::Button, "Start!", 0);
+    r.wait();
     r.click(Role::Button, "Schließen", 0);
     assert!(r.calm());
     assert!(r.has("src/x/deep/gf.txt") && !r.has("src/x/deep/f.txt") && !r.has("src/gf.txt"));
@@ -3058,31 +3028,27 @@ fn named_commands_and_tab_locks() {
     let mut r = Rig::plain("named", &files);
     let base = r.base.clone();
     let home = base.file_name().unwrap().to_string_lossy().into_owned();
-    fn cmd(r: &mut Rig, line: &str) {
-        r.text(line);
-        r.key(Key::Enter, NONE);
-    }
 
     // list style and sorting by the name of the command; a command can name its side
-    cmd(&mut r, "cm_SrcShort");
+    typed(&mut r, "cm_SrcShort");
     assert_eq!(r.app.panels[0].mode, 1);
-    cmd(&mut r, "cm_SrcLong");
+    typed(&mut r, "cm_SrcLong");
     assert_eq!(r.app.panels[0].mode, 0);
     let before = (r.app.panels[0].sort, r.app.panels[1].sort);
-    cmd(&mut r, "cm_RightByExt");
+    typed(&mut r, "cm_RightByExt");
     assert_eq!((r.app.active, r.app.panels[0].sort), (0, before.0));
     assert_ne!(r.app.panels[1].sort, before.1);
-    cmd(&mut r, "cm_GoToFirstFile");
+    typed(&mut r, "cm_GoToFirstFile");
     assert_eq!(r.cur(0), "a.txt");
-    cmd(&mut r, "cm_CopySrcPathToClip");
+    typed(&mut r, "cm_CopySrcPathToClip");
     assert!(r.copied.last().unwrap().eq_ignore_ascii_case(&base.display().to_string()));
-    cmd(&mut r, "cm_Nothing");
+    typed(&mut r, "cm_Nothing");
     assert!(r.said().1.contains("Diesen Befehl gibt es nicht"));
-    cmd(&mut r, "cm_Register"); // what is not built says so
+    typed(&mut r, "cm_Register"); // what is not built says so
     assert_eq!(r.said().0, "Hinweis");
-    cmd(&mut r, "SELECTFILES *.txt");
+    typed(&mut r, "SELECTFILES *.txt");
     assert_eq!(r.marked(0), ["a.txt", "c.txt"]);
-    cmd(&mut r, "SAVESELECTION sel.lst");
+    typed(&mut r, "SAVESELECTION sel.lst");
     assert_eq!(r.read("sel.lst"), "a.txt\r\nc.txt\r\n");
     std::fs::remove_file(r.p("sel.lst")).unwrap();
     r.key(Key::R, CTRL);
@@ -3101,13 +3067,13 @@ fn named_commands_and_tab_locks() {
     // a locked tab keeps its folder: going elsewhere opens a tab; its star and its own name show
     let tabs = |r: &Rig| (r.app.tabs[0].len(), r.app.tab[0]);
     r.key(Key::T, CTRL);
-    cmd(&mut r, "cm_SetTabOptionPathLocked");
+    typed(&mut r, "cm_SetTabOptionPathLocked");
     assert_eq!(r.labels(Role::Tab), [home.clone(), format!("*{home}")]);
     r.go(0, "one");
     assert_eq!((tabs(&r), r.dir(0)), ((3, 2), r.p("one")));
     r.click(Role::Tab, &format!("*{home}"), 0);
     assert_eq!((tabs(&r), r.dir(0)), ((3, 1), base.clone()));
-    cmd(&mut r, "cm_RenameTab");
+    typed(&mut r, "cm_RenameTab");
     r.fill(0, "Mine");
     r.key(Key::Enter, NONE);
     assert_eq!(r.labels(Role::Tab), [home.as_str(), "*Mine", "one"]);
@@ -3130,13 +3096,13 @@ fn named_commands_and_tab_locks() {
 
     // closing all the others spares the locked one
     r.set("tabs.bestaetigen_von_alle", "0");
-    cmd(&mut r, "cm_CloseAllTabs");
+    typed(&mut r, "cm_CloseAllTabs");
     assert_eq!(tabs(&r), (2, 0));
     assert_eq!(r.labels(Role::Tab), [home.as_str(), "Mine"]);
     r.click(Role::Tab, "Mine", 0);
-    cmd(&mut r, "cm_SetTabOptionNormal");
+    typed(&mut r, "cm_SetTabOptionNormal");
     r.click(Role::Tab, &home, 0);
-    cmd(&mut r, "cm_CloseAllTabs");
+    typed(&mut r, "cm_CloseAllTabs");
     assert_eq!(tabs(&r), (0, 0));
 
     // tabs on several rows when the strip is full
@@ -3156,33 +3122,18 @@ fn own_columns_view_modes_and_rules() {
     let files =
         [("pics/a.jpg", "1"), ("pics/bb.jpg", "22222"), ("docs/x.txt", "x"), ("n.txt", "abc"), ("long-name.md", "z")];
     let mut r = Rig::plain("modes", &files);
-    fn cmd(r: &mut Rig, line: &str) {
-        r.text(line);
-        r.key(Key::Enter, NONE);
-    }
     // the OK of the small window in front of the settings; the settings' own OK is 92 wide
     fn front_ok(r: &mut Rig) {
         let ok = r.all(Role::Button, "OK").into_iter().find(|b| b.1.width() != 92.0).expect("the small window's OK");
         r.act(ok.0, Action::Click, None);
     }
-    // a button of the settings: the button bar above may carry the same words
-    fn low(r: &mut Rig, label: &str) {
-        let b = *r.all(Role::Button, label).last().unwrap_or_else(|| panic!("no button {label:?}"));
-        r.act(b.0, Action::Click, None);
-    }
-    fn win(r: &Rig) -> &conf::Win {
-        match &r.app.dlg {
-            Dlg::Options(w) => w,
-            _ => panic!("the settings are not open"),
-        }
-    }
 
     // without any, the command says where they are made
-    cmd(&mut r, "cm_SrcCustomView1");
+    typed(&mut r, "cm_SrcCustomView1");
     assert!(r.said().1.contains("Einstellungen - Spalten"));
 
     // a set of columns: the length of the name, and date with time
-    cmd(&mut r, "cm_CustomColumnDlg");
+    typed(&mut r, "cm_CustomColumnDlg");
     assert_eq!(win(&r).page, conf::page_of("spalten"));
     low(&mut r, "Bearbeiten");
     assert!(win(&r).note.contains("Erst einen Eintrag"));
@@ -3205,25 +3156,25 @@ fn own_columns_view_modes_and_rules() {
     assert_eq!(r.app.panels[0].list.views.sets.len(), 1);
 
     // the list shows them; a click on a column's head orders by it
-    cmd(&mut r, "cm_SrcCustomView1");
+    typed(&mut r, "cm_SrcCustomView1");
     assert_eq!(r.app.panels[0].mode, 4);
     assert!(r.sees(Role::ColumnHeader, "Länge des Namens") && r.sees(Role::ColumnHeader, "Datum und Zeit"));
     r.click(Role::ColumnHeader, "Länge des Namens", 0);
     assert_eq!(r.names(0), ["..", "docs", "pics", "n.txt", "long-name.md"]);
     r.click(Role::ColumnHeader, "Länge des Namens", 0);
     assert_eq!(r.names(0), ["..", "docs", "pics", "long-name.md", "n.txt"]);
-    cmd(&mut r, "cm_SrcSortByCol2");
+    typed(&mut r, "cm_SrcSortByCol2");
     assert_eq!(r.app.panels[0].sort, (10, false));
-    cmd(&mut r, "cm_SrcSortByCol1");
+    typed(&mut r, "cm_SrcSortByCol1");
     assert_eq!(r.app.panels[0].sort.0, 0);
-    cmd(&mut r, "cm_SrcLong");
+    typed(&mut r, "cm_SrcLong");
     assert_eq!(r.app.panels[0].mode, 0);
-    cmd(&mut r, "OPENCUSTOMVIEW maße");
+    typed(&mut r, "OPENCUSTOMVIEW maße");
     assert_eq!(r.app.panels[0].mode, 4);
-    cmd(&mut r, "cm_SrcLong");
+    typed(&mut r, "cm_SrcLong");
 
     // a view mode: these columns, biggest file last, a black tab with a picture
-    cmd(&mut r, "cm_SrcViewModeList");
+    typed(&mut r, "cm_SrcViewModeList");
     assert!(matches!(&r.app.dlg, Dlg::Choice { title, .. } if title == "Ansicht"));
     r.key(Key::Escape, NONE);
     r.app.conf_open("modus");
@@ -3248,14 +3199,14 @@ fn own_columns_view_modes_and_rules() {
     let want = ["Bilder", "6", "3", "", "-name", "1", "", "", "", "", "2"];
     assert_eq!(win(&r).set.recs("modes")[1], want.map(String::from));
     r.click(Role::Button, "OK", 0);
-    cmd(&mut r, "cm_SrcViewMode1");
+    typed(&mut r, "cm_SrcViewMode1");
     let p = &r.app.panels[0];
     assert_eq!((p.mode, p.sort, p.x.vmode, p.x.cols), (4, (2, false), 1, 0));
     assert_eq!(r.names(0), ["..", "docs", "pics", "long-name.md", "n.txt"]);
-    cmd(&mut r, "cm_SrcViewMode7");
+    typed(&mut r, "cm_SrcViewMode7");
     assert!(r.said().1.contains("Ansicht"));
-    cmd(&mut r, "cm_SrcViewMode0");
-    cmd(&mut r, "cm_SrcLong");
+    typed(&mut r, "cm_SrcViewMode0");
+    typed(&mut r, "cm_SrcLong");
     assert_eq!((r.app.panels[0].mode, r.app.panels[0].x.vmode), (0, 0));
 
     // a rule: folders with pictures get that mode
@@ -3281,7 +3232,7 @@ fn own_columns_view_modes_and_rules() {
     r.go(0, "pics");
     assert_eq!((r.app.panels[0].mode, r.app.panels[0].x.vmode), (4, 1));
     assert_eq!(r.names(0), ["..", "a.jpg", "bb.jpg"]);
-    cmd(&mut r, "cm_ToggleAutoViewModeSwitch");
+    typed(&mut r, "cm_ToggleAutoViewModeSwitch");
     assert!(!r.app.panels[0].list.views.auto);
 
     // deleting the columns leaves the mode with the list as it is
@@ -3308,16 +3259,6 @@ fn own_columns_view_modes_and_rules() {
 #[test]
 fn look_settings_reach_the_lists() {
     let mut r = Rig::plain("look", &[("a.txt", "1"), ("b.md", "22"), ("run.exe", ""), ("sub/x", "")]);
-    fn low(r: &mut Rig, label: &str) {
-        let b = *r.all(Role::Button, label).last().unwrap_or_else(|| panic!("no button {label:?}"));
-        r.act(b.0, Action::Click, None);
-    }
-    fn win(r: &Rig) -> &conf::Win {
-        match &r.app.dlg {
-            Dlg::Options(w) => w,
-            _ => panic!("the settings are not open"),
-        }
-    }
     // bigger icons make higher rows
     r.set("symbole.groesse", "32x32");
     assert_eq!((r.app.opts.m.icon, r.app.opts.m.row), (32.0, 33.0));
@@ -3369,19 +3310,11 @@ fn look_settings_reach_the_lists() {
 fn own_menu_keys_history_and_dragging() {
     let mut r =
         Rig::plain("wired", &[("a.txt", "1"), ("b.txt", "22"), ("c.txt", "333"), ("sub/deep/x", ""), ("to/", "")]);
-    fn low(r: &mut Rig, label: &str) {
-        let b = *r.all(Role::Button, label).last().unwrap_or_else(|| panic!("no button {label:?}"));
-        r.act(b.0, Action::Click, None);
-    }
     fn win(r: &mut Rig) -> &mut conf::Win {
         match &mut r.app.dlg {
             Dlg::Options(w) => w,
             _ => panic!("the settings are not open"),
         }
-    }
-    fn cmd(r: &mut Rig, line: &str) {
-        r.text(line);
-        r.key(Key::Enter, NONE);
     }
     /// Press at `from`, move to `to`; the button stays down.
     fn drag(r: &mut Rig, from: Pos2, to: Pos2) {
@@ -3466,7 +3399,7 @@ fn own_menu_keys_history_and_dragging() {
     // an alias stands for a command in the command line
     r.app.set.set_recs("alias", &[vec!["alle".to_string(), "cm_SelectAll".to_string()]]);
     r.app.opts_changed();
-    cmd(&mut r, "alle");
+    typed(&mut r, "alle");
     assert!(r.marked(0).contains(&"c.txt"));
     r.mark(&[]);
 
@@ -3478,10 +3411,10 @@ fn own_menu_keys_history_and_dragging() {
         let w = crate::form::state::<crate::lists::ListWin>(&mut r.app.dlg).expect("a list to choose from");
         w.rows.iter().map(|o| o.rsplit(SEP).next().unwrap_or("").to_string()).collect::<Vec<_>>()
     };
-    cmd(&mut r, "cm_DirectoryHistory");
+    typed(&mut r, "cm_DirectoryHistory");
     assert_eq!(options(&mut r)[..2], ["to", "deep"]);
     r.key(Key::Escape, NONE);
-    cmd(&mut r, "cm_DirectoryHistoryNoThinning");
+    typed(&mut r, "cm_DirectoryHistoryNoThinning");
     assert_eq!(options(&mut r)[..3], ["to", "deep", "sub"]);
     r.key(Key::Escape, NONE);
     assert!(r.app.x.often.iter().any(|o| o.0 == r.p("sub/deep") && o.1 == 1));
@@ -4001,11 +3934,6 @@ fn packers_and_the_pack_window() {
         ("tmp/", ""),
     ];
     let mut r = Rig::plain("arch", &files);
-    // the lowest control with these words: the one of the window in front
-    fn last(r: &mut Rig, role: Role, label: &str) {
-        let b = *r.all(role, label).last().unwrap_or_else(|| panic!("no {role:?} {label:?}"));
-        r.act(b.0, Action::Click, None);
-    }
     fn side(r: &mut Rig, i: usize) {
         if r.app.active != i {
             r.key(Key::Tab, NONE);
@@ -4243,16 +4171,6 @@ fn packers_and_the_pack_window() {
 fn thumbnails_their_store_and_viewer_programs() {
     let mut r = Rig::plain("thumbs", &[("in/note.txt", "hello\nworld\n"), ("out/", "")]);
     image::RgbaImage::new(40, 20).save(r.p("in/pic.png")).unwrap();
-    fn last(r: &mut Rig, role: Role, label: &str) {
-        let b = *r.all(role, label).last().unwrap_or_else(|| panic!("no {role:?} {label:?}"));
-        r.act(b.0, Action::Click, None);
-    }
-    fn win(r: &Rig) -> &conf::Win {
-        match &r.app.dlg {
-            Dlg::Options(w) => w,
-            _ => panic!("the settings are not open"),
-        }
-    }
     // frames until the thread that makes the pictures, or a program that was started, got there
     fn until(r: &mut Rig, what: &str, done: impl Fn(&Rig) -> bool) {
         let t = Instant::now();
@@ -4448,7 +4366,9 @@ fn buttons_of_ones_own_and_bar_files() {
     let sep = std::path::MAIN_SEPARATOR;
     assert_eq!(r.app.fill("%P%N \"%P%N\"").unwrap(), format!("\"{dir}{sep}a b.txt\" \"{dir}{sep}a b.txt\""));
     let list = r.app.fill("%UF").unwrap();
-    let text = std::fs::read_to_string(list.trim_matches('"')).unwrap();
+    let list = Path::new(list.trim_matches('"'));
+    let text = std::fs::read_to_string(list).unwrap();
+    std::fs::remove_dir_all(list.parent().unwrap()).unwrap(); // else it stays for the program it was made for
     assert_eq!(text.lines().collect::<Vec<_>>(), ["a b.txt", "c.txt"]);
     // a command of one's own, by its name; one that calls itself ends with a message
     r.app.bars[2] = vec![
@@ -4544,10 +4464,6 @@ fn buttons_of_ones_own_and_bar_files() {
 fn panes_trees_and_switches() {
     let mut r =
         Rig::plain("panes", &[("sub/deep/", ""), ("sub/x.txt", "x"), ("other/", ""), ("a.txt", "a"), ("b.txt", "b")]);
-    fn cmd(r: &mut Rig, line: &str) {
-        r.app.command(line);
-        r.settle();
-    }
     let width = |r: &Rig, i: usize| r.app.x.rects[i].map_or(0.0, |q| q.width());
     // a place on the line below the buttons that stand on it
     let line = |r: &Rig| {
@@ -4718,10 +4634,6 @@ fn ftp_further_commands() {
     ]);
     let mut r = Rig::plain("ftpmore", &[("down/", "")]);
     r.go(1, "down");
-    fn cmd(r: &mut Rig, line: &str) {
-        r.app.command(line);
-        r.settle();
-    }
     let log = r.p("ftp.log");
     let talk = || std::fs::read_to_string(&log).unwrap_or_default();
     let recs = |r: &Rig| r.app.set.recs("ftplist");
@@ -4866,4 +4778,30 @@ fn the_cross_in_the_title_closes_a_window() {
         r.settle();
         assert!(r.calm(), "{name}");
     }
+}
+
+#[test]
+fn escape_cancels_the_work_in_the_wait_window() {
+    let mut r = Rig::plain("busy-escape", &[("a.txt", "")]);
+    let stopped = |r: &Rig| r.app.busy.as_ref().is_none_or(|b| b.stop.load(Ordering::Relaxed));
+    r.app.command("cm_SysInfo");
+    r.settle();
+    assert!(!r.calm());
+    // the work begins in the frame of the Escape that is still meant for the window before it
+    r.app.dlg = Dlg::None;
+    r.app.spawn("Test", |stop, _| {
+        while !stop.load(Ordering::Relaxed) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        Out::Msg(String::new(), String::new(), false)
+    });
+    r.key(Key::Escape, NONE);
+    assert!(!stopped(&r) && r.sees(Role::Button, "Abbrechen"));
+    // a click beside the window ends nothing
+    r.mouse(pos2(5.0, 5.0), PointerButton::Primary, 1);
+    assert!(!stopped(&r));
+    r.key(Key::Escape, NONE);
+    assert!(stopped(&r));
+    r.wait();
+    assert!(r.calm());
 }

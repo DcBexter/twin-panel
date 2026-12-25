@@ -20,13 +20,7 @@ pub fn encode(kind: Kind, name: &str, data: &[u8]) -> String {
 
 /// A MIME part: base64 lines of at most 76 characters, with the headers.
 fn encode_mime(name: &str, data: &[u8]) -> String {
-    let body: String = data
-        .chunks(3)
-        .flat_map(|c| {
-            let v = six_bits(c);
-            (0..4).map(move |i| if i <= c.len() { B64.as_bytes()[v[i]] as char } else { '=' })
-        })
-        .collect();
+    let body = crate::ftp::base64(data);
     let mut s = format!(
         "MIME-Version: 1.0\r\nContent-Type: application/octet-stream; name=\"{name}\"\r\n\
          Content-Transfer-Encoding: base64\r\nContent-Disposition: attachment; filename=\"{name}\"\r\n\r\n"

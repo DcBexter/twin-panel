@@ -56,12 +56,6 @@ pub fn or_stopped<T>(stop: &AtomicBool, r: io::Result<T>) -> io::Result<T> {
     r.or_else(|e| stopped(stop).and(Err(e)))
 }
 
-pub fn say(note: &Mutex<String>, s: impl ToString) {
-    if let Ok(mut n) = note.lock() {
-        *n = s.to_string();
-    }
-}
-
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
     Zip,
@@ -845,7 +839,7 @@ pub fn tar_write(
 ) -> io::Result<()> {
     for (path, name, is_dir) in items {
         stopped(stop)?;
-        say(note, path.display());
+        crate::extra::say(note, path.display());
         let md = fs::symlink_metadata(path)?;
         let secs =
             md.modified().ok().and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
@@ -1618,7 +1612,6 @@ struct Copied {
 }
 
 static CACHE: Mutex<Vec<Copied>> = Mutex::new(Vec::new());
-static DIRS: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 static PASS: Mutex<Vec<(PathBuf, String)>> = Mutex::new(Vec::new());
 
 pub fn key(arc: &Path) -> (Option<SystemTime>, u64) {
@@ -1647,31 +1640,13 @@ pub fn pass_set(arc: &Path, pw: &str) {
     }
 }
 
-/// Notes a folder with copies that goes at the end of the program.
-pub fn temp_dir(dir: &Path) {
-    if let Ok(mut d) = DIRS.lock() {
-        if !d.iter().any(|x| x == dir) {
-            d.push(dir.to_path_buf());
-        }
-    }
-}
-
-/// Removes the copies; for the end of the program.
-pub fn cleanup() {
-    if let Ok(mut d) = DIRS.lock() {
-        for dir in d.drain(..) {
-            let _ = fs::remove_dir_all(dir);
-        }
-    }
-}
-
 /// Forgets the copy of an archive that was changed.
 pub fn forget(arc: &Path) {
     if let Ok(mut c) = CACHE.lock() {
         c.retain(|c| {
             if c.arc == arc {
                 // a reader that is still at it keeps the file; it goes at the end of the program
-                let _ = c.zip.parent().map(fs::remove_dir_all);
+                c.zip.parent().into_iter().for_each(crate::ftptemp::arc_clear);
             }
             c.arc != arc
         });
@@ -1728,12 +1703,9 @@ pub fn prepare(arc: &Path, conf: &Conf, stop: &AtomicBool, note: &Mutex<String>)
             Err(_) => {}
         }
     }
-    say(note, arc.display());
-    let base = conf.temp.clone().unwrap_or_else(std::env::temp_dir);
-    fs::create_dir_all(&base)?;
+    crate::extra::say(note, arc.display());
     // a folder of its own that nobody else can look into: what was locked lies open in it
-    let dir = crate::ftptemp::private_dir("twin-panel-arc-", Some(base.as_ref()))?.keep();
-    temp_dir(&dir);
+    let dir = crate::ftptemp::arc_dir(crate::ftptemp::READ, conf.temp.as_deref())?;
     let (zip, tmp) = (dir.join("copy.zip"), dir.join("files"));
     let k = key(arc);
     let res = convert((arc, kind), conf, (&zip, &tmp), stop, note);
@@ -1746,7 +1718,7 @@ pub fn prepare(arc: &Path, conf: &Conf, stop: &AtomicBool, note: &Mutex<String>)
             Ok(zip)
         }
         Err(e) => {
-            let _ = fs::remove_dir_all(&dir);
+            crate::ftptemp::arc_clear(&dir);
             // a password that did not help is asked for again
             pass_set(arc, "");
             Err(e)
@@ -1905,8 +1877,15 @@ fn entry_name(p: &Path, b: &Path, base: &Path, short_base: &Path, paths: bool) -
 }
 
 /// The files and folders a packing run takes: (path, name in the archive, folder).
-/// `short`: the names are the short (8.3) ones, where the system keeps such.
-pub fn items(srcs: &[PathBuf], paths: bool, recurse: bool, nobase: bool, short: bool) -> Vec<(PathBuf, String, bool)> {
+/// `short`: the names are the short (8.3) ones, where the system keeps such. A folder that cannot be listed is an error:
+/// an archive without what it holds would pass for whole.
+pub fn items(
+    srcs: &[PathBuf],
+    paths: bool,
+    recurse: bool,
+    nobase: bool,
+    short: bool,
+) -> io::Result<Vec<(PathBuf, String, bool)>> {
     let mut out = Vec::new();
     for src in srcs {
         let is_dir = fs::symlink_metadata(src).is_ok_and(|m| m.is_dir());
@@ -1923,21 +1902,21 @@ pub fn items(srcs: &[PathBuf], paths: bool, recurse: bool, nobase: bool, short: 
             }
             let name = entry_name(p, &brief_path(p, short), &base, &short_base, paths);
             out.push((p.to_path_buf(), name.replace('\\', "/"), d));
-        });
+        })?;
     }
-    out
+    Ok(out)
 }
 
 /// A file or folder with the time and size it had.
 pub type Seen = (PathBuf, crate::extra::Stamp);
 
 /// All that `srcs` hold now: whether they are still the same before they are deleted.
-pub fn seen(srcs: &[PathBuf]) -> Vec<Seen> {
+pub fn seen(srcs: &[PathBuf]) -> io::Result<Vec<Seen>> {
     let stamp = |p: &Path, dir| if dir { None } else { crate::extra::stamp(p) };
     let mut v: Vec<Seen> =
-        items(srcs, true, true, false, false).into_iter().map(|(p, _, d)| (p.clone(), stamp(&p, d))).collect();
+        items(srcs, true, true, false, false)?.into_iter().map(|(p, _, d)| (p.clone(), stamp(&p, d))).collect();
     v.sort();
-    v
+    Ok(v)
 }
 
 /// Whether the own code does the packing; else a packer program.
@@ -1980,7 +1959,7 @@ pub fn unpack_shows(arc: &Path, conf: &Conf) -> bool {
 }
 
 /// The names of a packing run as its program takes them, seen from the folder `cwd`.
-fn line_names(req: &Req, cwd: &Path, short: bool) -> Vec<String> {
+fn line_names(req: &Req, cwd: &Path, short: bool) -> io::Result<Vec<String>> {
     let s = |p: &Path| p.text();
     if req.paths {
         let keep = |p: &&PathBuf| req.recurse || !fs::symlink_metadata(p).is_ok_and(|m| m.is_dir());
@@ -1993,10 +1972,10 @@ fn line_names(req: &Req, cwd: &Path, short: bool) -> Vec<String> {
             true => format!(".{MAIN_SEPARATOR}{n}"),
             false => n,
         };
-        req.srcs.iter().filter(keep).map(name).map(safe).collect()
+        Ok(req.srcs.iter().filter(keep).map(name).map(safe).collect())
     } else {
         // without folders in the names: every file by its whole path
-        items(&req.srcs, false, req.recurse, false, false).iter().map(|i| s(&i.0)).collect()
+        Ok(items(&req.srcs, false, req.recurse, false, false)?.iter().map(|i| s(&i.0)).collect())
     }
 }
 
@@ -2039,7 +2018,7 @@ pub fn pack_line(req: &Req, conf: &Conf) -> io::Result<Line> {
         _ => false,
     };
     let s = |p: &Path| p.text();
-    let names = line_names(req, &cwd, short);
+    let names = line_names(req, &cwd, short)?;
     let (l, pw, vol) = (req.how.level.unwrap_or(6).clamp(0, 9) as usize, &req.how.pass, req.volume);
     let verb = |add: &str, mv: &str| Some(if req.mv { mv } else { add }.to_string());
     let has_pw = !pw.is_empty();
@@ -2144,9 +2123,9 @@ pub fn pack_line(req: &Req, conf: &Conf) -> io::Result<Line> {
 /// Packs, by the own code or a program. The packed files stay: a program that moves removes them
 /// itself, and after the own way the caller does.
 pub fn pack(req: &Req, conf: &Conf, stop: &AtomicBool, note: &Mutex<String>) -> io::Result<()> {
-    say(note, req.arc.display());
+    crate::extra::say(note, req.arc.display());
     if own_way(req, conf) {
-        let mut add = items(&req.srcs, req.paths, req.recurse, req.nobase, conf.short_zip && req.kind == Kind::Zip);
+        let mut add = items(&req.srcs, req.paths, req.recurse, req.nobase, conf.short_zip && req.kind == Kind::Zip)?;
         for a in &mut add {
             a.1.insert_str(0, &req.how.prefix);
         }
@@ -2154,7 +2133,7 @@ pub fn pack(req: &Req, conf: &Conf, stop: &AtomicBool, note: &Mutex<String>) -> 
         return crate::arcedit::change((&req.arc, req.kind), conf, &c, &req.how, stop, note);
     }
     let newest = match req.how.newest {
-        true => items(&req.srcs, false, true, false, false)
+        true => items(&req.srcs, false, true, false, false)?
             .iter()
             .filter_map(|i| fs::metadata(&i.0).ok()?.modified().ok())
             .max(),
@@ -2582,7 +2561,7 @@ mod tests {
         // what the tick boxes of the pack window make of the names
         let list = |paths, recurse, nobase| {
             let mut n: Vec<String> =
-                items(&[d.join("src")], paths, recurse, nobase, false).into_iter().map(|i| i.1).collect();
+                items(&[d.join("src")], paths, recurse, nobase, false).unwrap().into_iter().map(|i| i.1).collect();
             n.sort();
             n
         };

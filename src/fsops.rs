@@ -2,6 +2,8 @@
 use crate::mech;
 use crate::pack::oe;
 use crate::raw::{self, At, Raw};
+#[cfg(windows)]
+use crate::sys::wide;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::OsString;
 use std::io::{self, Read, Write};
@@ -15,7 +17,7 @@ use zip::write::SimpleFileOptions;
 mod filejob;
 pub(crate) use filejob::BARE;
 pub use filejob::{case_only, same_data, say, Way, APPEND, RESUME};
-use filejob::{Found, Made, Order, Worker};
+use filejob::{Found, Made, Order, Ran, Said, Worker};
 
 #[derive(Clone, Default)]
 pub struct Entry {
@@ -505,24 +507,28 @@ fn place_of(ar: &Zip, cp: Option<u32>, name: &str) -> Option<usize> {
         .find(|i| ar.by_index_data(*i).ok().and_then(|f| zname(&f, cp)).is_some_and(|n| n.replace('\\', "/") == name))
 }
 
-pub fn walk(p: &Path, f: &mut dyn FnMut(&Path, bool)) {
+/// Calls `f` for `p` and all below it. A folder that cannot be listed does not stop the others; the first one is the
+/// error.
+pub fn walk(p: &Path, f: &mut dyn FnMut(&Path, bool)) -> io::Result<()> {
     // ponytail: links are not followed; a linked folder is treated as one file
     let is_dir = fs::symlink_metadata(p).map(|m| m.is_dir()).unwrap_or(false);
-    walk_from(p, is_dir, f);
+    walk_from(p, is_dir, f)
 }
 
 /// The entries of a listing already say whether they are folders; asking for each one again
 /// opens every file on Windows.
-fn walk_from(p: &Path, is_dir: bool, f: &mut dyn FnMut(&Path, bool)) {
+fn walk_from(p: &Path, is_dir: bool, f: &mut dyn FnMut(&Path, bool)) -> io::Result<()> {
     f(p, is_dir);
+    let mut res = Ok(());
     if is_dir {
-        if let Ok(rd) = fs::read_dir(p) {
-            for e in rd.flatten() {
-                let sub = e.file_type().is_ok_and(|t| t.is_dir());
-                walk_from(&e.path(), sub, f);
-            }
+        let named = |e: io::Error| io::Error::new(e.kind(), format!("{}: {e}", p.display()));
+        for e in fs::read_dir(p).map_err(named)? {
+            let e = e.map_err(named)?;
+            let sub = e.file_type().is_ok_and(|t| t.is_dir());
+            res = res.and(walk_from(&e.path(), sub, f));
         }
     }
+    res
 }
 
 /// (files, folders, bytes) below a path. Links are not followed.
@@ -574,30 +580,10 @@ extern "system" {
 }
 
 #[cfg(windows)]
-#[link(name = "shell32")]
-extern "system" {
-    fn ShellExecuteW(
-        hwnd: isize,
-        verb: *const u16,
-        file: *const u16,
-        params: *const u16,
-        dir: *const u16,
-        show: i32,
-    ) -> isize;
-    fn SHObjectProperties(hwnd: isize, kind: u32, name: *const u16, page: *const u16) -> i32;
-}
-
-#[cfg(windows)]
 #[link(name = "mpr")]
 extern "system" {
     fn WNetConnectionDialog(hwnd: isize, kind: u32) -> u32;
     fn WNetDisconnectDialog(hwnd: isize, kind: u32) -> u32;
-}
-
-#[cfg(windows)]
-fn wide(s: impl AsRef<std::ffi::OsStr>) -> Vec<u16> {
-    use std::os::windows::ffi::OsStrExt;
-    s.as_ref().encode_wide().chain([0]).collect()
 }
 
 #[cfg(windows)]
@@ -690,11 +676,10 @@ pub fn worth_a_try(dir: &Path) -> bool {
 
 #[cfg(windows)]
 fn label(p: &Path) -> String {
-    use std::os::windows::ffi::OsStrExt;
     let Some(root) = p.ancestors().last() else {
         return String::new();
     };
-    let w: Vec<u16> = root.as_os_str().encode_wide().chain([0]).collect();
+    let w = wide(root);
     let mut buf = [0u16; 261];
     let null = std::ptr::null_mut();
     let ok =
@@ -808,7 +793,7 @@ fn leads_up(link: &Path) -> bool {
 }
 
 /// How many files of a branch view are read on the spot; the rest is read beside the window's work.
-pub const BRANCH_FIRST: usize = 20_000;
+pub const BRANCH_FIRST: usize = if cfg!(test) { 50 } else { 20_000 };
 /// ponytail: a list ends at two million files, about half a gigabyte of memory
 pub const BRANCH_MOST: usize = 2_000_000;
 
@@ -925,16 +910,20 @@ pub fn parse_stamp(s: &str) -> Option<SystemTime> {
     Some(chrono::Local.from_local_datetime(&t).single()?.into())
 }
 
-pub fn set_mtime(path: &Path, t: SystemTime) -> io::Result<()> {
+/// A file or folder, opened to change its times.
+pub fn open_for_times(path: &Path) -> io::Result<fs::File> {
     #[cfg(windows)]
-    let f = {
+    {
         use std::os::windows::fs::OpenOptionsExt;
         // only the right to change attributes, and folders too
-        fs::File::options().access_mode(0x100).custom_flags(0x0200_0000).open(path)?
-    };
+        fs::File::options().access_mode(0x100).custom_flags(0x0200_0000).open(path)
+    }
     #[cfg(not(windows))]
-    let f = if path.is_dir() { fs::File::open(path)? } else { fs::File::options().write(true).open(path)? };
-    f.set_modified(t)
+    fs::File::options().read(path.is_dir()).write(!path.is_dir()).open(path)
+}
+
+pub fn set_mtime(path: &Path, t: SystemTime) -> io::Result<()> {
+    open_for_times(path)?.set_modified(t)
 }
 
 /// Names the drive `p` lies on. Only Windows has one call for this.
@@ -959,14 +948,7 @@ pub fn set_label(p: &Path, name: &str) -> io::Result<()> {
 /// Sends a file to the printer the system's way.
 pub fn print(path: &Path) -> io::Result<()> {
     #[cfg(windows)]
-    {
-        let null = std::ptr::null();
-        let r = unsafe { ShellExecuteW(0, wide("print").as_ptr(), wide(path).as_ptr(), null, null, 0) };
-        if r <= 32 {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(())
-    }
+    return crate::sys::shell("print", path, 0);
     #[cfg(not(windows))]
     Command::new("lp").arg(path).spawn().map(|_| ())
 }
@@ -1017,11 +999,7 @@ pub fn share(on: bool, path: &Path, de: bool) -> io::Result<()> {
     #[cfg(windows)]
     {
         let _ = on;
-        let page = wide(if de { "Freigabe" } else { "Sharing" });
-        if unsafe { SHObjectProperties(0, 2, wide(path).as_ptr(), page.as_ptr()) } == 0 {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(())
+        crate::sys::props(path, Some(if de { "Freigabe" } else { "Sharing" }))
     }
     #[cfg(target_os = "macos")]
     {
@@ -1135,6 +1113,10 @@ impl Task {
             | Task::MkDir(p)
             | Task::DirLike { dst: p, .. }
             | Task::DirTime { dst: p, .. }
+            | Task::Delete { path: p, .. }
+            | Task::Extract { dst: p, .. }
+            | Task::Folder { dst: p, .. }
+            | Task::FolderEnd { dst: p, .. }
             | Task::RmDir(p) => Some(p),
             _ => None,
         }
@@ -1244,6 +1226,28 @@ enum Over {
     Name(PathBuf),
     /// the target gets another name
     Aside,
+}
+
+/// What the rule `rule` (see `Plan::over`) says about a target that exists, for a source of this size and time.
+fn over(rule: u8, src: (u64, Option<SystemTime>), dst: &Path) -> Over {
+    let Ok(dm) = fs::symlink_metadata(dst) else {
+        return Over::Ask;
+    };
+    let older = matches!((dm.modified(), src.1), (Ok(d), Some(s)) if d < s);
+    let write = match rule {
+        3 | 8 => older,
+        6 => src.0 > dm.len(),
+        7 => src.0 < dm.len(),
+        2 => false,
+        _ => true,
+    };
+    match rule {
+        0 => Over::Ask,
+        _ if !write => Over::Leave,
+        4 => Over::Name(free_name(dst)),
+        5 | 8 => Over::Aside,
+        _ => Over::Write,
+    }
 }
 
 /// The question a file calls for (its number for `Job::why`), and whether it is put. `over`: it is about
@@ -1469,8 +1473,56 @@ fn set_unix_mode(p: &Path, mode: Option<u32>) {
     let _ = (p, mode);
 }
 
-/// An entry with more bytes than this is unpacked beside the window's own work.
-const BIG: u64 = 4 << 20;
+/// The archive a job unpacks. While the thread works, the thread has it.
+struct Unpack {
+    /// the ZIP file (for another format its copy)
+    zip: Zip,
+    pass: Option<String>,
+    /// the folder it is unpacked into: nothing below it may be reached through a link
+    root: PathBuf,
+    /// what is left to do for the new folders once their files are in them
+    ends: Vec<Task>,
+}
+
+impl Unpack {
+    /// Unpacks the entry `i` to `dst`, where nothing is or what is there may be replaced.
+    fn file(&mut self, i: usize, dst: &Path, broken: bool, ctl: &filejob::Ctl) -> io::Result<()> {
+        let size = self.zip.by_index_data(i).map_err(oe)?.size();
+        ctl.bytes.fetch_add(size, Ordering::Relaxed);
+        unpack_entry(&mut self.zip, i, self.pass.as_deref(), dst, broken, &ctl.stop)
+    }
+
+    /// A folder of the archive; one that is new gets its time and rights once its files are in it.
+    fn folder(&mut self, index: usize, dst: &Path) -> io::Result<()> {
+        if through_link(&self.root, dst) {
+            return Err(oe(LINKED));
+        }
+        let new = !dst.exists();
+        fs::create_dir_all(dst)?;
+        if new {
+            self.ends.push(Task::FolderEnd { index, dst: dst.to_path_buf() });
+        }
+        Ok(())
+    }
+
+    fn folder_end(&self, index: usize, dst: &Path) -> io::Result<()> {
+        let f = self.zip.by_index_data(index).map_err(oe)?;
+        if let Some(t) = f.last_modified().and_then(zip_time) {
+            let _ = set_mtime(dst, t);
+        }
+        set_unix_mode(dst, f.unix_mode());
+        Ok(())
+    }
+
+    /// Size and time of an entry.
+    fn info(&self, index: usize) -> Option<(u64, Option<SystemTime>)> {
+        let f = self.zip.by_index_data(index).ok()?;
+        Some((f.size(), f.last_modified().and_then(zip_time)))
+    }
+}
+
+const LINKED: &str = "a link of the archive is in the way";
+const NOT_OPEN: &str = "archive not open";
 
 /// Unpacks one entry: into a new file beside `dst`, which takes its name once it is whole.
 /// `broken`: a file whose data is damaged stays as far as it came.
@@ -1590,14 +1642,9 @@ pub struct Job {
     cleared: Option<(PathBuf, bool)>,
     /// what the administrator could do about the failure that is asked about
     refused: Option<crate::admin::Op>,
-    zipr: Option<Zip>,
+    pack: Option<Unpack>,
     /// how many files were left out so far
     pub left_out: usize,
-    pub zopt: ZipOpt,
-    /// unpacking: the ZIP file that is read (for another format its copy)
-    zip_at: PathBuf,
-    /// the folder an unpacking run writes into: nothing below it may be reached through a link
-    unpack_root: Option<PathBuf>,
     /// the kind of work: 0 copy, 1 move, 2 delete, 3 pack, 4 unpack
     pub what: u8,
     pub t0: Option<Instant>,
@@ -1696,9 +1743,7 @@ impl Job {
         let (only, paths, cp) = (plan.only.clone(), plan.paths, plan.cp.or_else(|| zip_cp(zip)));
         let mut job = Job { what: 4, plan, ..Default::default() };
         let ar = open_zip(zip)?;
-        job.zip_at = crate::pack::resolve(zip)?;
-        job.zopt.pass = crate::pack::pass(zip).unwrap_or_default();
-        job.unpack_root = Some(dst.to_path_buf());
+        let (pass, root) = (crate::pack::pass(zip).filter(|p| !p.is_empty()), dst.to_path_buf());
         let mut bytes = 0;
         // links come last: no file of the archive can be written through one
         let mut links = Vec::new();
@@ -1736,7 +1781,7 @@ impl Job {
         job.tasks.extend(links);
         job.left_out = left;
         job.size = Some((0, bytes));
-        job.zipr = Some(ar);
+        job.pack = Some(Unpack { zip: ar, pass, root, ends: vec![] });
         Ok(job.start(title))
     }
 
@@ -1763,11 +1808,16 @@ impl Job {
                 continue;
             };
             let to = dst.as_deref().filter(|d| d.exists());
+            let mut res = Ok(());
             if let Some((d, n)) = to.and_then(|d| Some((d.parent()?, d.file_name()?.to_str()?))) {
-                let _ = crate::tools::set_note(d, n, &text);
+                res = crate::tools::set_note(d, n, &text);
             }
-            if fs::symlink_metadata(&src).is_err() {
-                let _ = crate::tools::set_note(dir, name, "");
+            // a comment that did not arrive stays where it was
+            if res.is_ok() && fs::symlink_metadata(&src).is_err() {
+                res = crate::tools::set_note(dir, name, "");
+            }
+            if let Err(e) = res {
+                self.errors.push(format!("{}: {e}", src.display()));
             }
         }
     }
@@ -1850,65 +1900,23 @@ impl Job {
         self.add = add;
     }
 
-    /// Whether `path` may be replaced; `None` = the person is asked first. `set` = the window has decided already
-    /// (true = replace, false = leave): then only a protected file is asked about. A protected one is opened up.
-    fn may_as(&mut self, path: &Path, del: bool, set: Option<bool>) -> Option<bool> {
-        let yes = self.asked(path, del, set);
-        let [ro, _, hid, sys] = get_attrs(path);
-        if yes == Some(true) && (ro || hid || sys) && !path.is_dir() {
-            // such a file can not be written over as it is
-            let _ = set_attrs(path, [Some(false), None, Some(false), Some(false)]);
-        }
-        yes
+    /// What the job has been told so far.
+    fn said(&self) -> Said {
+        Said { conf: self.conf, plan: self.plan.clone(), all: self.all }
     }
 
-    /// As `may_as`, but the file stays as it is. With `del` the question is whether it is deleted for good.
+    /// Whether `path` may be replaced, or with `del` deleted for good; `None` = the person is asked first.
+    /// `set` as in `Said::may`.
     fn asked(&mut self, path: &Path, del: bool, set: Option<bool>) -> Option<bool> {
         let once = self.once.take();
-        let Ok(md) = fs::symlink_metadata(path) else {
-            return Some(true);
-        };
-        let [ro, _, hid, sys] = get_attrs(path);
-        let (mut c, free) = (self.conf, self.plan.hidsys && (ro || hid || sys));
-        if free {
-            (c.ask_readonly, c.ask_hidden) = (false, false);
-        }
         let again = !del && !self.twice.is_empty() && self.twice.get(&filejob::key(path)) == Some(&true);
-        let over = again || (!del && !free && c.ask_overwrite && set.is_none());
-        let (why, ask) = question(&c, path, md.is_dir(), del, [ro, hid, sys], over);
-        let all = self.all[why as usize].filter(|yes| !(again && *yes));
-        let yes = match set {
-            Some(false) => Some(false),
-            _ if ask => once.or(all),
-            _ => Some(true),
-        };
-        if yes.is_none() {
-            self.why = why;
-            self.ask = Some(path.to_path_buf());
-        }
-        yes
+        let yes = self.said().may(path, del, set, once, again);
+        self.or_ask(path, yes)
     }
 
-    /// What the window's rule says about a target that exists, for a source of this size and time.
-    fn over(&self, src: (u64, Option<SystemTime>), dst: &Path) -> Over {
-        let Ok(dm) = fs::symlink_metadata(dst) else {
-            return Over::Ask;
-        };
-        let older = matches!((dm.modified(), src.1), (Ok(d), Some(s)) if d < s);
-        let write = match self.plan.over {
-            3 | 8 => older,
-            6 => src.0 > dm.len(),
-            7 => src.0 < dm.len(),
-            2 => false,
-            _ => true,
-        };
-        match self.plan.over {
-            0 => Over::Ask,
-            _ if !write => Over::Leave,
-            4 => Over::Name(free_name(dst)),
-            5 | 8 => Over::Aside,
-            _ => Over::Write,
-        }
+    /// Puts the question where there is no answer yet.
+    fn or_ask<T>(&mut self, path: &Path, answer: Result<T, u8>) -> Option<T> {
+        answer.map_err(|why| (self.why, self.ask) = (why, Some(path.to_path_buf()))).ok()
     }
 
     /// Works for about `budget`; true when everything is finished.
@@ -1953,28 +1961,39 @@ impl Job {
     }
 
     /// Hands the next tasks to the thread in one go, as far as no question can come up before the first is done:
-    /// whatever has a target already is looked at here, one by one.
+    /// whatever has a target already, or is protected from being deleted, is looked at here, one by one.
     fn start_run(&mut self) -> bool {
-        let quiet = self.what < 2 && self.twice.is_empty() && !matches!(self.plan.over, 4..);
+        let quiet = self.what > 1 || (self.twice.is_empty() && !matches!(self.plan.over, 4..));
+        let said = self.said();
         let free = |t: &Task| match t {
             Task::Copy { dst, .. } => fs::symlink_metadata(dst).is_err(),
+            Task::Delete { path, trash } => *trash || said.deletes(path).is_some(),
+            Task::Extract { .. } | Task::Folder { .. } | Task::FolderEnd { .. } => self.pack.is_some(),
             t => t.place().is_some(),
         };
-        if std::mem::take(&mut self.alone) || !quiet || !self.tasks.front().is_some_and(free) {
+        // an answer is for the task in front alone
+        let alone = std::mem::take(&mut self.alone) || self.once.is_some();
+        if alone || !quiet || !self.tasks.front().is_some_and(free) {
             return false;
         }
+        (self.cleared, self.refused) = (None, None);
         let n = self.tasks.iter().take(self.run_len.max(RUN)).take_while(|t| t.place().is_some()).count();
         let tasks: Vec<Task> = self.tasks.drain(..n).collect();
         self.ahead = n;
-        let (conf, plan) = (self.conf, self.plan.clone());
-        self.work.start(Task::Run, move |ctl| filejob::run(tasks, &conf, &plan, ctl));
+        let pack = self.pack.take();
+        self.work.start(Task::Run, move |ctl| filejob::run(tasks, &said, pack, ctl));
         true
     }
 
     /// A run of tasks ended: the rest waits again, and the last one is looked at like one that ran alone.
-    fn ran(&mut self, r: filejob::Ran) {
+    fn ran(&mut self, r: Ran) {
         self.count_done();
         self.ahead = 0;
+        self.pack = r.pack;
+        if let Some(p) = &mut self.pack {
+            self.total += p.ends.len();
+            self.tasks.extend(p.ends.drain(..));
+        }
         // short after a stop: what is there already in a big folder must not send all the rest to and fro each time
         self.alone = r.last.is_none() && !r.rest.is_empty();
         self.run_len = if r.rest.is_empty() { (self.run_len.max(RUN) * 4).min(RUN << 8) } else { RUN };
@@ -1994,8 +2013,8 @@ impl Job {
     fn count_done(&mut self) {
         let did = std::mem::take(&mut *self.work.ctl.did.lock().unwrap_or_else(|e| e.into_inner()));
         self.ahead = self.ahead.saturating_sub(did.len());
-        for task in did {
-            self.settle(task, Ok(true), false);
+        for (task, skipped) in did {
+            self.settle(task, Ok(true), skipped);
         }
     }
 
@@ -2009,6 +2028,9 @@ impl Job {
         if self.ahead > 0 {
             self.count_done();
             self.current = self.work.ctl.at.lock().map(|p| p.display().to_string()).unwrap_or_default();
+        }
+        if let (4, Some(s)) = (self.what, &mut self.size) {
+            s.0 = self.work.ctl.bytes.load(Ordering::Relaxed);
         }
         if self.conf.precount && self.sum > 0 {
             self.size = Some((self.work.ctl.bytes.load(Ordering::Relaxed).min(self.sum), self.sum));
@@ -2037,6 +2059,7 @@ impl Job {
                 }
                 self.settle(task, Ok(true), false)
             }
+            Ok(Made::Skipped) => self.settle(task, Ok(true), true),
             Ok(Made::Note(text)) => {
                 self.errors.push(format!("{}: {text}", self.current));
                 self.kept = true;
@@ -2153,16 +2176,10 @@ impl Job {
                 let md = fs::metadata(src).ok()?;
                 (Some(src.clone()), dst, (md.len(), md.modified().ok()))
             }
-            Task::Extract { index, dst } => (None, dst, self.zip_info(*index)?),
+            Task::Extract { index, dst } => (None, dst, self.pack.as_ref()?.info(*index)?),
             _ => return None,
         };
         Some(Box::new(crate::overask::Pair::new(src, dst.clone(), info)))
-    }
-
-    /// Size and time of an entry of the archive that is unpacked.
-    fn zip_info(&mut self, index: usize) -> Option<(u64, Option<SystemTime>)> {
-        let f = self.zipr.as_ref()?.by_index_data(index).ok()?;
-        Some((f.size(), f.last_modified().and_then(zip_time)))
     }
 
     /// false = waiting for an answer, run the task again later.
@@ -2192,23 +2209,13 @@ impl Job {
             Task::Delete { path, trash } => self.run_delete(path, *trash),
             Task::Extract { index, dst } => self.run_extract(*index, dst),
             Task::Link { index, dst } => self.run_link(*index, dst),
-            Task::Folder { index, dst } => self.run_folder(*index, dst),
-            Task::FolderEnd { index, dst } => {
-                let f = self.zipr.as_ref().ok_or_else(|| oe("archive not open"))?.by_index_data(*index).map_err(oe)?;
-                if let Some(t) = f.last_modified().and_then(zip_time) {
-                    let _ = set_mtime(dst, t);
-                }
-                set_unix_mode(dst, f.unix_mode());
-                Ok(true)
-            }
+            // only the thread makes these, as long as it has an archive
+            Task::Folder { .. } | Task::FolderEnd { .. } => Err(oe(NOT_OPEN)),
         }
     }
 
     fn run_mkdir(&mut self, p: &Path) -> io::Result<bool> {
         self.current = p.text();
-        if self.unpack_root.as_deref().is_some_and(|r| through_link(r, p)) {
-            return Err(oe("a link of the archive is in the way"));
-        }
         fs::create_dir_all(p)?;
         Ok(true)
     }
@@ -2222,7 +2229,7 @@ impl Job {
             return Ok(true);
         }
         let info = self.source_info(src, dst, &md, mv)?;
-        let (to, aside, set) = match self.over(info, dst) {
+        let (to, aside, set) = match over(self.plan.over, info, dst) {
             Over::Leave => (dst.to_path_buf(), false, Some(false)),
             Over::Name(p) => (p, false, None),
             Over::Aside => (dst.to_path_buf(), true, None),
@@ -2317,12 +2324,7 @@ impl Job {
         let task = |trash| Task::Delete { path: path.to_path_buf(), trash };
         if trash {
             // the recycle bin takes everything without further questions
-            let no_bin = |e: trash::Error| match e.to_string() {
-                // the shell's reasons all name it: no bin on a network drive, the file is too big or lies too deep
-                s if s.contains("Recycle Bin") => oe(filejob::NO_BIN),
-                s => oe(s),
-            };
-            self.work.start(task(true), move |_| trash::delete(&p).map_err(no_bin).map(|()| Made::Done));
+            self.work.start(task(true), move |_| filejob::bin(&p).map(|()| Made::Done));
             return Ok(true);
         }
         let dir = fs::symlink_metadata(path)?.is_dir();
@@ -2339,30 +2341,15 @@ impl Job {
         Ok(true)
     }
 
-    /// Whether the entry of this time and size may go to `dst`, and under which name: None = the person is
-    /// asked first, Some(None) = it is left out.
+    /// As `Said::unpacks`, with the answer to an open question; None = the person is asked first.
     fn may_unpack(&mut self, index: usize, dst: &Path) -> io::Result<Option<Option<PathBuf>>> {
-        if self.unpack_root.as_deref().is_some_and(|r| through_link(r, dst)) {
-            return Err(oe("a link of the archive is in the way"));
-        }
-        let Ok(dm) = fs::symlink_metadata(dst) else { return Ok(Some(Some(dst.to_path_buf()))) };
-        if dm.is_dir() {
-            return Err(oe("a folder has this name already"));
-        }
-        let info = self.zip_info(index).unwrap_or_default();
-        let (to, forced) = match self.over(info, dst) {
-            Over::Leave => return Ok(Some(None)),
-            Over::Name(p) => (p, None),
-            Over::Aside => {
-                fs::rename(dst, free_name(dst))?;
-                (dst.to_path_buf(), None)
-            }
-            Over::Write => (dst.to_path_buf(), Some(true)),
-            Over::Ask => (dst.to_path_buf(), None),
-        };
-        Ok(self.may_as(&to, false, forced).map(|yes| yes.then_some(to)))
+        let (said, once) = (self.said(), self.once.take());
+        let pack = self.pack.as_ref().ok_or_else(|| oe(NOT_OPEN))?;
+        let to = said.unpacks(pack, index, dst, once)?;
+        Ok(self.or_ask(dst, to))
     }
 
+    /// Unpacks one file: what has to be asked is asked here, the rest is done by the thread.
     fn run_extract(&mut self, index: usize, dst: &Path) -> io::Result<bool> {
         self.current = dst.text();
         let dst = match self.may_unpack(index, dst)? {
@@ -2373,44 +2360,23 @@ impl Job {
             }
             Some(Some(p)) => p,
         };
-        let pass = Some(self.zopt.pass.clone()).filter(|p| !p.is_empty());
         let broken = self.conf.keep_broken;
-        let ar = self.zipr.as_mut().ok_or_else(|| oe("archive not open"))?;
-        let size = ar.by_index_data(index).map_err(oe)?.size();
-        if let Some(s) = &mut self.size {
-            s.0 += size;
-        }
-        if size < BIG {
-            return unpack_entry(ar, index, pass.as_deref(), &dst, broken, &AtomicBool::new(false)).map(|()| true);
-        }
-        let zip = self.zip_at.clone();
-        self.work.start(Task::Extract { index, dst: dst.clone() }, move |ctl| {
-            let mut ar = open_zip(&zip)?;
-            unpack_entry(&mut ar, index, pass.as_deref(), &dst, broken, &ctl.stop).map(|()| Made::Done)
+        let mut pack = self.pack.take().ok_or_else(|| oe(NOT_OPEN))?;
+        self.work.start(Task::Run, move |ctl| {
+            let res = pack.file(index, &dst, broken, ctl).map(|()| Made::Done);
+            let last = Some((Task::Extract { index, dst }, res));
+            Ok(Made::Ran(Box::new(Ran { last, rest: vec![], pack: Some(pack) })))
         });
         Ok(true)
-    }
-
-    /// A folder of the archive; one that is new gets its time and rights once its files are in it.
-    fn run_folder(&mut self, index: usize, dst: &Path) -> io::Result<bool> {
-        let new = !dst.exists();
-        let done = self.run_mkdir(dst)?;
-        if new {
-            self.tasks.push_back(Task::FolderEnd { index, dst: dst.to_path_buf() });
-            self.total += 1;
-        }
-        Ok(done)
     }
 
     /// Makes the symbolic link of an archive entry, once its target is checked to stay inside the folder.
     fn run_link(&mut self, index: usize, dst: &Path) -> io::Result<bool> {
         self.current = dst.text();
-        let root = self.unpack_root.clone().ok_or_else(|| oe("archive not open"))?;
-        let pass = Some(self.zopt.pass.as_str()).filter(|p| !p.is_empty());
-        let ar = self.zipr.as_mut().ok_or_else(|| oe("archive not open"))?;
+        let ar = self.pack.as_mut().ok_or_else(|| oe(NOT_OPEN))?;
         let mut target = String::new();
-        entry(ar, index, pass)?.take(LINK_MAX + 1).read_to_string(&mut target)?;
-        if target.len() as u64 > LINK_MAX || !link_inside(&root, dst, &target) {
+        entry(&mut ar.zip, index, ar.pass.as_deref())?.take(LINK_MAX + 1).read_to_string(&mut target)?;
+        if target.len() as u64 > LINK_MAX || !link_inside(&ar.root, dst, &target) {
             return Err(oe(format!("{target}: the link points outside the folder it is unpacked to, left out")));
         }
         let dst = match self.may_unpack(index, dst)? {
@@ -2436,7 +2402,7 @@ impl Job {
 #[cfg(test)]
 pub fn zip_up(srcs: &[PathBuf], zip: &Path, level: i64) {
     use crate::{arcedit, pack};
-    let c = arcedit::Change { add: pack::items(srcs, true, true, false, false), ..Default::default() };
+    let c = arcedit::Change { add: pack::items(srcs, true, true, false, false).unwrap(), ..Default::default() };
     let how = ZipOpt { level: Some(level), ..Default::default() };
     let (stop, note) = (AtomicBool::new(false), Default::default());
     arcedit::change((zip, pack::Kind::Zip), &pack::Conf::default(), &c, &how, &stop, &note).unwrap();
@@ -2593,7 +2559,7 @@ mod tests {
         }
         let pack = |rels: &[&str], zip: &Path, how: ZipOpt| {
             let srcs: Vec<PathBuf> = rels.iter().map(|r| base.join(r)).collect();
-            let add = crate::pack::items(&srcs, true, true, false, false);
+            let add = crate::pack::items(&srcs, true, true, false, false).unwrap();
             let c = crate::arcedit::Change { add, ..Default::default() };
             let conf = crate::pack::Conf { temp: Some(base.clone()), rig: true, ..Default::default() };
             let (stop, note) = (AtomicBool::new(false), Default::default());
@@ -2719,7 +2685,9 @@ mod count_tests {
         assert_eq!(j.size, Some((8000, 8000)));
         let mut j = Job::delete("d", vec![base.join("to/counted")], false);
         (j.conf.precount, j.conf.ask_nonempty) = (true, false);
-        assert_eq!(run(j).found, Some((2, 2, 8000)));
+        let j = run(j);
+        // deleting moves no bytes: it goes by steps, and the window names what was counted
+        assert_eq!((j.found, j.size, j.progress()), (Some((2, 2, 8000)), None, 1.0));
         // room that is short is asked about; "skip" copies nothing
         let mut j = Job::copy("c", vec![(base.join("one.txt"), base.join("to/one.txt"))], false);
         j.tasks.push_front(Task::Space(base.join("to")));
@@ -2743,6 +2711,15 @@ mod count_tests {
         run(Job::copy("m", vec![(base.join("one.txt"), base.join("to/moved.txt"))], true));
         assert_eq!(crate::tools::notes(&base.join("to"))["moved.txt"], "the one");
         assert!(crate::tools::notes(&base).is_empty() && !base.join("descript.ion").exists());
+        // a comment that cannot be written at the target is told of and stays with the source
+        fs::create_dir_all(base.join("no/descript.ion")).unwrap();
+        fs::write(base.join("n.txt"), "n").unwrap();
+        crate::tools::set_note(&base, "n.txt", "kept").unwrap();
+        let mut j = Job::copy("m", vec![(base.join("n.txt"), base.join("no/n.txt"))], true);
+        while !j.step(Duration::from_secs(20)) {}
+        assert!(j.errors.len() == 1 && base.join("no/n.txt").exists(), "{:?}", j.errors);
+        assert_eq!(crate::tools::notes(&base)["n.txt"], "kept");
+        crate::tools::set_note(&base, "n.txt", "").unwrap();
         run(Job::delete("d", vec![base.join("to/copy.txt")], false));
         assert_eq!(crate::tools::notes(&base.join("to")).len(), 1);
         fs::remove_dir_all(&base).unwrap();

@@ -1,7 +1,7 @@
 //! The search window, saved searches, and the selection types built from them.
 use super::{
     conf, copydlg, egui, extra, filter, form, fsops, hash, mech, more, ops, pack, place, preselect, props, sys, tools,
-    tr, vec2, viewer, App, Arc, AtomicU8, Dlg, Entry, HashMap, Key, Mutex, Ordering, Path, PathBuf,
+    tr, vec2, viewer, App, Arc, AtomicU8, Dlg, Duration, Entry, HashMap, Key, Mutex, Ordering, Path, PathBuf,
 };
 use crate::ftpcopy::Kit;
 use crate::more::Tip as _;
@@ -619,7 +619,7 @@ impl Run {
     /// `flat`: `roots` are tested one by one, folders are not gone into.
     pub fn start(q: &Query, roots: Vec<Hit>, flat: bool, kit: Kit) -> Result<Run, String> {
         let sh = Arc::new(Shared::default());
-        let mut w = Walk { job: Job::new(q, kit.de)?, sh: sh.clone(), cand: Vec::new(), kit };
+        let mut w = Walk { job: Job::new(q, kit.de)?, sh: sh.clone(), cand: Vec::new(), kit, zip: None };
         if roots.iter().any(|r| r.far.is_some()) {
             w.job.far_ok(w.kit.de)?;
         }
@@ -662,6 +662,39 @@ impl Drop for Run {
     }
 }
 
+/// A ZIP file (or the copy of another archive) that stays open while its entries are searched.
+struct Zip {
+    path: PathBuf,
+    ar: zip::ZipArchive<io::BufReader<fs::File>>,
+    /// the place of each entry by the name the list shows
+    at: HashMap<String, usize>,
+}
+
+impl Zip {
+    fn open(path: &Path) -> io::Result<Zip> {
+        let file = fs::File::open(pack::resolve(path)?)?;
+        let ar = zip::ZipArchive::new(io::BufReader::new(file)).map_err(io::Error::other)?;
+        let (cp, mut at) = (fsops::zip_cp(path), HashMap::new());
+        for i in 0..ar.len() {
+            if let Some(n) = ar.by_index_data(i).ok().and_then(|f| fsops::zname(&f, cp)) {
+                at.entry(n.replace('\\', "/")).or_insert(i);
+            }
+        }
+        Ok(Zip { path: path.to_path_buf(), ar, at })
+    }
+
+    /// The first `TEXT_MAX` bytes of an entry; None = it cannot be read.
+    fn head(&mut self, name: &str) -> Option<Vec<u8>> {
+        let (i, mut buf) = (*self.at.get(name)?, Vec::new());
+        let f = match pack::pass(&self.path) {
+            Some(p) => self.ar.by_index_decrypt(i, p.as_bytes()),
+            None => self.ar.by_index(i),
+        };
+        f.ok()?.take(TEXT_MAX).read_to_end(&mut buf).ok()?;
+        Some(buf)
+    }
+}
+
 struct Walk {
     job: Job,
     sh: Arc<Shared>,
@@ -669,6 +702,8 @@ struct Walk {
     cand: Vec<(PathBuf, u64)>,
     /// how files come from a server
     kit: Kit,
+    /// the archive whose entries were read last
+    zip: Option<Zip>,
 }
 
 impl Walk {
@@ -720,7 +755,8 @@ impl Walk {
 
     /// The files inside an archive, from the folder `pre` on ("" or "a/b/"), `depth` folders deep.
     fn archive(&mut self, zip: &Path, pre: String, depth: i32) {
-        // ponytail: the archive is opened once per folder in it, and other formats than ZIP are copied first; read the list once if big archives get slow
+        // ponytail: the list is read once per folder in the archive (the text of its files needs it open only once), and
+        // other formats than ZIP are copied first; sort one list into folders if archives with many folders get slow
         let mut stack = vec![(pre, 0)];
         while let Some((pre, level)) = stack.pop() {
             if self.stopped() {
@@ -737,16 +773,22 @@ impl Walk {
         }
     }
 
+    /// Whether the text is in the entry `inner` of the archive `zip`; an entry that cannot be read does not have it.
+    fn text_packed(&mut self, zip: &Path, inner: &str) -> bool {
+        if self.zip.as_ref().is_none_or(|z| z.path != zip) {
+            self.zip = Zip::open(zip).ok();
+        }
+        // ponytail: of an entry the first 64 MB are searched
+        self.zip.as_mut().and_then(|z| z.head(inner)).is_some_and(|b| self.job.in_bytes(&b))
+    }
+
     /// One entry of an archive by name, size, time and text.
     fn packed(&mut self, zip: &Path, pre: &str, e: Entry) {
         if !self.job.plain() || !self.job.light(&e.name, e.is_dir, e.size, e.mtime) {
             return;
         }
         let inner = format!("{pre}{}", e.name);
-        // ponytail: of an entry the first 64 MB are searched
-        if self.job.has_text()
-            && fsops::read_head(zip, Some(&inner), TEXT_MAX).is_ok_and(|b| self.job.in_bytes(&b)) == self.job.q.not
-        {
+        if self.job.has_text() && self.text_packed(zip, &inner) == self.job.q.not {
             return;
         }
         let path = inner.split('/').fold(zip.to_path_buf(), |p, c| p.join(c));
@@ -1785,7 +1827,7 @@ fn with_files(app: &mut App, hits: Vec<Hit>, then: impl FnOnce(&mut App, Vec<Pat
         false => tr(app.de, "Herunterladen", "Download"),
     };
     let unpack = move |desk: &mut place::Desk| -> io::Result<_> {
-        let dir = crate::ftptemp::private_dir("twin-panel-", None)?;
+        let dir = crate::ftptemp::CopyDir::new(None)?;
         for (n, (place, names)) in packed.iter().enumerate() {
             // two archives can have the same name, and two folders files of the same name
             let mut to = dir.path().join((n + 1).to_string());
@@ -1946,7 +1988,8 @@ impl Find {
             let done = r.done();
             r.fetch(&mut self.list);
             self.complete = done;
-            ctx.request_repaint();
+            // often enough to see it grow; at the full frame rate the window would take a processor for itself
+            ctx.request_repaint_after(Duration::from_millis(100));
         }
     }
 
@@ -2607,6 +2650,27 @@ mod tests {
     }
 
     #[test]
+    fn a_running_search_leaves_the_window_time() {
+        let r = Rig::new("find-rest", &[]);
+        let sh = Arc::new(Shared::default());
+        let mut f = Find::load(&r.app, "");
+        (f.run, f.complete) = (Some(Run(sh.clone())), false);
+        let ctx = egui::Context::default();
+        let frame = |f: &mut Find| {
+            let mut out = ctx.run_ui(Default::default(), |ui| f.poll_results(ui.ctx()));
+            out.textures_delta.clear();
+            out.viewport_output[&egui::ViewportId::ROOT].repaint_delay
+        };
+        // the first frames of a window come one after the other in any case
+        let wait = (0..5).map(|_| frame(&mut f)).last().unwrap();
+        assert!(wait > Duration::from_millis(50) && wait <= Duration::from_millis(100), "{wait:?}");
+        sh.hits.lock().unwrap().push(Hit::at("a".into()));
+        sh.done.store(true, Ordering::Relaxed);
+        frame(&mut f);
+        assert!(f.complete && f.list.len() == 1);
+    }
+
+    #[test]
     fn searches_are_saved_whole() {
         let full = Query {
             pat: "*.txt a=b".into(),
@@ -2900,11 +2964,6 @@ mod tests {
         assert_eq!(hits[0].arch, Some((r.p("pack.zip"), "in/n.txt".to_string())));
     }
 
-    fn cmd(r: &mut Rig, line: &str) {
-        r.text(line);
-        r.key(Key::Enter, NONE);
-    }
-
     fn win(r: &mut Rig) -> &mut Find {
         form::state::<Find>(&mut r.app.dlg).expect("the search window")
     }
@@ -3072,13 +3131,13 @@ mod tests {
         assert!(r.calm());
 
         // the search by its name
-        cmd(&mut r, "LOADSEARCH gross");
+        typed(&mut r, "LOADSEARCH gross");
         let base = r.base.display().to_string();
         assert!(win(&mut r).q.size_on && win(&mut r).q.dirs == base);
         r.click(Role::Button, "Suche starten", 0);
         assert_eq!(listed(&mut r), ["b.txt"]);
         r.key(Key::Escape, NONE);
-        cmd(&mut r, "LOADSEARCH");
+        typed(&mut r, "LOADSEARCH");
         assert_eq!(win(&mut r).q.pat, "");
         r.key(Key::Escape, NONE);
 
@@ -3094,12 +3153,12 @@ mod tests {
         assert_eq!(r.input(), ">Gross");
         r.click(Role::Button, "OK", 0);
         assert_eq!(r.marked(0), ["a.txt", "c.doc"]);
-        cmd(&mut r, "SELECTFILES >gross");
+        typed(&mut r, "SELECTFILES >gross");
         assert_eq!(r.marked(0), ["a.txt", "b.txt", "c.doc"]);
-        cmd(&mut r, "SELECTFILES >nix");
+        typed(&mut r, "SELECTFILES >nix");
         assert!(r.info().1.ends_with("Diesen Auswahltyp gibt es nicht."));
         r.key(Key::Enter, NONE);
-        cmd(&mut r, "SELECTFILES <(");
+        typed(&mut r, "SELECTFILES <(");
         assert!(r.info().1.starts_with("Fehler im regulären Ausdruck:"));
         r.key(Key::Enter, NONE);
 
@@ -3118,7 +3177,7 @@ mod tests {
 
         // a list of files from a file
         fs::write(r.p("list.txt"), format!("a.txt\r\n{}\r\n\r\ngone.txt\r\n", r.p("c.doc").display())).unwrap();
-        cmd(&mut r, "LOADLIST list.txt");
+        typed(&mut r, "LOADLIST list.txt");
         assert_eq!(r.names(0), ["..", "a.txt", "c.doc"]);
         r.key(Key::B, CTRL);
         assert_eq!(r.names(0).len(), 6);

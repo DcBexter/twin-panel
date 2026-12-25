@@ -19,17 +19,21 @@ fn renames_go_into_subfolders_and_come_back_later() {
     r.key(Key::Delete, NONE);
     assert!(!r.sees(Role::ListBoxOption, "c.txt -> neu/c3.txt"));
     r.click(Role::Button, "Start!", 0);
+    r.wait();
     assert!(r.has("neu/a1.txt") && r.has("neu/b2.txt") && r.has("c.txt") && !r.has("a.txt"));
     // the list follows the files: the next run starts from where they are now
     r.fill(0, "x[N]");
     r.click(Role::Button, "Start!", 0);
+    r.wait();
     assert!(r.has("neu/xa1.txt"));
     r.click(Role::Button, "Schließen", 0);
     // a new window takes back both runs, one after the other
     open(&mut r);
     r.click(Role::Button, "Rückgängig", 0);
+    r.wait();
     assert!(r.has("neu/a1.txt"));
     r.click(Role::Button, "Rückgängig", 0);
+    r.wait();
     assert!(r.has("a.txt") && r.has("b.txt"));
     assert!(r.greyed("Rückgängig"));
 }
@@ -50,6 +54,7 @@ fn a_list_of_names_replaces_the_masks() {
     r.click(Role::Button, "Laden", 0);
     r.click(Role::Button, "OK", 0);
     r.click(Role::Button, "Start!", 0);
+    r.wait();
     assert_eq!((r.read("eins.txt"), r.read("zwei.txt")), ("1".into(), "2".into()));
 }
 
@@ -398,6 +403,11 @@ fn finds_in_an_archive_are_fed_and_copied() {
     let names: Vec<String> = r.names(0).iter().map(|n| n.replace('\\', "/")).collect();
     assert!(names.contains(&"n.txt".into()) && names.contains(&"deep/n.txt".into()), "{names:?}");
     assert!(r.app.panels[0].zip.is_none());
+    // no other start of the program touches the copies, and they go with this one
+    let copies = r.app.panels[0].dir.clone();
+    assert!(copies.ancestors().any(|d| d.join("state").is_file()), "{copies:?}");
+    drop(r);
+    assert!(!copies.exists());
 }
 
 #[test]
