@@ -9,6 +9,7 @@ use image::DynamicImage;
 use std::fs;
 use std::io;
 use std::process::{Command, Stdio};
+use std::sync::Mutex;
 use std::time::SystemTime;
 
 /// Lines below a picture, at most.
@@ -203,7 +204,8 @@ fn index(pic: &Path, src: &Path) {
         return;
     };
     if let Ok(mut f) = fs::File::options().create(true).append(true).open(dir.join(INDEX)) {
-        let _ = writeln!(f, "{}\t{}", name.to_string_lossy(), src.text());
+        // in one piece: other threads write their lines, too
+        let _ = f.write_all(format!("{}\t{}\n", name.to_string_lossy(), src.text()).as_bytes());
     }
 }
 
@@ -454,6 +456,10 @@ fn source_pic(
 ) -> Option<image::DynamicImage> {
     let mut pic = if src_on(conf, 0, name) { embedded(path, size) } else { None };
     if pic.is_none() && len <= 50 << 20 && views::PIC_EXT.contains(&ext) {
+        // several threads make pictures; the huge ones, with their hundreds of megabytes, go one after the other
+        static HUGE: Mutex<()> = Mutex::new(());
+        let huge = image::image_dimensions(path).is_ok_and(|(w, h)| w as u64 * h as u64 > 40_000_000);
+        let _alone = huge.then(|| HUGE.lock().unwrap_or_else(|e| e.into_inner()));
         pic = image::open(path).ok();
     }
     if let (None, Some(m)) = (&pic, conf.and_then(|c| maker(c, name))) {

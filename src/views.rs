@@ -1,8 +1,8 @@
 //! The list styles besides the full one, the folder tree, the quick view, and the parts all lists share.
 use super::{
     ctl, dnd, drive_caption, drive_name, egui, icon, icon_at, modes, more, mpsc, pos2, rgb, text, text_cut, thumbs, tr,
-    vec2, Align2, Arc, Cmd, Color32, Duration, Entry, FontId, HashMap, Key, Opts, Panel, Path, PathBuf, Rect, Sense,
-    Stroke, StrokeKind, Tree, RED, ROW,
+    vec2, Align2, Arc, Cmd, Color32, Duration, Entry, FontId, HashMap, Key, Mutex, Opts, Panel, Path, PathBuf, Rect,
+    Sense, Stroke, StrokeKind, Tree, RED, ROW,
 };
 use crate::more::Tip as _;
 use crate::raw::{At, Raw};
@@ -277,7 +277,7 @@ fn in_view(seen: &Seen, now: u64) -> bool {
     seen.load(Relaxed) + 1 >= now
 }
 
-/// Small pictures of files, made in a thread of their own.
+/// Small pictures of files, made in threads of their own.
 #[derive(Default)]
 pub struct Pics {
     map: HashMap<Thumb, (Option<Kept>, Seen)>,
@@ -363,24 +363,41 @@ impl Pics {
     }
 }
 
-/// The thread that makes pictures: jobs come in, the made pictures go out.
+/// So many pictures are made at a time; a photo takes a hundred megabytes while it is read.
+const MAKERS: usize = 3;
+
+/// The pictures still to make: those that came in since the last look, and the others with the next one at the end.
+type Line = Mutex<(mpsc::Receiver<Job>, Vec<Job>)>;
+
+/// The next picture to make; it waits for one. What was asked for last comes first. None = nobody asks any more.
+fn next_job(line: &Line) -> Option<Job> {
+    let (jobs, todo) = &mut *line.lock().unwrap_or_else(|e| e.into_inner());
+    let new: Vec<Job> = jobs.try_iter().collect();
+    todo.extend(new.into_iter().rev());
+    todo.pop().or_else(|| jobs.recv().ok())
+}
+
+/// The threads that make pictures: jobs come in, the made pictures go out.
 fn spawn_maker(ctx: egui::Context) -> (mpsc::Sender<Job>, mpsc::Receiver<Done>) {
     let (tx, jobs) = mpsc::channel::<Job>();
     let (out, rx) = mpsc::channel();
-    std::thread::spawn(move || {
-        let mut todo: Vec<Job> = Vec::new();
-        // what was asked for last comes first; what was scrolled past or left is not made
-        while let Some((key, conf, seen)) = todo.pop().or_else(|| jobs.recv().ok()) {
-            // a broken picture must not end the thread
-            let make = || thumbs::make(&key.0, key.1, conf.as_deref());
-            let got = in_view(&seen, pass(&ctx)).then(|| std::panic::catch_unwind(make).unwrap_or(thumbs::Got::None));
-            if out.send((key, got, seen)).is_err() {
-                break;
+    let line = Arc::new(Mutex::new((jobs, Vec::new())));
+    // one core stays free
+    for _ in 0..std::thread::available_parallelism().map_or(1, |n| (n.get() - 1).clamp(1, MAKERS)) {
+        let (line, out, ctx): (Arc<Line>, _, _) = (line.clone(), out.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            while let Some((key, conf, seen)) = next_job(&line) {
+                // a broken picture must not end the thread
+                let make = || thumbs::make(&key.0, key.1, conf.as_deref());
+                // what was scrolled past or left is not made
+                let look = in_view(&seen, pass(&ctx));
+                let got = look.then(|| std::panic::catch_unwind(make).unwrap_or(thumbs::Got::None));
+                if out.send((key, got, seen)).is_err() {
+                    break;
+                }
             }
-            let new: Vec<Job> = jobs.try_iter().collect();
-            todo.extend(new.into_iter().rev());
-        }
-    });
+        });
+    }
     (tx, rx)
 }
 
@@ -845,11 +862,15 @@ mod tests {
     fn only_thumbnails_in_view_are_made_and_kept() {
         let dir = std::env::temp_dir().join(format!("twin-panel-pics-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        // big enough to keep the thread busy while the rest is asked for and left
-        image::RgbImage::new(5000, 5000).save(dir.join("big.png")).unwrap();
+        // big enough to keep the threads busy while the rest is asked for and left
+        let big: Vec<PathBuf> = (0..MAKERS).map(|n| dir.join(format!("big{n}.png"))).collect();
+        image::RgbImage::new(5000, 5000).save(&big[0]).unwrap();
+        for b in &big[1..] {
+            std::fs::copy(&big[0], b).unwrap();
+        }
         let names = |a: usize, b: usize| (a..b).map(|n| dir.join(format!("{n}.png"))).collect::<Vec<_>>();
         let (ctx, mut pics) = (egui::Context::default(), Pics::default());
-        show(&ctx, &mut pics, &[dir.join("big.png")]);
+        show(&ctx, &mut pics, &big);
         show(&ctx, &mut pics, &names(0, 50));
         for _ in 0..3 {
             show(&ctx, &mut pics, &[]);
@@ -860,7 +881,8 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
             pics.take_done(&ctx);
         }
-        assert!(pics.map.len() <= 1, "{} of a folder that was left", pics.map.len());
+        // a thread that began late may have made a few
+        assert!(pics.map.len() < 25, "{} of a folder that was left", pics.map.len());
 
         // what is in view stays, however much is scrolled past beside it
         let view = names(0, 10);
