@@ -26,7 +26,6 @@ mod dialogs;
 mod disks;
 mod dnd;
 mod drivelist;
-mod extra;
 mod favs;
 mod filter;
 mod find;
@@ -51,9 +50,11 @@ mod lists;
 mod lnx;
 mod marks;
 mod mech;
+mod menucmds;
 mod menus;
 mod modes;
 mod more;
+mod names;
 #[cfg(all(unix, not(target_os = "macos")))]
 mod net;
 mod newnames;
@@ -74,16 +75,19 @@ mod renamer;
 #[cfg(all(unix, not(target_os = "macos")))]
 mod rights;
 mod runas;
+mod saved;
 mod sound;
 mod startargs;
 mod syncdlg;
 mod sys;
+mod tabs;
 mod theme;
 mod thumbs;
 mod tools;
 #[cfg(all(unix, not(target_os = "macos")))]
 mod trashwin;
 mod tray;
+mod tree;
 mod update;
 mod viewer;
 mod views;
@@ -92,6 +96,7 @@ mod wire;
 mod wired;
 #[cfg(all(unix, not(target_os = "macos")))]
 mod wldrag;
+mod work;
 #[cfg(all(unix, not(target_os = "macos")))]
 mod xdnd;
 
@@ -949,7 +954,7 @@ enum Ask {
 struct Busy {
     can_background: bool,
     /// what follows it, once it runs behind the panels
-    chain: Option<Box<extra::Chain>>,
+    chain: Option<Box<work::Chain>>,
     title: String,
     note: Arc<Mutex<String>>,
     stop: tools::Stop,
@@ -2299,7 +2304,7 @@ impl App {
         self.spawn(title, move |stop, note| {
             let mut all = (0, 0, 0);
             for p in &paths {
-                extra::say(note, p.display());
+                work::say(note, p.display());
                 let Some(c) = fsops::count_until(p, stop) else {
                     return Out::Msg(title.into(), String::new(), false);
                 };
@@ -2323,7 +2328,7 @@ impl App {
         if let [one] = names {
             if self.panels[self.active].zip.is_some() || !self.in_zip() {
                 // in a branch view the file stays in its folder: only the name itself is written anew
-                self.rename = Some((extra::leaf(one).to_string(), true));
+                self.rename = Some((names::leaf(one).to_string(), true));
             }
         }
     }
@@ -2506,7 +2511,7 @@ impl App {
                     let items = names
                         .iter()
                         .map(|n| {
-                            let to = if into { dst.at(extra::leaf(n)) } else { dst.clone() };
+                            let to = if into { dst.at(names::leaf(n)) } else { dst.clone() };
                             (dir.at(n), to)
                         })
                         .collect();
@@ -2526,7 +2531,7 @@ impl App {
             return;
         };
         let new = new.trim();
-        if new.is_empty() || new == extra::leaf(&old) {
+        if new.is_empty() || new == names::leaf(&old) {
             return;
         }
         if p.remote.is_some() {
@@ -4624,7 +4629,7 @@ fn run_window(options: impl Fn() -> eframe::NativeOptions, app: eframe::AppCreat
 /// The window comes back at the size and place it had when the settings were saved (a place is not known everywhere).
 fn saved_position(viewport: egui::ViewportBuilder, conf: &str) -> egui::ViewportBuilder {
     let viewport = viewport.with_maximized(conf.lines().any(|l| l == "maxed=1"));
-    let Some([x, y, w, h]) = conf.lines().find_map(|l| extra::parse_pos(l.strip_prefix("pos=")?)) else {
+    let Some([x, y, w, h]) = conf.lines().find_map(|l| saved::parse_pos(l.strip_prefix("pos=")?)) else {
         return viewport;
     };
     // the screen it was on can be gone: `place_window` looks in the first frame, when the scale is known

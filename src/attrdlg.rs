@@ -2,8 +2,8 @@
 #[cfg(all(unix, not(target_os = "macos")))]
 use super::rights;
 use super::{
-    admin, codec, egui, extra, form, fsops, mech, more, newnames, preselect, props, sys, tools, tr, App, Dlg, Out,
-    Path, PathBuf,
+    admin, codec, egui, form, fsops, mech, more, newnames, preselect, props, sys, tools, tr, work, App, Dlg, Out, Path,
+    PathBuf,
 };
 use crate::more::Tip as _;
 use crate::raw::{At, Raw};
@@ -474,7 +474,7 @@ pub fn open_comment(app: &mut App) {
     };
     let dir = app.panels[a].dir.clone();
     let parent = dir.at(&name).parent().unwrap_or(&dir).to_path_buf();
-    let leaf = crate::extra::leaf(&name).to_string();
+    let leaf = crate::names::leaf(&name).to_string();
     let text = tools::notes(&parent).remove(&leaf).unwrap_or_default();
     let dos = tools::note_conf().dos;
     app.tool(CommentWin { dir: parent, name: leaf, text, dos, fresh: true });
@@ -607,7 +607,7 @@ fn split_go(app: &mut App, file: PathBuf, dst: PathBuf, size: u64, clear: bool) 
         })();
         match res {
             Ok(n) => Out::Msg(title.into(), format!("{n} {}", tr(de, "Teile erzeugt", "parts created")), true),
-            Err(e) => extra::fail(e),
+            Err(e) => work::fail(e),
         }
     });
 }
@@ -648,7 +648,7 @@ impl Files {
                 }
                 app.spawn(title, move |stop, _| match tools::combine(&src, &dst, stop) {
                     Ok(p) => Out::Msg(title.into(), p.text(), true),
-                    Err(e) => extra::fail(e),
+                    Err(e) => work::fail(e),
                 });
                 false
             }
@@ -657,7 +657,7 @@ impl Files {
                 let file = self.file.clone();
                 app.spawn(title, move |_, _| match tools::encode_file(&file, &dst, kind) {
                     Ok(p) => Out::Msg(title.into(), p.text(), true),
-                    Err(e) => extra::fail(e),
+                    Err(e) => work::fail(e),
                 });
                 false
             }
@@ -666,7 +666,7 @@ impl Files {
                 let rename = self.flag;
                 app.spawn(title, move |_, _| match tools::decode_file(&src, &dst, rename) {
                     Ok(p) => Out::Msg(title.into(), p.text(), true),
-                    Err(e) => extra::fail(e),
+                    Err(e) => work::fail(e),
                 });
                 false
             }
@@ -1069,7 +1069,7 @@ impl SumRun {
             let opt = tools::SumOpt { overwrite: self.confirmed.contains(out), ..self.opt };
             match tools::checksum_create(&self.dir, names, self.algo, out, opt, stop) {
                 Ok(k) => n += k,
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => return extra::fail(e),
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => return work::fail(e),
                 Err(e) => errs.push(format!("{}: {e}", out.display())),
             }
         }
@@ -1077,7 +1077,7 @@ impl SumRun {
             let unit = if n == 1 { tr(self.de, "Datei", "file") } else { tr(self.de, "Dateien", "files") };
             Out::Msg(self.title.into(), format!("{n} {unit}"), true)
         } else {
-            extra::fail(io::Error::other(errs.join("\n")))
+            work::fail(io::Error::other(errs.join("\n")))
         }
     }
 }
@@ -1193,7 +1193,7 @@ pub fn open_check(app: &mut App, file: PathBuf) {
                     app.tool(CheckWin { title: head, v, file, errors, only_bad: false })
                 }))
             }
-            Err(e) => extra::fail(e),
+            Err(e) => work::fail(e),
         }
     });
 }

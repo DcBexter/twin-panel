@@ -2,7 +2,7 @@
 //! P T folders, N M names under the cursor, O E name and ending, S R marked names (source, target), C the pair a
 //! comparison takes, B parts of the path, L F D a file that lists the marked ones, |name| the environment.
 //! Small letters give the short names of DOS. Behind a mark, `:~start,length` takes a part of its text.
-use super::{cmds, extra, mech, sys, tr, App, Path};
+use super::{cmds, mech, names, sys, tr, App, Path};
 use crate::raw::{At, Raw};
 use std::io;
 
@@ -534,7 +534,7 @@ impl App {
 
     /// A name as it may stand between double quotes on a command line.
     pub fn shell_text(&self, v: &str) -> Result<String, String> {
-        if cfg!(windows) && !extra::shell_safe(v) {
+        if cfg!(windows) && !names::shell_safe(v) {
             return Err(self.not_started(v));
         }
         if cfg!(windows) {
@@ -547,7 +547,7 @@ impl App {
     /// A name without quotes: nothing in it may end the command or start another one.
     fn bare_text(&self, v: &str) -> Result<String, String> {
         if cfg!(windows) {
-            let safe = extra::shell_safe(v) && !v.contains(['&', '|', '<', '>', '(', ')', ',']);
+            let safe = names::shell_safe(v) && !v.contains(['&', '|', '<', '>', '(', ')', ',']);
             return if safe { Ok(v.to_string()) } else { Err(self.not_started(v)) };
         }
         if v.contains(',') {

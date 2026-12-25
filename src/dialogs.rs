@@ -1,4 +1,4 @@
-//! The windows of the menu entries that extra.rs handles, the wait window and the background transfers.
+//! The windows of the menu entries that menucmds.rs handles, the wait window and the background transfers.
 use super::more;
 use super::{conf, egui, tr, vec2, views, App, Dlg, Ordering, PathBuf, Sense, Tree, ROW};
 use crate::raw::Raw;

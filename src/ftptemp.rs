@@ -7,7 +7,7 @@
 //!
 //! What comes out of archives lies in folders of the same kind. There the whole folder goes, unless the file or the
 //! inner archive named in `state` holds changes that its archive does not have.
-use super::{extra, ftpcopy, raw, Path, PathBuf, Raw};
+use super::{ftpcopy, names, raw, watch, Path, PathBuf, Raw};
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, Write};
 use std::sync::{Mutex, Once};
@@ -82,7 +82,7 @@ pub fn arc_dir(prefix: &str, at: Option<&Path>) -> io::Result<PathBuf> {
 }
 
 /// The file `copy` in a folder of `arc_dir`, as it was at `stamp`, is what its archive has.
-pub fn arc_safe(copy: &Path, stamp: extra::Stamp) -> io::Result<()> {
+pub fn arc_safe(copy: &Path, stamp: watch::Stamp) -> io::Result<()> {
     let mut all = ARCS.lock().unwrap_or_else(|e| e.into_inner());
     let hit = all.iter_mut().find_map(|(d, f)| Some((copy.strip_prefix(d.join("file")).ok()?.text(), f)));
     match (hit, stamp) {
@@ -135,7 +135,7 @@ impl Kept {
     }
 
     /// The copy as it was at `stamp` is what the server has.
-    pub fn safe(&mut self, stamp: extra::Stamp) -> io::Result<()> {
+    pub fn safe(&mut self, stamp: watch::Stamp) -> io::Result<()> {
         let (Some(f), Some(name), Some(stamp)) = (&mut self.state, self.local.file_name(), stamp) else {
             return Err(io::ErrorKind::NotFound.into());
         };
@@ -164,10 +164,10 @@ fn clear(dir: &Path, mut state: File, arc: bool) -> Option<File> {
     if state.rewind().and_then(|_| (&state).take(MOST).read_to_string(&mut text)).is_err() {
         return Some(state);
     }
-    let Some((was, name)) = text.split_once('\n').filter(|t| arc || extra::ok_name(t.1)) else { return Some(state) };
+    let Some((was, name)) = text.split_once('\n').filter(|t| arc || names::ok_name(t.1)) else { return Some(state) };
     let files = dir.join("file");
     let copy = files.join(if arc { raw::path(name) } else { name.into() });
-    match extra::stamp(&copy) {
+    match watch::stamp(&copy) {
         Some(now) if was != NEW && was != stamp_text(now) => return Some(state),
         _ => {}
     }
@@ -227,7 +227,7 @@ mod tests {
     fn copy(name: &str, text: &str) -> Kept {
         let mut k = Kept::new(name).unwrap();
         fs::write(&k.local, text).unwrap();
-        k.safe(extra::stamp(&k.local)).unwrap();
+        k.safe(watch::stamp(&k.local)).unwrap();
         k
     }
 
@@ -245,7 +245,7 @@ mod tests {
         let dir = k.dir.clone();
         fs::write(&k.local, "changed").unwrap();
         let local = k.local.clone();
-        k.safe(extra::stamp(&local)).unwrap();
+        k.safe(watch::stamp(&local)).unwrap();
         fs::write(&local, "and again").unwrap();
         drop(k);
         assert_eq!(fs::read_to_string(&local).unwrap(), "and again");
@@ -308,7 +308,7 @@ mod tests {
             let copy = files.join("sub/a.txt");
             fs::write(files.join("beside.txt"), "x").unwrap();
             fs::write(&copy, "same").unwrap();
-            arc_safe(&copy, extra::stamp(&copy)).unwrap();
+            arc_safe(&copy, watch::stamp(&copy)).unwrap();
             if text != "same" {
                 fs::write(&copy, text).unwrap();
             }

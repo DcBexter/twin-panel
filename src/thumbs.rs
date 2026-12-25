@@ -138,12 +138,12 @@ pub fn wanted(c: &Conf, name: &str) -> bool {
 /// The program a table row of viewer programs names for the file, as a command line (F3).
 pub fn viewer_line(s: &conf::Settings, name: &str, path: &Path) -> Option<String> {
     // a name with $( ) or % would change the command line; such a file opens in the built-in viewer
-    if !crate::extra::shell_safe(&path.to_string_lossy()) {
+    if !crate::names::shell_safe(&path.to_string_lossy()) {
         return None;
     }
     let r = s.recs("viewers").into_iter().find(|r| r.len() > 1 && !r[1].trim().is_empty() && ends(&r[0], name))?;
     let params = r.get(2).map_or("", |p| p.trim());
-    let args = crate::extra::put_path(params, &["%F"], &path.display().to_string());
+    let args = crate::names::put_path(params, &["%F"], &path.display().to_string());
     Some(format!("\"{}\" {args}", r[1].trim()))
 }
 

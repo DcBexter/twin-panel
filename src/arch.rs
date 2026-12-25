@@ -1,8 +1,8 @@
 //! Archives in the window: the pack dialog, passwords, entering, testing and changing archives,
 //! and what the three packer pages of the settings mean for `pack`.
 use super::{
-    arcwin, cmds, conf, conf_data, egui, extra, fsops, mech, more, pack, preselect, tr, wire, App, Dlg, Job, Out, Path,
-    PathBuf, Tree,
+    arcwin, cmds, conf, conf_data, egui, fsops, mech, more, names, pack, preselect, tr, watch, wire, work, App, Dlg,
+    Job, Out, Path, PathBuf, Tree,
 };
 use crate::arcedit::Clash;
 use crate::raw::{self, At, Raw};
@@ -601,7 +601,7 @@ fn unlisted(de: bool, conf: &pack::Conf, arc: PathBuf, typed: bool, e: io::Error
     let wrong = tr(de, "Das Passwort stimmt nicht.", "The password is wrong.");
     match e {
         e if pack::wants_pass(&e) => ask_pass(arc, if typed { wrong } else { "" }, f),
-        e if e.kind() == io::ErrorKind::Interrupted => extra::fail(e),
+        e if e.kind() == io::ErrorKind::Interrupted => work::fail(e),
         e if e.kind() == io::ErrorKind::NotFound => Out::Err(no_prog(de, package(conf.kind_at(&arc)), &e)),
         // a packer program does not say why it failed: with a password typed, that is the first guess
         e if typed => ask_pass(arc, &format!("{wrong}\n{e}"), f),
@@ -663,7 +663,7 @@ fn leaving(de: bool, mut gone: Gone, q: &[pack::Req]) -> Result<Gone, String> {
 }
 
 /// Entries that leave an archive: the archive, the folder in it, their names; and its state when they were read.
-pub type Gone = Option<(PathBuf, String, Vec<String>, extra::Stamp)>;
+pub type Gone = Option<(PathBuf, String, Vec<String>, watch::Stamp)>;
 
 impl App {
     pub fn pack_conf(&self) -> pack::Conf {
@@ -740,7 +740,7 @@ impl App {
             return;
         }
         // out of an archive: by way of the temp folder
-        let gone = (arc.clone(), pre, names.clone(), extra::stamp(&arc));
+        let gone = (arc.clone(), pre, names.clone(), watch::stamp(&arc));
         let list = names.clone();
         self.arc_carry(&names, move |app, tmp| app.pack_from(tmp, list, false, mv.then_some(gone)));
     }
@@ -754,7 +754,7 @@ impl App {
                 let here = &self.panels[self.active];
                 let from = here.zip.as_ref().map_or(&here.dir, |z| &z.0);
                 let stem = match names.as_slice() {
-                    [one] => mech::split_name(extra::leaf(one)).0.to_string(),
+                    [one] => mech::split_name(names::leaf(one)).0.to_string(),
                     _ => from.file_name().map(|n| n.text()).unwrap_or("archive".into()),
                 };
                 (self.panels[o].dir.at(stem_of(&stem).to_string() + ".zip"), None)
@@ -1047,7 +1047,7 @@ impl App {
         let conf = self.pack_conf();
         self.x.free = true;
         self.spawn(title, move |stop, note| {
-            extra::say(note, z.display());
+            work::say(note, z.display());
             let name = arcwin::shown(&z);
             let line = match pack::prepare(&z, &conf, stop, note).and_then(|_| fsops::test_zip(&z, stop)) {
                 Ok((n, bad)) if bad.is_empty() => {
@@ -1056,7 +1056,7 @@ impl App {
                 Ok((_, bad)) => {
                     format!("{name}: {} {}\n  {}\n", bad.len(), tr(de, "fehlerhaft:", "damaged:"), bad.join("\n  "))
                 }
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => return extra::fail(e),
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => return work::fail(e),
                 Err(e) if pack::wants_pass(&e) => {
                     let again = z.clone();
                     let go = move |app: &mut App| {
@@ -1134,7 +1134,7 @@ impl App {
             d.tree = None;
             if let Some(dir) = pick {
                 let (k, rest) = split_target(&d.target);
-                let to = dir.at(extra::leaf(rest));
+                let to = dir.at(names::leaf(rest));
                 d.target = format!("{}:{}", KINDS[k.unwrap_or(d.kind)].1, to.display());
             }
         }

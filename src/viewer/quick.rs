@@ -1,5 +1,5 @@
 //! The quick view: the viewer in place of a panel (or in a window) for the file under the cursor of the other one.
-use super::super::{cmds::X, ctl, extra, ftplink::Link, mech, own_words, pos2, text, Align2, Cmd};
+use super::super::{cmds::X, ctl, ftplink::Link, mech, names, own_words, pos2, text, Align2, Cmd};
 use super::win::view_colors;
 use super::{egui, more, tr, vec2, Act, App, Key, Rect, Sense, Src, Stroke, Viewer, QUICK_MAX};
 use crate::raw::{At, Raw};
@@ -94,7 +94,7 @@ impl App {
             return self.quick_fetch();
         }
         let wait = match &p.remote {
-            Some((_, dir)) if !e.is_dir => Some((extra::rjoin(dir, &e.name), Instant::now(), false)),
+            Some((_, dir)) if !e.is_dir => Some((names::rjoin(dir, &e.name), Instant::now(), false)),
             _ => None,
         };
         let title = e.name.clone();

@@ -756,7 +756,7 @@ pub fn gui_objects() -> Option<(u32, u32)> {
 pub fn quoted(path: &Path) -> Option<String> {
     let s = path.to_str()?;
     if cfg!(windows) {
-        crate::extra::shell_safe(s).then(|| format!("\"{s}\""))
+        crate::names::shell_safe(s).then(|| format!("\"{s}\""))
     } else {
         Some(format!("'{}'", s.replace('\'', "'\\''")))
     }

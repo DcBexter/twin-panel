@@ -1,7 +1,7 @@
 //! What may stand behind a `cm_` command: a number, a name or switches such as `/T="d:\x\"G`, and several commands
 //! in a row, which run one after the other without holding up the window.
 use super::cmds::{self, Row, X};
-use super::{arcedit::Clash, arch, attrdlg, copydlg, extra, fsops, fsops::home, modes, sys, viewer};
+use super::{arcedit::Clash, arch, attrdlg, copydlg, fsops, fsops::home, modes, sys, tabs, viewer};
 use super::{egui, tr, App, Cmd, Dlg, HashMap, Path, PathBuf};
 use crate::raw::{self, At, Raw};
 use std::iter::Peekable;
@@ -339,7 +339,7 @@ impl App {
             if n > 1 {
                 app.tabs[i].iter_mut().for_each(|p| p.x.lock = 0);
             }
-            extra::close_other_tabs(app, i);
+            tabs::close_other_tabs(app, i);
         };
         if n < 3 {
             return close(self);

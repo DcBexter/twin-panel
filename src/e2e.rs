@@ -1959,7 +1959,7 @@ fn background_checksum_can_finish_or_be_cancelled() {
             receive.recv_timeout(Duration::from_secs(10)).unwrap();
             match tools::hash_file(&file, hash::Algo::Sha512, stop) {
                 Ok(sum) => Out::Msg("SHA512".into(), sum, false),
-                Err(e) => extra::fail(e),
+                Err(e) => work::fail(e),
             }
         });
         r.settle();

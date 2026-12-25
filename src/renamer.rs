@@ -4,7 +4,7 @@
 use super::{conf, ctl, egui, pos2, props, tr, App, Dlg, HashMap, Out, Panel, Path, PathBuf, Rect};
 use crate::more::Tip as _;
 use crate::raw::{self, At, Raw};
-use crate::{extra, form, fsops, mech, more, tools};
+use crate::{form, fsops, mech, more, tools, work};
 use chrono::TimeZone;
 use rust_bausteine::look::{self, step};
 use std::cell::RefCell;
@@ -1029,7 +1029,7 @@ fn shift_all(
         if stop.load(Ordering::Relaxed) {
             return Err(io::ErrorKind::Interrupted.into());
         }
-        extra::say(note, base_name(from));
+        work::say(note, base_name(from));
         let missing: Vec<&Path> = to.ancestors().skip(1).take_while(|d| !d.exists()).collect();
         for d in missing.into_iter().rev() {
             fs::create_dir(d)?;

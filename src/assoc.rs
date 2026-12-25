@@ -6,7 +6,7 @@
 use super::apps;
 #[cfg(any(windows, target_os = "macos"))]
 use super::fsops;
-use super::{conf, egui, extra, form, mech, more, sys, tr, App};
+use super::{conf, egui, form, mech, more, names, sys, tr, App};
 use crate::form::Tool;
 use crate::more::Tip as _;
 use crate::raw::At;
@@ -145,7 +145,7 @@ fn pat_hits(pat: &str, name: &str) -> bool {
 
 /// The command line that starts `file` with `cmd`: the file goes in quotes where a placeholder stands, else at the end.
 fn expand(cmd: &str, file: &Path) -> String {
-    extra::put_path(cmd, &["%1", "%L", "%l", "%*", "%f", "%F", "%u", "%U"], &file.display().to_string())
+    names::put_path(cmd, &["%1", "%L", "%l", "%*", "%f", "%F", "%u", "%U"], &file.display().to_string())
 }
 
 /// The entries of the program's own list, in the order they are tried.
@@ -218,7 +218,7 @@ thread_local! {
 pub fn open_internal(app: &mut App, dir: &Path, name: &str) -> bool {
     let path = dir.at(name);
     // a name with % or ! would change the command line that cmd runs
-    if !extra::shell_safe(&path.to_string_lossy()) {
+    if !names::shell_safe(&path.to_string_lossy()) {
         return false;
     }
     let rows = rows_of(&app.set);
@@ -236,7 +236,7 @@ pub fn open_internal(app: &mut App, dir: &Path, name: &str) -> bool {
 /// the file or the name is unsafe for a command line: the caller shows the system's window.
 pub fn open_with(app: &mut App, dir: &Path, name: &str) -> bool {
     let path = dir.at(name);
-    if !extra::shell_safe(&path.to_string_lossy()) {
+    if !names::shell_safe(&path.to_string_lossy()) {
         return false;
     }
     let rows = rows_of(&app.set);

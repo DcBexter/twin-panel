@@ -2,8 +2,8 @@
 //! sides with a direction per row; "Synchronisieren..." asks what to copy and delete, then runs
 //! the job machinery (fsops::Job, or place::Haul beyond plain folders) and compares again.
 use super::{
-    cmpdlg, conf, egui, extra, form, fsops, mech, more, pack, place, tools, tr, viewer, App, Dlg, Job, Ordering, Path,
-    PathBuf,
+    cmpdlg, conf, egui, form, fsops, mech, more, names, pack, place, tools, tr, viewer, work, App, Dlg, Job, Ordering,
+    Path, PathBuf,
 };
 use crate::more::Tip as _;
 use crate::place::{at, Desk, Haul, Piece, Place};
@@ -179,7 +179,7 @@ fn read(p: &Place, o: &Opts, tmp: &Path, desk: &mut Desk) -> io::Result<Vec<Item
     }
     let (mut stack, mut tree) = (vec![(String::new(), None)], None);
     while let Some((dir, item)) = stack.pop() {
-        extra::say(desk.note, &dir);
+        work::say(desk.note, &dir);
         let list = p.list(&dir, &mut tree, desk)?;
         if let Some(i) = item {
             let up: &mut Item = &mut out[i];
@@ -309,7 +309,7 @@ pub fn plan(l: &Place, r: &Place, o: &Opts, desk: &mut Desk) -> io::Result<Vec<R
     let lk: HashSet<(bool, String)> = lv.iter().map(key).collect();
     let mut rows = left_rows(&lv, &rm, o, desk.stop)?;
     rows.extend(right_rows(&rv, &lk, o));
-    rows.sort_by_cached_key(|x| (parent(&x.rel).to_lowercase(), extra::leaf(&x.rel).to_lowercase(), x.rel.clone()));
+    rows.sort_by_cached_key(|x| (parent(&x.rel).to_lowercase(), names::leaf(&x.rel).to_lowercase(), x.rel.clone()));
     Ok(rows)
 }
 
@@ -1288,7 +1288,7 @@ impl SyncWin {
         let x = &self.rows[i];
         let sel = self.sel.contains(&i);
         let col = row_color(x, ui);
-        let name = extra::leaf(&x.rel);
+        let name = names::leaf(&x.rel);
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
             let h = k.h;
@@ -1486,7 +1486,7 @@ impl SyncWin {
     }
 
     fn ask_name(&mut self) {
-        self.renaming = self.can_rename().map(|i| (i, extra::leaf(&self.rows[i].rel).to_string()));
+        self.renaming = self.can_rename().map(|i| (i, names::leaf(&self.rows[i].rel).to_string()));
     }
 
     /// Opens the file of row `i` in the viewer, or the two files in the comparison. The window of the

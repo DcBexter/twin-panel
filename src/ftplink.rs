@@ -1,6 +1,6 @@
 //! The connection a panel shows its server through. It is used in threads only: the window never waits for a
 //! server. Each panel and each tab has its own; copies of a tab share one.
-use super::{extra, ftp, ftpdlg, tools, tr, App, Arc, Busy, Dlg, Duration, Entry, Instant, Mutex, Out, Panel};
+use super::{ftp, ftpdlg, names, tools, tr, work, App, Arc, Busy, Dlg, Duration, Entry, Instant, Mutex, Out, Panel};
 use ftp::{split_path, Ftp, Item, Login};
 use std::collections::HashSet;
 use std::io;
@@ -168,7 +168,7 @@ pub fn rwx(mode: u32) -> String {
 
 /// A listing as rows of a panel; names this computer cannot use are left out.
 pub fn entries(items: &[Item]) -> Vec<Entry> {
-    let rows = items.iter().filter(|it| extra::ok_name(&it.name)).enumerate();
+    let rows = items.iter().filter(|it| names::ok_name(&it.name)).enumerate();
     rows.map(|(n, it)| Entry {
         size: if it.is_dir { 0 } else { it.size },
         name: it.name.clone(),
@@ -263,7 +263,7 @@ impl App {
         let (l, p) = (link.clone(), path.to_string());
         self.ftp_spawn(&format!("FTP: {path}"), move |stop, _| match l.run(stop, |c| c.list(&p)) {
             Ok(items) => Out::Then(Box::new(move |app| app.ftp_shown(i, link, p, items, focus.as_deref()))),
-            Err(e) if stop.load(Relaxed) => extra::fail(io::Error::new(io::ErrorKind::Interrupted, e)),
+            Err(e) if stop.load(Relaxed) => work::fail(io::Error::new(io::ErrorKind::Interrupted, e)),
             Err(e) => Out::Err(format!("{p}\n{e}")),
         });
     }

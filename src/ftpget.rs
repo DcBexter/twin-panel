@@ -1,6 +1,8 @@
 //! Downloads by address: one web or FTP address typed into a window, or a list of them that is kept, loaded and
 //! saved as a text file. One line is "ADDRESS" or "ADDRESS -> target here"; a line with "#" in front is a note.
-use super::{egui, extra, form, fsops, ftp, ftpcopy, ftpdlg, ftplink::Link, more, tools, tr, wire, App, Arc, Dlg};
+use super::{
+    egui, form, fsops, ftp, ftpcopy, ftpdlg, ftplink::Link, more, names, tools, tr, wire, work, App, Arc, Dlg,
+};
 use super::{Duration, Instant, Out, Path, PathBuf};
 use crate::raw::Raw;
 use ftpcopy::{Flow, Side};
@@ -160,7 +162,7 @@ impl Web {
 
     /// Fetches the file to the path `to`, or into that folder.
     fn fetch(&self, flow: &mut Flow, (to, into): (PathBuf, bool)) -> io::Result<()> {
-        extra::say(flow.note, &self.url);
+        work::say(flow.note, &self.url);
         let first = self.ask(None)?;
         let asked = Instant::now();
         let size = head(&first, "content-length").parse().unwrap_or(0);
@@ -217,7 +219,7 @@ fn name_of(r: &ureq::http::Response<Body>) -> String {
     let safe: String =
         last.chars().map(|c| if c.is_control() || r#":*?"<>|"#.contains(c) { '_' } else { c }).take(150).collect();
     let safe = safe.trim().trim_end_matches('.').to_string();
-    if extra::ok_name(&safe) {
+    if names::ok_name(&safe) {
         safe
     } else {
         "download".into()
@@ -242,7 +244,7 @@ fn from_server(flow: &mut Flow, link: &Link, path: &str, (to, into): (PathBuf, b
     let name =
         if name.is_empty() { link.end.rsplit('/').next().unwrap_or_default().replace(':', "_") } else { name.into() };
     let to = match into {
-        true if !extra::ok_name(&name) => return Err(io::Error::new(io::ErrorKind::InvalidInput, name)),
+        true if !names::ok_name(&name) => return Err(io::Error::new(io::ErrorKind::InvalidInput, name)),
         true => to.join(&name),
         false => to,
     };
@@ -326,7 +328,7 @@ impl App {
         let mut text = self.get_list();
         let mut new = 0;
         for it in picked {
-            let path = path_text(&extra::rjoin(&from, &it.name));
+            let path = path_text(&names::rjoin(&from, &it.name));
             let end = if it.is_dir { "/" } else { "" };
             let line = format!("{scheme}://{user}{host}{path}{end}{ARROW}{}", dst.join(&it.name).display());
             if !text.lines().any(|l| l == line) {

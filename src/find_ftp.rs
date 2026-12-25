@@ -1,10 +1,10 @@
 //! The search on a server: by name, size and time from what the server lists; for a text each file that fits so far is
 //! copied to a folder of its own on this computer, read there, and taken away again.
-use super::{extra, fs, io, mech, place, tr, viewer, App, Arc, Dlg, Hit, Job, Ordering, Place, Walk};
+use super::{fs, io, mech, names, place, tr, viewer, App, Arc, Dlg, Hit, Job, Ordering, Place, Walk};
 use crate::ftp::Item;
 use crate::ftpcopy::DEPTH;
 use crate::ftplink::Link;
-use extra::rjoin;
+use names::rjoin;
 
 /// A file or folder of a server: the connection, the folder it is in, what the server says about it.
 pub type Spot = (Arc<Link>, String, Item);
@@ -105,7 +105,7 @@ impl Walk {
         let mut subs = Vec::new();
         for it in items {
             // the panel does not show such a name either; what is below it is not searched
-            if !extra::ok_name(&it.name) {
+            if !names::ok_name(&it.name) {
                 self.missed(true);
                 continue;
             }

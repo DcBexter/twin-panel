@@ -442,7 +442,7 @@ impl App {
         }
         let dir = dir.to_path_buf();
         self.spawn(tr(self.de, "Netzwerkordner öffnen", "Opening network folder"), move |stop, note| {
-            crate::extra::say(note, dir.text());
+            crate::work::say(note, dir.text());
             while let Some(rx) = rx.as_ref().filter(|_| got.is_none() && !stop.load(Ordering::Relaxed)) {
                 got = rx.recv_timeout(Duration::from_millis(50)).ok();
             }
@@ -751,4 +751,12 @@ mod tests {
         r.wait();
         assert!(!r.info().1.is_empty() && !r.info().1.contains("antwortet nicht"), "{:?}", r.info());
     }
+}
+
+/// The time and the size of a file, to see that it was changed.
+pub type Stamp = Option<(std::time::SystemTime, u64)>;
+
+pub fn stamp(p: &Path) -> Stamp {
+    let m = std::fs::metadata(p).ok()?;
+    Some((m.modified().ok()?, m.len()))
 }

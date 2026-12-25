@@ -4,7 +4,7 @@
 //! `plan` only reads and sorts by area; `App::import_apply` saves a copy of the own settings first and then takes
 //! the areas ticked. What has no counterpart here is named in the report at the end.
 use super::{
-    bars, cmds, conf_path, drive_name, drivelist, egui, extra, favs, find, form, ftp, ftpdlg, more, props, renamer,
+    bars, cmds, conf_path, drive_name, drivelist, egui, favs, find, form, ftp, ftpdlg, more, props, renamer, saved,
     startargs, tools, tr, wire, wired, App, Dlg, HashMap, Out, Path, PathBuf,
 };
 use crate::raw::At;
@@ -1477,7 +1477,7 @@ impl App {
                 // ponytail: the frame counts as part of the inside, a few points; "Save position" makes it exact
                 let k = if self.x.scale > 0.0 { self.x.scale } else { 1.0 };
                 let [x, y, w, h] = px.map(|n| (n / k).round());
-                let Some(pos) = extra::parse_pos(&format!("{x},{y},{w},{h}")) else { return false };
+                let Some(pos) = saved::parse_pos(&format!("{x},{y},{w},{h}")) else { return false };
                 (self.pos, self.x.maxed) = (Some(pos), max);
             }
             Put::ModeColumns(title, mut rec) => {

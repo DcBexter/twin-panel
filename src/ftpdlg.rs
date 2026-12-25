@@ -1,7 +1,7 @@
 //! The windows around server connections: the connection list with its folders, the connection details,
 //! the firewall servers, the quick connection and "Neue URL...". Saved connections and folders are one
 //! list of `Entry` records (settings key "ftp"); the firewall servers are the records "ftp.proxy.N".
-use super::{conf, egui, extra, form, ftp, ftpget, ftplink::Link, more, sys, tr, App, Dlg, Out};
+use super::{conf, egui, form, ftp, ftpget, ftplink::Link, more, sys, tr, work, App, Dlg, Out};
 use crate::more::Tip as _;
 use crate::raw::Raw;
 #[path = "ftp_vault.rs"]
@@ -2107,7 +2107,7 @@ impl App {
                         app.info("FTP", note);
                     }
                 })),
-                Err(_) if stop.load(Relaxed) => extra::fail(super::ftpcopy::cancelled()),
+                Err(_) if stop.load(Relaxed) => work::fail(super::ftpcopy::cancelled()),
                 Err(e) => match ftp::BadCert::of(&e) {
                     Some(bad) => Out::Then(Box::new(move |app| app.tool(CertAsk { login, cd, side: i, bad }))),
                     None => Out::Err(e.to_string()),

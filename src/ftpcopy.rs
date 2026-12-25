@@ -1,6 +1,9 @@
 //! Copies between this computer and servers, file by file: what happens to files that exist is asked, broken
 //! copies go on where they stopped, files keep their time, and the speed limit of the transfers holds.
-use super::{copydlg, extra, ftp, ftplink::Link, mech, more, tools, tr, wire, App, Arc, Dlg, Duration, Instant, Mutex};
+use super::{
+    copydlg, ftp, ftplink::Link, mech, more, names, tools, tr, watch, wire, work, App, Arc, Dlg, Duration, Instant,
+    Mutex,
+};
 use super::{egui, Path, PathBuf};
 use crate::raw::Raw;
 use ftp::{split_path, Item};
@@ -171,8 +174,8 @@ pub fn tree(link: &Link, root: &str, stop: &tools::Stop, note: &Mutex<String>) -
     let (mut found, mut errs) = (Vec::new(), Vec::new());
     let mut todo = vec![(String::new(), 0)];
     while let Some((rel, depth)) = todo.pop() {
-        let path = if rel.is_empty() { root.to_string() } else { extra::rjoin(root, &rel) };
-        extra::say(note, &path);
+        let path = if rel.is_empty() { root.to_string() } else { names::rjoin(root, &rel) };
+        work::say(note, &path);
         let items = match link.run(stop, |c| c.list(&path)) {
             _ if stop.load(Relaxed) => return Err(cancelled()),
             Err(e) if link.is_closed() => return Err(e),
@@ -214,7 +217,7 @@ impl<T> Meter<'_, T> {
         f.done.set(f.done.get() + n as u64);
         if self.told.elapsed() > Duration::from_millis(100) {
             self.told = Instant::now();
-            extra::say(f.note, format!("{} %   {}", f.done.get() * 100 / f.total.max(f.done.get()).max(1), self.name));
+            work::say(f.note, format!("{} %   {}", f.done.get() * 100 / f.total.max(f.done.get()).max(1), self.name));
         }
         let rate = f.kit.rate.load(Relaxed);
         if rate > 0 {
@@ -384,13 +387,13 @@ impl Flow<'_> {
             }
             for (rel, i) in self.below(link, &from)? {
                 // each step of the path is checked, so nothing lands outside of `to`
-                if !rel.split('/').all(extra::ok_name) {
+                if !rel.split('/').all(names::ok_name) {
                     let bad = tr(self.kit.de, "Name hier nicht möglich", "name not possible here");
                     self.errs.push(format!("{from}/{rel}: {bad}"));
                     continue;
                 }
                 let target = rel.split('/').fold(to.clone(), |p, s| p.join(s));
-                work.push((extra::rjoin(&from, &rel), i, target));
+                work.push((names::rjoin(&from, &rel), i, target));
             }
             work.push((from, it, to));
         }
@@ -523,7 +526,7 @@ impl Flow<'_> {
                     }
                     (resume, why) = (false, no_fit(de));
                 }
-                (Step::Rename(n), _) if !extra::ok_name(&n) => why = tr(de, "Ungültiger Name", "Invalid name"),
+                (Step::Rename(n), _) if !names::ok_name(&n) => why = tr(de, "Ungültiger Name", "Invalid name"),
                 (Step::Rename(n), _) if fs::symlink_metadata(to.with_file_name(&n)).is_ok() => why = taken(de),
                 (Step::Rename(n), _) => to = to.with_file_name(n),
                 _ => return Ok(Some((to, part, 0))),
@@ -549,11 +552,11 @@ impl Flow<'_> {
             if it.is_dir && it.link.is_none() {
                 let (below, errs) = tree(link, &path, self.stop, self.note)?;
                 self.errs.extend(errs);
-                all.extend(below.into_iter().map(|(rel, i)| (extra::rjoin(&path, &rel), i)));
+                all.extend(below.into_iter().map(|(rel, i)| (names::rjoin(&path, &rel), i)));
             }
             // what is inside comes behind its folder in the list, and goes first
             for (path, it) in all.into_iter().rev() {
-                extra::say(self.note, &path);
+                work::say(self.note, &path);
                 let res = link.run(self.stop, |c| match it.is_dir && it.link.is_none() {
                     true => {
                         let _ = c.cwd("/"); // no server removes the folder it stands in
@@ -578,7 +581,7 @@ impl Flow<'_> {
             if self.stop.load(Relaxed) {
                 return Err(cancelled());
             }
-            extra::say(self.note, from.display());
+            work::say(self.note, from.display());
             let res = self.up_look(&from, &to, &mut todo, &mut work);
             self.each(&from.text(), None, res)?;
         }
@@ -603,11 +606,11 @@ impl Flow<'_> {
 
     /// One file of this computer to the server path `to`; a move deletes it once the server has all of it.
     fn up_file(&mut self, link: &Link, from: &Path, new: Side, to: String) -> io::Result<()> {
-        let before = extra::stamp(from);
+        let before = watch::stamp(from);
         let sent = self.send(link, (&from.display().to_string(), new), to, None, &mut |_| File::open(from))?;
         let Some(sure) = sent.filter(|_| self.kit.mv) else { return Ok(()) };
         // written to while it was on its way: the server has something else
-        let same = before.is_some() && extra::stamp(from) == before;
+        let same = before.is_some() && watch::stamp(from) == before;
         let_go(self.kit.de, sure && same, || fs::remove_file(from))
     }
 
@@ -636,7 +639,7 @@ impl Flow<'_> {
         for e in fs::read_dir(from)? {
             let e = e?;
             match e.file_name().to_str().filter(|n| server_name(n)) {
-                Some(n) => todo.push((e.path(), extra::rjoin(to, n))),
+                Some(n) => todo.push((e.path(), names::rjoin(to, n))),
                 None => {
                     self.errs.push(format!("{}: {}", e.path().display(), tr(de, "Ungültiger Name", "Invalid name")))
                 }
@@ -789,10 +792,7 @@ impl Flow<'_> {
         if a.run(self.stop, |c| Ok(c.as_text(from)))? || b.run(self.stop, |c| Ok(c.as_text(at)))? {
             return Ok(false);
         }
-        extra::say(
-            self.note,
-            format!("{from}  ({})", tr(self.kit.de, "von Server zu Server", "from server to server")),
-        );
+        work::say(self.note, format!("{from}  ({})", tr(self.kit.de, "von Server zu Server", "from server to server")));
         let res = a.run(self.stop, |x| {
             b.run(self.stop, |y| {
                 ftp::direct(x, y, (from, at), self.stop)?;
@@ -839,7 +839,7 @@ impl Flow<'_> {
         // the ending decides whether it travels as text, so it stays
         let ext = name.rsplit_once('.').map_or(String::new(), |x| format!(".{}", x.1));
         let any = std::hash::BuildHasher::hash_one(&std::collections::hash_map::RandomState::new(), to) as u32;
-        Ok((extra::rjoin(dir, &format!("twin-{any:08x}{ext}")), old))
+        Ok((names::rjoin(dir, &format!("twin-{any:08x}{ext}")), old))
     }
 
     /// Gives the upload `at` its name, or takes it away when it failed.
@@ -948,7 +948,7 @@ impl Flow<'_> {
         if !server_name(n) {
             return Ok(Err(tr(de, "Ungültiger Name", "Invalid name")));
         }
-        let other = extra::rjoin(split_path(to).0, n);
+        let other = names::rjoin(split_path(to).0, n);
         Ok(match self.there(link, &other)? {
             Some(_) => Err(taken(de)),
             None => Ok(other),
@@ -967,7 +967,7 @@ impl Flow<'_> {
             work.push((from.clone(), it.clone(), to.clone()));
             if it.is_dir {
                 let below = self.below(a, &from)?;
-                work.extend(below.into_iter().map(|(r, i)| (extra::rjoin(&from, &r), i, extra::rjoin(&to, &r))));
+                work.extend(below.into_iter().map(|(r, i)| (names::rjoin(&from, &r), i, names::rjoin(&to, &r))));
             }
         }
         work.retain(|w| self.wanted(&w.1));

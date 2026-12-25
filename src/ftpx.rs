@@ -1,16 +1,17 @@
 //! What the panels do with a server: showing its folders, copying from and to it, changing things on it, and the
 //! FTP commands of the menus. All talk with the server happens in threads.
 use super::{
-    cmds, copydlg, egui, extra, fsops, ftp, ftpcopy, ftplink, ftptemp, mech, tools, tr, watch, wire, App, Arc, Ask,
-    Cmd, Dlg, Duration, Entry, Instant, Mutex, Out, PathBuf, VIEW_MAX,
+    cmds, copydlg, egui, fsops, ftp, ftpcopy, ftplink, ftptemp, mech, names, tools, tr, watch, wire, work, App, Arc,
+    Ask, Cmd, Dlg, Duration, Entry, Instant, Mutex, Out, PathBuf, VIEW_MAX,
 };
 use crate::raw::At;
-use extra::{ok_name, rjoin, say};
 use ftp::{split_path, Item};
 use ftpcopy::{cancelled, Flow, Kit};
 use ftplink::Link;
+use names::{ok_name, rjoin};
 use std::io;
 use std::sync::{atomic::Ordering::Relaxed, mpsc};
+use work::say;
 
 /// Files, folders, bytes and the listing errors of `items` in the folder `path` of the server.
 fn held(
@@ -177,7 +178,7 @@ impl App {
             let got = link.run(stop, |c| c.get(&from, &mut flow.meter(&mut buf, &from), Some(VIEW_MAX)));
             match got {
                 Ok(n) => Out::Then(Box::new(move |app| app.view_mem(e.name, buf, n >= VIEW_MAX))),
-                Err(_) if stop.load(Relaxed) => extra::fail(cancelled()),
+                Err(_) if stop.load(Relaxed) => work::fail(cancelled()),
                 Err(err) => Out::Err(err.to_string()),
             }
         });
@@ -201,7 +202,7 @@ impl App {
         self.ftp_spawn(title, move |stop, note| {
             let (files, dirs, bytes, mut errs) = match held(&link, &path, items, stop, note) {
                 Ok(h) => h,
-                Err(e) => return extra::fail(e),
+                Err(e) => return work::fail(e),
             };
             errs.truncate(5);
             let text = format!(
@@ -321,7 +322,7 @@ impl App {
     /// Copies `names` in the folder `dir` of this computer to `path` on the server.
     fn ftp_upload(&mut self, link: Arc<Link>, path: String, dir: PathBuf, names: Vec<String>, kit: Kit) {
         // the branch view lists files with their folder: they arrive side by side
-        let items: Vec<(PathBuf, String)> = names.iter().map(|n| (dir.at(n), extra::leaf(n).to_string())).collect();
+        let items: Vec<(PathBuf, String)> = names.iter().map(|n| (dir.at(n), names::leaf(n).to_string())).collect();
         self.ftp_transfer(verb(self.de, kit.mv), kit, vec![link], move |f, l| {
             let (path, into) = landing(&l[0], f.stop, &path, items.len() == 1)?;
             let to = |n: String| if into { rjoin(&path, &n) } else { path.clone() };
@@ -648,10 +649,10 @@ impl App {
             let mut flow = kit.flow(stop, note);
             flow.begin(it.size);
             let got = flow.down_file(&link, &from, it, kept.local.clone());
-            let seen = extra::stamp(&kept.local);
+            let seen = watch::stamp(&kept.local);
             // no editor gets a copy of which nobody would know later whether it was changed
             match got.and_then(|_| kept.safe(seen)) {
-                Err(_) if stop.load(Relaxed) => extra::fail(cancelled()),
+                Err(_) if stop.load(Relaxed) => work::fail(cancelled()),
                 Err(e) => Out::Err(e.to_string()),
                 Ok(_) => Out::Then(Box::new(move |app| {
                     let local = kept.local.clone();
@@ -703,13 +704,13 @@ impl App {
             return;
         }
         self.x.ftp_look = Some(now + watch::POLL);
-        let Some(n) = self.x.ftp_edits.iter().position(|e| extra::stamp(&e.kept.local) != e.seen) else {
+        let Some(n) = self.x.ftp_edits.iter().position(|e| watch::stamp(&e.kept.local) != e.seen) else {
             return;
         };
         let e = &mut self.x.ftp_edits[n];
         let (local, link, remote) = (e.kept.local.clone(), e.link.clone(), e.remote.clone());
         // ponytail: a copy caught half written goes up again once the editor is done with it (the next look sees that change)
-        let seen = extra::stamp(&local);
+        let seen = watch::stamp(&local);
         e.seen = seen;
         if seen.is_none() {
             self.x.ftp_edits.remove(n); // the copy is gone: nothing to send

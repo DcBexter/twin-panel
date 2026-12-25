@@ -257,11 +257,11 @@ impl Feed<'_> {
             From7::Nothing => Box::new(io::empty()),
             From7::Text(t) => Box::new(io::Cursor::new(t.clone())),
             From7::File(p) => {
-                crate::extra::say(self.note, p.display());
+                crate::work::say(self.note, p.display());
                 Box::new(BufReader::new(fs::File::open(p)?))
             }
             From7::Part(p, at, len) => {
-                crate::extra::say(self.note, &self.name);
+                crate::work::say(self.note, &self.name);
                 let mut f = fs::File::open(p)?;
                 f.seek(SeekFrom::Start(*at))?;
                 Box::new(BufReader::new(f.take(*len)))
@@ -433,7 +433,7 @@ pub fn join_parts(parts: &[PathBuf], out: &Path, stop: &AtomicBool, note: &Mutex
     let mut at = 0;
     for p in parts {
         pack::stopped(stop)?;
-        crate::extra::say(note, p.display());
+        crate::work::say(note, p.display());
         starts.push(at);
         at += io::copy(&mut fs::File::open(p)?, &mut w)?;
     }

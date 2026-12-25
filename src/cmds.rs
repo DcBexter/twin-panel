@@ -266,7 +266,7 @@ pub struct FtpEdit {
     /// the path there
     pub remote: String,
     /// the copy when it was last looked at
-    pub seen: crate::extra::Stamp,
+    pub seen: crate::watch::Stamp,
 }
 
 /// What follows a job.
@@ -1334,7 +1334,7 @@ impl App {
             return apply_sizes(self, a, &dir, c.map(|c| (n, c.2)).into_iter().collect());
         }
         self.spawn(tr(self.de, "Speicherbedarf", "Occupied space"), move |stop, note| {
-            crate::extra::say(note, &n);
+            crate::work::say(note, &n);
             let count = loop {
                 match rx.recv_timeout(Duration::from_millis(50)) {
                     Err(std::sync::mpsc::RecvTimeoutError::Timeout) => halt.store(stop.load(Relaxed), Relaxed),
@@ -2281,7 +2281,7 @@ impl App {
     fn mark_ext(&mut self, a: usize, on: bool) {
         let ext = self.panels[a]
             .cur()
-            .map(|e| mech::split_name(super::extra::leaf(&e.name)).1.to_string())
+            .map(|e| mech::split_name(super::names::leaf(&e.name)).1.to_string())
             .unwrap_or_default();
         let ext = ext.trim_start_matches('.');
         self.tool(find::Group::new(Some(on), format!("*.{}", if ext.is_empty() { "*" } else { ext })));

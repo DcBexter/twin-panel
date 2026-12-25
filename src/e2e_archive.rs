@@ -653,13 +653,13 @@ fn an_archive_changed_meanwhile_keeps_what_was_moved_out() {
     r.go(1, "out");
     enter(&mut r, 0, "x.zip");
     let gone = |r: &Rig, was| (r.p("x.zip"), String::new(), vec!["a.txt".to_string()], was);
-    let old = extra::stamp(&r.p("b.txt"));
+    let old = watch::stamp(&r.p("b.txt"));
     r.app.arc_leave(gone(&r, old));
     r.settle();
     assert!(r.said().1.contains("inzwischen geändert"));
     assert_eq!(r.names(0), ["..", "a.txt", "b.txt"]);
     // the question of a run was closed: what waited for it does not come up with the next work
-    r.app.x.arc_gone = Some(gone(&r, extra::stamp(&r.p("x.zip"))));
+    r.app.x.arc_gone = Some(gone(&r, watch::stamp(&r.p("x.zip"))));
     r.run(vec![], NONE);
     assert!(r.app.x.arc_gone.is_none());
     // unchanged, the move goes through in the queue as well

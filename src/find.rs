@@ -1,6 +1,6 @@
 //! The search window, saved searches, and the selection types built from them.
 use super::{
-    conf, copydlg, egui, extra, filter, form, fsops, hash, mech, more, ops, pack, place, preselect, props, sys, tools,
+    conf, copydlg, egui, filter, form, fsops, hash, mech, more, names, ops, pack, place, preselect, props, sys, tools,
     tr, vec2, viewer, App, Arc, AtomicU8, Dlg, Duration, Entry, HashMap, Key, Mutex, Ordering, Path, PathBuf,
 };
 use crate::ftpcopy::Kit;
@@ -2447,9 +2447,9 @@ impl Filter {
     pub fn ok(&mut self, e: &Entry, dir: Option<&Path>) -> bool {
         match self {
             Filter::Wild(p) => mech::wild(p, &e.name),
-            Filter::Re(r) => r.is_match(extra::leaf(&e.name)),
+            Filter::Re(r) => r.is_match(names::leaf(&e.name)),
             Filter::Saved(j) => {
-                if !j.light(extra::leaf(&e.name), e.is_dir, e.size, e.mtime) {
+                if !j.light(names::leaf(&e.name), e.is_dir, e.size, e.mtime) {
                     return false; // the drive is asked only about files that can still fit
                 }
                 let file = dir.map(|d| d.at(&e.name));
@@ -2468,7 +2468,7 @@ impl Filter {
         if !j.has_text() {
             return Some(self.ok(e, dir));
         }
-        if !j.light(extra::leaf(&e.name), e.is_dir, e.size, e.mtime) {
+        if !j.light(names::leaf(&e.name), e.is_dir, e.size, e.mtime) {
             return Some(false);
         }
         let file = dir?.at(&e.name);

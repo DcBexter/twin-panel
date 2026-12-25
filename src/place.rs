@@ -1,10 +1,12 @@
 //! Where the tool windows find files: in a folder, inside an archive or on the FTP server. A tool
 //! lists a place, takes files out of it into a folder of its own, and carries files between two places.
 use super::ftplink::{self, Link};
-use super::{arcedit, arcwin, extra, form, fsops, ftp, ftpcopy, pack, tools, tr, viewer, App, Arc, Dlg, Path, PathBuf};
+use super::{
+    arcedit, arcwin, form, fsops, ftp, ftpcopy, names, pack, tools, tr, viewer, work, App, Arc, Dlg, Path, PathBuf,
+};
 use crate::raw::{self, At, Raw};
-use extra::rjoin;
 use fsops::{Entry, Job};
+use names::rjoin;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::{atomic::Ordering, Mutex};
 use std::time::{Duration, UNIX_EPOCH};
@@ -73,7 +75,7 @@ impl Desk<'_> {
         loop {
             self.halted()?;
             let done = job.step(Duration::from_millis(100));
-            extra::say(self.note, &job.current);
+            work::say(self.note, &job.current);
             if done {
                 break;
             }
@@ -211,7 +213,7 @@ impl Place {
             }
         };
         // a name from outside becomes a path of this computer: one like ".." leads nowhere good
-        list.retain(|e| extra::ok_name(&e.name));
+        list.retain(|e| names::ok_name(&e.name));
         Ok(list)
     }
 
@@ -361,7 +363,7 @@ impl Haul {
                 for p in files {
                     desk.halted()?;
                     let to = at(d, &p.rel);
-                    extra::say(desk.note, to.display());
+                    work::say(desk.note, to.display());
                     if let Err(e) = self.put(&at(&root, &p.rel), &to, p) {
                         errors.push(format!("{}: {e}", to.display()));
                     }
