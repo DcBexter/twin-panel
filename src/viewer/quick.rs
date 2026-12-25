@@ -247,7 +247,7 @@ impl App {
         let foot = Rect::from_min_max(pos2(body.left(), body.bottom() - BAND), body.max);
         p.rect_filled(foot, 0.0, pal.chrome);
         let note = match q.wait {
-            Some(_) => tr(de, "Wird vom Server geholt …", "Fetching from the server …").into(),
+            Some(_) => tr(de, "Wird vom Server geholt...", "Fetching from the server...").into(),
             None => own_words(&q.v.note, de),
         };
         let line = format!("{}   {note}", q.v.status(de));

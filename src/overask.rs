@@ -118,7 +118,7 @@ impl Pair {
             c.end = c.rx.try_recv().ok();
         }
         ui.label(match &c.end {
-            None => tr(de, "wird verglichen ...", "comparing ...").into(),
+            None => tr(de, "wird verglichen...", "comparing...").into(),
             Some(Ok(true)) => tr(de, "Der Inhalt ist gleich.", "The contents are the same.").into(),
             Some(Ok(false)) => tr(de, "Der Inhalt ist verschieden.", "The contents differ.").into(),
             Some(Err(e)) => own_words(e, de),

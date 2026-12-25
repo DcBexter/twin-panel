@@ -248,7 +248,7 @@ impl form::Tool for Win {
             self.body(ui, de, &hist);
             more::buttons(ui, |ui| {
                 ok |= more::push(ui, "OK");
-                browse = ui.button(tr(de, "Durchsuchen ...", "Browse ...")).clicked();
+                browse = ui.button(tr(de, "Durchsuchen...", "Browse...")).clicked();
                 cancel = more::push(ui, tr(de, "Abbrechen", "Cancel"));
             });
         });

@@ -46,7 +46,7 @@ pub const CODES: [(&str, &str, Option<u32>); 22] = [
     ("437 DOS, USA", "437 DOS, USA", Some(437)),
     ("850 DOS, Westeuropa", "850 DOS, Western Europe", Some(850)),
     ("20866 Kyrillisch, KOI8-R", "20866 Cyrillic, KOI8-R", Some(20866)),
-    ("Nummer eingeben …", "Type a number …", None),
+    ("Nummer eingeben...", "Type a number...", None),
 ];
 
 /// One record of the connection list: a saved connection, or a folder of the list (`dir`).
@@ -1060,10 +1060,10 @@ fn label(ui: &mut egui::Ui, text: &str) {
     ui.add_sized([110.0, 20.0], egui::Label::new(text));
 }
 
-/// The firewall server drop-down with "Neuer Eintrag …" at its end, and "Ändern..." beside it.
+/// The firewall server drop-down with "Neuer Eintrag..." at its end, and "Ändern..." beside it.
 fn proxy_row(ui: &mut egui::Ui, de: bool, id: &str, names: &[String], cur: &mut String, enabled: bool, f: &mut Flags) {
     let mut items: Vec<&str> = names.iter().map(String::as_str).collect();
-    items.push(tr(de, "Neuer Eintrag …", "New entry …"));
+    items.push(tr(de, "Neuer Eintrag...", "New entry..."));
     let mut idx = names.iter().position(|n| n == cur.as_str()).unwrap_or(names.len());
     ui.add_enabled_ui(enabled, |ui| {
         if form::combo(ui, id, &mut idx, &items, 230.0) {

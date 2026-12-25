@@ -2163,7 +2163,7 @@ fn tree_window_and_hotlist() {
     assert_eq!(r.dir(0), here);
     r.key(Key::D, CTRL);
     // the entry gets a name and a letter, and a submenu beside it
-    r.click(Role::Button, "Bearbeiten …", 0);
+    r.click(Role::Button, "Bearbeiten...", 0);
     let path = here.display().to_string();
     r.click(Role::Button, &format!("{path}   ({path})"), 0);
     r.fill(0, "&Ziel");
@@ -2611,7 +2611,7 @@ fn options_button_bar_position_and_starter() {
     assert!(!r.greyed("Vorsichtig schreiben auf (* = alle):"));
     r.click(Role::TreeItem, "Tasten und Rückfragen", 0);
     let before = r.labels(Role::Label).len();
-    r.click(Role::Button, "Vorhandene …", 0);
+    r.click(Role::Button, "Vorhandene...", 0);
     assert_eq!(r.labels(Role::Label).len(), before + 1);
     r.key(Key::Escape, NONE);
     assert!(r.calm());
@@ -2919,7 +2919,7 @@ fn a_setting_is_found_by_its_words() {
     r.click(Role::TreeItem, "RAR – Programme zum Packen", 0);
     assert_eq!(page(&r), conf::page_of("packer"));
     // the hit far down on the page is in view
-    let field = r.find(Role::Button, "Packprogramme eintragen …", 0).expect("in view").1;
+    let field = r.find(Role::Button, "Packprogramme eintragen...", 0).expect("in view").1;
     assert!(field.bottom() < 761.0);
     r.key(Key::A, CTRL);
     r.text("gibtsnicht");
@@ -3208,20 +3208,20 @@ fn own_columns_view_modes_and_rules() {
     r.key(Key::Escape, NONE);
     r.app.conf_open("modus");
     r.settle();
-    assert!(r.greyed("Ansicht löschen …"));
-    low(&mut r, "Neue Ansicht …");
+    assert!(r.greyed("Ansicht löschen..."));
+    low(&mut r, "Neue Ansicht...");
     r.text("Bilder");
     r.key(Key::Enter, NONE);
     assert!(win(&r).front.is_none());
     assert_eq!(win(&r).sel[1], 1);
-    assert!(!r.greyed("Ansicht löschen …"));
+    assert!(!r.greyed("Ansicht löschen..."));
     r.click(Role::ComboBox, "Unverändert", 0);
     low(&mut r, "Maße");
     r.click(Role::ComboBox, "Unverändert", 0);
     low(&mut r, "Größe");
     r.click(Role::ComboBox, "Standard", 0);
     low(&mut r, "Schwarz");
-    r.click(Role::Button, "Auswählen …", 0);
+    r.click(Role::Button, "Auswählen...", 0);
     low(&mut r, "Kurz");
     r.click(Role::Button, "+", 0);
     low(&mut r, "Name, absteigend");
@@ -3242,7 +3242,7 @@ fn own_columns_view_modes_and_rules() {
     r.app.conf_open("automodus");
     r.settle();
     assert!(r.greyed("Bedingung hinzufügen"));
-    low(&mut r, "Neue Regel …");
+    low(&mut r, "Neue Regel...");
     r.text("Fotos");
     r.key(Key::Enter, NONE);
     r.fill(0, "*pics*");
@@ -3275,7 +3275,7 @@ fn own_columns_view_modes_and_rules() {
     // a file chooser for the fields that hold a program or file
     r.app.conf_open("viewer");
     r.settle();
-    low(&mut r, "Suchen …");
+    low(&mut r, "Suchen...");
     assert!(win(&r).front.is_some());
     low(&mut r, "bb.jpg");
     assert!(win(&r).front.is_none());
@@ -3302,7 +3302,7 @@ fn look_settings_reach_the_lists() {
     r.set("farben.nach_typ", "1");
     r.app.conf_open("farben");
     r.settle();
-    low(&mut r, "Festlegen …");
+    low(&mut r, "Festlegen...");
     assert!(win(&r).front.is_some());
     low(&mut r, "Zeile hinzufügen");
     r.fill(0, "*.txt");
@@ -3407,11 +3407,11 @@ fn own_menu_keys_history_and_dragging() {
     // the list of definitions brings one back into the form
     win(&mut r).put("diverses.taste", "5".into());
     assert_eq!(win(&mut r).form_val("diverses.befehl"), Some(String::new()));
-    low(&mut r, "Vorhandene …");
+    low(&mut r, "Vorhandene...");
     assert!(win(&mut r).front.is_some());
     win(&mut r).front = None;
     // the sounds: one file per kind of work
-    low(&mut r, "Töne auswählen …");
+    low(&mut r, "Töne auswählen...");
     assert!(
         matches!(&win(&mut r).front, Some(confpages::Front::Pick { items, .. }) if items.len() == 6 && items[0] == "Kopieren: –")
     );
@@ -3680,7 +3680,7 @@ fn viewer_shows_searches_and_steps() {
     // the settings window reaches the same settings
     r.menu("Konfigurieren", "Einstellungen...");
     r.click(Role::TreeItem, "Anzeigen und Bearbeiten", 0);
-    r.click(Role::Button, "Betrachter einstellen …", 0);
+    r.click(Role::Button, "Betrachter einstellen...", 0);
     r.click(Role::Button, "Multimedia", 0);
     assert!(r.sees(Role::CheckBox, "RTF als Text mit einfacher Formatierung"));
 }
@@ -4188,7 +4188,7 @@ fn packers_and_the_pack_window() {
     // the table of further packers, behind its button on the packer page
     r.app.conf_open("packer");
     r.settle();
-    last(&mut r, Role::Button, "Packprogramme eintragen …");
+    last(&mut r, Role::Button, "Packprogramme eintragen...");
     assert!(
         matches!(&r.app.dlg, Dlg::Options(w) if matches!(&w.front, Some(confpages::Front::Table { name, heads, .. }) if name == "packers" && heads.len() == 4))
     );
@@ -4247,7 +4247,7 @@ fn thumbnails_their_store_and_viewer_programs() {
     assert_eq!((kept(&db), listed(&db)), (1, 1));
 
     // the lines below the pictures: fields picked from the list, or by file type
-    last(&mut r, Role::Button, "Angabe einfügen …");
+    last(&mut r, Role::Button, "Angabe einfügen...");
     assert!(
         matches!(&win(&r).front, Some(confpages::Front::Pick { items, .. }) if items.len() == modes::FIELDS.len() + 1)
     );
@@ -4259,7 +4259,7 @@ fn thumbnails_their_store_and_viewer_programs() {
     assert_eq!(r.app.set.get("miniatur.felder"), "[Größe][Bildgröße]");
     r.app.conf_open("miniatur");
     r.settle();
-    last(&mut r, Role::Button, "Je Dateityp …");
+    last(&mut r, Role::Button, "Je Dateityp...");
     assert!(
         matches!(&win(&r).front, Some(confpages::Front::Table { name, heads, .. }) if name == "thumbfields" && heads.len() == 2)
     );
@@ -4267,13 +4267,13 @@ fn thumbnails_their_store_and_viewer_programs() {
     // the page of the plugins: what is built in instead, and the table of viewer programs
     r.app.conf_open("plugins");
     r.settle();
-    last(&mut r, Role::Button, "Liste zeigen …");
+    last(&mut r, Role::Button, "Liste zeigen...");
     assert!(
         matches!(&win(&r).front, Some(confpages::Front::Pick { items, .. }) if items.contains(&"Bildgröße".to_string()))
     );
     last(&mut r, Role::Button, "Länge des Namens");
     assert!(win(&r).front.is_none());
-    last(&mut r, Role::Button, "Betrachterprogramme …");
+    last(&mut r, Role::Button, "Betrachterprogramme...");
     assert!(
         matches!(&win(&r).front, Some(confpages::Front::Table { name, heads, .. }) if name == "viewers" && heads.len() == 4)
     );

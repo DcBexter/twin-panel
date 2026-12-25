@@ -869,7 +869,7 @@ pub fn context(app: &mut App, paths: Vec<PathBuf>) {
     if dir {
         add(("In neuem Tab öffnen", "Open in new tab"), Cmd::X(X::Go(13)));
     }
-    add(("Rechte und Besitzer ...", "Rights and owner ..."), Cmd::Attr);
+    add(("Rechte und Besitzer...", "Rights and owner..."), Cmd::Attr);
     add(("Pfad kopieren", "Copy path"), Cmd::CopyPaths);
     add(("Terminal hier öffnen", "Open terminal here"), Cmd::Shell);
     let labels = items.iter().map(|i| i.0.clone()).collect();
@@ -1039,7 +1039,7 @@ impl form::Tool for With {
             ui.horizontal(|ui| {
                 ui.label(tr(de, "Anderes Programm:", "Other program:"));
                 ui.add(egui::TextEdit::singleline(&mut self.line).desired_width(200.0));
-                if more::push_if(ui, self.pick.is_none(), tr(de, "Suchen …", "Browse …")) {
+                if more::push_if(ui, self.pick.is_none(), tr(de, "Suchen...", "Browse...")) {
                     self.pick = Some(super::assoc::spawn_pick(tr(de, "Programm suchen", "Find a program")));
                 }
             });

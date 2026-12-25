@@ -658,7 +658,7 @@ fn field_name(de: bool, f: usize) -> &'static str {
 /// What column `n` shows: a field chosen from the list, or a text of one's own.
 fn column_content(ui: &mut egui::Ui, de: bool, n: usize, c: &mut ColRow) {
     let field = c.3.parse::<usize>().ok().map(|f| f.min(modes::FIELDS.len() - 1));
-    let own = tr(de, "Eigener Text ...", "Text of your own ...");
+    let own = tr(de, "Eigener Text...", "Text of your own...");
     let shown = field.map_or(own, |f| field_name(de, f));
     let combo = egui::ComboBox::from_id_salt(("field", n))
         .width(170.0)
@@ -775,7 +775,7 @@ impl Win {
                 };
                 let items = jobsound::SOUNDS.iter().enumerate().map(name).collect();
                 self.front =
-                    pick(tr(de, "Klang (Klangdatei) nach …", "Sound (sound file) after …"), items, Win::sound_pick);
+                    pick(tr(de, "Klang (Klangdatei) nach...", "Sound (sound file) after..."), items, Win::sound_pick);
             }
             "sprache.herunterladen" => {
                 self.note = tr(

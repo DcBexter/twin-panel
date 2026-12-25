@@ -395,7 +395,7 @@ impl Viewer {
     fn picture(&mut self, ui: &mut egui::Ui, rect: Rect, on: bool, de: bool) {
         self.animate(ui.ctx());
         let Some(frame) = self.pics.frames.get(self.frame) else {
-            let text = tr(de, "Das Bild wird gelesen …", "Reading the picture …");
+            let text = tr(de, "Das Bild wird gelesen...", "Reading the picture...");
             ui.painter().text(
                 rect.center(),
                 egui::Align2::CENTER_CENTER,

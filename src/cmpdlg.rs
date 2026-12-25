@@ -944,7 +944,7 @@ impl Cmp {
         self.typing = None;
         self.fresh = true;
         self.dirty = [false; 2];
-        self.status = tr(de, "Vergleiche ...", "Comparing ...").into();
+        self.status = tr(de, "Vergleiche...", "Comparing...").into();
         self.spawn(Src::Disk(self.src.clone(), self.enc, bin));
     }
 

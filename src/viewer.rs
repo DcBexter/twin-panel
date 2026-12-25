@@ -1397,7 +1397,7 @@ impl Viewer {
             let (tx, rx) = mpsc::channel();
             std::thread::spawn(move || tx.send(src.write_to(&to)));
             self.saving = Some(rx);
-            self.note = tr(de, "Wird gespeichert …", "Saving …").into();
+            self.note = tr(de, "Wird gespeichert...", "Saving...").into();
         }
     }
 
@@ -1598,7 +1598,7 @@ impl Viewer {
             self.menu_entry(ui, de, acts, &label, "", Act::Cp(cp));
         }
         ui.separator();
-        self.menu_entry(ui, de, acts, tr(de, "Nummer eingeben …", "Type a number …"), "", Act::CpAsk);
+        self.menu_entry(ui, de, acts, tr(de, "Nummer eingeben...", "Type a number..."), "", Act::CpAsk);
     }
 
     /// The short help of the keys.

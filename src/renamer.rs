@@ -2321,7 +2321,7 @@ fn plugin_menu(ui: &mut egui::Ui, de: bool, edits: &mut MaskEdits) {
 
 /// The menu with all the other placeholders of mask `k`.
 fn more_menu(ui: &mut egui::Ui, de: bool, k: usize, edits: &mut MaskEdits) {
-    let b = egui::Button::new(tr(de, "Weitere ...", "More ...")).min_size(egui::vec2(94.0, 20.0));
+    let b = egui::Button::new(tr(de, "Weitere...", "More...")).min_size(egui::vec2(94.0, 20.0));
     // in a row of its own: the text stands in the middle then
     ui.horizontal(|ui| {
         let b = ui.add(b);
@@ -3097,7 +3097,7 @@ mod tests {
             r.dpi(dpi);
             let at = |role, name| r.find(role, name, 0).unwrap_or_else(|| panic!("no {name}")).1.shrink(1.0);
             let button = |name| at(Role::Button, name);
-            assert!(!button("[C] Zähler").intersects(button("Weitere ...")), "{dpi} dpi: the placeholders");
+            assert!(!button("[C] Zähler").intersects(button("Weitere...")), "{dpi} dpi: the placeholders");
             assert!(!button("[hms] Zeit").intersects(button("[=?] Plugin")), "{dpi} dpi: the placeholders");
             let text = at(Role::Label, "Rot: ungültiger, doppelter oder schon vergebener Name.");
             assert!(!text.intersects(button("↶")), "{dpi} dpi: the text at {text:?}");

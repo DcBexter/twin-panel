@@ -662,7 +662,7 @@ impl form::Tool for CopyWin {
                 tr(de, "Datei(en)", "file(s)"),
                 tr(de, "Ordner", "folder(s)")
             ),
-            None => tr(de, "wird gezählt ...", "counting ...").into(),
+            None => tr(de, "wird gezählt...", "counting...").into(),
         };
         let view = CopyView {
             de,

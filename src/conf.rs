@@ -555,7 +555,7 @@ fn hits(find: &str, de: bool) -> Vec<Hit> {
         }
         let mut head = "";
         for (j, row) in rows(pg) {
-            // "Browse …" stands behind every file and folder
+            // "Browse..." stands behind every file and folder
             let own = || row.iter().filter(|c| !c.key.contains("pick_"));
             let texts: Vec<&str> = own().map(|c| tr(de, c.de, c.en)).filter(|t| !t.is_empty()).collect();
             if row[0].kind == Kind::Head {
@@ -1590,7 +1590,7 @@ mod tests {
     fn the_rows_end_within_a_narrow_window() {
         let mut r = Rig::plain("conf-narrow", &[]);
         r.size = vec2(700.0, 500.0);
-        for (page, last) in [("farben", "Mischen …"), ("diverses", "Vorhandene …")] {
+        for (page, last) in [("farben", "Mischen..."), ("diverses", "Vorhandene...")] {
             open(&mut r, page);
             let all = r.all(Role::Button, last);
             assert!(!all.is_empty(), "{page}");
@@ -1626,7 +1626,7 @@ mod tests {
     fn a_row_too_wide_for_the_window_goes_on_in_the_next_line() {
         let mut r = Rig::plain("conf-wrap", &[]);
         r.dpi("192");
-        for (page, last) in [("spalten", "Löschen"), ("modus", "Ansicht löschen …"), ("log", "Suchen …")] {
+        for (page, last) in [("spalten", "Löschen"), ("modus", "Ansicht löschen..."), ("log", "Suchen...")] {
             open(&mut r, page);
             let edge = r.ctx.memory(|m| m.area_rect(egui::Id::unique("options"))).unwrap().right();
             // greyed buttons count as well

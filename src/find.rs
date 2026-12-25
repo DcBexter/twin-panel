@@ -1785,7 +1785,7 @@ fn hit_menu(ui: &mut egui::Ui, de: bool, act: &mut Act) {
         (Act::View, tr(de, "Anzeigen (F3)", "View (F3)")),
         (Act::Edit, tr(de, "Bearbeiten (F4)", "Edit (F4)")),
         (Act::Goto, tr(de, "Gehe zu", "Go to file")),
-        (Act::CopyTo, tr(de, "Kopieren nach ... (F5)", "Copy to ... (F5)")),
+        (Act::CopyTo, tr(de, "Kopieren nach... (F5)", "Copy to... (F5)")),
         (Act::CopyPaths, tr(de, "Pfade kopieren (Strg+C)", "Copy paths (Ctrl+C)")),
         (Act::CopyNames, tr(de, "Namen kopieren", "Copy names")),
         (Act::DelHits, tr(de, "Löschen (Entf)", "Delete (Del)")),
