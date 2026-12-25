@@ -188,11 +188,10 @@ pub struct PanelX {
     pub only: Option<HashSet<String>>,
     /// branch view of these files and folders only
     pub branch_of: Vec<String>,
-    /// the branch view shows only the first files so far; and all of them, once they are read
+    /// the branch view shows only the first files so far
     pub cut: bool,
     /// the same until they are read, also when that was cancelled
     pub part: bool,
-    pub full: Option<Vec<Entry>>,
     /// a list of files from elsewhere (the hits of a search): only these are listed, as a branch
     pub feed: Vec<String>,
     /// further orders where the panel's own leaves names equal: column, downwards; and the orders to come back to

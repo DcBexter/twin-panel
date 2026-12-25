@@ -43,12 +43,11 @@ impl App {
     fn branch_full(&mut self, i: usize, dir: &Path, v: Vec<Entry>) {
         let hidden = self.hidden;
         let p = &mut self.panels[i];
-        if !p.branch || p.dir != dir {
+        if !p.branch || p.dir != dir || p.zip.is_some() || p.remote.is_some() {
             return; // the panel went on in the meantime
         }
         let marked: HashSet<String> = p.entries.iter().filter(|e| e.selected).map(|e| e.name.clone()).collect();
-        p.x.full = Some(v);
-        if let Err(e) = p.load(hidden, None) {
+        if let Err(e) = p.load(hidden, None, Some((std::time::SystemTime::now(), Ok(v)))) {
             return self.error(e);
         }
         for e in &mut p.entries {

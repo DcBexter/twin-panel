@@ -293,7 +293,7 @@ impl App {
     /// Reads both panels again and keeps what was marked.
     pub fn reload_keep(&mut self) {
         let marks = self.marks();
-        self.reload();
+        self.read_sides(true);
         self.mark_again(&marks);
     }
 

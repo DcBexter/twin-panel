@@ -41,7 +41,7 @@ impl App {
         if back && p.x.lock == 2 && fsops::there(&p.x.base) && p.zip.is_none() && p.remote.is_none() {
             p.dir = p.x.base.clone();
         }
-        self.reload();
+        self.read_sides(true);
         self.save_conf();
         self.open_far(i);
     }

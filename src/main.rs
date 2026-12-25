@@ -695,8 +695,9 @@ impl Panel {
         Panel { dir: dir.clone(), hist: vec![dir], ..Default::default() }
     }
 
-    fn load(&mut self, hidden: bool, focus: Option<&str>) -> std::io::Result<()> {
-        self.x.read_at = Some(std::time::SystemTime::now());
+    /// `list`: the files of the folder, when a thread has read them already.
+    fn load(&mut self, hidden: bool, focus: Option<&str>, list: Option<fsops::Listed>) -> std::io::Result<()> {
+        self.x.read_at = Some(list.as_ref().map_or_else(std::time::SystemTime::now, |l| l.0));
         if self.tree.is_some() {
             // ponytail: the tree is rebuilt down to the folder; other opened branches close on a reread
             self.tree = Some(Tree::new(&self.dir, hidden));
@@ -707,18 +708,15 @@ impl Panel {
         }
         let plain = self.remote.is_none() && self.zip.is_none();
         self.x.part = false;
-        let mut v = match self.x.full.take().filter(|_| self.branch && plain) {
-            Some(v) => v,
-            None => {
-                let (v, cut) = self.read_source(hidden)?;
-                (self.x.cut, self.x.part) = (cut, cut);
-                // names with a path: the rows are those of this view. They stay until all of it is read again
-                if cut && self.entries.iter().any(|e| e.name.contains(std::path::MAIN_SEPARATOR)) {
-                    return Ok(());
-                }
-                v
-            }
+        let (mut v, cut) = match list {
+            Some((_, v)) => (v?, false),
+            None => self.read_source(hidden)?,
         };
+        (self.x.cut, self.x.part) = (cut, cut);
+        // names with a path: the rows are those of this view. They stay until all of it is read again
+        if cut && self.entries.iter().any(|e| e.name.contains(std::path::MAIN_SEPARATOR)) {
+            return Ok(());
+        }
         let (list, dir) = (self.list.clone(), self.dir.clone());
         self.filter_visible(&mut v, &list, &dir, plain);
         let local = plain.then_some(dir.as_path());
@@ -1414,11 +1412,27 @@ impl App {
     }
 
     fn reload(&mut self) {
+        self.read_sides(false);
+    }
+
+    /// Reads both sides again. `later`: nobody needs the new rows at once, so a slow folder on the network may bring
+    /// them later. A side without any rows can always wait.
+    fn read_sides(&mut self, later: bool) {
         self.drives = fsops::drives();
         let hidden = self.hidden;
         for i in 0..2 {
-            while self.answers(i) && self.panels[i].load(hidden, None).is_err() {
+            while self.answers(i) {
+                let mut list = None;
+                if later || self.panels[i].entries.is_empty() {
+                    match self.list_side(i, false) {
+                        Some(l) => list = l,
+                        None => break,
+                    }
+                }
                 let p = &mut self.panels[i];
+                if p.load(hidden, None, list).is_ok() {
+                    break;
+                }
                 // the connection is gone: back to the local folder
                 if p.remote.take().is_some() {
                     continue;
@@ -1449,12 +1463,14 @@ impl App {
     ) {
         if remote.is_none() {
             let (d, z, f) = (dir.clone(), zip.clone(), focus.map(str::to_string));
-            if self.waits_for(&dir, move |app| app.goto(i, d, z, f.as_deref())) {
+            let lists = zip.is_none() && self.panels[i].tree.is_none();
+            if self.waits(&dir, lists, move |app| app.goto(i, d, z, f.as_deref())) {
                 return;
             }
         }
         self.goto_hook(i, &dir);
         let hidden = self.hidden;
+        let list = self.x.watch.listed(&dir, hidden).filter(|_| zip.is_none() && remote.is_none());
         let p = &mut self.panels[i];
         p.x.live = false;
         if p.zip != zip || p.remote != remote {
@@ -1470,7 +1486,7 @@ impl App {
         );
         let old_more = (std::mem::replace(&mut p.remote, remote), std::mem::replace(&mut p.branch, false));
         p.cursor = 0;
-        match p.load(hidden, focus) {
+        match p.load(hidden, focus, list) {
             Ok(()) => {
                 p.top = 0;
                 p.reveal();
@@ -3040,6 +3056,9 @@ impl App {
                 "Kein Zugriff auf den Netzwerkordner. Er wird gelesen, sobald er erreichbar ist.",
                 "No access to the network folder. It is read as soon as it can be reached.",
             );
+            ui.put(geo.list.shrink(24.0), egui::Label::new(text).wrap());
+        } else if self.x.watch.reads(i) && self.panels[i].entries.is_empty() {
+            let text = tr(pass.de, "Der Netzwerkordner wird gelesen ...", "Reading the network folder ...");
             ui.put(geo.list.shrink(24.0), egui::Label::new(text).wrap());
         }
         // Shift+click marks the rows from the cursor to the clicked row, and does nothing else
@@ -4705,6 +4724,8 @@ mod e2e_dateien;
 mod e2e_ftp;
 #[cfg(all(test, unix, not(target_os = "macos")))]
 mod e2e_linux;
+#[cfg(test)]
+mod e2e_netz;
 #[cfg(test)]
 mod e2e_panels;
 #[cfg(test)]

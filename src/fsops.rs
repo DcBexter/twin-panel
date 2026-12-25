@@ -117,7 +117,15 @@ fn follow_link(de: &fs::DirEntry, name: &str, md: &mut fs::Metadata, attr: &mut 
     link
 }
 
+/// The tests' slow folder on the network: "netz-600" takes 600 ms to list, wherever it lies.
+#[cfg(test)]
+pub fn slow_dir(dir: &Path) -> Option<Duration> {
+    dir.file_name()?.to_str()?.strip_prefix("netz-")?.parse().ok().map(Duration::from_millis)
+}
+
 pub fn list_dir(dir: &Path, show_hidden: bool) -> io::Result<Vec<Entry>> {
+    #[cfg(test)]
+    std::thread::sleep(slow_dir(dir).unwrap_or_default());
     let mut out = Vec::new();
     for de in fs::read_dir(dir)?.flatten() {
         let name = de.file_name().text();
@@ -704,6 +712,19 @@ pub fn ask_net(dir: &Path) -> std::sync::mpsc::Receiver<Net> {
             return;
         }
         std::thread::sleep(Duration::from_secs(15));
+    });
+    rx
+}
+
+/// What a folder holds, or why it cannot be read, and when the reading began.
+pub type Listed = (std::time::SystemTime, io::Result<Vec<Entry>>);
+
+/// Lists a folder in a thread of its own: a big one on a slow network takes seconds.
+pub fn list_apart(dir: &Path, hidden: bool) -> std::sync::mpsc::Receiver<Listed> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let dir = dir.to_path_buf();
+    std::thread::spawn(move || {
+        let _ = tx.send((std::time::SystemTime::now(), list_dir(&dir, hidden)));
     });
     rx
 }
@@ -2481,6 +2502,10 @@ pub fn read_small(path: &str) -> Option<String> {
 
 /// Whether the folder lies on another computer.
 pub fn on_net(dir: &Path) -> bool {
+    #[cfg(test)]
+    if slow_dir(dir).is_some() {
+        return true;
+    }
     let s = sys::net_name(dir);
     s.starts_with("\\\\") || s.starts_with("//")
 }

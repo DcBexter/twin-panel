@@ -36,10 +36,41 @@ pub struct Watch {
     took: Duration,
     /// sides whose folder on the network does not answer yet: the folder, and where the answer comes in
     away: [Option<(PathBuf, mpsc::Receiver<fsops::Net>)>; 2],
+    /// sides whose folder on the network answers, but takes its time to list
+    reading: [Option<Reading>; 2],
+    /// a list that came in, for the step that asked for it: the folder, and whether hidden files are in it
+    list: Option<(PathBuf, bool, fsops::Listed)>,
     /// what the shares said, and when
     shares: HashMap<PathBuf, (fsops::Net, Instant)>,
     /// what the system reports; only the thread that scans uses it, for asking about a folder can take long
     notes: Arc<Mutex<notes::Notes>>,
+}
+
+/// A folder being listed in a thread, for a side that keeps its rows meanwhile.
+struct Reading {
+    dir: PathBuf,
+    /// when the side was read before; read again meanwhile, this list is an old one
+    before: Option<SystemTime>,
+    watcher: bool,
+    rx: mpsc::Receiver<fsops::Listed>,
+}
+
+impl Reading {
+    /// The side still shows that folder as it was when the reading began.
+    fn fits(&self, p: &Panel) -> bool {
+        local(p) && p.dir == self.dir && p.x.read_at == self.before
+    }
+}
+
+/// Waits in a thread for what comes in, until it is stopped.
+fn wait<T>(rx: &mpsc::Receiver<T>, stop: &crate::tools::Stop) -> Option<T> {
+    while !stop.load(Ordering::Relaxed) {
+        match rx.recv_timeout(Duration::from_millis(50)) {
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            got => return got.ok(),
+        }
+    }
+    None
 }
 
 impl Watch {
@@ -53,9 +84,20 @@ impl Watch {
         took.min(std::mem::replace(&mut self.took, took)) * REST
     }
 
+    /// The folder of side `i` is being listed; its rows come later.
+    pub fn reads(&self, i: usize) -> bool {
+        self.reading[i].is_some()
+    }
+
+    /// Hands over the list that came in, if it is that of `dir`.
+    pub fn listed(&mut self, dir: &Path, hidden: bool) -> Option<fsops::Listed> {
+        self.list.take().filter(|l| l.0 == dir && l.1 == hidden).map(|l| l.2)
+    }
+
     /// The two sides change places.
     pub fn swap(&mut self) {
         self.away.swap(0, 1);
+        self.reading.swap(0, 1);
     }
 
     /// Both sides have a picture taken with or without sizes.
@@ -362,6 +404,34 @@ impl App {
     /// Reads one side again; marks and cursor stay. The watcher can put new names below the others
     /// and leaves the counts of the status line and the free room of the head alone unless told otherwise.
     pub fn reread(&mut self, i: usize, watcher: bool) {
+        if watcher && self.panels[i].branch && self.panels[i].entries.len() >= fsops::BRANCH_FIRST {
+            return; // reading a big tree again takes a while: only on request
+        }
+        // it is being read: begun anew each time it would never come to an end
+        if self.x.watch.reading[i].as_ref().is_some_and(|r| r.fits(&self.panels[i])) || !self.answers(i) {
+            return;
+        }
+        if let Some(list) = self.list_side(i, watcher) {
+            self.reread_from(i, watcher, list);
+        }
+    }
+
+    /// The list of side `i`, if a thread is to read it: that of a folder on the network. None: it takes its time. Then
+    /// the side keeps the rows it has, and gets the new ones once they are there.
+    pub fn list_side(&mut self, i: usize, watcher: bool) -> Option<Option<fsops::Listed>> {
+        let p = &self.panels[i];
+        if !local(p) || p.branch || !fsops::on_net(&p.dir) {
+            return Some(None);
+        }
+        let rx = fsops::list_apart(&p.dir, self.hidden);
+        if let Ok(list) = rx.recv_timeout(fsops::NET_WAIT) {
+            return Some(Some(list));
+        }
+        self.x.watch.reading[i] = Some(Reading { dir: p.dir.clone(), before: p.x.read_at, watcher, rx });
+        None
+    }
+
+    fn reread_from(&mut self, i: usize, watcher: bool, list: Option<fsops::Listed>) {
         let on = |k: &str| self.set.on(k);
         let (at_end, foot, head) = (
             on("refresh.neue_dateien_am"),
@@ -369,12 +439,6 @@ impl App {
             on("refresh.kopfzeile_anpassen_freier"),
         );
         let hidden = self.hidden;
-        if watcher && self.panels[i].branch && self.panels[i].entries.len() >= fsops::BRANCH_FIRST {
-            return; // reading a big tree again takes a while: only on request
-        }
-        if !self.answers(i) {
-            return;
-        }
         let p = &mut self.panels[i];
         let names = |p: &Panel, marked: bool| -> HashSet<String> {
             p.entries.iter().filter(|e| e.selected || !marked).map(|e| e.name.clone()).collect()
@@ -383,7 +447,7 @@ impl App {
         let old = (watcher && at_end).then(|| names(p, false));
         let totals = (watcher && !foot).then(|| p.x.totals.unwrap_or_else(|| p.entries.counts().0));
         let vol = p.vol.clone();
-        if p.load(hidden, None).is_err() {
+        if p.load(hidden, None, list).is_err() {
             // the folder is gone: the usual way up
             return self.reload();
         }
@@ -430,17 +494,38 @@ impl App {
         self.x.watch.shares.insert(share(dir).to_path_buf(), (is, Instant::now()));
     }
 
-    /// True: `dir` is on the network and takes its time. The window shows that it waits and offers to give up; `then`
-    /// runs when the answer is there. Behind other work it cannot wait: then it is an error. False: it can be read now.
+    /// True: `dir` is on the network and takes its time to answer or to list. The window shows that it waits and offers
+    /// to give up; `then` runs when all is there. Behind other work it cannot wait: then it is an error. False: it can
+    /// be read now, and going there in this very step finds the list.
     pub fn waits_for(&mut self, dir: &Path, then: impl FnOnce(&mut App) + Send + 'static) -> bool {
+        self.waits(dir, true, then)
+    }
+
+    /// `lists`: the list of the folder is wanted, not only the answer.
+    pub fn waits(&mut self, dir: &Path, lists: bool, then: impl FnOnce(&mut App) + Send + 'static) -> bool {
         if !crate::fsops::on_net(dir) {
             return false;
         }
+        let (start, hidden) = (Instant::now(), self.hidden);
         let (mut got, rx) = match self.net_says(dir) {
-            Ok(fsops::Net::Away) => (Some(fsops::Net::Away), None),
-            Ok(_) => return false,
+            Ok(is) => (Some(is), None),
             Err(rx) => (None, Some(rx)),
         };
+        let mut list = None;
+        if got.is_some_and(|is| is != fsops::Net::Away) {
+            let there = self.x.watch.list.as_ref().is_some_and(|l| l.0 == dir && l.1 == hidden);
+            if !lists || there || got == Some(fsops::Net::Refused) {
+                return false;
+            }
+            let rx = fsops::list_apart(dir, hidden);
+            // behind other work the window itself waits for the list
+            let most = if self.busy.is_some() { Duration::MAX } else { fsops::NET_WAIT };
+            if let Ok(l) = rx.recv_timeout(most.saturating_sub(start.elapsed())) {
+                self.x.watch.list = Some((dir.to_path_buf(), hidden, l));
+                return false;
+            }
+            list = Some(rx);
+        }
         let away = tr(self.de, "Der Netzwerkordner antwortet nicht.", "The network folder does not respond.");
         let away = format!("{}\n{away}", dir.text());
         if self.busy.is_some() {
@@ -448,16 +533,23 @@ impl App {
             return true;
         }
         let dir = dir.to_path_buf();
-        self.spawn(tr(self.de, "Netzwerkordner öffnen", "Opening network folder"), move |stop, note| {
+        self.spawn_reading(tr(self.de, "Netzwerkordner öffnen", "Opening network folder"), move |stop, note| {
             crate::work::say(note, dir.text());
-            while let Some(rx) = rx.as_ref().filter(|_| got.is_none() && !stop.load(Ordering::Relaxed)) {
-                got = rx.recv_timeout(Duration::from_millis(50)).ok();
+            if let Some(rx) = rx {
+                got = wait(&rx, stop);
             }
-            match got {
+            let list = match got {
+                Some(fsops::Net::Answers) if lists => {
+                    wait(&list.unwrap_or_else(|| fsops::list_apart(&dir, hidden)), stop)
+                }
+                _ => None,
+            };
+            match got.filter(|_| !stop.load(Ordering::Relaxed)) {
                 None => Out::Msg(String::new(), String::new(), false),
                 Some(fsops::Net::Away) => Out::Err(away),
                 Some(is) => Out::Then(Box::new(move |app: &mut App| {
                     app.net_said(&dir, is);
+                    app.x.watch.list = list.map(|l| (dir, hidden, l));
                     then(app);
                 })),
             }
@@ -468,7 +560,7 @@ impl App {
     /// Whether the folder of side `i` can be read now. If it is on the network and cannot, the side keeps the rows it
     /// has, and is read as soon as the answer is there.
     pub fn answers(&mut self, i: usize) -> bool {
-        self.x.watch.away[i] = None;
+        (self.x.watch.away[i], self.x.watch.reading[i]) = (None, None);
         let p = &self.panels[i];
         if p.remote.is_some() || !crate::fsops::on_net(&p.dir) {
             return true;
@@ -487,9 +579,20 @@ impl App {
         false
     }
 
-    /// Reads the sides whose folder on the network answers at last.
+    /// Shows the lists that came in later, and reads the sides whose folder on the network answers at last.
     fn take_back(&mut self, ctx: &egui::Context) {
         for i in 0..2 {
+            if let Some(r) = self.x.watch.reading[i].take().filter(|r| r.fits(&self.panels[i])) {
+                match r.rx.try_recv() {
+                    Ok(list) => self.reread_from(i, r.watcher, Some(list)),
+                    Err(mpsc::TryRecvError::Disconnected) => {}
+                    Err(mpsc::TryRecvError::Empty) => {
+                        self.x.watch.reading[i] = Some(r);
+                        ctx.request_repaint_after(Duration::from_millis(50));
+                    }
+                }
+                continue;
+            }
             let p = &self.panels[i];
             let Some((dir, rx)) = &self.x.watch.away[i] else { continue };
             if *dir != p.dir || p.remote.is_some() {
@@ -516,6 +619,8 @@ impl App {
             self.reread_on_focus();
         }
         self.x.watch.front = Some(focused);
+        // whoever wanted it has it: later it would be an old one
+        self.x.watch.list = None;
         if !working {
             self.take_back(ctx);
         }
@@ -556,7 +661,8 @@ impl App {
     fn watched(&self) -> [Option<PathBuf>; 2] {
         let skip = self.set.get("refresh.nicht_auto");
         [0, 1].map(|i| {
-            let fits = |p: &&Panel| local(p) && !listed(skip, &p.dir) && !self.x.watch.is_away(i);
+            let waits = self.x.watch.is_away(i) || self.x.watch.reads(i);
+            let fits = |p: &&Panel| local(p) && !listed(skip, &p.dir) && !waits;
             Some(&self.panels[i]).filter(fits).map(|p| p.dir.clone())
         })
     }

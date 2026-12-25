@@ -111,6 +111,10 @@ impl App {
 
     /// Side `i` shows the files of the folder `up` that fit the pattern `name`.
     fn open_pattern(&mut self, i: usize, up: PathBuf, name: String) {
+        let again = (up.clone(), name.clone());
+        if self.waits_for(&up, move |app| app.open_pattern(i, again.0, again.1)) {
+            return;
+        }
         self.goto(i, up.clone(), None, None);
         if self.panels[i].dir == up {
             self.panels[i].x.filter = if matches!(name.as_str(), "*" | "*.*") { String::new() } else { name };
