@@ -13,6 +13,17 @@ pub struct Sizes {
     asked: usize,
 }
 
+impl Sizes {
+    /// Begins to count the folders `names` of `dir` in a thread of its own; see `count_names`.
+    fn count(dir: PathBuf, names: Vec<String>, es: Option<PathBuf>, own: bool, ctx: egui::Context) -> Sizes {
+        let (tx, rx) = mpsc::channel();
+        let stop = Arc::new(AtomicBool::new(false));
+        let sizes = Sizes { dir: dir.clone(), rx, stop: stop.clone(), got: HashMap::new(), asked: names.len() };
+        std::thread::spawn(move || count_names(&dir, names, es.as_deref(), &stop, own, &tx, &ctx));
+        sizes
+    }
+}
+
 impl Drop for Sizes {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
@@ -104,11 +115,7 @@ impl App {
                 return;
             }
             let names: Vec<String> = dirs().map(|e| e.name.clone()).collect();
-            let (tx, rx) = mpsc::channel();
-            let stop = Arc::new(AtomicBool::new(false));
-            let (dir, halt, es, ctx, own) = (pan.dir.clone(), stop.clone(), es.clone(), ctx.clone(), mode != 3);
-            self.x.sizes[i] = Some(Sizes { dir: dir.clone(), rx, stop, got: HashMap::new(), asked: names.len() });
-            std::thread::spawn(move || count_names(&dir, names, es.as_deref(), &halt, own, &tx, &ctx));
+            self.x.sizes[i] = Some(Sizes::count(pan.dir.clone(), names, es.clone(), mode != 3, ctx.clone()));
         }
         let Some(s) = &mut self.x.sizes[i] else { return };
         s.got.extend(s.rx.try_iter());

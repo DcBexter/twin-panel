@@ -748,6 +748,11 @@ fn toolbars(ini: &Ini, plan: &mut Plan, read: &dyn Fn(&Path) -> Option<String>) 
             plan.free(BARS, &format!("bar.size{k}"), (v - 5).clamp(16, 64));
         }
     }
+    user_commands(plan, read);
+}
+
+/// Commands of the user's own ("em_..."): the third list of buttons.
+fn user_commands(plan: &mut Plan, read: &dyn Fn(&Path) -> Option<String>) {
     let own = read(&plan.at.file("usercmd.ini")).map(|t| Ini::parse(&t)).unwrap_or_default();
     let mut names: Vec<&String> = own.0.keys().filter(|n| n.starts_with("em_")).collect();
     names.sort();
