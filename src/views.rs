@@ -1,8 +1,8 @@
 //! The list styles besides the full one, the folder tree, the quick view, and the parts all lists share.
 use super::{
-    ctl, dnd, drive_caption, drive_name, egui, icon, icon_at, modes, more, mpsc, pos2, rgb, text, thumbs, tr, vec2,
-    Align2, Arc, Cmd, Color32, Duration, Entry, FontId, HashMap, Key, Opts, Panel, Path, PathBuf, Rect, Sense, Stroke,
-    StrokeKind, Tree, RED, ROW,
+    ctl, dnd, drive_caption, drive_name, egui, icon, icon_at, modes, more, mpsc, pos2, rgb, text, text_cut, thumbs, tr,
+    vec2, Align2, Arc, Cmd, Color32, Duration, Entry, FontId, HashMap, Key, Opts, Panel, Path, PathBuf, Rect, Sense,
+    Stroke, StrokeKind, Tree, RED, ROW,
 };
 use crate::more::Tip as _;
 use crate::raw::{At, Raw};
@@ -588,7 +588,7 @@ fn thumb_cell(cx: &AltCx, pan: &Panel, pics: &mut Pics, r: &Row) {
     };
     let clip =
         Rect::from_min_max(pos2(r.c.left() + 2.0, frame.bottom()), pos2(r.c.right() - 2.0, frame.bottom() + 20.0));
-    text(&pl.with_clip_rect(clip), clip.left() + 1.0, clip.center().y, Align2::LEFT_CENTER, &r.label, r.color);
+    text_cut(pl, clip, (clip.left() + 1.0, clip.center().y), &r.label, r.color);
     if cx.below > 0.0 {
         let field = |f: u8| modes::field_text(r.e, f, pan, opts);
         let under =
@@ -608,11 +608,11 @@ fn name_cell(cx: &AltCx, pan: &Panel, r: Row) {
     row_icon(pl, r.pic, r.e, opts, r.fill, cx.place);
     let name_end = if cx.mode == 2 { cx.split - 4.0 } else { r.c.right() - 4.0 };
     let clip = Rect::from_min_max(pos2(r.c.left() + name_dx - 1.0, r.c.top()), pos2(name_end, r.c.bottom()));
-    text(&pl.with_clip_rect(clip), r.c.left() + name_dx, cy, Align2::LEFT_CENTER, &r.label, r.color);
+    text_cut(pl, clip, (r.c.left() + name_dx, cy), &r.label, r.color);
     if cx.mode == 2 {
         if let Some(note) = pan.notes.get(&r.e.name) {
             let clip = Rect::from_min_max(pos2(cx.split, r.c.top()), r.c.max);
-            text(&pl.with_clip_rect(clip), cx.split + 2.0, cy, Align2::LEFT_CENTER, note, r.color);
+            text_cut(pl, clip, (cx.split + 2.0, cy), note, r.color);
         }
     }
     if r.resp.hovered() {

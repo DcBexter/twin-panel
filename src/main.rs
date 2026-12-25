@@ -2855,15 +2855,13 @@ impl App {
             pos2(r - 1.0, bottom + 26.0 + self.opts.m.tall),
         );
         let prompt = self.panels[self.active].shown() + ">";
-        ctl(
-            ui,
-            Rect::from_min_max(pos2(l + 1.0, cmd.top()), pos2(cmd.left() - 2.0, cmd.bottom())),
-            "prompt",
-            Sense::hover(),
-            egui::Role::Label,
-            &prompt,
-        );
-        p.text(pos2(cmd.left() - 3.0, cmd.center().y), Align2::RIGHT_CENTER, prompt, more::font(), more::pal().ink);
+        let room = Rect::from_min_max(pos2(l + 1.0, cmd.top()), pos2(cmd.left() - 3.0, cmd.bottom()));
+        let resp = ctl(ui, room, "prompt", Sense::hover(), egui::Role::Label, &prompt);
+        let shown = path_end(&p, &prompt, room.width());
+        p.text(room.right_center(), Align2::RIGHT_CENTER, &shown, more::font(), more::pal().ink);
+        if shown != prompt {
+            more::Tip::tip(resp, prompt);
+        }
         p.rect(cmd, 0.0, more::pal().paper, Stroke::new(1.0, more::pal().edge), StrokeKind::Inside);
         let edit = Rect::from_min_max(cmd.min + vec2(3.0, 2.0), pos2(cmd.right() - 20.0, cmd.bottom() - 2.0));
         // keys of the line that the field does not know by itself
@@ -3287,24 +3285,25 @@ impl App {
         let (i, o, p, de, black) = (pass.i, &pass.o, &pass.p, pass.de, pass.black);
         let pan = &self.panels[i];
         let label = if pan.vol.0.is_empty() { tr(de, "_ohne_", "_none_") } else { pan.vol.0.as_str() };
+        let k = |bytes: u64| mech::thousands(bytes / 1024, &o.fmt);
+        let of = format!("{} k {} {} k", k(pan.vol.1), tr(de, "frei von", "free of"), k(pan.vol.2));
         // estimated: the volume name switch is taken to mean the name in front of the free space
-        let free = format!(
-            "{}{} k {} {} k",
-            if o.vol_names { format!("[{label}]  ") } else { String::new() },
-            mech::thousands(pan.vol.1 / 1024, &o.fmt),
-            tr(de, "frei von", "free of"),
-            mech::thousands(pan.vol.2 / 1024, &o.fmt)
-        );
+        let free = if o.vol_names { format!("[{label}]  {of}") } else { of.clone() };
         let free_rect = Rect::from_min_max(pos2(combo_right + 1.0, b.top()), pos2(b.right() - 48.0, b.bottom()));
-        ctl(ui, free_rect, ("free", i), Sense::hover(), egui::Role::Label, &free);
-        text(
-            &p.with_clip_rect(free_rect),
-            free_rect.left() + 2.0,
-            b.center().y - 1.0,
-            Align2::LEFT_CENTER,
-            &free,
-            black,
-        );
+        let resp = ctl(ui, free_rect, ("free", i), Sense::hover(), egui::Role::Label, &free);
+        let (x, y) = (free_rect.left() + 2.0, b.center().y - 1.0);
+        let fits = |s: &String| p.layout_job(list_text(s, black)).size().x <= free_rect.right() - x;
+        if fits(&free) {
+            return text(p, x, y, Align2::LEFT_CENTER, &free, black);
+        }
+        // half a number would be a wrong one: less is said instead
+        let word = tr(de, "frei", "free");
+        let less =
+            [of, format!("{} k {word}", k(pan.vol.1)), format!("{} {word}", mech::size_text(pan.vol.1, 7, &o.fmt))];
+        if let Some(s) = less.iter().find(|s| fits(s)) {
+            text(p, x, y, Align2::LEFT_CENTER, s, black);
+        }
+        more::Tip::tip(resp, free);
     }
 
     /// The folder tabs: a click switches, a double or middle click closes; a tab's menu gives commands.
@@ -3370,7 +3369,7 @@ impl App {
         let shown = path_text(pan);
         let crumbs_on = o.crumbs && pan.zip.is_none() && pan.remote.is_none();
         let inner = p.with_clip_rect(bar.shrink(1.0));
-        text(&inner, bar.left() + 14.0, bar.center().y - 1.0, Align2::LEFT_CENTER, &shown, bar_ink);
+        text_cut(p, bar.shrink(1.0), (bar.left() + 14.0, bar.center().y - 1.0), &shown, bar_ink);
         let resp = ctl(ui, bar, ("path", i), Sense::click(), egui::Role::Label, &shown);
         if pan.zip.is_none() && pan.remote.is_none() {
             dnd::path_zones(p, bar, &pan.dir);
@@ -4100,7 +4099,7 @@ fn full_row(cx: &views::ListCx, pan: &Panel, g: &FullGeo, n: usize, e: &Entry, y
     let sw = p.layout_no_wrap(size.clone(), g.font.clone(), color).size().x;
     let size_edge = (g.size_end - 4.0 - sw).max(g.ext_x - 3.0);
     let (label, clip) = row_name(g, opts, e, size_edge);
-    text(&p.with_clip_rect(clip), g.name_x, cy, Align2::LEFT_CENTER, &label, color);
+    text_cut(p, clip, (g.name_x, cy), &label, color);
     if resp.hovered() {
         let cut = p.layout_no_wrap(label.clone(), g.font.clone(), color).size().x > clip.right() - g.name_x;
         if let Some(t) = more::tip(e, pan, opts, cut) {
@@ -4296,8 +4295,37 @@ fn ctl(
     resp
 }
 
+/// List text at the left of `room`, its middle at `y`; what does not fit ends with "…".
+fn text_cut(p: &egui::Painter, room: Rect, (x, y): (f32, f32), s: &str, c: Color32) {
+    let mut job = list_text(s, c);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(room.right() - x);
+    let g = p.layout_job(job);
+    p.with_clip_rect(room).galley(Align2::LEFT_CENTER.anchor_size(pos2(x, y), g.size()).min, g, c);
+}
+
+/// The end of a path that is wider than `room`, behind "…" and from a whole folder name on.
+fn path_end(p: &egui::Painter, path: &str, room: f32) -> String {
+    let wide = |s: &str| p.layout_no_wrap(s.to_string(), more::font(), Color32::PLACEHOLDER);
+    let whole = wide(path);
+    let over = whole.size().x - room;
+    if over <= 0.0 {
+        return path.to_string();
+    }
+    // the place found is the nearest one between two letters, it can be the one before
+    let at = whole.cursor_from_pos(vec2(over + wide("…").size().x, 0.0)).index.0 + 1;
+    let end: String = path.chars().skip(at).collect();
+    // the last name is shown even when only its end fits
+    let name = end.find(['/', '\\']).filter(|n| end[n + 1..].len() > 1).unwrap_or(0);
+    format!("…{}", &end[name..])
+}
+
 /// List text: the digits sit a little closer together.
 fn text(p: &egui::Painter, x: f32, y: f32, a: Align2, s: &str, c: Color32) {
+    let g = p.layout_job(list_text(s, c));
+    p.galley(a.anchor_size(pos2(x, y), g.size()).min, g, c);
+}
+
+fn list_text(s: &str, c: Color32) -> egui::text::LayoutJob {
     let mut job = egui::text::LayoutJob::default();
     let mut rest = s;
     while !rest.is_empty() {
@@ -4312,8 +4340,7 @@ fn text(p: &egui::Painter, x: f32, y: f32, a: Align2, s: &str, c: Color32) {
         job.append(&rest[..n], 0.0, format);
         rest = &rest[n..];
     }
-    let g = p.layout_job(job);
-    p.galley(a.anchor_size(pos2(x, y), g.size()).min, g, c);
+    job
 }
 
 fn triangle(p: &egui::Painter, c: Pos2, s: f32, color: Color32) {
@@ -4674,6 +4701,29 @@ mod tests {
         assert_eq!(own_words(&text, true), format!("a.txt: {lost}\nb.txt: {lost}\nc.txt: strange"));
         assert_eq!(own_words("cut off (os error 5", false), "cut off");
         assert_eq!(own_words("nothing to do", true), "nothing to do");
+    }
+
+    #[test]
+    fn a_long_path_keeps_its_end_and_two_errors_stay_both() {
+        let mut r = e2e::Rig::new("path-end", &[]);
+        let p = r.ctx.layer_painter(egui::LayerId::background());
+        let wide = |s: &str| p.layout_no_wrap(s.to_string(), more::font(), RED).size().x;
+        let path = "f:\\Programme\\Zeug mit Äpfeln\\Quelle\\Letzter Ordner>";
+        assert_eq!(path_end(&p, path, wide(path) + 1.0), path);
+        for room in (20..wide(path) as usize).step_by(7) {
+            let end = path_end(&p, path, room as f32);
+            assert!(end.starts_with('…') && wide(&end) <= room as f32, "{room}: {end}");
+            assert!(path.ends_with(end.trim_start_matches('…')), "{room}: {end}");
+            // whole names, but for the last one
+            assert!(
+                end.starts_with("…\\") || "…Letzter Ordner>".ends_with(end.trim_start_matches('…')),
+                "{room}: {end}"
+            );
+        }
+        r.app.error("left");
+        r.app.error("right (os error 5)");
+        r.app.error("right (os error 5)");
+        assert_eq!(r.info().1, "left\n\nright");
     }
 
     /// Runs the real window code without a window: keys go in, files on disk come out.

@@ -892,7 +892,10 @@ pub fn stops(o: &Opts, left: f32, right: f32) -> Stops {
         // the attributes keep their place at the right edge; the others keep their distances
         let attr_x = right - ATTR_W * k;
         let date_x = attr_x - u(attr - date) - extra;
-        (date_x - u(date - ext), date_x - u(date - size) - 0.5, date_x, attr_x)
+        let ext_x = date_x - u(date - ext);
+        // in a narrow list the extensions leave the names what they do not need themselves
+        let ext_x = if o.m.stops_own { ext_x } else { ext_x.max((left + 90.0 * k).min(date_x - 82.0 * k)) };
+        (ext_x, date_x - u(date - size) - 0.5, date_x, attr_x)
     } else {
         let date_x = left + u(date) - extra;
         (left + u(ext) - extra, date_x - u(date - size) - 0.5, date_x, left + u(attr))
@@ -1308,6 +1311,9 @@ mod tests {
             (s.attr, s.date, s.size, s.ext, s.size_end),
             (500.0 - ATTR_W, date, date - 54.0, date - 92.0, date - 5.5)
         );
+        // in a narrow list the names get what the extensions can spare
+        let s = stops(&o, 0.0, 250.0);
+        assert!(s.ext > s.date - 92.0 && s.size - s.ext >= 28.0, "{} {} {}", s.ext, s.size, s.date);
     }
 
     #[test]

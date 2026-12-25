@@ -4,8 +4,8 @@
 //! "modes": title, view, order, descending, further orders, tab colour, background, background 2, commands, priority, tab symbol
 //! "rules": title, view mode, then per sub-rule folder, file types
 use super::{
-    arrow, cmds, conf, ctl, egui, mech, more, pos2, rgb, sys, text, tr, vec2, views, Align2, App, Cmd, Color32, Entry,
-    HashMap, Opts, Panel, Path, Rect, Sense, Stroke, StrokeKind, TOOLS,
+    arrow, cmds, conf, ctl, egui, mech, more, pos2, rgb, sys, text, text_cut, tr, vec2, views, Align2, App, Cmd,
+    Color32, Entry, HashMap, Opts, Panel, Path, Rect, Sense, Stroke, StrokeKind, TOOLS,
 };
 use crate::raw::{At, Raw};
 use rust_bausteine::look;
@@ -614,7 +614,7 @@ fn cols_row(cx: &ColsCx, pan: &Panel, n: usize, e: &Entry) -> Option<(usize, boo
     let cy = y + rh / 2.0 - 1.0;
     let label = if e.is_dir { views::dir_label(e.shown(), opts) } else { e.shown().to_string() };
     let clip = Rect::from_min_max(pos2(cx.name_x - 1.0, y), pos2(cx.name_end - 4.0, y + rh));
-    text(&cx.p.with_clip_rect(clip), cx.name_x, cy, Align2::LEFT_CENTER, &label, color);
+    text_cut(&cx.p, clip, (cx.name_x, cy), &label, color);
     if resp.hovered() {
         if let Some(t) = more::tip(e, pan, opts, true) {
             more::hint(resp, &t);
