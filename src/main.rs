@@ -3737,7 +3737,7 @@ impl App {
         }
         self.pop_back_window();
         let mut dlg = std::mem::replace(&mut self.dlg, Dlg::None);
-        let enter = had && ctx.input(|i| i.key_pressed(Key::Enter));
+        let enter = had && dialogs::enter(ctx);
         let mut keep = true;
         match &mut dlg {
             Dlg::None => {}

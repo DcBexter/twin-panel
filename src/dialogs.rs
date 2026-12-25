@@ -65,6 +65,25 @@ type Yes = Option<Box<dyn FnOnce(&mut App)>>;
 /// The action a choice runs with the option picked.
 type Then = Option<Box<dyn FnOnce(&mut App, usize)>>;
 
+/// Enter was pressed and means the OK button of the window in front. A button that has the focus takes it for
+/// itself ("No", "Cancel"), and so does every other control but a text field.
+pub fn enter(ctx: &egui::Context) -> bool {
+    if !ctx.input(|i| i.key_pressed(egui::Key::Enter)) {
+        return false;
+    }
+    let Some(id) = ctx.memory(|m| m.focused()) else { return true };
+    if ctx.text_edit_focused() {
+        return true;
+    }
+    // the button in the window behind that opened this one still has the focus: it must not be pressed once more
+    let layer = ctx.read_response(id).map(|r| r.layer_id);
+    let behind = layer.is_some_and(|l| ctx.memory(|m| !m.allows_interaction(l)));
+    if behind {
+        ctx.memory_mut(|m| m.surrender_focus(id));
+    }
+    behind
+}
+
 impl App {
     pub fn dialogs_more(&mut self, ctx: &egui::Context, dlg: &mut Dlg, keep: &mut bool, enter: bool) {
         match dlg {
@@ -217,5 +236,97 @@ impl App {
     pub fn transfers_ui(&mut self, ctx: &egui::Context) {
         // the window and its controls live in copydlg.rs
         crate::copydlg::transfers(self, ctx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::e2e::{Rig, NONE, SHIFT};
+    use egui::{Key, Role};
+
+    /// Presses Tab until the button `label` has the focus.
+    fn tab_to(r: &mut Rig, label: &str) {
+        // the toolbar behind the window may have one of this name, too
+        let ids: Vec<_> = r.all(Role::Button, label).into_iter().map(|b| b.0).collect();
+        for _ in 0..20 {
+            r.key(Key::Tab, NONE);
+            if r.ctx.memory(|m| m.focused()).is_some_and(|f| ids.contains(&f.accesskit_id())) {
+                return;
+            }
+        }
+        panic!("Tab does not reach {label:?}");
+    }
+
+    #[test]
+    fn enter_presses_the_button_that_has_the_focus() {
+        for no in ["Nein", "Abbrechen"] {
+            let mut r = Rig::new("enter-no", &[("a.txt", "a")]);
+            r.on("a.txt");
+            r.key(Key::Delete, SHIFT);
+            tab_to(&mut r, no);
+            r.key(Key::Enter, NONE);
+            r.wait();
+            assert!(r.calm() && r.has("a.txt"), "{no} deletes nothing");
+        }
+        // "Ja" with the focus, and Enter with no focus at all, delete as ever
+        for yes in [Some("Ja"), None] {
+            let mut r = Rig::new("enter-yes", &[("a.txt", "a")]);
+            r.on("a.txt");
+            r.key(Key::Delete, SHIFT);
+            if let Some(yes) = yes {
+                tab_to(&mut r, yes);
+            }
+            r.key(Key::Enter, NONE);
+            r.wait();
+            assert!(r.calm() && !r.has("a.txt"), "{yes:?}");
+        }
+    }
+
+    #[test]
+    fn enter_answers_a_question_as_its_focus_says() {
+        for (focus, want) in [(None, true), (Some("Ja"), true), (Some("Nein"), false)] {
+            let mut r = Rig::new("enter-ask", &[]);
+            let yes: Yes = Some(Box::new(|app: &mut App| app.info("", "done")));
+            r.app.dlg = Dlg::Confirm { title: "?".into(), text: "?".into(), yes };
+            r.settle();
+            if let Some(b) = focus {
+                tab_to(&mut r, b);
+            }
+            r.key(Key::Enter, NONE);
+            assert_eq!(matches!(r.app.dlg, Dlg::Info { .. }), want, "{focus:?}");
+        }
+    }
+
+    #[test]
+    fn enter_in_a_text_field_is_ok_and_on_cancel_it_is_not() {
+        for (cancel, want) in [(false, true), (true, false)] {
+            let mut r = Rig::new("enter-field", &[]);
+            r.key(Key::F7, NONE);
+            r.fill(0, "new");
+            assert!(r.ctx.text_edit_focused());
+            if cancel {
+                tab_to(&mut r, "Abbrechen");
+            }
+            r.key(Key::Enter, NONE);
+            r.wait();
+            assert!(r.calm());
+            assert_eq!(r.has("new"), want);
+        }
+    }
+
+    /// Enter on the button that opens the folder tree opens it, the next Enter takes the folder.
+    #[test]
+    fn enter_belongs_to_the_window_in_front() {
+        let mut r = Rig::new("enter-front", &[("a.txt", "a"), ("to/", "")]);
+        r.on("a.txt");
+        r.key(Key::F5, NONE);
+        let tree = |r: &Rig| r.sees(Role::Label, "Verzeichnisbaum");
+        assert!(!tree(&r));
+        tab_to(&mut r, "Verzeichnisbaum");
+        r.key(Key::Enter, NONE);
+        assert!(tree(&r) && r.app.job.is_none(), "the button, not OK");
+        r.key(Key::Enter, NONE);
+        assert!(!tree(&r) && !r.calm(), "the tree is closed, the copy window is there");
     }
 }
