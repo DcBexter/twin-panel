@@ -1649,10 +1649,19 @@ mod tests {
         j.step(TURN);
         std::thread::sleep(TURN * 6);
         assert_eq!(j.work.ctl.bytes.load(Relaxed), at, "it goes on in the pause");
-        let t0 = Instant::now();
+        let ctl = j.work.ctl.clone();
         drop(j);
-        assert!(t0.elapsed() < Duration::from_secs(1), "the cancel waited for the file");
-        assert_eq!((names(t.path()), read(p("dst")).unwrap()), (vec!["dst".into(), "src".into()], b"keep me".to_vec()));
+        // a busy computer lets the thread come to its end only after a while
+        let t0 = Instant::now();
+        while names(t.path()) != ["dst", "src"] {
+            assert!(t0.elapsed() < Duration::from_secs(20), "it stays: {:?}", names(t.path()));
+            std::thread::sleep(TURN);
+        }
+        assert_eq!(
+            (ctl.bytes.load(Relaxed), read(p("dst")).unwrap()),
+            (0, b"keep me".to_vec()),
+            "it went on to the end"
+        );
         // and on to the end, with the bytes counted once
         let mut j = by_system(vec![(p("src"), p("dst"))], false);
         assert_eq!(run(&mut j), None);

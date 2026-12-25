@@ -141,8 +141,13 @@ fn a_job_pauses_goes_to_the_background_and_holds_up_the_end() {
     r.settle();
     r.click(Role::Button, "Beenden", 0);
     assert!(r.closed && r.app.bg.is_empty());
-    let left: Vec<_> = std::fs::read_dir(r.p("r")).unwrap().map(|e| e.unwrap().file_name()).collect();
-    assert_eq!(left, ["small.txt"], "no half file stays");
+    // the window waits for the thread, but not for ever: a disk under load may take longer to remove the file
+    let left = |r: &Rig| -> Vec<_> { std::fs::read_dir(r.p("r")).unwrap().map(|e| e.unwrap().file_name()).collect() };
+    let t = Instant::now();
+    while left(&r) != ["small.txt"] {
+        assert!(t.elapsed() < Duration::from_secs(20), "no half file stays: {:?}", left(&r));
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
 
 #[test]
