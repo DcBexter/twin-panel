@@ -1457,9 +1457,24 @@ impl App {
     /// them later. A side without any rows can always wait.
     fn read_sides(&mut self, later: bool) {
         self.drives = fsops::drives();
+        let under = self.under();
         for i in 0..2 {
             self.read_side(i, later);
             self.panels[i].own_rows();
+        }
+        self.rename_stays(under);
+    }
+
+    /// The name under the cursor of the active side: what a new name typed into the list is for.
+    fn under(&self) -> Option<String> {
+        self.panels[self.active].cur().map(|e| e.name.clone())
+    }
+
+    /// The side was read again, before that the cursor was on `under`. If it is elsewhere now, that file is gone, and
+    /// a new name being typed must not go to its neighbour.
+    fn rename_stays(&mut self, under: Option<String>) {
+        if self.under() != under {
+            self.rename = None;
         }
     }
 

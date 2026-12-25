@@ -454,6 +454,7 @@ impl App {
             on("refresh.kopfzeile_anpassen_freier"),
         );
         let hidden = self.hidden;
+        let under = self.under();
         let p = &mut self.panels[i];
         let names = |p: &Panel, marked: bool| -> HashSet<String> {
             p.entries.iter().filter(|e| e.selected || !marked).map(|e| e.name.clone()).collect()
@@ -462,13 +463,9 @@ impl App {
         let old = (watcher && at_end).then(|| names(p, false));
         let totals = (watcher && !foot).then(|| p.x.totals.unwrap_or_else(|| p.entries.counts().0));
         let vol = p.vol.clone();
-        let under = p.cur().map(|e| e.name.clone());
         if p.load(hidden, None, list).is_err() {
             // the folder is gone: the usual way up
             return self.reload();
-        }
-        if i == self.active && p.cur().map(|e| &e.name) != under.as_ref() {
-            self.rename = None; // the new name was meant for a file that is gone
         }
         if !marked.is_empty() {
             for e in &mut p.entries {
@@ -489,6 +486,7 @@ impl App {
                 p.vol = vol;
             }
         }
+        self.rename_stays(under);
     }
 
     /// What the share of `dir` said lately; asked now, it gets a moment for its answer. Without one: where it comes in.

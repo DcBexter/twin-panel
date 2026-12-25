@@ -382,3 +382,29 @@ fn back_in_the_window_unwatched_rows_are_not_used() {
     assert_eq!((r.names(0), r.cur(0)), (vec!["..", "b.txt"], "b.txt"));
     opens.join().unwrap();
 }
+
+/// The file whose new name is being typed goes away: the name does not go to its neighbour, whoever reads the side again.
+#[test]
+fn a_new_name_is_for_the_file_it_was_typed_for() {
+    type Again = fn(&mut App);
+    let ways: [Again; 3] = [|app| app.reload_keep(), |app| app.reload(), |app| app.reread(0, true)];
+    for (n, again) in ways.into_iter().enumerate() {
+        let mut r = rig(&format!("net-rename{n}"));
+        r.go(0, "netz-0");
+        r.wait();
+        r.app.active = 0;
+        r.on("a.txt");
+        r.app.rename_one(&["a.txt".to_string()]);
+        r.run(vec![], NONE);
+        std::fs::write(r.p("netz-0/0.txt"), "").unwrap();
+        again(&mut r.app);
+        until(&mut r, |r| r.names(0).len() == 4);
+        assert!(r.app.rename.is_some() && r.cur(0) == "a.txt", "{n}");
+        std::fs::remove_file(r.p("netz-0/a.txt")).unwrap();
+        again(&mut r.app);
+        until(&mut r, |r| r.names(0).len() == 3);
+        assert!(r.app.rename.is_none(), "{n}");
+        r.key(Key::Enter, NONE);
+        assert_eq!(r.names(0), ["..", "0.txt", "b.txt"], "{n}");
+    }
+}
