@@ -419,11 +419,6 @@ pub struct Verified {
     pub rows: Vec<(Mark, String)>,
 }
 
-#[cfg(test)]
-pub fn checksum_verify(file: &Path, stop: &Stop) -> io::Result<Verified> {
-    verify_with_progress(file, stop, |_| {})
-}
-
 /// Read a checksum list relative to its own directory, including Windows lists on Unix.
 pub fn verify_with_progress(file: &Path, stop: &Stop, mut progress: impl FnMut(&str)) -> io::Result<Verified> {
     let ext = file.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
@@ -1096,6 +1091,10 @@ mod tests {
 
     fn s(v: &[&str]) -> Vec<String> {
         v.iter().map(|x| x.to_string()).collect()
+    }
+
+    fn checksum_verify(file: &Path, stop: &Stop) -> io::Result<Verified> {
+        verify_with_progress(file, stop, |_| {})
     }
 
     #[test]
