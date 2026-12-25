@@ -55,7 +55,6 @@ jobs:
     permissions:
       contents: write
       pull-requests: write
-      actions: write
     uses: DcBexter/rust-bausteine/.github/workflows/rust-aufraeumen.yml@11a000904381c32b9431c609571d5e859f18a812 # v0.4.10
     with:
       tag: ${{ needs.version.outputs.tag }}
