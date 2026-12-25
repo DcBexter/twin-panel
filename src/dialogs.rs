@@ -334,6 +334,19 @@ mod tests {
         }
     }
 
+    /// A message that came up while nothing was drawn stays: the Enter was typed before anybody saw it.
+    #[test]
+    fn enter_closes_no_message_that_was_never_drawn() {
+        let mut r = Rig::new("enter-unseen", &[]);
+        r.app.spawn("t", |_, _| crate::Out::Msg("t".into(), "done".into(), false));
+        r.hidden(|app| !matches!(app.dlg, Dlg::None));
+        r.hidden_frame(&Default::default());
+        r.key(Key::Enter, NONE);
+        assert_eq!(r.info().1, "done");
+        r.key(Key::Enter, NONE);
+        assert!(r.calm());
+    }
+
     /// The window was closed while a question was open and a copy ran: Enter does not reach the question behind.
     #[test]
     fn enter_waits_for_the_question_whether_to_quit() {

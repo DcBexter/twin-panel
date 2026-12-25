@@ -342,8 +342,9 @@ impl Rig {
         r
     }
 
-    /// The message that is showing; Enter closes it.
+    /// The message that is showing; Enter closes it, once it has been drawn.
     pub fn said(&mut self) -> (String, String) {
+        self.run(vec![], NONE);
         let (title, text) = self.info();
         let said = (title.to_string(), text.to_string());
         self.key(Key::Enter, NONE);

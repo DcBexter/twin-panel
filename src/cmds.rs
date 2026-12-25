@@ -307,7 +307,7 @@ pub struct AppX {
     pub behind: Option<bool>,
     /// the question whether to quit although jobs are running is open
     pub quit: bool,
-    /// a dialog was open already when this frame began, so Enter is meant for it
+    /// a dialog was open already at the end of the last drawn frame, so Enter is meant for it
     pub had_dlg: bool,
     /// how names beyond ASCII go into ZIP files, once asked
     pub pack_names: Option<u8>,

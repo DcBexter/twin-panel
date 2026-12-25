@@ -4417,7 +4417,6 @@ impl eframe::App for App {
         }
         // While the window is minimized or hidden only this runs, not `ui`: what goes on without being looked at belongs
         // here, and nothing here may draw.
-        self.x.had_dlg = !matches!(self.dlg, Dlg::None);
         #[cfg(all(unix, not(target_os = "macos")))]
         self.bus_frame(ctx);
         self.work(ctx);
@@ -4485,6 +4484,8 @@ impl eframe::App for App {
                 ctx.memory_mut(|m| m.surrender_focus(f));
             }
         }
+        // not in `logic`: what opens there may wait long to be drawn, and an Enter meanwhile is not meant for it
+        self.x.had_dlg = !matches!(self.dlg, Dlg::None);
     }
 }
 
