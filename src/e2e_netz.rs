@@ -99,11 +99,11 @@ fn given_up_or_gone_the_side_stays_where_it_is() {
     later(&mut r);
     assert_eq!((r.dir(0), r.names(0)), (r.p("c"), vec![".."]));
 
-    r.app.goto(0, r.p(SLOW), None, None);
+    // gone from the start: one that goes away meanwhile may have been listed just before
+    r.app.goto(0, r.p("netz-901"), None, None);
     assert!(r.app.busy.is_some());
-    std::fs::remove_dir_all(r.p(SLOW)).unwrap();
     r.wait();
-    assert!(r.info().1.contains(SLOW), "{:?}", r.info());
+    assert!(r.info().1.contains("netz-901"), "{:?}", r.info());
     r.said();
     assert_eq!((r.dir(0), r.names(0)), (r.p("c"), vec![".."]));
 }
