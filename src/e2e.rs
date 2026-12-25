@@ -4118,7 +4118,7 @@ fn packers_and_the_pack_window() {
 
     // "configure" shows the packer's page, and the window is back afterwards; the tree; the help line
     r.key(Key::F5, ALT);
-    last(&mut r, Role::Button, "konfigurieren");
+    last(&mut r, Role::Button, "Konfigurieren");
     assert!(matches!(&r.app.dlg, Dlg::Options(w) if conf_data::PAGES[w.page].id == "zip"));
     last(&mut r, Role::Button, "Abbrechen");
     assert_eq!(draft(&r).target, at(&r, "zip", "a.zip"));

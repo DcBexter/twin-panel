@@ -1374,6 +1374,15 @@ impl App {
 
     fn error(&mut self, e: impl ToString) {
         let title = tr(self.de, "Fehler", "Error");
+        let mut e = e.to_string();
+        // a second error before the first one was read (both folders of a start) does not take its place
+        if let Dlg::Info { title: t, text } = &self.dlg {
+            let new = own_words(&e, self.de);
+            if t == title {
+                let told = text.split("\n\n").any(|t| t == new);
+                e = if told { text.clone() } else { format!("{text}\n\n{e}") };
+            }
+        }
         self.info(title, e);
     }
 

@@ -653,7 +653,7 @@ fn list_buttons(ui: &mut egui::Ui, v: &mut ListView) {
 
 /// The buttons that open something new: connect, a new connection or URL, a copy, a new folder.
 fn list_new_buttons(ui: &mut egui::Ui, v: &mut ListView, de: bool, w: egui::Vec2) {
-    if ui.add_enabled(v.entry_sel.is_some(), egui::Button::new(tr(de, "Verbinden", "Connect")).min_size(w)).clicked() {
+    if more::push_main(ui, v.entry_sel.is_some(), tr(de, "Verbinden", "Connect"), w) {
         v.act = v.entry_sel.clone().map(Act::Connect);
     }
     if ui.add(egui::Button::new(tr(de, "Neue Verbindung...", "New connection...")).min_size(w)).clicked() {

@@ -560,7 +560,7 @@ fn pack_right(ui: &mut egui::Ui, d: &mut Draft, de: bool, picked: &mut Option<us
             }
         });
         ui.label(tr(de, "* braucht externen Packer", "* needs external packer"));
-        *conf = ui.button(tr(de, "konfigurieren", "configure")).clicked();
+        *conf = ui.button(tr(de, "Konfigurieren", "Configure")).clicked();
     });
 }
 

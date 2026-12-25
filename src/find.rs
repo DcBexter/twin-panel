@@ -1973,7 +1973,7 @@ impl Find {
         } else {
             (tr(v.de, "Suche starten", "Start search"), Act::Start)
         };
-        if ui.add_enabled(!v.running, egui::Button::new(first.0).min_size(vec2(96.0, h))).clicked() {
+        if more::push_main(ui, !v.running, first.0, vec2(96.0, h)) {
             *act = first.1;
         }
         if ui.add_sized([96.0, h], egui::Button::new(tr(v.de, "Abbrechen", "Cancel"))).clicked() {

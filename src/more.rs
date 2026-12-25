@@ -409,10 +409,22 @@ pub fn push(ui: &mut egui::Ui, text: &str) -> bool {
 }
 
 pub fn push_if(ui: &mut egui::Ui, on: bool, text: &str) -> bool {
-    let main = ["OK", "Ja", "Yes", "Übernehmen", "Take over"].contains(&text);
+    let main = ["OK", "F2 OK", "Ja", "Yes", "Übernehmen", "Take over"].contains(&text);
     let draw = if main { look::main_button } else { look::button };
     // the row keeps the text in the middle, also below other things
     ui.horizontal(|ui| ui.add_enabled_ui(on, |ui| draw(ui, text).clicked()).inner).inner
+}
+
+/// The main button of a window whose buttons stand below each other, `size` big. True = clicked.
+pub fn push_main(ui: &mut egui::Ui, on: bool, text: &str, size: egui::Vec2) -> bool {
+    ui.add_enabled_ui(on, |ui| {
+        ui.spacing_mut().interact_size.y = size.y;
+        ui.allocate_ui_with_layout(size, egui::Layout::top_down_justified(egui::Align::Center), |ui| {
+            look::main_button(ui, text).clicked()
+        })
+        .inner
+    })
+    .inner
 }
 
 /// Keeps the widgets of the shared look: `style` changes those in use with every frame.

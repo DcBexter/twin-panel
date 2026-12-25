@@ -495,7 +495,7 @@ impl form::Tool for CommentWin {
             }
             ui.horizontal(|ui| {
                 ui.checkbox(&mut self.dos, tr(de, "Benutze OEM (DOS)-Schrift", "Use OEM (DOS) font"));
-                ui.label(self.text.chars().count().to_string());
+                ui.weak(format!("{} {}", self.text.chars().count(), tr(de, "Zeichen", "characters")));
                 more::at_end(ui, |ui| {
                     ok = more::push(ui, "F2 OK");
                     cancel = more::push(ui, tr(de, "Abbrechen", "Cancel"));
