@@ -1,6 +1,6 @@
 //! The windows with a list to pick from: folders visited, tabs, command lines. Typing narrows the list, Del takes an
 //! entry off it.
-use super::{egui, form, more, tr, wired, App, Key, PathBuf};
+use super::{egui, form, history, more, tr, App, Key, PathBuf};
 use crate::more::Tip as _;
 use std::collections::HashSet;
 
@@ -39,7 +39,7 @@ fn fits(row: &str, find: &str) -> bool {
 impl App {
     pub fn list_folders(&mut self, a: usize, thin: bool) {
         let p = &self.panels[a];
-        let list = wired::hist_rows(&p.hist, p.hist_pos, &self.x.often, &self.set, thin);
+        let list = history::hist_rows(&p.hist, p.hist_pos, &self.x.often, &self.set, thin);
         // an often used folder that was visited too stands in the list once
         let mut seen = HashSet::new();
         let (rows, dirs) = list.rows.into_iter().filter(|r| seen.insert(r.1.clone())).unzip();
@@ -142,7 +142,7 @@ impl ListWin {
             let font = egui::TextStyle::Button.resolve(ui.style());
             let full = ui.painter().layout_no_wrap(text.clone(), font, egui::Color32::PLACEHOLDER).size().x;
             let fit = (text.chars().count() as f32 * room / full.max(1.0)) as usize;
-            let short = if full > room { wired::shorten(text, fit.saturating_sub(2)) } else { text.clone() };
+            let short = if full > room { history::shorten(text, fit.saturating_sub(2)) } else { text.clone() };
             let row = egui::Button::selectable(*n == self.cur, short).truncate();
             let mut r = ui.add(row.min_size(egui::vec2(ui.available_width(), 0.0)));
             if full > room {

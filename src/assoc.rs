@@ -1,12 +1,12 @@
 //! File associations: the system's ("Verknüpfen") and the program's own ("Eigene Dateizuordnungen").
 //! The system's file types go through `Store` (the registry on Windows, the xdg files on Linux, a
-//! stand-in in the tests). The program's own list is `Settings::recs("assoc")`; Enter and "Öffnen mit …"
+//! stand-in in the tests). The program's own list is `Settings::recs("assoc")`; Enter and "Öffnen mit..."
 //! look into it before the system's way.
 #[cfg(all(unix, not(target_os = "macos")))]
 use super::apps;
 #[cfg(any(windows, target_os = "macos"))]
 use super::fsops;
-use super::{conf, egui, extra, form, mech, more, sys, tr, App};
+use super::{conf, egui, form, mech, more, names, sys, tr, App};
 use crate::form::Tool;
 use crate::more::Tip as _;
 use crate::raw::At;
@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver};
 use std::time::Duration;
 
-/// The free setting that offers the actions of all matching types ("Weitere Befehle …").
+/// The free setting that offers the actions of all matching types ("Weitere Befehle...").
 const ALL: &str = "assoc_extra";
 
 type Pick = Receiver<io::Result<Option<PathBuf>>>;
@@ -145,7 +145,7 @@ fn pat_hits(pat: &str, name: &str) -> bool {
 
 /// The command line that starts `file` with `cmd`: the file goes in quotes where a placeholder stands, else at the end.
 fn expand(cmd: &str, file: &Path) -> String {
-    extra::put_path(cmd, &["%1", "%L", "%l", "%*", "%f", "%F", "%u", "%U"], &file.display().to_string())
+    names::put_path(cmd, &["%1", "%L", "%l", "%*", "%f", "%F", "%u", "%U"], &file.display().to_string())
 }
 
 /// The entries of the program's own list, in the order they are tried.
@@ -218,7 +218,7 @@ thread_local! {
 pub fn open_internal(app: &mut App, dir: &Path, name: &str) -> bool {
     let path = dir.at(name);
     // a name with % or ! would change the command line that cmd runs
-    if !extra::shell_safe(&path.to_string_lossy()) {
+    if !names::shell_safe(&path.to_string_lossy()) {
         return false;
     }
     let rows = rows_of(&app.set);
@@ -231,12 +231,12 @@ pub fn open_internal(app: &mut App, dir: &Path, name: &str) -> bool {
     true
 }
 
-/// "Öffnen mit …": the program's own actions for the file as a choice (those of the first matching
+/// "Öffnen mit...": the program's own actions for the file as a choice (those of the first matching
 /// entry, or of all of them when the box is on), the system's window last. False when no entry takes
 /// the file or the name is unsafe for a command line: the caller shows the system's window.
 pub fn open_with(app: &mut App, dir: &Path, name: &str) -> bool {
     let path = dir.at(name);
-    if !extra::shell_safe(&path.to_string_lossy()) {
+    if !names::shell_safe(&path.to_string_lossy()) {
         return false;
     }
     let rows = rows_of(&app.set);
@@ -254,7 +254,7 @@ pub fn open_with(app: &mut App, dir: &Path, name: &str) -> bool {
     }
     let de = app.de;
     let n = lines.len();
-    opts.push(tr(de, "Mit dem System-Dialog …", "With the system's dialog …").to_string());
+    opts.push(tr(de, "Mit dem System-Dialog...", "With the system's dialog...").to_string());
     let (dir, title) = (dir.to_path_buf(), tr(de, "Öffnen mit", "Open with").to_string());
     app.choose(&title, opts, move |app, i| {
         if i < n {
@@ -518,9 +518,7 @@ impl Assoc {
                 self.buttons(ui, ready, enter, de, act);
             });
         });
-        if !self.msg.is_empty() {
-            ui.colored_label(ui.visuals().error_fg_color, self.msg.as_str());
-        }
+        more::wrong(ui, de, &self.msg);
     }
 
     /// The extension field with the drop down of the known extensions.
@@ -574,7 +572,7 @@ impl Assoc {
             if ui
                 .add_enabled(
                     ready && !self.sel.is_empty(),
-                    egui::Button::new(tr(de, "Typ bearbeiten …", "Edit type …")),
+                    egui::Button::new(tr(de, "Typ bearbeiten...", "Edit type...")),
                 )
                 .clicked()
             {
@@ -743,9 +741,7 @@ impl TypeEdit {
                 }
             });
         });
-        if !self.msg.is_empty() {
-            ui.colored_label(ui.visuals().error_fg_color, self.msg.as_str());
-        }
+        more::wrong(ui, de, &self.msg);
     }
 
     /// The fields of a system type: icon, name (read only), description.
@@ -801,10 +797,10 @@ impl TypeEdit {
 
     /// The buttons for the list of the actions.
     fn verb_buttons(&self, ui: &mut egui::Ui, has: bool, de: bool, act: &mut Option<Act>) {
-        if ui.button(tr(de, "Neu …", "New …")).clicked() {
+        if ui.button(tr(de, "Neu...", "New...")).clicked() {
             *act = Some(Act::New);
         }
-        if ui.add_enabled(has, egui::Button::new(tr(de, "Bearbeiten …", "Edit …"))).clicked() {
+        if ui.add_enabled(has, egui::Button::new(tr(de, "Bearbeiten...", "Edit..."))).clicked() {
             *act = Some(Act::Edit);
         }
         if more::push_if(ui, has, tr(de, "Löschen", "Delete")) {
@@ -885,9 +881,7 @@ impl TypeEdit {
                     pick = true;
                 }
             });
-            if !v.msg.is_empty() {
-                ui.colored_label(ui.visuals().error_fg_color, v.msg.as_str());
-            }
+            more::wrong(ui, de, &v.msg);
             more::buttons(ui, |ui| {
                 if more::push(ui, "OK") || enter {
                     vact = Some(Act::Ok);
@@ -1034,9 +1028,7 @@ impl Internal {
                 "File type, e.g. *.txt, or a regular expression starting with '<':",
             ));
             form::field(ui, "assoc.pat", tr(de, "Dateiart", "File type"), &mut text, &hist, 360.0);
-            if !msg.is_empty() {
-                ui.colored_label(ui.visuals().error_fg_color, msg.as_str());
-            }
+            more::wrong(ui, de, &msg);
             more::buttons(ui, |ui| {
                 ok = more::push(ui, "OK") || enter;
                 cancel = more::push(ui, tr(de, "Abbrechen", "Cancel"));
@@ -1115,7 +1107,7 @@ impl Internal {
         app.save_conf();
     }
 
-    /// Keys of the list: Ctrl+Up/Down move the selected entry, Space edits it unless a text field has the keys.
+    /// In the list Ctrl+Up/Down move the selected entry, and Space edits it unless a text field has the keys.
     fn read_keys(&mut self, ctx: &egui::Context, sub: bool) -> Option<Act> {
         // Space edits unless a text field has the keys (a focused button does not take it away)
         let focus = ctx.egui_wants_keyboard_input();
@@ -1192,10 +1184,10 @@ impl Internal {
     fn side_buttons(&self, ui: &mut egui::Ui, de: bool, act: &mut Option<Act>) {
         ui.vertical(|ui| {
             let has = !self.rows.is_empty();
-            if more::push(ui, tr(de, "Hinzufügen …", "Add …")) {
+            if more::push(ui, tr(de, "Hinzufügen...", "Add...")) {
                 *act = Some(Act::Add);
             }
-            if more::push_if(ui, has, tr(de, "Bearbeiten …", "Edit …")) {
+            if more::push_if(ui, has, tr(de, "Bearbeiten...", "Edit...")) {
                 *act = Some(Act::Edit);
             }
             if more::push_if(ui, has, tr(de, "Löschen", "Delete")) {
@@ -1682,8 +1674,8 @@ mod tests {
         let mut r = Rig::plain("assoc_type", &[("a.txt", "x")]);
         r.app.tool(Assoc::new(Box::new(m.clone()), ".txt"));
         loaded(&mut r);
-        press(&mut r, "Typ bearbeiten …");
-        press(&mut r, "Neu …");
+        press(&mut r, "Typ bearbeiten...");
+        press(&mut r, "Neu...");
         r.fill(0, "print");
         r.fill(1, "notepad /p \"%1\"");
         press(&mut r, "OK");
@@ -1697,10 +1689,10 @@ mod tests {
     fn internal_window_adds_an_entry_and_opens_with_it() {
         let mut r = Rig::plain("assoc_internal", &[("a.md", "x")]);
         cmd(&mut r, "cm_InternalAssociate");
-        press(&mut r, "Hinzufügen …");
+        press(&mut r, "Hinzufügen...");
         r.fill(0, "*.md");
         press(&mut r, "OK");
-        press(&mut r, "Neu …");
+        press(&mut r, "Neu...");
         r.fill(0, "open");
         r.fill(1, "write \"%1\"");
         press(&mut r, "OK");

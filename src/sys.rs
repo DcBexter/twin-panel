@@ -189,16 +189,18 @@ pub(crate) fn wide(s: impl AsRef<std::ffi::OsStr>) -> Vec<u16> {
     s.as_ref().encode_wide().chain([0]).collect()
 }
 
-/// A window of Windows itself with an error, for when there is none of this program.
+/// A window of Windows itself with an error or just a text, for when there is none of this program.
 #[cfg(windows)]
-pub fn message(title: &str, text: &str) {
+pub fn message(title: &str, text: &str, error: bool) {
     #[link(name = "user32")]
     extern "system" {
         fn MessageBoxW(owner: isize, text: *const u16, title: *const u16, kind: u32) -> i32;
     }
     const ICON_ERROR: u32 = 0x10;
+    const ICON_INFORMATION: u32 = 0x40;
+    let icon = if error { ICON_ERROR } else { ICON_INFORMATION };
     // SAFETY: both texts end with 0 and live until the window is closed
-    unsafe { MessageBoxW(0, wide(text).as_ptr(), wide(title).as_ptr(), ICON_ERROR) };
+    unsafe { MessageBoxW(0, wide(text).as_ptr(), wide(title).as_ptr(), icon) };
 }
 
 fn no() -> io::Error {
@@ -222,6 +224,7 @@ pub fn shell_delete(path: &Path) -> io::Result<()> {
             map: std::ptr::null_mut(),
             title: std::ptr::null(),
         };
+        // SAFETY: `list` ends with two zeros and lives as long as `op`, the pointers left null are optional
         let code = unsafe { SHFileOperationW(&mut op) };
         let aborted = op.aborted;
         if code != 0 || aborted != 0 {
@@ -241,6 +244,7 @@ pub fn shell_delete(path: &Path) -> io::Result<()> {
 pub fn removable(p: &Path) -> bool {
     #[cfg(windows)]
     {
+        // SAFETY: the name ends with a zero and lives until the call is over
         p.ancestors().last().is_some_and(|root| unsafe { GetDriveTypeW(wide(root).as_ptr()) } == 2)
     }
     #[cfg(all(unix, not(target_os = "macos")))]
@@ -257,6 +261,7 @@ pub fn removable(p: &Path) -> bool {
 pub fn fixed(root: &Path) -> bool {
     #[cfg(windows)]
     {
+        // SAFETY: the name ends with a zero and lives until the call is over
         unsafe { GetDriveTypeW(wide(root).as_ptr()) == 3 }
     }
     #[cfg(all(unix, not(target_os = "macos")))]
@@ -273,6 +278,7 @@ pub fn fixed(root: &Path) -> bool {
 pub fn optical(root: &Path) -> bool {
     #[cfg(windows)]
     {
+        // SAFETY: the name ends with a zero and lives until the call is over
         unsafe { GetDriveTypeW(wide(root).as_ptr()) == 5 }
     }
     #[cfg(all(unix, not(target_os = "macos")))]
@@ -300,7 +306,9 @@ pub fn shell_image(path: &Path, size: u32, kind: u32) -> Option<(u32, u32, Vec<u
     type GetImage = unsafe extern "system" fn(*mut c_void, Size, u32, *mut isize) -> i32;
     type Release = unsafe extern "system" fn(*mut c_void) -> u32;
     // once per thread; 0 = the kind that needs no message loop while a call waits
-    thread_local!(static COM: i32 = unsafe { CoInitializeEx(std::ptr::null_mut(), 0) });
+    thread_local!(static COM: i32 =
+        // SAFETY: the reserved pointer has to be null; on a thread already set up otherwise the call only fails
+        unsafe { CoInitializeEx(std::ptr::null_mut(), 0) });
     COM.with(|_| ());
     // IShellItemImageFactory
     let iid = Guid(0xbcc1_8b79, 0xba16, 0x442f, [0x80, 0xc4, 0x8a, 0x59, 0xc3, 0x0c, 0x46, 0x3b]);
@@ -642,28 +650,8 @@ pub fn net_name(path: &Path) -> String {
 #[cfg(windows)]
 pub fn version_strings(path: &Path) -> Vec<(String, String)> {
     let mut out = Vec::new();
-    let w = wide(path);
-    let mut h = 0u32;
-    // SAFETY: the name ends with a zero; the block has the size the system asked for
-    let n = unsafe { GetFileVersionInfoSizeW(w.as_ptr(), &mut h) };
-    if n == 0 {
-        return out;
-    }
-    let mut block = vec![0u8; n as usize];
-    // SAFETY: the buffer has the length given
-    if unsafe { GetFileVersionInfoW(w.as_ptr(), 0, n, block.as_mut_ptr()) } == 0 {
-        return out;
-    }
-    // the first language of the file and its code page
-    let (mut p, mut len) = (std::ptr::null::<u8>(), 0u32);
-    // SAFETY: the pointer points into `block`, which lives to the end of this function
-    let (code, page) = unsafe {
-        if VerQueryValueW(block.as_ptr(), wide("\\VarFileInfo\\Translation").as_ptr(), &mut p, &mut len) == 0 || len < 4
-        {
-            return out;
-        }
-        (p.cast::<u16>().read_unaligned(), p.add(2).cast::<u16>().read_unaligned())
-    };
+    let Some(block) = ver_block(path) else { return out };
+    let Some((code, page)) = ver_language(&block) else { return out };
     for key in [
         "FileDescription",
         "FileVersion",
@@ -689,18 +677,43 @@ pub fn version_strings(path: &Path) -> Vec<(String, String)> {
     out
 }
 
+/// The version block of a program file; None where it carries none.
+#[cfg(windows)]
+fn ver_block(path: &Path) -> Option<Vec<u8>> {
+    let w = wide(path);
+    let mut h = 0u32;
+    // SAFETY: the name ends with a zero
+    let n = unsafe { GetFileVersionInfoSizeW(w.as_ptr(), &mut h) };
+    let mut block = vec![0u8; n as usize];
+    // SAFETY: the name ends with a zero, the buffer has the length given
+    (n > 0 && unsafe { GetFileVersionInfoW(w.as_ptr(), 0, n, block.as_mut_ptr()) } != 0).then_some(block)
+}
+
+/// One value of a version block, whose length counts units of `unit` bytes. The length comes out of the file: the
+/// value ends with the block at the latest.
+#[cfg(windows)]
+fn ver_value<'a>(block: &'a [u8], sub: &str, unit: usize) -> Option<&'a [u8]> {
+    let (mut p, mut len) = (std::ptr::null::<u8>(), 0u32);
+    // SAFETY: `block` was filled by GetFileVersionInfoW, the name ends with a zero, and `p` is not read through
+    if unsafe { VerQueryValueW(block.as_ptr(), wide(sub).as_ptr(), &mut p, &mut len) } == 0 {
+        return None;
+    }
+    let rest = block.get((p as usize).checked_sub(block.as_ptr() as usize)?..)?;
+    Some(&rest[..rest.len().min((len as usize).saturating_mul(unit))])
+}
+
+/// The first language of a version block and its code page.
+#[cfg(windows)]
+fn ver_language(block: &[u8]) -> Option<(u16, u16)> {
+    let v = ver_value(block, "\\VarFileInfo\\Translation", 1)?.first_chunk::<4>()?;
+    Some((u16::from_le_bytes([v[0], v[1]]), u16::from_le_bytes([v[2], v[3]])))
+}
+
 /// One string of a version block; None when the block has no such string.
 #[cfg(windows)]
 fn ver_string(block: &[u8], sub: &str) -> Option<String> {
-    let (mut p, mut len) = (std::ptr::null::<u8>(), 0u32);
-    // SAFETY: the pointer points into `block`, the string has `len` characters
-    unsafe {
-        if VerQueryValueW(block.as_ptr(), wide(sub).as_ptr(), &mut p, &mut len) == 0 || len == 0 {
-            return None;
-        }
-        let s = std::slice::from_raw_parts(p.cast::<u16>(), len as usize);
-        Some(String::from_utf16_lossy(s).trim_end_matches('\0').to_string())
-    }
+    let v: Vec<u16> = ver_value(block, sub, 2)?.as_chunks().0.iter().map(|c| u16::from_le_bytes(*c)).collect();
+    (!v.is_empty()).then(|| String::from_utf16_lossy(&v).trim_end_matches('\0').to_string())
 }
 
 #[cfg(not(windows))]
@@ -744,7 +757,7 @@ pub fn gui_objects() -> Option<(u32, u32)> {
 pub fn quoted(path: &Path) -> Option<String> {
     let s = path.to_str()?;
     if cfg!(windows) {
-        crate::extra::shell_safe(s).then(|| format!("\"{s}\""))
+        crate::names::shell_safe(s).then(|| format!("\"{s}\""))
     } else {
         Some(format!("'{}'", s.replace('\'', "'\\''")))
     }
@@ -779,9 +792,10 @@ pub fn run_keep(dir: &Path, line: &str) -> io::Result<()> {
 /// The number of the code page behind 0 and 1, the system's Windows and DOS sets.
 pub fn page(cp: u32) -> u32 {
     #[cfg(all(windows, not(test)))]
-    // SAFETY: the calls take nothing
     return match cp {
+        // SAFETY: the call takes nothing
         0 => unsafe { GetACP() },
+        // SAFETY: the call takes nothing
         1 => unsafe { GetOEMCP() },
         n => n,
     };
@@ -1119,40 +1133,18 @@ extern "system" {
 pub fn version_info(path: &Path) -> Option<(String, String)> {
     #[cfg(windows)]
     {
-        let w = wide(path);
-        let mut h = 0u32;
-        // SAFETY: the name ends with a zero; the block has the size the system asked for, and the
-        // pointers handed out by VerQueryValueW point into that block, which lives to the end
-        unsafe {
-            let n = GetFileVersionInfoSizeW(w.as_ptr(), &mut h);
-            if n == 0 {
-                return None;
-            }
-            let mut block = vec![0u8; n as usize];
-            if GetFileVersionInfoW(w.as_ptr(), 0, n, block.as_mut_ptr()) == 0 {
-                return None;
-            }
-            let (mut p, mut len) = (std::ptr::null::<u8>(), 0u32);
-            let mut nums = String::new();
-            if VerQueryValueW(block.as_ptr(), wide("\\").as_ptr(), &mut p, &mut len) != 0 && len >= 16 {
-                // VS_FIXEDFILEINFO: signature, structure version, file version high and low
-                let d = |i: usize| p.add(i * 4).cast::<u32>().read_unaligned();
-                let (hi, lo) = (d(2), d(3));
-                nums = format!("{}.{}.{}.{}", hi >> 16, hi & 0xFFFF, lo >> 16, lo & 0xFFFF);
-            }
-            let mut text = String::new();
-            if VerQueryValueW(block.as_ptr(), wide("\\VarFileInfo\\Translation").as_ptr(), &mut p, &mut len) != 0
-                && len >= 4
-            {
-                let (lang, cp) = (p.cast::<u16>().read_unaligned(), p.add(2).cast::<u16>().read_unaligned());
-                let key = format!("\\StringFileInfo\\{lang:04x}{cp:04x}\\FileVersion");
-                if VerQueryValueW(block.as_ptr(), wide(&key).as_ptr(), &mut p, &mut len) != 0 && len > 0 {
-                    let s = std::slice::from_raw_parts(p.cast::<u16>(), len as usize);
-                    text = String::from_utf16_lossy(s).trim_end_matches('\0').to_string();
-                }
-            }
-            (!nums.is_empty() || !text.is_empty()).then_some((nums, text))
-        }
+        let block = ver_block(path)?;
+        // VS_FIXEDFILEINFO: signature, structure version, file version high and low
+        let nums = ver_value(&block, "\\", 1).and_then(|v| v.first_chunk::<16>()).map_or(String::new(), |v| {
+            let n = |i: usize| u16::from_le_bytes([v[i], v[i + 1]]);
+            format!("{}.{}.{}.{}", n(10), n(8), n(14), n(12))
+        });
+        let text = ver_language(&block)
+            .and_then(|(code, page)| {
+                ver_string(&block, &format!("\\StringFileInfo\\{code:04x}{page:04x}\\FileVersion"))
+            })
+            .unwrap_or_default();
+        (!nums.is_empty() || !text.is_empty()).then_some((nums, text))
     }
     #[cfg(not(windows))]
     {
@@ -2112,6 +2104,27 @@ mod tests {
         assert!(!cfg!(windows) || !on_screen(-90000.0, -90000.0, 1.0));
         // a computer without a screen has no place at all
         assert!(cfg!(windows) || on_screen(10.0, 10.0, 1.0));
+    }
+
+    /// Whatever length a file gives for a value, nothing is read behind the end of the block.
+    #[cfg(windows)]
+    #[test]
+    fn version_fields_end_with_their_block() {
+        let file = Path::new(&std::env::var_os("SystemRoot").unwrap()).join("System32\\kernel32.dll");
+        let block = ver_block(&file).unwrap();
+        let (code, page) = ver_language(&block).unwrap();
+        let sub = format!("\\StringFileInfo\\{code:04x}{page:04x}\\FileVersion");
+        let whole = ver_value(&block, &sub, 2).unwrap();
+        let at = whole.as_ptr() as usize - block.as_ptr() as usize;
+        // a block taken for shorter than its own lengths say, cut within the value and before it
+        assert_eq!(ver_value(&block[..at + 5], &sub, 2), Some(&whole[..5]));
+        assert_eq!(ver_string(&block[..at + 5], &sub).unwrap().len(), 2);
+        assert_eq!(ver_value(&block[..at - 1], &sub, 2), None);
+        let (nums, text) = version_info(&file).unwrap();
+        // Windows may tell an older system by the first two numbers; the build is the same in both
+        let build = |s: &str| s.split('.').nth(2).map(String::from);
+        assert!(nums.split('.').count() == 4 && build(&nums) == build(&text), "{nums} {text}");
+        assert!(version_strings(&file).contains(&("FileVersion".into(), text)));
     }
 
     /// The system's menu is built for a file and for a drive, without being shown.

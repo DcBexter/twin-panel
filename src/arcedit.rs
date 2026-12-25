@@ -95,7 +95,7 @@ impl Plan<'_> {
             // the archive does not go into itself, and pipes and sockets have no content
             let odd = !is_dir && (fsops::special(&fs::symlink_metadata(path)?) || fs::canonicalize(path).ok() == me);
             match old.get(&fold(name)) {
-                _ if odd => crate::wire::log(3, 2, &format!("Pack: {}", path.display())),
+                _ if odd => crate::oplog::log(3, 2, &format!("Pack: {}", path.display())),
                 None => add.push(item.clone()),
                 // a folder that is there takes the new files in
                 Some(true) if *is_dir => {}
@@ -218,7 +218,7 @@ pub fn change(
     b.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o666));
     let (file, stage) = b.tempfile_in(dir)?.into_parts();
     let w = Work { arc, path: &path, old, conf, plan: &plan, how, stop, note };
-    crate::extra::say(note, path.display());
+    crate::work::say(note, path.display());
     let done = match kind {
         Kind::Zip => w.zip(file),
         Kind::Seven => w.seven(file),
@@ -235,7 +235,7 @@ pub fn change(
         return Err(oe("the archive was changed by another program meanwhile; nothing was written"));
     }
     match old {
-        true => stage.persist(&path).map_err(|e| e.error)?,
+        true => fsops::persist(stage, &path)?,
         false => fsops::persist_new(stage, &path)?,
     }
     // the copy for reading shows the old state
@@ -360,7 +360,7 @@ impl Work<'_> {
         }
         for (path, name, is_dir) in &self.plan.add {
             pack::stopped(self.stop)?;
-            crate::extra::say(self.note, path.display());
+            crate::work::say(self.note, path.display());
             match is_dir {
                 true => fsops::zip_dir(&mut w, name, Some(path), &how)?,
                 false => fsops::zip_put(&mut w, path, name, &how, self.stop)?,
@@ -659,7 +659,7 @@ impl<R: Read> Read for Watch<'_, R> {
         let now = (self.seen * 100 / self.len).min(100);
         if self.shown != Some(now) {
             self.shown = Some(now);
-            crate::extra::say(self.note, format!("{} %   {}", now, self.name));
+            crate::work::say(self.note, format!("{} %   {}", now, self.name));
         }
         Ok(n)
     }

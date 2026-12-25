@@ -30,4 +30,4 @@ jobs:
     steps:
       - uses: DcBexter/rust-bausteine/ablauf/pruefen@11a000904381c32b9431c609571d5e859f18a812 # v0.4.10
         with:
-          apt: libarchive-tools # bsdtar für die 7z-Tests
+          apt: libarchive-tools # bsdtar für die Tests mit ISO- und CPIO-Archiven

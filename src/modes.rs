@@ -4,8 +4,8 @@
 //! "modes": title, view, order, descending, further orders, tab colour, background, background 2, commands, priority, tab symbol
 //! "rules": title, view mode, then per sub-rule folder, file types
 use super::{
-    arrow, cmds, conf, ctl, egui, mech, more, pos2, rgb, sys, text, tr, vec2, views, Align2, App, Cmd, Color32, Entry,
-    HashMap, Opts, Panel, Path, Rect, Sense, Stroke, StrokeKind, TOOLS,
+    arrow, cmds, conf, ctl, egui, mech, more, pos2, rgb, sys, text, text_cut, tr, vec2, views, Align2, App, Cmd,
+    Color32, Entry, HashMap, Opts, Panel, Path, Rect, Sense, Stroke, StrokeKind, TOOLS,
 };
 use crate::raw::{At, Raw};
 use rust_bausteine::look;
@@ -614,7 +614,7 @@ fn cols_row(cx: &ColsCx, pan: &Panel, n: usize, e: &Entry) -> Option<(usize, boo
     let cy = y + rh / 2.0 - 1.0;
     let label = if e.is_dir { views::dir_label(e.shown(), opts) } else { e.shown().to_string() };
     let clip = Rect::from_min_max(pos2(cx.name_x - 1.0, y), pos2(cx.name_end - 4.0, y + rh));
-    text(&cx.p.with_clip_rect(clip), cx.name_x, cy, Align2::LEFT_CENTER, &label, color);
+    text_cut(&cx.p, clip, (cx.name_x, cy), &label, color);
     if resp.hovered() {
         if let Some(t) = more::tip(e, pan, opts, true) {
             more::hint(resp, &t);
@@ -723,44 +723,53 @@ impl App {
         if by == 0 {
             return self.save_conf();
         }
-        if col >= 10 {
-            let (mut sets, n, k) = (self.set.recs("cols"), self.panels[a].x.cols, col as usize - 10);
-            let Some(r) = sets.get_mut(n).filter(|r| r.len() > 4 * k + 4) else { return };
-            let wide = |r: &[String], k: usize| r[4 * k + 2].trim().parse::<f32>().unwrap_or(80.0);
-            // neither this column nor the one before it gets narrower than its limit
-            let most = wide(r, k) - 10.0;
-            let least = if k > 0 { 10.0 - wide(r, k - 1) } else { -900.0 };
-            let by = (by as f32).min(most).max(least);
-            r[4 * k + 2] = format!("{:.0}", wide(r, k) - by);
-            if k > 0 {
-                r[4 * k - 2] = format!("{:.0}", wide(r, k - 1) + by);
-            }
-            self.set.set_recs("cols", &sets);
-        } else {
-            let at = |s: &conf::Settings, k: &str| s.num(k, 0, 5000) as i32;
-            let [ext, size, date, attr] = more::STOPS;
-            // from here on the columns are the user's own: they start from where a bigger font had put them
-            let list = self.x.rects[a].filter(|_| col != 4 && !self.opts.m.stops_own);
-            let now = list.map(|r| more::stops_now(&self.opts, r.width()));
-            let s = &mut self.set;
-            for (k, v) in more::STOPS.iter().zip(now.into_iter().flatten()) {
-                s.set(k, format!("{v:.0}"));
-            }
-            let (keys, lo, hi): (&[&str], i32, i32) = match col {
-                1 => (&[ext], 20, at(s, size) - 15),
-                // the sizes end at the date and go with it
-                3 => (&[date, size], at(s, ext) + 40, at(s, attr) - 20),
-                9 => (&[attr], at(s, date) + 20, 2000),
-                _ => (&["format.tab_kommentar"], 30, 2000),
-            };
-            let was = at(s, keys[0]);
-            let by = (was + by as i32).min(hi).max(lo) - was;
-            for k in keys {
-                let to = at(s, k) + by;
-                s.set(k, to.to_string());
-            }
+        match (col as usize).checked_sub(10) {
+            Some(own) => self.widen_own(a, own, by),
+            None => self.widen_full(a, col, by),
         }
         self.opts_changed();
+    }
+
+    /// Column `k` of the user's own columns that side `a` shows.
+    fn widen_own(&mut self, a: usize, k: usize, by: i16) {
+        let (mut sets, n) = (self.set.recs("cols"), self.panels[a].x.cols);
+        let Some(r) = sets.get_mut(n).filter(|r| r.len() > 4 * k + 4) else { return };
+        let wide = |r: &[String], k: usize| r[4 * k + 2].trim().parse::<f32>().unwrap_or(80.0);
+        // neither this column nor the one before it gets narrower than its limit
+        let most = wide(r, k) - 10.0;
+        let least = if k > 0 { 10.0 - wide(r, k - 1) } else { -900.0 };
+        let by = (by as f32).min(most).max(least);
+        r[4 * k + 2] = format!("{:.0}", wide(r, k) - by);
+        if k > 0 {
+            r[4 * k - 2] = format!("{:.0}", wide(r, k - 1) + by);
+        }
+        self.set.set_recs("cols", &sets);
+    }
+
+    /// The full list: 1 the sizes, 3 the dates, 9 the attributes; any other the comments.
+    fn widen_full(&mut self, a: usize, col: u8, by: i16) {
+        let at = |s: &conf::Settings, k: &str| s.num(k, 0, 5000) as i32;
+        let [ext, size, date, attr] = more::STOPS;
+        // from here on the columns are the user's own: they start from where a bigger font had put them
+        let list = self.x.rects[a].filter(|_| col != 4 && !self.opts.m.stops_own);
+        let now = list.map(|r| more::stops_now(&self.opts, r.width()));
+        let s = &mut self.set;
+        for (k, v) in more::STOPS.iter().zip(now.into_iter().flatten()) {
+            s.set(k, format!("{v:.0}"));
+        }
+        let (keys, lo, hi): (&[&str], i32, i32) = match col {
+            1 => (&[ext], 20, at(s, size) - 15),
+            // the sizes end at the date and go with it
+            3 => (&[date, size], at(s, ext) + 40, at(s, attr) - 20),
+            9 => (&[attr], at(s, date) + 20, 2000),
+            _ => (&["format.tab_kommentar"], 30, 2000),
+        };
+        let was = at(s, keys[0]);
+        let by = (was + by as i32).min(hi).max(lo) - was;
+        for k in keys {
+            let to = at(s, k) + by;
+            s.set(k, to.to_string());
+        }
     }
 
     /// Another list style for side `i`; an order by one of the user's columns goes with them.

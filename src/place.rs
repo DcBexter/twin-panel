@@ -1,10 +1,12 @@
 //! Where the tool windows find files: in a folder, inside an archive or on the FTP server. A tool
 //! lists a place, takes files out of it into a folder of its own, and carries files between two places.
 use super::ftplink::{self, Link};
-use super::{arcedit, arcwin, extra, form, fsops, ftp, ftpcopy, pack, tools, tr, viewer, App, Arc, Dlg, Path, PathBuf};
+use super::{
+    arcedit, arcwin, form, fsops, ftp, ftpcopy, names, pack, tools, tr, viewer, work, App, Arc, Dlg, Path, PathBuf,
+};
 use crate::raw::{self, At, Raw};
-use extra::rjoin;
 use fsops::{Entry, Job};
+use names::rjoin;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::{atomic::Ordering, Mutex};
 use std::time::{Duration, UNIX_EPOCH};
@@ -73,7 +75,7 @@ impl Desk<'_> {
         loop {
             self.halted()?;
             let done = job.step(Duration::from_millis(100));
-            extra::say(self.note, &job.current);
+            work::say(self.note, &job.current);
             if done {
                 break;
             }
@@ -187,13 +189,20 @@ impl Place {
         }
     }
 
-    /// What lies directly in the folder `rel` of this place ("" = the place itself).
-    pub fn list(&self, rel: &str, desk: &mut Desk) -> io::Result<Vec<Entry>> {
+    /// What lies directly in the folder `rel` of this place ("" = the place itself). `tree` keeps the list of an
+    /// archive from one folder of the place to the next.
+    pub fn list(&self, rel: &str, tree: &mut Option<fsops::ZipTree>, desk: &mut Desk) -> io::Result<Vec<Entry>> {
         desk.halted()?;
         let mut list = match self {
             Place::Dir(d) => return fsops::list_dir(&at(d, rel), true),
-            Place::Arc(zip, pre) if rel.is_empty() => fsops::list_zip(zip, pre)?,
-            Place::Arc(zip, pre) => fsops::list_zip(zip, &format!("{pre}{rel}/"))?,
+            Place::Arc(zip, pre) => {
+                let tree = match tree {
+                    Some(t) => t,
+                    None => tree.insert(fsops::ZipTree::read(zip)?),
+                };
+                let end = if rel.is_empty() { "" } else { "/" };
+                tree.list(&format!("{pre}{rel}{end}")).to_vec()
+            }
             Place::Ftp(link, dir) => {
                 let dir = if rel.is_empty() { dir.clone() } else { rjoin(dir, rel) };
                 let mut items = link.run(desk.stop, |c| c.list(&dir))?;
@@ -204,7 +213,7 @@ impl Place {
             }
         };
         // a name from outside becomes a path of this computer: one like ".." leads nowhere good
-        list.retain(|e| extra::ok_name(&e.name));
+        list.retain(|e| names::ok_name(&e.name));
         Ok(list)
     }
 
@@ -354,7 +363,7 @@ impl Haul {
                 for p in files {
                     desk.halted()?;
                     let to = at(d, &p.rel);
-                    extra::say(desk.note, to.display());
+                    work::say(desk.note, to.display());
                     if let Err(e) = self.put(&at(&root, &p.rel), &to, p) {
                         errors.push(format!("{}: {e}", to.display()));
                     }
@@ -399,7 +408,7 @@ impl Haul {
             return Err(io::Error::other("the copy differs from the original"));
         }
         stamp(&tmp, p.mtime);
-        tmp.persist(to).map_err(|e| e.error)
+        fsops::persist(tmp, to)
     }
 
     fn finish(&self, mut job: Job, desk: &Desk) -> io::Result<()> {

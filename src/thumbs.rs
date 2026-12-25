@@ -1,14 +1,15 @@
 //! Thumbnails: who makes the small picture of a file, the store that keeps the pictures, the
 //! lines below them, and the buttons of their settings pages.
 use super::{
-    cmds, cmpdlg, conf, conf_path, confx, egui, fsops, hash, mech, modes, sys, tr, viewer, views, wire, Duration,
-    Instant, Opts, Path, PathBuf,
+    address, cmds, cmpdlg, conf, conf_path, confpages, egui, fsops, hash, mech, modes, sys, tr, viewer, views,
+    Duration, Instant, Opts, Path, PathBuf,
 };
 use crate::raw::{self, Raw};
 use image::DynamicImage;
 use std::fs;
 use std::io;
 use std::process::{Command, Stdio};
+use std::sync::Mutex;
 use std::time::SystemTime;
 
 /// Lines below a picture, at most.
@@ -91,7 +92,7 @@ fn db_of(s: &conf::Settings) -> Option<PathBuf> {
         // the usual folder of the versions before 0.4.0, and on Linux before 0.4.3
         Some("\\TwinPanel" | "/twin-panel") => conf_path()?.with_file_name("Thumbnails"),
         Some(rest) => local().join(rest.trim_start_matches(['\\', '/'])),
-        None => conf_path()?.with_file_name(wire::expand(text)),
+        None => conf_path()?.with_file_name(address::expand(text)),
     };
     (!text.is_empty() && dir.is_absolute()).then_some(dir)
 }
@@ -137,12 +138,12 @@ pub fn wanted(c: &Conf, name: &str) -> bool {
 /// The program a table row of viewer programs names for the file, as a command line (F3).
 pub fn viewer_line(s: &conf::Settings, name: &str, path: &Path) -> Option<String> {
     // a name with $( ) or % would change the command line; such a file opens in the built-in viewer
-    if !crate::extra::shell_safe(&path.to_string_lossy()) {
+    if !crate::names::shell_safe(&path.to_string_lossy()) {
         return None;
     }
     let r = s.recs("viewers").into_iter().find(|r| r.len() > 1 && !r[1].trim().is_empty() && ends(&r[0], name))?;
     let params = r.get(2).map_or("", |p| p.trim());
-    let args = crate::extra::put_path(params, &["%F"], &path.display().to_string());
+    let args = crate::names::put_path(params, &["%F"], &path.display().to_string());
     Some(format!("\"{}\" {args}", r[1].trim()))
 }
 
@@ -203,7 +204,8 @@ fn index(pic: &Path, src: &Path) {
         return;
     };
     if let Ok(mut f) = fs::File::options().create(true).append(true).open(dir.join(INDEX)) {
-        let _ = writeln!(f, "{}\t{}", name.to_string_lossy(), src.text());
+        // in one piece: other threads write their lines, too
+        let _ = f.write_all(format!("{}\t{}\n", name.to_string_lossy(), src.text()).as_bytes());
     }
 }
 
@@ -454,6 +456,10 @@ fn source_pic(
 ) -> Option<image::DynamicImage> {
     let mut pic = if src_on(conf, 0, name) { embedded(path, size) } else { None };
     if pic.is_none() && len <= 50 << 20 && views::PIC_EXT.contains(&ext) {
+        // several threads make pictures; the huge ones, with their hundreds of megabytes, go one after the other
+        static HUGE: Mutex<()> = Mutex::new(());
+        let huge = image::image_dimensions(path).is_ok_and(|(w, h)| w as u64 * h as u64 > 40_000_000);
+        let _alone = huge.then(|| HUGE.lock().unwrap_or_else(|e| e.into_inner()));
         pic = image::open(path).ok();
     }
     if let (None, Some(m)) = (&pic, conf.and_then(|c| maker(c, name))) {
@@ -532,7 +538,7 @@ pub fn conf_push(win: &mut conf::Win, key: &str, de: bool, rig: bool) -> bool {
             let then: fn(&mut conf::Win, usize) =
                 if de { |w, n| add_field(w, n, true) } else { |w, n| add_field(w, n, false) };
             win.front =
-                Some(confx::Front::Pick { title: tr(de, "Feld anfügen", "Append a field").into(), items, then });
+                Some(confpages::Front::Pick { title: tr(de, "Feld anfügen", "Append a field").into(), items, then });
         }
         "miniatur.felder_typ" => {
             let heads = [
@@ -563,7 +569,7 @@ pub fn conf_push(win: &mut conf::Win, key: &str, de: bool, rig: bool) -> bool {
                     .into(),
                 Some(Ok((went, stay))) if de => format!("{went} Vorschaubilder entfernt, {stay} behalten."),
                 Some(Ok((went, stay))) => format!("{went} thumbnails removed, {stay} kept."),
-                Some(Err(e)) => e.to_string(),
+                Some(Err(e)) => super::own_words(&e.to_string(), de),
             };
         }
         "plugins.wlx" => {
@@ -581,7 +587,7 @@ pub fn conf_push(win: &mut conf::Win, key: &str, de: bool, rig: bool) -> bool {
         }
         "plugins.wdx" => {
             let title = tr(de, "Eingebaute Dateidetails", "Built-in file details");
-            win.front = Some(confx::Front::Pick { title: title.into(), items: names(), then: |_, _| {} });
+            win.front = Some(confpages::Front::Pick { title: title.into(), items: names(), then: |_, _| {} });
             win.note = tr(
                 de,
                 "Für eigene Spalten, Tipps und die Vorschaubilder; Plugins fügen keine hinzu.",

@@ -1,7 +1,7 @@
 //! How the program looks: fonts, colours, icons and tips as the settings say, and the parts all windows are built of
 //! (title, buttons, tables, the folder list of the path line).
 use super::{
-    conf, confx, egui, fsops, mech, modes, pos2, rgb, tr, vec2, views, App, Arc, Color32, Entry, FontId, Key, Opts,
+    conf, confpages, egui, fsops, mech, modes, pos2, rgb, tr, vec2, views, App, Arc, Color32, Entry, FontId, Key, Opts,
     Panel, Path, PathBuf, Rect, Stroke, StrokeKind, Tree,
 };
 use crate::raw::{At, Raw};
@@ -403,16 +403,35 @@ pub fn heads(ui: &egui::Ui, r: Rect) {
     ui.painter().rect_filled(r.expand2(vec2(step::XS, 0.0)).with_min_y(r.top() - step::XS), 0.0, pal().soft);
 }
 
+/// The line of a window that says what went wrong, in the language of the window; nothing while there is nothing to say.
+pub fn wrong(ui: &mut egui::Ui, de: bool, text: &str) {
+    if !text.is_empty() {
+        ui.colored_label(ui.visuals().error_fg_color, super::own_words(text, de));
+    }
+}
+
 /// A button that ends a dialog or starts its work: all of them are equally big. True = clicked.
 pub fn push(ui: &mut egui::Ui, text: &str) -> bool {
     push_if(ui, true, text)
 }
 
 pub fn push_if(ui: &mut egui::Ui, on: bool, text: &str) -> bool {
-    let main = ["OK", "Ja", "Yes", "Übernehmen", "Take over"].contains(&text);
+    let main = ["OK", "F2 OK", "Ja", "Yes", "Übernehmen", "Take over"].contains(&text);
     let draw = if main { look::main_button } else { look::button };
     // the row keeps the text in the middle, also below other things
     ui.horizontal(|ui| ui.add_enabled_ui(on, |ui| draw(ui, text).clicked()).inner).inner
+}
+
+/// The main button of a window whose buttons stand below each other, `size` big. True = clicked.
+pub fn push_main(ui: &mut egui::Ui, on: bool, text: &str, size: egui::Vec2) -> bool {
+    ui.add_enabled_ui(on, |ui| {
+        ui.spacing_mut().interact_size.y = size.y;
+        ui.allocate_ui_with_layout(size, egui::Layout::top_down_justified(egui::Align::Center), |ui| {
+            look::main_button(ui, text).clicked()
+        })
+        .inner
+    })
+    .inner
 }
 
 /// Keeps the widgets of the shared look: `style` changes those in use with every frame.
@@ -880,7 +899,10 @@ pub fn stops(o: &Opts, left: f32, right: f32) -> Stops {
         // the attributes keep their place at the right edge; the others keep their distances
         let attr_x = right - ATTR_W * k;
         let date_x = attr_x - u(attr - date) - extra;
-        (date_x - u(date - ext), date_x - u(date - size) - 0.5, date_x, attr_x)
+        let ext_x = date_x - u(date - ext);
+        // in a narrow list the extensions leave the names what they do not need themselves
+        let ext_x = if o.m.stops_own { ext_x } else { ext_x.max((left + 90.0 * k).min(date_x - 82.0 * k)) };
+        (ext_x, date_x - u(date - size) - 0.5, date_x, attr_x)
     } else {
         let date_x = left + u(date) - extra;
         (left + u(ext) - extra, date_x - u(date - size) - 0.5, date_x, left + u(attr))
@@ -1064,7 +1086,7 @@ impl conf::Win {
     pub fn table(&mut self, name: &str, title: &str, heads: &[(&str, u8)]) {
         let heads = heads.iter().map(|h| (h.0.to_string(), h.1)).collect();
         self.front =
-            Some(confx::Front::Table { name: name.into(), title: title.into(), heads, rows: self.set.recs(name) });
+            Some(confpages::Front::Table { name: name.into(), title: title.into(), heads, rows: self.set.recs(name) });
     }
 
     fn lock_set(&mut self, n: usize) {
@@ -1116,13 +1138,13 @@ impl conf::Win {
         let files = font_files();
         let now = font_of(self.set.free(FONT_KEYS[n]));
         let at = now.as_ref().and_then(|f| files.iter().position(|x| x.1 == f.0));
-        self.front = Some(confx::Front::Font { n, files, pick: at, pt: now.map_or(9.0, |f| f.2).to_string() });
+        self.front = Some(confpages::Front::Font { n, files, pick: at, pt: now.map_or(9.0, |f| f.2).to_string() });
     }
 
     /// The buttons of the pages wired last. False = not one of them.
     pub fn push_more(&mut self, key: &str, de: bool) -> bool {
         let pick = |title: &str, items: Vec<String>, then: fn(&mut conf::Win, usize)| {
-            Some(confx::Front::Pick { title: title.into(), items, then })
+            Some(confpages::Front::Pick { title: title.into(), items, then })
         };
         if let Some(n) =
             ["schrift.liste_aendern", "schrift.haupt_aendern", "schrift.dialog_aendern"].iter().position(|k| *k == key)
@@ -1151,7 +1173,7 @@ impl conf::Win {
             }
             "symbole.standard_symbolbibliothek_wa" => {
                 let here = std::env::current_dir().unwrap_or_default();
-                self.front = Some(confx::Front::file("icons.lib", self.set.free("icons.lib"), &here));
+                self.front = Some(confpages::Front::file("icons.lib", self.set.free("icons.lib"), &here));
                 self.note = tr(
                     de,
                     "Ein Bild mit quadratischen Symbolen nebeneinander.",
@@ -1166,7 +1188,7 @@ impl conf::Win {
                 ];
                 self.table("types", tr(de, "Farben nach Dateityp", "Colours by file type"), &heads);
             }
-            _ => return self.wired_push(key, de),
+            _ => return self.push_in_window(key, de),
         }
         true
     }
@@ -1296,6 +1318,9 @@ mod tests {
             (s.attr, s.date, s.size, s.ext, s.size_end),
             (500.0 - ATTR_W, date, date - 54.0, date - 92.0, date - 5.5)
         );
+        // in a narrow list the names get what the extensions can spare
+        let s = stops(&o, 0.0, 250.0);
+        assert!(s.ext > s.date - 92.0 && s.size - s.ext >= 28.0, "{} {} {}", s.ext, s.size, s.date);
     }
 
     #[test]

@@ -234,9 +234,7 @@ impl Win {
                 ui.checkbox(&mut self.l.keep, text);
             }
         });
-        if !self.err.is_empty() {
-            ui.colored_label(ui.visuals().error_fg_color, &self.err);
-        }
+        more::wrong(ui, de, &self.err);
     }
 }
 
@@ -250,7 +248,7 @@ impl form::Tool for Win {
             self.body(ui, de, &hist);
             more::buttons(ui, |ui| {
                 ok |= more::push(ui, "OK");
-                browse = ui.button(tr(de, "Durchsuchen ...", "Browse ...")).clicked();
+                browse = ui.button(tr(de, "Durchsuchen...", "Browse...")).clicked();
                 cancel = more::push(ui, tr(de, "Abbrechen", "Cancel"));
             });
         });
@@ -336,7 +334,7 @@ impl App {
         let title = tr(de, "Netzwerk durchsuchen", "Browse the network");
         #[cfg(test)]
         let fake = FAKE.with(|f| f.borrow().clone());
-        self.spawn(title, move |_, _| {
+        self.spawn_reading(title, move |_, _| {
             #[cfg(test)]
             FAKE.with(|f| *f.borrow_mut() = fake);
             match list(&addr) {

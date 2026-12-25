@@ -839,7 +839,7 @@ pub fn tar_write(
 ) -> io::Result<()> {
     for (path, name, is_dir) in items {
         stopped(stop)?;
-        crate::extra::say(note, path.display());
+        crate::work::say(note, path.display());
         let md = fs::symlink_metadata(path)?;
         let secs =
             md.modified().ok().and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
@@ -1703,7 +1703,7 @@ pub fn prepare(arc: &Path, conf: &Conf, stop: &AtomicBool, note: &Mutex<String>)
             Err(_) => {}
         }
     }
-    crate::extra::say(note, arc.display());
+    crate::work::say(note, arc.display());
     // a folder of its own that nobody else can look into: what was locked lies open in it
     let dir = crate::ftptemp::arc_dir(crate::ftptemp::READ, conf.temp.as_deref())?;
     let (zip, tmp) = (dir.join("copy.zip"), dir.join("files"));
@@ -1908,11 +1908,11 @@ pub fn items(
 }
 
 /// A file or folder with the time and size it had.
-pub type Seen = (PathBuf, crate::extra::Stamp);
+pub type Seen = (PathBuf, crate::watch::Stamp);
 
 /// All that `srcs` hold now: whether they are still the same before they are deleted.
 pub fn seen(srcs: &[PathBuf]) -> io::Result<Vec<Seen>> {
-    let stamp = |p: &Path, dir| if dir { None } else { crate::extra::stamp(p) };
+    let stamp = |p: &Path, dir| if dir { None } else { crate::watch::stamp(p) };
     let mut v: Vec<Seen> =
         items(srcs, true, true, false, false)?.into_iter().map(|(p, _, d)| (p.clone(), stamp(&p, d))).collect();
     v.sort();
@@ -2009,6 +2009,11 @@ fn seven_args(req: &Req, conf: &Conf, level: usize, talk: bool, zip: bool) -> Ve
     v
 }
 
+/// The 7-Zip program does this run: also for ZIP files in parts, or when the settings say so.
+fn by_seven(req: &Req, conf: &Conf) -> bool {
+    req.kind == Kind::Seven || req.kind == Kind::Zip && !conf.zip_nt && (conf.zip_7z || req.volume > 0)
+}
+
 /// The program and its arguments for a packing run, and the folder to start it in.
 pub fn pack_line(req: &Req, conf: &Conf) -> io::Result<Line> {
     let cwd = req.srcs.first().and_then(|s| s.parent()).unwrap_or(Path::new(".")).to_path_buf();
@@ -2022,7 +2027,7 @@ pub fn pack_line(req: &Req, conf: &Conf) -> io::Result<Line> {
     let (l, pw, vol) = (req.how.level.unwrap_or(6).clamp(0, 9) as usize, &req.how.pass, req.volume);
     let verb = |add: &str, mv: &str| Some(if req.mv { mv } else { add }.to_string());
     let has_pw = !pw.is_empty();
-    let by_seven = req.kind == Kind::Seven || req.kind == Kind::Zip && !conf.zip_nt && (conf.zip_7z || vol > 0);
+    let by_seven = by_seven(req, conf);
     let talk = if by_seven && has_pw { seven_console(&conf.prog(SEVEN)?) } else { None };
     let seven = |zip: bool| {
         let mut v = seven_args(req, conf, l, talk.is_some(), zip);
@@ -2123,7 +2128,7 @@ pub fn pack_line(req: &Req, conf: &Conf) -> io::Result<Line> {
 /// Packs, by the own code or a program. The packed files stay: a program that moves removes them
 /// itself, and after the own way the caller does.
 pub fn pack(req: &Req, conf: &Conf, stop: &AtomicBool, note: &Mutex<String>) -> io::Result<()> {
-    crate::extra::say(note, req.arc.display());
+    crate::work::say(note, req.arc.display());
     if own_way(req, conf) {
         let mut add = items(&req.srcs, req.paths, req.recurse, req.nobase, conf.short_zip && req.kind == Kind::Zip)?;
         for a in &mut add {
@@ -2517,6 +2522,59 @@ mod tests {
         let got = go(&arc, &conf(&d)).unwrap();
         assert_eq!(names(&got), ["a.txt", "b.txt", "dir/", "sub/"]);
         assert_eq!((got[0].1.as_slice(), got[1].1.as_slice()), (&b"hello"[..], &b"!"[..]));
+        done(&d);
+    }
+
+    /// Names that lead up or name a place of their own, and links out of the folder: all of it stays inside.
+    #[test]
+    fn nothing_of_an_archive_lands_outside() {
+        let d = scratch("outside");
+        let far = d.join("evil").text();
+        let files = ["good.txt", "../evil", "a/../../evil", "..\\evil", "/evil", &far, "up/evil", "deep/up/evil"];
+        let up = d.text();
+        let links = [("up", ".."), ("deep/up", "../.."), ("there", up.as_str()), ("loop", "a/../../evil")];
+
+        let mut zip = zip::ZipWriter::new(fs::File::create(d.join("x.zip")).unwrap());
+        let mut tar = Vec::new();
+        for (name, to) in links {
+            zip.add_symlink(name, to, SimpleFileOptions::default()).unwrap();
+            let hd = Hd { typ: b'2', size: 0, secs: 0, mode: 0o777, link: to.as_bytes() };
+            tar.extend(tar_head(name.as_bytes(), b"", &hd, true));
+        }
+        let mut seven = sevenz_rust2::ArchiveWriter::create(d.join("x.7z")).unwrap();
+        for name in files {
+            zip.start_file(name, SimpleFileOptions::default()).unwrap();
+            zip.write_all(b"!").unwrap();
+            tar.extend(tar_head(
+                name.as_bytes(),
+                b"",
+                &Hd { typ: b'0', size: 1, secs: 0, mode: 0o644, link: &[] },
+                true,
+            ));
+            tar.push(b'!');
+            tar.resize(tar.len().next_multiple_of(512), 0);
+            seven.push_archive_entry(sevenz_rust2::ArchiveEntry::new_file(name), Some(&b"!"[..])).unwrap();
+        }
+        zip.finish().unwrap();
+        seven.finish().unwrap();
+        tar.extend([0u8; 1024]);
+        fs::write(d.join("x.tar"), tar).unwrap();
+
+        for arc in ["x.zip", "x.tar", "x.7z"] {
+            let to = d.join(format!("{arc}-box/to"));
+            fs::create_dir_all(&to).unwrap();
+            let zip = prepare(&d.join(arc), &conf(&d), &AtomicBool::new(false), &Mutex::new(String::new())).unwrap();
+            // the names are in there as they were written, or nothing is tested
+            assert!(arc != "x.zip" || fs::read(&zip).unwrap().windows(7).any(|w| w == b"../evil"));
+            let mut j = crate::fsops::Job::unpack("t", &zip, "", None, &to).unwrap();
+            while !j.step(std::time::Duration::from_millis(50)) {
+                assert!(j.ask.is_none(), "{arc}: {:?}", j.ask);
+            }
+            assert_eq!(fs::read(to.join("good.txt")).unwrap(), b"!", "{arc}");
+            assert_eq!(fs::read_dir(to.parent().unwrap()).unwrap().count(), 1, "{arc}");
+            assert!(!d.join("evil").exists() && !Path::new("/evil").exists(), "{arc}");
+            crate::fsops::walk(&to, &mut |p, _| assert!(!p.is_symlink(), "{}", p.display())).unwrap();
+        }
         done(&d);
     }
 

@@ -30,6 +30,12 @@ pub struct Rig {
     pub closed: bool,
 }
 
+/// One frame, as eframe runs it for a window that can be seen.
+pub fn frame(app: &mut App, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+    eframe::App::logic(app, ui.ctx(), frame);
+    eframe::App::ui(app, ui, frame);
+}
+
 impl Drop for Rig {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.base);
@@ -95,7 +101,7 @@ impl Rig {
             ..Default::default()
         };
         let (app, frame) = (&mut self.app, &mut self.frame);
-        let mut out = self.ctx.run_ui(input, |ui| eframe::App::ui(app, ui, frame));
+        let mut out = self.ctx.run_ui(input, |ui| self::frame(app, ui, frame));
         out.textures_delta.clear();
         self.closed |=
             out.viewport_output.values().flat_map(|v| &v.commands).any(|c| matches!(c, egui::ViewportCommand::Close));
@@ -115,7 +121,8 @@ impl Rig {
         // a job works in a thread: what a click started is done or asks; one with a speed limit is to be seen at work
         let (t, mut worked) = (Instant::now(), false);
         let works = |j: &fsops::Job| j.ask.is_none() && !j.paused && j.conf.rate == 0;
-        while self.app.job.as_ref().is_some_and(works) && t.elapsed() < Duration::from_secs(5) {
+        while self.app.job.as_ref().is_some_and(works) {
+            assert!(t.elapsed() < Duration::from_secs(60), "the job does not end: {:?}", self.labels(Role::Label));
             std::thread::sleep(Duration::from_millis(1));
             self.run(vec![], NONE);
             worked = true;
@@ -292,6 +299,23 @@ impl Rig {
         self.settle();
     }
 
+    /// Frames of a minimized window, for which eframe runs `logic` alone, until `done`.
+    pub fn hidden(&mut self, done: impl Fn(&App) -> bool) {
+        let t = Instant::now();
+        while !done(&self.app) {
+            assert!(t.elapsed() < Duration::from_secs(20), "it did not get there without the window");
+            self.hidden_frame(&Default::default());
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    /// One of them; what it told the window.
+    pub fn hidden_frame(&mut self, input: &egui::RawInput) -> Vec<egui::ViewportCommand> {
+        let (app, frame) = (&mut self.app, &mut self.frame);
+        let out = self.ctx.run_logic(input, |ctx| eframe::App::logic(app, ctx, frame));
+        out.viewport_commands.into_values().flatten().collect()
+    }
+
     /// Lets a copy from or to a server run until it asks about a file that exists.
     pub fn asked(&mut self) {
         let t = Instant::now();
@@ -318,8 +342,9 @@ impl Rig {
         r
     }
 
-    /// The message that is showing; Enter closes it.
+    /// The message that is showing; Enter closes it, once it has been drawn.
     pub fn said(&mut self) -> (String, String) {
+        self.run(vec![], NONE);
         let (title, text) = self.info();
         let said = (title.to_string(), text.to_string());
         self.key(Key::Enter, NONE);
@@ -882,6 +907,7 @@ fn copy_move_rename_delete() {
     // to the other panel, then the question when the file is there already
     r.key(Key::F5, NONE);
     r.click(Role::Button, "OK", 0);
+    assert!(r.calm(), "{:?}", r.labels(Role::Label));
     assert_eq!(r.read("b/one.txt"), "hello");
     assert!(r.names(1).contains(&"one.txt"));
     std::fs::write(r.p("a/one.txt"), "HELLO2").unwrap();
@@ -1935,7 +1961,7 @@ fn background_checksum_can_finish_or_be_cancelled() {
             receive.recv_timeout(Duration::from_secs(10)).unwrap();
             match tools::hash_file(&file, hash::Algo::Sha512, stop) {
                 Ok(sum) => Out::Msg("SHA512".into(), sum, false),
-                Err(e) => extra::fail(e),
+                Err(e) => work::fail(e),
             }
         });
         r.settle();
@@ -2137,7 +2163,7 @@ fn tree_window_and_hotlist() {
     assert_eq!(r.dir(0), here);
     r.key(Key::D, CTRL);
     // the entry gets a name and a letter, and a submenu beside it
-    r.click(Role::Button, "Bearbeiten …", 0);
+    r.click(Role::Button, "Bearbeiten...", 0);
     let path = here.display().to_string();
     r.click(Role::Button, &format!("{path}   ({path})"), 0);
     r.fill(0, "&Ziel");
@@ -2585,7 +2611,7 @@ fn options_button_bar_position_and_starter() {
     assert!(!r.greyed("Vorsichtig schreiben auf (* = alle):"));
     r.click(Role::TreeItem, "Tasten und Rückfragen", 0);
     let before = r.labels(Role::Label).len();
-    r.click(Role::Button, "Vorhandene …", 0);
+    r.click(Role::Button, "Vorhandene...", 0);
     assert_eq!(r.labels(Role::Label).len(), before + 1);
     r.key(Key::Escape, NONE);
     assert!(r.calm());
@@ -2893,7 +2919,7 @@ fn a_setting_is_found_by_its_words() {
     r.click(Role::TreeItem, "RAR – Programme zum Packen", 0);
     assert_eq!(page(&r), conf::page_of("packer"));
     // the hit far down on the page is in view
-    let field = r.find(Role::Button, "Packprogramme eintragen …", 0).expect("in view").1;
+    let field = r.find(Role::Button, "Packprogramme eintragen...", 0).expect("in view").1;
     assert!(field.bottom() < 761.0);
     r.key(Key::A, CTRL);
     r.text("gibtsnicht");
@@ -3182,20 +3208,20 @@ fn own_columns_view_modes_and_rules() {
     r.key(Key::Escape, NONE);
     r.app.conf_open("modus");
     r.settle();
-    assert!(r.greyed("Ansicht löschen …"));
-    low(&mut r, "Neue Ansicht …");
+    assert!(r.greyed("Ansicht löschen..."));
+    low(&mut r, "Neue Ansicht...");
     r.text("Bilder");
     r.key(Key::Enter, NONE);
     assert!(win(&r).front.is_none());
     assert_eq!(win(&r).sel[1], 1);
-    assert!(!r.greyed("Ansicht löschen …"));
+    assert!(!r.greyed("Ansicht löschen..."));
     r.click(Role::ComboBox, "Unverändert", 0);
     low(&mut r, "Maße");
     r.click(Role::ComboBox, "Unverändert", 0);
     low(&mut r, "Größe");
     r.click(Role::ComboBox, "Standard", 0);
     low(&mut r, "Schwarz");
-    r.click(Role::Button, "Auswählen …", 0);
+    r.click(Role::Button, "Auswählen...", 0);
     low(&mut r, "Kurz");
     r.click(Role::Button, "+", 0);
     low(&mut r, "Name, absteigend");
@@ -3216,7 +3242,7 @@ fn own_columns_view_modes_and_rules() {
     r.app.conf_open("automodus");
     r.settle();
     assert!(r.greyed("Bedingung hinzufügen"));
-    low(&mut r, "Neue Regel …");
+    low(&mut r, "Neue Regel...");
     r.text("Fotos");
     r.key(Key::Enter, NONE);
     r.fill(0, "*pics*");
@@ -3249,7 +3275,7 @@ fn own_columns_view_modes_and_rules() {
     // a file chooser for the fields that hold a program or file
     r.app.conf_open("viewer");
     r.settle();
-    low(&mut r, "Suchen …");
+    low(&mut r, "Suchen...");
     assert!(win(&r).front.is_some());
     low(&mut r, "bb.jpg");
     assert!(win(&r).front.is_none());
@@ -3276,7 +3302,7 @@ fn look_settings_reach_the_lists() {
     r.set("farben.nach_typ", "1");
     r.app.conf_open("farben");
     r.settle();
-    low(&mut r, "Festlegen …");
+    low(&mut r, "Festlegen...");
     assert!(win(&r).front.is_some());
     low(&mut r, "Zeile hinzufügen");
     r.fill(0, "*.txt");
@@ -3307,12 +3333,12 @@ fn look_settings_reach_the_lists() {
     assert_eq!((more::pal().bar[0].0, more::other(27)), (rgb(0, 255, 0), Some(rgb(1, 2, 3))));
 }
 
-/// The settings wired last: a menu file, redefined keys and aliases, the history list, sounds, the ignore file,
+/// Settings that reach beyond their page: a menu file, redefined keys and aliases, the history list, sounds, the ignore file,
 /// and the mouse that drags files and draws a rubber band.
 #[test]
 fn own_menu_keys_history_and_dragging() {
     let mut r =
-        Rig::plain("wired", &[("a.txt", "1"), ("b.txt", "22"), ("c.txt", "333"), ("sub/deep/x", ""), ("to/", "")]);
+        Rig::plain("reach", &[("a.txt", "1"), ("b.txt", "22"), ("c.txt", "333"), ("sub/deep/x", ""), ("to/", "")]);
     fn win(r: &mut Rig) -> &mut conf::Win {
         match &mut r.app.dlg {
             Dlg::Options(w) => w,
@@ -3359,7 +3385,7 @@ fn own_menu_keys_history_and_dragging() {
     r.settle();
     low(&mut r, "Menü bearbeiten");
     let own = win(&mut r).set.get("sprache.menuedatei").to_string();
-    assert_eq!(wired::load_menu(&own).map(|m| m.len()), Some(MENUS.len()), "{own}");
+    assert_eq!(usermenu::load_menu(&own).map(|m| m.len()), Some(MENUS.len()), "{own}");
     let _ = std::fs::remove_file(&own);
     r.key(Key::Escape, NONE);
 
@@ -3380,14 +3406,14 @@ fn own_menu_keys_history_and_dragging() {
     );
     // the list of definitions brings one back into the form
     win(&mut r).put("diverses.taste", "5".into());
-    assert_eq!(win(&mut r).wired_val("diverses.befehl"), Some(String::new()));
-    low(&mut r, "Vorhandene …");
+    assert_eq!(win(&mut r).form_val("diverses.befehl"), Some(String::new()));
+    low(&mut r, "Vorhandene...");
     assert!(win(&mut r).front.is_some());
     win(&mut r).front = None;
     // the sounds: one file per kind of work
-    low(&mut r, "Töne auswählen …");
+    low(&mut r, "Töne auswählen...");
     assert!(
-        matches!(&win(&mut r).front, Some(confx::Front::Pick { items, .. }) if items.len() == 6 && items[0] == "Kopieren: –")
+        matches!(&win(&mut r).front, Some(confpages::Front::Pick { items, .. }) if items.len() == 6 && items[0] == "Kopieren: –")
     );
     win(&mut r).front = None;
     win(&mut r).put("sound.0", "ding.wav".into());
@@ -3568,7 +3594,7 @@ fn the_operation_page_works() {
     assert!(r.has("to/a.txt"));
     assert_eq!(tools::notes(&r.p("to"))["a.txt"], "hi");
     // without counting first the copy window has no line of bytes
-    assert!(ops::job_scope(true, &Job::default()).is_none());
+    assert!(work::job_scope(true, &Job::default()).is_none());
 }
 
 /// The built-in viewer: its views, searching, marking and copying, the next file, its own settings.
@@ -3654,7 +3680,7 @@ fn viewer_shows_searches_and_steps() {
     // the settings window reaches the same settings
     r.menu("Konfigurieren", "Einstellungen...");
     r.click(Role::TreeItem, "Anzeigen und Bearbeiten", 0);
-    r.click(Role::Button, "Betrachter einstellen …", 0);
+    r.click(Role::Button, "Betrachter einstellen...", 0);
     r.click(Role::Button, "Multimedia", 0);
     assert!(r.sees(Role::CheckBox, "RTF als Text mit einfacher Formatierung"));
 }
@@ -3670,14 +3696,12 @@ fn panels_follow_the_disk() {
     };
     // frames go by until `want` holds
     fn until(r: &mut Rig, want: impl Fn(&Rig) -> bool) {
-        for _ in 0..500 {
-            if want(r) {
-                return;
-            }
+        let t = Instant::now();
+        while !want(r) {
+            assert!(t.elapsed() < Duration::from_secs(60), "it never came: {:?}", r.names(0));
             std::thread::sleep(Duration::from_millis(20));
             r.run(vec![], NONE);
         }
-        panic!("it never came: {:?}", r.names(0));
     }
     let away = |r: &mut Rig| {
         let ctx = r.ctx.clone();
@@ -3871,7 +3895,7 @@ fn ftp_page_settings() {
 
     // the page counts for the open connection, too: text travels with the net's line ends
     r.app.set.set("ftp.modus", "2");
-    r.app.wired_changed();
+    r.app.settings_changed();
     r.key(Key::Tab, NONE);
     r.on("up.txt");
     r.key(Key::F5, NONE);
@@ -3882,7 +3906,7 @@ fn ftp_page_settings() {
     assert_eq!(on_server("/pub/up.txt").as_deref(), Some("a\r\nb"));
     assert!(talk().contains("> TYPE A"));
     r.app.set.set("ftp.modus", "1");
-    r.app.wired_changed();
+    r.app.settings_changed();
     r.key(Key::Tab, NONE);
 
     // F4 on a file of the server: a copy for the editor; once it changes, the question - or no question
@@ -4118,7 +4142,7 @@ fn packers_and_the_pack_window() {
 
     // "configure" shows the packer's page, and the window is back afterwards; the tree; the help line
     r.key(Key::F5, ALT);
-    last(&mut r, Role::Button, "konfigurieren");
+    last(&mut r, Role::Button, "Konfigurieren");
     assert!(matches!(&r.app.dlg, Dlg::Options(w) if conf_data::PAGES[w.page].id == "zip"));
     last(&mut r, Role::Button, "Abbrechen");
     assert_eq!(draft(&r).target, at(&r, "zip", "a.zip"));
@@ -4164,9 +4188,9 @@ fn packers_and_the_pack_window() {
     // the table of further packers, behind its button on the packer page
     r.app.conf_open("packer");
     r.settle();
-    last(&mut r, Role::Button, "Packprogramme eintragen …");
+    last(&mut r, Role::Button, "Packprogramme eintragen...");
     assert!(
-        matches!(&r.app.dlg, Dlg::Options(w) if matches!(&w.front, Some(confx::Front::Table { name, heads, .. }) if name == "packers" && heads.len() == 4))
+        matches!(&r.app.dlg, Dlg::Options(w) if matches!(&w.front, Some(confpages::Front::Table { name, heads, .. }) if name == "packers" && heads.len() == 4))
     );
 }
 
@@ -4223,8 +4247,10 @@ fn thumbnails_their_store_and_viewer_programs() {
     assert_eq!((kept(&db), listed(&db)), (1, 1));
 
     // the lines below the pictures: fields picked from the list, or by file type
-    last(&mut r, Role::Button, "Angabe einfügen …");
-    assert!(matches!(&win(&r).front, Some(confx::Front::Pick { items, .. }) if items.len() == modes::FIELDS.len() + 1));
+    last(&mut r, Role::Button, "Angabe einfügen...");
+    assert!(
+        matches!(&win(&r).front, Some(confpages::Front::Pick { items, .. }) if items.len() == modes::FIELDS.len() + 1)
+    );
     last(&mut r, Role::Button, "Bildgröße");
     assert!(win(&r).front.is_none());
     assert_eq!(win(&r).set.get("miniatur.felder"), "[Größe][Bildgröße]");
@@ -4233,23 +4259,23 @@ fn thumbnails_their_store_and_viewer_programs() {
     assert_eq!(r.app.set.get("miniatur.felder"), "[Größe][Bildgröße]");
     r.app.conf_open("miniatur");
     r.settle();
-    last(&mut r, Role::Button, "Je Dateityp …");
+    last(&mut r, Role::Button, "Je Dateityp...");
     assert!(
-        matches!(&win(&r).front, Some(confx::Front::Table { name, heads, .. }) if name == "thumbfields" && heads.len() == 2)
+        matches!(&win(&r).front, Some(confpages::Front::Table { name, heads, .. }) if name == "thumbfields" && heads.len() == 2)
     );
 
     // the page of the plugins: what is built in instead, and the table of viewer programs
     r.app.conf_open("plugins");
     r.settle();
-    last(&mut r, Role::Button, "Liste zeigen …");
+    last(&mut r, Role::Button, "Liste zeigen...");
     assert!(
-        matches!(&win(&r).front, Some(confx::Front::Pick { items, .. }) if items.contains(&"Bildgröße".to_string()))
+        matches!(&win(&r).front, Some(confpages::Front::Pick { items, .. }) if items.contains(&"Bildgröße".to_string()))
     );
     last(&mut r, Role::Button, "Länge des Namens");
     assert!(win(&r).front.is_none());
-    last(&mut r, Role::Button, "Betrachterprogramme …");
+    last(&mut r, Role::Button, "Betrachterprogramme...");
     assert!(
-        matches!(&win(&r).front, Some(confx::Front::Table { name, heads, .. }) if name == "viewers" && heads.len() == 4)
+        matches!(&win(&r).front, Some(confpages::Front::Table { name, heads, .. }) if name == "viewers" && heads.len() == 4)
     );
     r.app.dlg = Dlg::None;
     r.settle();

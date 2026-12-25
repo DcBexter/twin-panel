@@ -72,3 +72,4 @@ twin-panel Ordner1 Ordner2  links und rechts; auch Archiv, Datei, Tab-Datei, ftp
 /I=Datei  andere Einstellungen      /F=Datei  andere FTP-Verbindungen
 /M=0 /M=1 /M=2  hell, wie das System, dunkel      /D=5  erst nach fünf Sekunden
 Statt / geht auch --, zum Beispiel --L=Ordner.
+--help  zeigt diese Angaben      --version  die Version

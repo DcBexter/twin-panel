@@ -2,6 +2,7 @@
 use crate::mech;
 use crate::pack::oe;
 use crate::raw::{self, At, Raw};
+use crate::sys;
 #[cfg(windows)]
 use crate::sys::wide;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -116,7 +117,27 @@ fn follow_link(de: &fs::DirEntry, name: &str, md: &mut fs::Metadata, attr: &mut 
     link
 }
 
+/// The tests' slow folder on the network: "netz-600" takes 600 ms to list, wherever it lies.
+/// While a file "netz-600.zu" lies beside it, it does not list at all.
+#[cfg(test)]
+pub fn slow_dir(dir: &Path) -> Option<Duration> {
+    dir.file_name()?.to_str()?.strip_prefix("netz-")?.parse().ok().map(Duration::from_millis)
+}
+
+#[cfg(test)]
+fn list_slowly(dir: &Path) {
+    let Some(slow) = slow_dir(dir) else { return };
+    std::thread::sleep(slow);
+    // a window that waits for the list goes on after a while, and its test fails
+    let start = std::time::Instant::now();
+    while dir.with_extension("zu").exists() && start.elapsed() < Duration::from_secs(20) {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
 pub fn list_dir(dir: &Path, show_hidden: bool) -> io::Result<Vec<Entry>> {
+    #[cfg(test)]
+    list_slowly(dir);
     let mut out = Vec::new();
     for de in fs::read_dir(dir)?.flatten() {
         let name = de.file_name().text();
@@ -422,21 +443,63 @@ pub fn list_packed(zip: &Path, prefix: &str, branch: bool) -> io::Result<Vec<Ent
         if first.is_empty() || (deeper && !dirs.insert(first.to_string())) {
             continue;
         }
-        // a folder that only its files tell of has no time
-        let (mtime, date) = f.last_modified().filter(|_| !deeper || f.is_dir()).map(entry_time).unwrap_or_default();
-        let size = if deeper { 0 } else { f.size() };
-        out.push(Entry {
-            name: first.into(),
-            is_dir: deeper,
-            size,
-            mtime,
-            date,
-            attr: "----".into(),
-            order: out.len(),
-            ..Default::default()
-        });
+        out.push(packed_entry(&f, first, deeper, out.len()));
     }
     Ok(out)
+}
+
+/// The row `name` that the archive's entry `f` makes in a list; `deeper`: `f` is that folder or lies below it.
+fn packed_entry(f: &zip::read::ZipFileEntry<'_>, name: &str, deeper: bool, order: usize) -> Entry {
+    // a folder that only its files tell of has no time
+    let (mtime, date) = f.last_modified().filter(|_| !deeper || f.is_dir()).map(entry_time).unwrap_or_default();
+    let size = if deeper { 0 } else { f.size() };
+    Entry { name: name.into(), is_dir: deeper, size, mtime, date, attr: "----".into(), order, ..Default::default() }
+}
+
+/// All folders of a ZIP file, read from it in one go, for those who go through more than one. The first is its root.
+pub struct ZipTree(Vec<ZipDir>);
+
+/// What lies directly in a folder, and where in the tree its folders are.
+#[derive(Default)]
+struct ZipDir {
+    list: Vec<Entry>,
+    subs: HashMap<String, usize>,
+}
+
+impl ZipTree {
+    pub fn read(zip: &Path) -> io::Result<ZipTree> {
+        let (ar, cp) = (open_zip(zip)?, zip_cp(zip));
+        let mut all = vec![ZipDir::default()];
+        for i in 0..ar.len() {
+            let Ok(f) = ar.by_index_data(i) else { continue };
+            let Some(name) = zname(&f, cp) else { continue };
+            let name = name.replace('\\', "/");
+            let (mut at, mut rest) = (0, name.as_str());
+            while let Some((dir, more)) = rest.split_once('/').filter(|(dir, _)| !dir.is_empty()) {
+                at = all[at].subs.get(dir).copied().unwrap_or_else(|| {
+                    let new = all.len();
+                    let up = &mut all[at];
+                    up.list.push(packed_entry(&f, dir, true, up.list.len()));
+                    up.subs.insert(dir.into(), new);
+                    all.push(ZipDir::default());
+                    new
+                });
+                rest = more;
+            }
+            // left: the name of a file, nothing after a folder's "/", or a part without a name, which no list shows
+            if !rest.is_empty() && !rest.starts_with('/') {
+                let list = &mut all[at].list;
+                list.push(packed_entry(&f, rest, false, list.len()));
+            }
+        }
+        Ok(ZipTree(all))
+    }
+
+    /// What `list_zip` gives for the folder `prefix` ("" or "folder/sub/").
+    pub fn list(&self, prefix: &str) -> &[Entry] {
+        let mut dirs = prefix.split_terminator('/');
+        dirs.try_fold(0, |at, dir| self.0[at].subs.get(dir).copied()).map_or(&[], |at| &self.0[at].list)
+    }
 }
 
 /// Relative path from an archive that cannot leave the target folder; None for one that tries to.
@@ -588,6 +651,7 @@ extern "system" {
 
 #[cfg(windows)]
 pub fn drives() -> Vec<PathBuf> {
+    // SAFETY: the call takes nothing
     let mask = unsafe { GetLogicalDrives() };
     (0..26u8).filter(|i| mask >> i & 1 == 1).map(|i| PathBuf::from(format!("{}:\\", (b'A' + i) as char))).collect()
 }
@@ -664,14 +728,27 @@ pub fn ask_net(dir: &Path) -> std::sync::mpsc::Receiver<Net> {
     rx
 }
 
+/// What a folder holds, or why it cannot be read, and when the reading began.
+pub type Listed = (std::time::SystemTime, io::Result<Vec<Entry>>);
+
+/// Lists a folder in a thread of its own: a big one on a slow network takes seconds.
+pub fn list_apart(dir: &Path, hidden: bool) -> std::sync::mpsc::Receiver<Listed> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let dir = dir.to_path_buf();
+    std::thread::spawn(move || {
+        let _ = tx.send((std::time::SystemTime::now(), list_dir(&dir, hidden)));
+    });
+    rx
+}
+
 /// Whether the folder is there; one on the network that does not answer at once counts as missing.
 pub fn there(dir: &Path) -> bool {
-    (!crate::ops::on_net(dir) || ask_net(dir).recv_timeout(NET_WAIT) == Ok(Net::Answers)) && dir.is_dir()
+    (!crate::fsops::on_net(dir) || ask_net(dir).recv_timeout(NET_WAIT) == Ok(Net::Answers)) && dir.is_dir()
 }
 
 /// Whether a folder of the last start is taken over: one on the network is asked only when it is shown.
 pub fn worth_a_try(dir: &Path) -> bool {
-    crate::ops::on_net(dir) || dir.is_dir()
+    crate::fsops::on_net(dir) || dir.is_dir()
 }
 
 #[cfg(windows)]
@@ -682,6 +759,7 @@ fn label(p: &Path) -> String {
     let w = wide(root);
     let mut buf = [0u16; 261];
     let null = std::ptr::null_mut();
+    // SAFETY: the name ends with a zero, the buffer has the 261 places given, and the pointers left null are optional
     let ok =
         unsafe { GetVolumeInformationW(w.as_ptr(), buf.as_mut_ptr(), 261, null, null, null, std::ptr::null_mut(), 0) };
     if ok == 0 {
@@ -702,7 +780,8 @@ fn label(_p: &Path) -> String {
 
 /// (volume label, free bytes, total bytes)
 pub fn vol_info(p: &Path) -> (String, u64, u64) {
-    (label(p), fs4::available_space(p).unwrap_or(0), fs4::total_space(p).unwrap_or(0))
+    let (free, all) = fs4::statvfs(p).map_or((0, 0), |s| (s.available_space(), s.total_space()));
+    (label(p), free, all)
 }
 
 /// F4: the text editor; `editor` names another program than the system's.
@@ -763,7 +842,7 @@ pub fn list_paths(dir: &Path, names: &[String]) -> Vec<Entry> {
     let mut out: Vec<Entry> = Vec::new();
     for name in names {
         let Ok(md) = fs::metadata(dir.at(name)) else { continue };
-        let (hidden, sys, attr) = attrs(name.rsplit(['/', '\\']).next().unwrap_or(name), &md);
+        let (hidden, sys, attr) = attrs(crate::names::leaf(name), &md);
         let (mtime, date) = md.modified().map(stamp).unwrap_or_default();
         let size = if md.is_dir() { 0 } else { md.len() };
         out.push(Entry {
@@ -878,7 +957,8 @@ pub fn set_attrs(path: &Path, flags: [Option<bool>; 4]) -> io::Result<()> {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
-        let mut a = fs::symlink_metadata(path)?.file_attributes() & 0x3127;
+        let was = fs::symlink_metadata(path)?.file_attributes() & 0x3127;
+        let mut a = was;
         for (f, bit) in flags.iter().zip([1u32, 0x20, 2, 4]) {
             match f {
                 Some(true) => a |= bit,
@@ -886,7 +966,9 @@ pub fn set_attrs(path: &Path, flags: [Option<bool>; 4]) -> io::Result<()> {
                 None => {}
             }
         }
-        if unsafe { SetFileAttributesW(wide(path).as_ptr(), if a == 0 { 0x80 } else { a }) } == 0 {
+        // writing them takes as long as making a small file, and most files of a copy have the right ones already
+        // SAFETY: the name ends with a zero and lives until the call is over
+        if a != was && unsafe { SetFileAttributesW(wide(path).as_ptr(), if a == 0 { 0x80 } else { a }) } == 0 {
             return Err(io::Error::last_os_error());
         }
     }
@@ -931,6 +1013,7 @@ pub fn set_label(p: &Path, name: &str) -> io::Result<()> {
     #[cfg(windows)]
     {
         let root = p.ancestors().last().unwrap_or(p);
+        // SAFETY: both texts end with a zero and live until the call is over
         if unsafe { SetVolumeLabelW(wide(root).as_ptr(), wide(name).as_ptr()) } == 0 {
             return Err(io::Error::last_os_error());
         }
@@ -972,6 +1055,7 @@ pub fn net_drive(connect: bool, arg: &str) -> io::Result<()> {
     {
         let _ = arg;
         // the system window blocks its caller until it is closed
+        // SAFETY: plain numbers; no owner window (0), and 1 = drives
         std::thread::spawn(move || unsafe {
             if connect {
                 WNetConnectionDialog(0, 1)
@@ -1401,6 +1485,14 @@ pub fn same_bytes_until(a: &Path, b: &Path, stop: &AtomicBool) -> io::Result<boo
     same_data(fs::File::open(a)?, fs::File::open(b)?, &mut go)
 }
 
+/// Gives a finished file its name; what has that name is replaced. The way of `tempfile` fails under Windows while
+/// anything reads the old file; this one only when the reader does not let others delete it. Virus scanners and the
+/// small picture of the overwrite question do let them.
+pub fn persist(stage: tempfile::TempPath, dst: &Path) -> io::Result<()> {
+    let from = stage.keep().map_err(|e| e.error)?;
+    fs::rename(&from, dst).inspect_err(|_| _ = fs::remove_file(&from))
+}
+
 /// Gives a finished file its name, where nothing has that name yet.
 pub fn persist_new(stage: tempfile::TempPath, dst: &Path) -> io::Result<()> {
     let Err(e) = stage.persist_noclobber(dst) else { return Ok(()) };
@@ -1408,7 +1500,7 @@ pub fn persist_new(stage: tempfile::TempPath, dst: &Path) -> io::Result<()> {
     if fs::symlink_metadata(dst).is_ok() {
         return Err(io::Error::from(io::ErrorKind::AlreadyExists));
     }
-    e.path.persist(dst).map_err(|e| e.error)
+    persist(e.path, dst)
 }
 
 /// The longest target a link of an archive may have.
@@ -1555,7 +1647,7 @@ fn unpack_entry(
     if let Err(e) = got {
         if broken && !stop.load(Ordering::Relaxed) {
             drop(file);
-            stage.persist(dst).map_err(|e| e.error)?;
+            persist(stage, dst)?;
         }
         return Err(e);
     }
@@ -1564,7 +1656,7 @@ fn unpack_entry(
     }
     drop(file);
     set_unix_mode(&stage, mode);
-    stage.persist(dst).map_err(|e| e.error)
+    persist(stage, dst)
 }
 
 /// Makes `dst` a link that points where the link `src` points. An existing `dst` is replaced only once the new one is made.
@@ -1582,7 +1674,7 @@ fn copy_link(src: &Path, dst: &Path) -> io::Result<()> {
             std::os::windows::fs::symlink_file(&to, p)
         };
     })?;
-    made.into_temp_path().persist(dst).map_err(|e| e.error)
+    persist(made.into_temp_path(), dst)
 }
 
 /// Pipes, sockets and devices: opening one can wait for ever, and it has no content to copy.
@@ -1665,7 +1757,7 @@ pub struct Job {
     /// in the background: runs beside the queue, not in it
     pub beside: bool,
     /// in the background: what follows it
-    pub chain: Option<Box<crate::extra::Chain>>,
+    pub chain: Option<Box<crate::work::Chain>>,
     /// the failure question 7 is about
     pub err_text: String,
     /// the two files an overwrite question is about
@@ -1927,7 +2019,8 @@ impl Job {
         if self.paused {
             return false;
         }
-        if self.conf.precount && self.what == 2 && !std::mem::replace(&mut self.counted, true) {
+        // only at the very start: later it would take the place of the work under way, and what that says is lost
+        if !std::mem::replace(&mut self.counted, true) && self.conf.precount && self.what == 2 {
             self.count_first();
         }
         loop {
@@ -1948,15 +2041,20 @@ impl Job {
                 self.carry_notes();
                 return true;
             };
-            (self.cleared, self.refused) = (None, None);
-            let res = self.run(&task);
-            let skipped = std::mem::take(&mut self.skipped);
-            // an answer holds for the file it was given for, never for the next one
-            (self.once, self.add) = (None, 0);
-            // what the thread has taken over is settled when it is done
-            if !self.work.busy() {
-                self.settle(task, res, skipped);
-            }
+            self.take_on(task);
+        }
+    }
+
+    /// Does one task here, or gives it to the thread.
+    fn take_on(&mut self, task: Task) {
+        (self.cleared, self.refused) = (None, None);
+        let res = self.run(&task);
+        let skipped = std::mem::take(&mut self.skipped);
+        // an answer holds for the file it was given for, never for the next one
+        (self.once, self.add) = (None, 0);
+        // what the thread has taken over is settled when it is done
+        if !self.work.busy() {
+            self.settle(task, res, skipped);
         }
     }
 
@@ -2088,7 +2186,7 @@ impl Job {
             return;
         }
         for (src, dst) in f.moved {
-            crate::wire::log(0, 0, &copy_line(&src, &dst, true));
+            crate::oplog::log(0, 0, &copy_line(&src, &dst, true));
             if let Some(t) = &self.thumbs {
                 crate::thumbs::follow(t, &src, Some(&dst), true);
             }
@@ -2122,7 +2220,7 @@ impl Job {
                 self.kept |= skipped;
                 let (kind, line) = task.line();
                 if !line.is_empty() {
-                    crate::wire::log(kind, 2 * skipped as usize, &line);
+                    crate::oplog::log(kind, 2 * skipped as usize, &line);
                 }
             }
             Err(e) => self.fail(task, e),
@@ -2156,7 +2254,7 @@ impl Job {
         self.denied.extend(refused);
         let (kind, line) = task.line();
         if !line.is_empty() {
-            crate::wire::log(kind, 1, &line);
+            crate::oplog::log(kind, 1, &line);
         }
         if let Task::MkDir(d) | Task::DirLike { dst: d, .. } | Task::Folder { dst: d, .. } = &task {
             let (gone, rest) = std::mem::take(&mut self.tasks).into_iter().partition(|t: &Task| t.below(d));
@@ -2393,7 +2491,7 @@ impl Job {
         // the new link is made first: what is there now goes only when that worked
         let dir = dst.parent().unwrap_or(Path::new("."));
         let made = tempfile::Builder::new().prefix(".twin-").make_in(dir, |p| make_link(&target, p))?;
-        made.into_temp_path().persist(&dst).map_err(|e| e.error)?;
+        persist(made.into_temp_path(), &dst)?;
         Ok(true)
     }
 }
@@ -2406,6 +2504,26 @@ pub fn zip_up(srcs: &[PathBuf], zip: &Path, level: i64) {
     let how = ZipOpt { level: Some(level), ..Default::default() };
     let (stop, note) = (AtomicBool::new(false), Default::default());
     arcedit::change((zip, pack::Kind::Zip), &pack::Conf::default(), &c, &how, &stop, &note).unwrap();
+}
+
+pub fn read_small(path: &str) -> Option<String> {
+    // a file the settings name: read whole, so never a big one
+    std::fs::metadata(path).ok().filter(|m| m.is_file() && m.len() < 1 << 20)?;
+    Some(String::from_utf8_lossy(&std::fs::read(path).ok()?).into_owned())
+}
+
+/// Whether the folder lies on another computer.
+pub fn on_net(dir: &Path) -> bool {
+    #[cfg(test)]
+    if slow_dir(dir).is_some() {
+        return true;
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    if crate::disks::is_share(dir) {
+        return true;
+    }
+    let s = sys::net_name(dir);
+    s.starts_with("\\\\") || s.starts_with("//")
 }
 
 #[cfg(test)]

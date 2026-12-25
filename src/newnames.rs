@@ -1,7 +1,7 @@
 //! Names for new folders and files with placeholders: a text that starts with "<" is a mask like the ones of the
 //! multi-rename window, "<5-10>test[C]" stands for several names at once.
 use super::renamer::{made_name, Rule, Src};
-use super::{egui, tr, wire, Path};
+use super::{address, egui, tr, Path};
 use crate::more::Tip as _;
 use regex::{Captures, Regex};
 use rust_bausteine::look;
@@ -63,7 +63,7 @@ impl<'a> Mask<'a> {
         let mut all = parts.next().unwrap_or("").to_string();
         for p in parts {
             match p.split_once("%]") {
-                Some((var, rest)) => all += &(wire::expand(&format!("%{var}%")).replace('[', "[[]") + rest),
+                Some((var, rest)) => all += &(address::expand(&format!("%{var}%")).replace('[', "[[]") + rest),
                 None => all += &format!("[%{p}"),
             }
         }

@@ -1,6 +1,8 @@
 //! Downloads by address: one web or FTP address typed into a window, or a list of them that is kept, loaded and
 //! saved as a text file. One line is "ADDRESS" or "ADDRESS -> target here"; a line with "#" in front is a note.
-use super::{egui, extra, form, fsops, ftp, ftpcopy, ftpdlg, ftplink::Link, more, tools, tr, wire, App, Arc, Dlg};
+use super::{
+    egui, form, fsops, ftp, ftpcopy, ftpdlg, ftplink::Link, more, names, oplog, tools, tr, work, App, Arc, Dlg,
+};
 use super::{Duration, Instant, Out, Path, PathBuf};
 use crate::raw::Raw;
 use ftpcopy::{Flow, Side};
@@ -71,7 +73,7 @@ fn wrong(line: &str, de: bool) -> Option<String> {
         false if !url.contains("://") => Some(
             tr(de, "Keine Adresse mit http, https, ftp oder ftps", "No address with http, https, ftp or ftps").into(),
         ),
-        false => ftpdlg::parse_address(url).err(),
+        false => ftpdlg::parse_address(url, de).err(),
     };
     bad.map(|m| format!("{}: {m}", clean(url)))
 }
@@ -160,7 +162,7 @@ impl Web {
 
     /// Fetches the file to the path `to`, or into that folder.
     fn fetch(&self, flow: &mut Flow, (to, into): (PathBuf, bool)) -> io::Result<()> {
-        extra::say(flow.note, &self.url);
+        work::say(flow.note, &self.url);
         let first = self.ask(None)?;
         let asked = Instant::now();
         let size = head(&first, "content-length").parse().unwrap_or(0);
@@ -185,7 +187,7 @@ impl Web {
         let res = ftpcopy::finish(res, &file, &to, time);
         // what is behind "?" may be a key
         let shown = self.url.split('?').next().unwrap_or_default();
-        wire::log(4, res.is_err() as usize, &format!("Download: {shown} -> {}", to.display()));
+        oplog::log(4, res.is_err() as usize, &format!("Download: {shown} -> {}", to.display()));
         res
     }
 
@@ -217,7 +219,7 @@ fn name_of(r: &ureq::http::Response<Body>) -> String {
     let safe: String =
         last.chars().map(|c| if c.is_control() || r#":*?"<>|"#.contains(c) { '_' } else { c }).take(150).collect();
     let safe = safe.trim().trim_end_matches('.').to_string();
-    if extra::ok_name(&safe) {
+    if names::ok_name(&safe) {
         safe
     } else {
         "download".into()
@@ -242,7 +244,7 @@ fn from_server(flow: &mut Flow, link: &Link, path: &str, (to, into): (PathBuf, b
     let name =
         if name.is_empty() { link.end.rsplit('/').next().unwrap_or_default().replace(':', "_") } else { name.into() };
     let to = match into {
-        true if !extra::ok_name(&name) => return Err(io::Error::new(io::ErrorKind::InvalidInput, name)),
+        true if !names::ok_name(&name) => return Err(io::Error::new(io::ErrorKind::InvalidInput, name)),
         true => to.join(&name),
         false => to,
     };
@@ -282,8 +284,7 @@ fn save_list(path: &Path, text: &str) -> io::Result<()> {
     let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
     let mut f = tempfile::NamedTempFile::new_in(dir)?;
     f.write_all(text.lines().map(|l| clean(l) + "\n").collect::<String>().as_bytes())?;
-    f.persist(path).map_err(|e| e.error)?;
-    Ok(())
+    fsops::persist(f.into_temp_path(), path)
 }
 
 impl App {
@@ -327,7 +328,7 @@ impl App {
         let mut text = self.get_list();
         let mut new = 0;
         for it in picked {
-            let path = path_text(&extra::rjoin(&from, &it.name));
+            let path = path_text(&names::rjoin(&from, &it.name));
             let end = if it.is_dir { "/" } else { "" };
             let line = format!("{scheme}://{user}{host}{path}{end}{ARROW}{}", dst.join(&it.name).display());
             if !text.lines().any(|l| l == line) {
@@ -393,7 +394,7 @@ impl App {
         let from = if is_web(url) {
             From::Web(Web::of(url, de)?)
         } else {
-            let mut a = ftpdlg::parse_address(url)?;
+            let mut a = ftpdlg::parse_address(url, self.de)?;
             let path = std::mem::take(&mut a.path);
             let key = format!("{a:?}");
             let known = links.iter().find(|l| l.0 == key).map(|l| l.1.clone());
@@ -471,9 +472,7 @@ impl form::Tool for GetOne {
             }
             ui.label(tr(de, "In den Ordner:", "To the folder:"));
             ui.add(egui::TextEdit::singleline(&mut self.dir).desired_width(460.0));
-            if !self.err.is_empty() {
-                ui.colored_label(ui.visuals().error_fg_color, self.err.as_str());
-            }
+            more::wrong(ui, de, &self.err);
             more::buttons(ui, |ui| {
                 go |= more::push(ui, "OK");
                 list = more::push(ui, tr(de, "In die Liste", "Add to list"));
@@ -582,9 +581,7 @@ impl form::Tool for GetList {
                 load = more::push(ui, tr(de, "Laden", "Load"));
                 save = more::push(ui, tr(de, "Speichern", "Save"));
             });
-            if !self.err.is_empty() {
-                ui.colored_label(ui.visuals().error_fg_color, self.err.as_str());
-            }
+            more::wrong(ui, de, &self.err);
             more::buttons(ui, |ui| {
                 go = more::push(ui, tr(de, "Alle herunterladen", "Download all"));
                 keep = more::push(ui, "OK");

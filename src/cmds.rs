@@ -3,10 +3,10 @@
 #[cfg(all(unix, not(target_os = "macos")))]
 use super::trashwin;
 use super::{
-    arcedit, bars, cmd_id, conf_path, copydlg, drive_index, drive_name, egui, find, fsops, ftpcopy, ftpget, ftplink,
-    ftptemp, mech, more, ops, pack, params, picks, places, sys, thumbs, tools, tr, watch, wired, App, Arc, Ask, Busy,
-    Cmd, Dlg, Duration, Entry, HashMap, Instant, Job, Key, Out, Panel, Path, PathBuf, Rect, Tree, CMDS_DE, CMDS_EN,
-    KEYS_DE, KEYS_EN,
+    address, arcedit, bars, cmd_id, complete, conf_path, copydlg, drive_index, drive_name, egui, find, foldersizes,
+    fsops, ftpcopy, ftpget, ftplink, ftptemp, mech, more, pack, params, picks, sys, thumbs, tools, tr, usermenu, watch,
+    work, App, Arc, Ask, Busy, Cmd, Dlg, Duration, Entry, HashMap, Instant, Job, Key, Out, Panel, Path, PathBuf, Rect,
+    Tree, CMDS_DE, CMDS_EN, KEYS_DE, KEYS_EN,
 };
 use crate::raw::{At, Raw};
 use std::collections::HashSet;
@@ -175,6 +175,10 @@ pub type Order = (u8, bool);
 pub struct PanelX {
     /// when the list was read from the disk
     pub read_at: Option<std::time::SystemTime>,
+    /// the place in the history that a step back or forward is on its way to
+    pub step: Option<usize>,
+    /// the name the cursor was on when the rows went; it goes back there once new ones are read
+    pub under: Option<String>,
     /// only files fitting this pattern are listed
     pub filter: String,
     /// only programs are listed
@@ -188,11 +192,10 @@ pub struct PanelX {
     pub only: Option<HashSet<String>>,
     /// branch view of these files and folders only
     pub branch_of: Vec<String>,
-    /// the branch view shows only the first files so far; and all of them, once they are read
+    /// the branch view shows only the first files so far
     pub cut: bool,
     /// the same until they are read, also when that was cancelled
     pub part: bool,
-    pub full: Option<Vec<Entry>>,
     /// a list of files from elsewhere (the hits of a search): only these are listed, as a branch
     pub feed: Vec<String>,
     /// further orders where the panel's own leaves names equal: column, downwards; and the orders to come back to
@@ -266,7 +269,7 @@ pub struct FtpEdit {
     /// the path there
     pub remote: String,
     /// the copy when it was last looked at
-    pub seen: crate::extra::Stamp,
+    pub seen: crate::watch::Stamp,
 }
 
 /// What follows a job.
@@ -307,6 +310,8 @@ pub struct AppX {
     pub behind: Option<bool>,
     /// the question whether to quit although jobs are running is open
     pub quit: bool,
+    /// a dialog was open already at the end of the last drawn frame, so Enter is meant for it
+    pub had_dlg: bool,
     /// how names beyond ASCII go into ZIP files, once asked
     pub pack_names: Option<u8>,
     /// windows waiting behind the one they opened (the pack window behind the settings), the last on top
@@ -345,7 +350,7 @@ pub struct AppX {
     /// the list of folders open under a part of a path line
     pub crumb: Option<more::Crumb>,
     /// the menu bar from the user's menu file
-    pub own_menu: Option<Arc<Vec<wired::MenuItem>>>,
+    pub own_menu: Option<Arc<Vec<usermenu::MenuItem>>>,
     /// redefined keys ("CTRL+F5") and aliases of the command line, each with the line it runs
     pub keys: Vec<(String, String)>,
     pub alias: Vec<(String, String)>,
@@ -361,9 +366,10 @@ pub struct AppX {
     pub drag: Option<super::dnd::Drag>,
     /// how files leave the window, and those that left it last
     pub osdrag: Option<super::osdrag::Sys>,
+    pub typed: super::dialogs::Typed,
     pub out: Option<super::osdrag::Out>,
-    pub comp: ops::Comp,
-    pub sizes: [Option<ops::Sizes>; 2],
+    pub comp: complete::Comp,
+    pub sizes: [Option<foldersizes::Sizes>; 2],
     /// where the search program's tool was found, once it was looked for
     pub es: Option<Option<PathBuf>>,
     /// the button whose parameters are being asked for
@@ -373,6 +379,8 @@ pub struct AppX {
     pub bar_back: [Vec<(String, Vec<bars::Btn>)>; 2],
     /// commands that wait for the one before them, until when, and how many ran in this row
     pub chain: std::collections::VecDeque<String>,
+    /// the side and the place whose list they wait for
+    pub chain_at: Option<(usize, PathBuf)>,
     pub wake: Option<Instant>,
     pub chain_n: u16,
     /// the command whose text is being asked for
@@ -398,8 +406,8 @@ pub struct AppX {
     pub mods: egui::Modifiers,
     /// how many commands of the user's own are running one inside the other
     pub own_deep: u8,
-    /// pictures of buttons by the file they come from; None = that file gives none
-    pub bar_pics: HashMap<String, Option<egui::TextureHandle>>,
+    /// pictures of buttons by the file they come from
+    pub bar_pics: HashMap<String, super::bars::FilePic>,
     /// what was typed behind a command that opens a window, until that window takes it
     pub arg: Option<String>,
     /// the quick view shows in a window of its own
@@ -1095,15 +1103,6 @@ fn quoted(s: String) -> String {
     }
 }
 
-/// The last part of a name that may carry a path (branch view).
-fn leaf(name: &str) -> &str {
-    name.rsplit(['/', '\\']).next().unwrap_or(name)
-}
-
-fn fail(e: io::Error) -> Out {
-    Out::Err(e.to_string())
-}
-
 /// Splits at blanks; text in quotes stays together.
 pub fn split_args(s: &str) -> Vec<String> {
     let (mut out, mut cur, mut quote) = (Vec::new(), String::new(), false);
@@ -1322,6 +1321,18 @@ fn apply_sizes(app: &mut App, a: usize, dir: &Path, sizes: Vec<(String, u64)>) {
     }
 }
 
+/// Whether an item to pack is not in the archive `zip` yet, or (`newer`) only older than the one on the disk.
+fn newcomer<'a>(zip: &'a Path, dir: &'a Path, newer: bool) -> impl FnMut(&(PathBuf, String, bool)) -> bool + 'a {
+    let mut dirs: HashMap<String, Vec<Entry>> = HashMap::new();
+    move |(path, name, is_dir)| {
+        let (pre, leaf) = name.rfind('/').map_or(("", name.as_str()), |i| name.split_at(i + 1));
+        let there = dirs.entry(pre.into()).or_insert_with(|| fsops::list_zip(zip, pre).unwrap_or_default());
+        let old = there.iter().find(|e| e.name.eq_ignore_ascii_case(leaf));
+        let time = |p: &Path| fsops::list_paths(dir, &[p.text()]).first().map_or(0, |e| e.mtime);
+        *is_dir || old.is_none_or(|o| newer && o.mtime < time(path))
+    }
+}
+
 impl App {
     /// Counts the folder that was just marked. A small one is done at once, for a big one the wait window comes.
     pub fn count_one(&mut self, name: &str) {
@@ -1335,8 +1346,8 @@ impl App {
         if let Ok(c) = rx.recv_timeout(Duration::from_millis(60)) {
             return apply_sizes(self, a, &dir, c.map(|c| (n, c.2)).into_iter().collect());
         }
-        self.spawn(tr(self.de, "Speicherbedarf", "Occupied space"), move |stop, note| {
-            crate::extra::say(note, &n);
+        self.spawn_reading(tr(self.de, "Speicherbedarf", "Occupied space"), move |stop, note| {
+            crate::work::say(note, &n);
             let count = loop {
                 match rx.recv_timeout(Duration::from_millis(50)) {
                     Err(std::sync::mpsc::RecvTimeoutError::Timeout) => halt.store(stop.load(Relaxed), Relaxed),
@@ -1537,7 +1548,8 @@ impl App {
     /// Pasted text: a list of names to mark, when that was asked for.
     pub fn paste_text(&mut self, s: &str) -> bool {
         if std::mem::take(&mut self.x.paste_sel) {
-            let names: HashSet<&str> = s.lines().map(|l| leaf(l.trim())).collect();
+            // the list may come from another system: both separators end a folder here
+            let names: HashSet<&str> = s.lines().filter_map(|l| l.trim().rsplit(['/', '\\']).next()).collect();
             for e in &mut self.panels[self.active].entries {
                 if names.contains(e.name.as_str()) {
                     e.selected = true;
@@ -1648,7 +1660,7 @@ impl App {
         } else if k.ends_with("_path") {
             // only folders that exist, and no endless list
             let room = got[side].0.len() < 100;
-            if places::is_address(v) && room {
+            if address::is_address(v) && room {
                 let mut p = self.tab_for(side, self.panels[side].dir.clone());
                 p.x.far = Some(ftpget::clean(v));
                 got[side].0.push(p);
@@ -1932,17 +1944,7 @@ impl App {
                     "The archive exists already. -o adds and replaces.",
                 )
             }
-            (true, Some(how @ ('s' | 'n'))) => {
-                let mut dirs: HashMap<String, Vec<Entry>> = HashMap::new();
-                items.retain(|(path, name, is_dir)| {
-                    let (pre, leaf) = name.rfind('/').map_or(("", name.as_str()), |i| name.split_at(i + 1));
-                    let there =
-                        dirs.entry(pre.into()).or_insert_with(|| fsops::list_zip(&zip, pre).unwrap_or_default());
-                    let old = there.iter().find(|e| e.name.eq_ignore_ascii_case(leaf));
-                    let time = |p: &Path| fsops::list_paths(t.dir, &[p.text()]).first().map_or(0, |e| e.mtime);
-                    *is_dir || old.is_none_or(|o| how == 'n' && o.mtime < time(path))
-                });
-            }
+            (true, Some(how @ ('s' | 'n'))) => items.retain(newcomer(&zip, t.dir, how == 'n')),
             _ => {}
         }
         if items.is_empty() {
@@ -2280,7 +2282,10 @@ impl App {
     }
 
     fn mark_ext(&mut self, a: usize, on: bool) {
-        let ext = self.panels[a].cur().map(|e| mech::split_name(leaf(&e.name)).1.to_string()).unwrap_or_default();
+        let ext = self.panels[a]
+            .cur()
+            .map(|e| mech::split_name(super::names::leaf(&e.name)).1.to_string())
+            .unwrap_or_default();
         let ext = ext.trim_start_matches('.');
         self.tool(find::Group::new(Some(on), format!("*.{}", if ext.is_empty() { "*" } else { ext })));
     }
@@ -2443,9 +2448,9 @@ impl App {
     fn open_files_list(&mut self, de: bool) {
         let title = tr(de, "Über das Netz geöffnete Dateien", "Files opened over the network");
         let t = title.to_string();
-        self.spawn(title, move |_, _| match sys::open_files() {
+        self.spawn_reading(title, move |_, _| match sys::open_files() {
             Ok(text) => Out::Msg(t, text, false),
-            Err(e) => fail(e),
+            Err(e) => work::fail(e),
         });
     }
 
@@ -2691,7 +2696,7 @@ impl App {
         let (a, dir) = (h.a, h.dir.clone());
         let dirs: Vec<String> =
             self.panels[a].entries.iter().filter(|e| e.is_dir && e.name != "..").map(|e| e.name.clone()).collect();
-        self.spawn(tr(h.de, "Speicherbedarf", "Occupied space"), move |stop, note| {
+        self.spawn_reading(tr(h.de, "Speicherbedarf", "Occupied space"), move |stop, note| {
             let sizes = count_dirs(dirs, &dir, stop, note);
             Out::Then(Box::new(move |app: &mut App| apply_sizes(app, a, &dir, sizes)))
         });
@@ -2761,10 +2766,10 @@ impl App {
         if self.panels.iter().any(|p| p.remote.is_some() || p.zip.is_some()) {
             return;
         }
-        self.spawn(tr(self.de, "Verzeichnisse vergleichen", "Compare directories"), move |stop, _| {
+        self.spawn_reading(tr(self.de, "Verzeichnisse vergleichen", "Compare directories"), move |stop, _| {
             let rows = match tools::sync_plan(&l, &r, true, stop) {
                 Ok(rows) => rows,
-                Err(e) => return fail(e),
+                Err(e) => return work::fail(e),
             };
             let sets = differing_tops(rows, how);
             Out::Then(Box::new(move |app: &mut App| {

@@ -1,4 +1,4 @@
-//! The windows of the menu entries that extra.rs handles, the wait window and the background transfers.
+//! The windows of the menu entries that menucmds.rs handles, the wait window and the background transfers.
 use super::more;
 use super::{conf, egui, tr, vec2, views, App, Dlg, Ordering, PathBuf, Sense, Tree, ROW};
 use crate::raw::Raw;
@@ -64,6 +64,49 @@ pub fn job_question(de: bool, why: u8) -> (&'static str, &'static str) {
 type Yes = Option<Box<dyn FnOnce(&mut App)>>;
 /// The action a choice runs with the option picked.
 type Then = Option<Box<dyn FnOnce(&mut App, usize)>>;
+
+/// What was typed right behind a Tab, for the next frame.
+#[derive(Default)]
+pub struct Typed {
+    late: Vec<egui::Event>,
+    /// So many events came before those. A frame that is drawn takes them and sets this back to 0; one that is not
+    /// (`App::logic` alone) leaves them, and they stand first in the next input once more.
+    pub before: usize,
+}
+
+impl Typed {
+    /// Tab moves the focus once a frame, and only for the frames after it: what was typed behind it in the same one
+    /// waits. Without that a quick "Tab, Enter" pressed the button before "No". True = something waits.
+    pub fn after_tab(&mut self, events: &mut Vec<egui::Event>) -> bool {
+        let at = self.before.min(events.len());
+        events.splice(at..at, self.late.drain(..));
+        let tab = |e: &egui::Event| matches!(e, egui::Event::Key { key: egui::Key::Tab, pressed: true, .. });
+        if let Some(n) = events.iter().position(tab) {
+            self.late = events.split_off(n + 1);
+        }
+        self.before = events.len();
+        !self.late.is_empty()
+    }
+}
+
+/// Enter was pressed and means the OK button of the window in front. A button that has the focus takes it for
+/// itself ("No", "Cancel"), and so does every other control but a text field.
+pub fn enter(ctx: &egui::Context) -> bool {
+    if !ctx.input(|i| i.key_pressed(egui::Key::Enter)) {
+        return false;
+    }
+    let Some(id) = ctx.memory(|m| m.focused()) else { return true };
+    if ctx.text_edit_focused() {
+        return true;
+    }
+    // the button in the window behind that opened this one still has the focus: it must not be pressed once more
+    let layer = ctx.read_response(id).map(|r| r.layer_id);
+    let behind = layer.is_some_and(|l| ctx.memory(|m| !m.allows_interaction(l)));
+    if behind {
+        ctx.memory_mut(|m| m.surrender_focus(id));
+    }
+    behind
+}
 
 impl App {
     pub fn dialogs_more(&mut self, ctx: &egui::Context, dlg: &mut Dlg, keep: &mut bool, enter: bool) {
@@ -217,5 +260,158 @@ impl App {
     pub fn transfers_ui(&mut self, ctx: &egui::Context) {
         // the window and its controls live in copydlg.rs
         crate::copydlg::transfers(self, ctx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::e2e::{Rig, NONE, SHIFT};
+    use egui::{Key, Role};
+
+    /// Presses Tab until the button `label` has the focus.
+    fn tab_to(r: &mut Rig, label: &str) {
+        // the toolbar behind the window may have one of this name, too
+        let ids: Vec<_> = r.all(Role::Button, label).into_iter().map(|b| b.0).collect();
+        for _ in 0..20 {
+            r.key(Key::Tab, NONE);
+            if r.ctx.memory(|m| m.focused()).is_some_and(|f| ids.contains(&f.accesskit_id())) {
+                return;
+            }
+        }
+        panic!("Tab does not reach {label:?}");
+    }
+
+    #[test]
+    fn enter_presses_the_button_that_has_the_focus() {
+        for no in ["Nein", "Abbrechen"] {
+            let mut r = Rig::new("enter-no", &[("a.txt", "a")]);
+            r.on("a.txt");
+            r.key(Key::Delete, SHIFT);
+            tab_to(&mut r, no);
+            r.key(Key::Enter, NONE);
+            r.wait();
+            assert!(r.calm() && r.has("a.txt"), "{no} deletes nothing");
+        }
+        // "Ja" with the focus, and Enter with no focus at all, delete as ever
+        for yes in [Some("Ja"), None] {
+            let mut r = Rig::new("enter-yes", &[("a.txt", "a")]);
+            r.on("a.txt");
+            r.key(Key::Delete, SHIFT);
+            if let Some(yes) = yes {
+                tab_to(&mut r, yes);
+            }
+            r.key(Key::Enter, NONE);
+            r.wait();
+            assert!(r.calm() && !r.has("a.txt"), "{yes:?}");
+        }
+    }
+
+    /// A busy computer hands over several keys at once.
+    #[test]
+    fn keys_of_one_frame_keep_their_order() {
+        for (tabs, gone) in [(0, true), (2, true), (3, false), (4, false)] {
+            let mut r = Rig::new("enter-quick", &[("a.txt", "a")]);
+            r.on("a.txt");
+            r.key(Key::Delete, SHIFT);
+            let press =
+                |key| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: NONE };
+            let mut keys = vec![press(Key::Tab); tabs];
+            keys.push(press(Key::Enter));
+            let mut typed = Typed::default();
+            loop {
+                let mut more = typed.after_tab(&mut keys);
+                // a window that is not drawn leaves its input for the next frame
+                more |= typed.after_tab(&mut keys);
+                typed.before = 0;
+                r.run(std::mem::take(&mut keys), NONE);
+                if !more {
+                    break;
+                }
+            }
+            r.wait();
+            assert!(r.calm() && r.has("a.txt") != gone, "{tabs}");
+        }
+    }
+
+    /// A message that came up while nothing was drawn stays: the Enter was typed before anybody saw it.
+    #[test]
+    fn enter_closes_no_message_that_was_never_drawn() {
+        let mut r = Rig::new("enter-unseen", &[]);
+        r.app.spawn("t", |_, _| crate::Out::Msg("t".into(), "done".into(), false));
+        r.hidden(|app| !matches!(app.dlg, Dlg::None));
+        r.hidden_frame(&Default::default());
+        r.key(Key::Enter, NONE);
+        assert_eq!(r.info().1, "done");
+        r.key(Key::Enter, NONE);
+        assert!(r.calm());
+    }
+
+    /// The window was closed while a question was open and a copy ran: Enter does not reach the question behind.
+    #[test]
+    fn enter_waits_for_the_question_whether_to_quit() {
+        let mut r = Rig::new("enter-quit", &[("a.txt", "a"), ("in/b.txt", "b"), ("to/", "")]);
+        r.app.bg_pause = true;
+        r.app.bg.push(crate::fsops::Job::copy("t", vec![(r.p("in"), r.p("to/in"))], false));
+        r.on("a.txt");
+        r.key(Key::Delete, SHIFT);
+        let mut input = egui::RawInput::default();
+        input.viewports.entry(egui::ViewportId::ROOT).or_default().events.push(egui::ViewportEvent::Close);
+        r.hidden_frame(&input);
+        r.settle();
+        r.key(Key::Enter, NONE);
+        assert!(r.app.x.quit && r.app.job.is_none() && r.has("a.txt"));
+        r.click(Role::Button, "Weiterarbeiten", 0);
+        r.key(Key::Enter, NONE);
+        r.app.bg.clear();
+        r.wait();
+        assert!(r.calm() && !r.has("a.txt"));
+    }
+
+    #[test]
+    fn enter_answers_a_question_as_its_focus_says() {
+        for (focus, want) in [(None, true), (Some("Ja"), true), (Some("Nein"), false)] {
+            let mut r = Rig::new("enter-ask", &[]);
+            let yes: Yes = Some(Box::new(|app: &mut App| app.info("", "done")));
+            r.app.dlg = Dlg::Confirm { title: "?".into(), text: "?".into(), yes };
+            r.settle();
+            if let Some(b) = focus {
+                tab_to(&mut r, b);
+            }
+            r.key(Key::Enter, NONE);
+            assert_eq!(matches!(r.app.dlg, Dlg::Info { .. }), want, "{focus:?}");
+        }
+    }
+
+    #[test]
+    fn enter_in_a_text_field_is_ok_and_on_cancel_it_is_not() {
+        for (cancel, want) in [(false, true), (true, false)] {
+            let mut r = Rig::new("enter-field", &[]);
+            r.key(Key::F7, NONE);
+            r.fill(0, "new");
+            assert!(r.ctx.text_edit_focused());
+            if cancel {
+                tab_to(&mut r, "Abbrechen");
+            }
+            r.key(Key::Enter, NONE);
+            r.wait();
+            assert!(r.calm());
+            assert_eq!(r.has("new"), want);
+        }
+    }
+
+    /// Enter on the button that opens the folder tree opens it, the next Enter takes the folder.
+    #[test]
+    fn enter_belongs_to_the_window_in_front() {
+        let mut r = Rig::new("enter-front", &[("a.txt", "a"), ("to/", "")]);
+        r.on("a.txt");
+        r.key(Key::F5, NONE);
+        let tree = |r: &Rig| r.sees(Role::Label, "Verzeichnisbaum");
+        assert!(!tree(&r));
+        tab_to(&mut r, "Verzeichnisbaum");
+        r.key(Key::Enter, NONE);
+        assert!(tree(&r) && r.app.job.is_none(), "the button, not OK");
+        r.key(Key::Enter, NONE);
+        assert!(!tree(&r) && !r.calm(), "the tree is closed, the copy window is there");
     }
 }

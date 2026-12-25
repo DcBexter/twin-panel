@@ -1,8 +1,8 @@
 //! The two button bars: buttons of the user's own, bar files, and the window that changes them.
 use super::{
-    cmds, conf, ctl, dnd, egui, favs, folder, icons, more, picks, pos2, rgb, runas, text, tr, vec2, wire, wired,
-    Align2, App, Ask, Cmd, Color32, Dlg, FontId, HashMap, Path, PathBuf, Pos2, Rect, Sense, Stroke, StrokeKind, Tool,
-    GAP, SIDE, TOOLS,
+    address, cmds, conf, ctl, dnd, egui, favs, folder, fsops, icons, more, mpsc, picks, pos2, rgb, runas, text, tr,
+    vec2, Align2, App, Ask, Cmd, Color32, Dlg, FontId, HashMap, Path, PathBuf, Pos2, Rect, Sense, Stroke, StrokeKind,
+    Tool, GAP, SIDE, TOOLS,
 };
 use crate::more::Tip as _;
 use crate::raw::Raw;
@@ -84,7 +84,7 @@ impl Btn {
     /// The folder a button goes to, when that is all it does.
     pub fn folder(&self) -> Option<PathBuf> {
         let line = format!("{} {}", self.cmd.trim(), self.par.trim());
-        favs::folder(line.trim()).map(|d| PathBuf::from(wire::expand(d))).filter(|d| d.is_dir())
+        favs::folder(line.trim()).map(|d| PathBuf::from(address::expand(d))).filter(|d| d.is_dir())
     }
 
     /// The button works on the marked files by itself: a command of the program, or a program told their names.
@@ -221,7 +221,7 @@ fn frame(p: &egui::Painter, r: Rect, lk: &Look, down: bool, hover: bool) {
 
 /// A program by its name alone is looked for where the system looks for programs.
 fn whole(file: &str) -> Option<PathBuf> {
-    let p = PathBuf::from(wire::expand(file.trim().trim_matches('"')));
+    let p = PathBuf::from(address::expand(file.trim().trim_matches('"')));
     if p.is_absolute() {
         return p.is_file().then_some(p);
     }
@@ -231,8 +231,33 @@ fn whole(file: &str) -> Option<PathBuf> {
     std::env::split_paths(&std::env::var_os("PATH")?).map(|d| d.join(&p)).find(|f| f.is_file())
 }
 
+/// The picture of a button's file; None = that file gives none.
+pub enum FilePic {
+    /// it is still being read, and comes in here
+    Coming(mpsc::Receiver<Option<egui::ColorImage>>),
+    Here(Option<egui::TextureHandle>),
+}
+
+/// Reads the picture of a file; one on the network beside the window, for a server that is away takes 20 seconds to
+/// fail. The button shows the plain picture meanwhile.
+fn ask_pic(ctx: &egui::Context, file: &str) -> mpsc::Receiver<Option<egui::ColorImage>> {
+    let (tx, rx) = mpsc::channel();
+    let far = fsops::on_net(Path::new(&address::expand(file.trim().trim_matches('"'))));
+    let (ctx, file) = (ctx.clone(), file.to_string());
+    let read = move || {
+        let _ = tx.send(load_pic(&file));
+        ctx.request_repaint();
+    };
+    if far {
+        std::thread::spawn(read);
+    } else {
+        read();
+    }
+    rx
+}
+
 /// The picture in a file, or on Windows the symbol the system shows for it.
-fn load_pic(ctx: &egui::Context, file: &str) -> Option<egui::TextureHandle> {
+fn load_pic(file: &str) -> Option<egui::ColorImage> {
     // "file,3" is a symbol inside a program or library
     let (file, nth) = match file.rsplit_once(',').and_then(|(f, n)| Some((f, n.trim().parse::<i32>().ok()?))) {
         Some((f, n)) => (f, Some(n)),
@@ -240,10 +265,10 @@ fn load_pic(ctx: &egui::Context, file: &str) -> Option<egui::TextureHandle> {
     };
     let path = whole(file)?;
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or_default().to_lowercase();
-    let img = if ["png", "jpg", "jpeg", "gif", "bmp"].contains(&ext.as_str()) {
+    if ["png", "jpg", "jpeg", "gif", "bmp"].contains(&ext.as_str()) {
         fs::metadata(&path).ok().filter(|m| m.len() < 5 << 20)?;
         let im = image::open(&path).ok()?.thumbnail(64, 64).to_rgba8();
-        egui::ColorImage::from_rgba_unmultiplied([im.width() as usize, im.height() as usize], im.as_raw())
+        Some(egui::ColorImage::from_rgba_unmultiplied([im.width() as usize, im.height() as usize], im.as_raw()))
     } else {
         #[cfg(windows)]
         {
@@ -252,15 +277,14 @@ fn load_pic(ctx: &egui::Context, file: &str) -> Option<egui::TextureHandle> {
                 Some(n) => super::sys::icon_at(&path, n, 32)?,
                 None => super::sys::shell_image(&path, 32, 4)?,
             };
-            egui::ColorImage::from_rgba_premultiplied([w as usize, h as usize], &px)
+            Some(egui::ColorImage::from_rgba_premultiplied([w as usize, h as usize], &px))
         }
         #[cfg(not(windows))]
         {
             let _ = nth;
-            return None;
+            None
         }
-    };
-    Some(ctx.load_texture("button", img, Default::default()))
+    }
 }
 
 pub enum Pic {
@@ -314,7 +338,7 @@ fn bar_title(de: bool, k: usize) -> &'static str {
 impl App {
     /// A bar file by its name: as it stands, or beside the settings file.
     fn bar_path(&self, file: &str) -> PathBuf {
-        let p = PathBuf::from(wire::expand(file.trim().trim_matches('"')));
+        let p = PathBuf::from(address::expand(file.trim().trim_matches('"')));
         match folder::beside(&p) {
             Some(b) if p.is_relative() => b,
             _ => p,
@@ -323,7 +347,7 @@ impl App {
 
     fn bar_read(&self, file: &str) -> io::Result<Vec<Btn>> {
         let path = self.bar_path(file);
-        let text = wired::read_small(&path.display().to_string());
+        let text = fsops::read_small(&path.display().to_string());
         let list = file_read(&text.ok_or_else(|| {
             io::Error::other(format!(
                 "{}: {}",
@@ -424,7 +448,7 @@ impl App {
         // a leading `*` starts the program as administrator; a window size cannot go with that
         let admin = cmd.starts_with('*');
         // a program whose path has blanks in it goes between quotes
-        let prog = wire::expand(cmd.trim_start_matches('*'));
+        let prog = address::expand(cmd.trim_start_matches('*'));
         let prog = if prog.contains(' ') && !prog.contains('"') && Path::new(&prog).exists() {
             format!("\"{prog}\"")
         } else {
@@ -439,7 +463,7 @@ impl App {
         }
         let dir = match b.dir.trim() {
             "" => self.panels[self.active].dir.clone(),
-            d => PathBuf::from(wire::expand(d)),
+            d => PathBuf::from(address::expand(d)),
         };
         if let Err(e) = runas::start(&dir, &line, self.de) {
             self.error(e);
@@ -458,11 +482,15 @@ impl App {
                 continue;
             }
             if !self.x.bar_pics.contains_key(file) {
-                // ponytail: read once while the bar is drawn; a slow drive holds the window up for that moment
-                self.x.bar_pics.insert(file.into(), load_pic(ctx, file));
+                self.x.bar_pics.insert(file.into(), FilePic::Coming(ask_pic(ctx, file)));
             }
-            if let Some(t) = self.x.bar_pics.get(file).and_then(|t| t.clone()) {
-                return Pic::Tex(t);
+            let Some(pic) = self.x.bar_pics.get_mut(file) else { continue };
+            if let FilePic::Coming(rx) = pic {
+                let Ok(img) = rx.try_recv() else { continue };
+                *pic = FilePic::Here(img.map(|img| ctx.load_texture("button", img, Default::default())));
+            }
+            if let FilePic::Here(Some(t)) = pic {
+                return Pic::Tex(t.clone());
             }
         }
         Pic::N(own.unwrap_or(PLAIN))
@@ -891,7 +919,7 @@ fn bar_wide(ui: &mut egui::Ui, label: &str, text: &mut String) {
 /// The file the bar is read from; `load` is set by the button that reads it.
 fn bar_file_row(ui: &mut egui::Ui, de: bool, file: &mut String, load: &mut bool) {
     ui.horizontal(|ui| {
-        bar_field(ui, "Symbolleiste:", file, 330.0);
+        bar_field(ui, tr(de, "Symbolleiste:", "Toolbar:"), file, 330.0);
         *load = ui
             .button(">>")
             .tip(tr(
@@ -1092,6 +1120,16 @@ struct Shortcut<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The program of a button lies on a server that is away: the bar is drawn all the same.
+    #[test]
+    fn a_picture_on_a_server_that_is_away_holds_up_nobody() {
+        let (ctx, t) = (egui::Context::default(), std::time::Instant::now());
+        // an address kept for examples, where nobody answers
+        let _rx = ask_pic(&ctx, "\\\\192.0.2.1\\w\\tool.exe");
+        assert!(t.elapsed() < std::time::Duration::from_secs(5));
+        assert_eq!(ask_pic(&ctx, "no-such-file.png").try_recv(), Ok(None), "one of this computer is read at once");
+    }
 
     #[test]
     fn bar_lines_and_files() {

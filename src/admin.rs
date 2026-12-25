@@ -277,6 +277,7 @@ fn run_as(words: &[OsString]) -> io::Result<u32> {
     // the process handle comes back
     e.mask = 0x40;
     (e.verb, e.file, e.args) = (verb.as_ptr(), file.as_ptr(), args.as_ptr());
+    // SAFETY: `e` has its full size and its three texts end with 0; the process handle is ours, checked and closed once
     unsafe {
         if ShellExecuteExW(&mut e) == 0 {
             return Err(io::Error::last_os_error());

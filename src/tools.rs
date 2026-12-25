@@ -18,7 +18,9 @@ pub type Stop = Arc<AtomicBool>;
 
 const BLOCK: usize = 64 * 1024;
 const CAP: u64 = 256 * 1024 * 1024;
-const MAX_FILES: usize = 200_000;
+/// So many files are compared or synchronized at most.
+pub const MAX_FILES: usize = 200_000;
+pub const TOO_MANY: &str = "too many files, at most 200000 can be compared";
 
 fn check(stop: &Stop) -> io::Result<()> {
     if stop.load(Ordering::Relaxed) {
@@ -310,7 +312,7 @@ fn walk(
             }
         } else if let Some(m) = entry_file(&e).ok().filter(|m| m.is_file()) {
             if out.len() >= max {
-                return Err(io::Error::other(format!("more than {MAX_FILES} files")));
+                return Err(io::Error::other(TOO_MANY));
             }
             out.push((r, p, m));
         }
@@ -348,7 +350,7 @@ pub fn checksum_create(
     drop(text);
     check(stop)?;
     if opt.overwrite {
-        temp.persist(out).map_err(|e| e.error)?;
+        fsops::persist(temp.into_temp_path(), out)?;
     } else {
         temp.persist_noclobber(out).map_err(|e| e.error)?;
     }
@@ -415,11 +417,6 @@ pub struct Verified {
     pub missing: Vec<String>,
     pub read: Vec<String>,
     pub rows: Vec<(Mark, String)>,
-}
-
-#[cfg(test)]
-pub fn checksum_verify(file: &Path, stop: &Stop) -> io::Result<Verified> {
-    verify_with_progress(file, stop, |_| {})
 }
 
 /// Read a checksum list relative to its own directory, including Windows lists on Unix.
@@ -1094,6 +1091,10 @@ mod tests {
 
     fn s(v: &[&str]) -> Vec<String> {
         v.iter().map(|x| x.to_string()).collect()
+    }
+
+    fn checksum_verify(file: &Path, stop: &Stop) -> io::Result<Verified> {
+        verify_with_progress(file, stop, |_| {})
     }
 
     #[test]

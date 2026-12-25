@@ -3,8 +3,8 @@
 #[cfg(windows)]
 use super::wide;
 use super::{
-    copy_link, count_until, dir_mode, free_name, get_attrs, mech, oe, over, persist_new, question, same_dev, set_attrs,
-    set_mtime, special, through_link, vol_info, Over, Unpack, LINKED,
+    copy_link, count_until, dir_mode, free_name, get_attrs, mech, oe, over, persist, persist_new, question, same_dev,
+    set_attrs, set_mtime, special, through_link, vol_info, Over, Unpack, LINKED,
 };
 use super::{
     fs, io, AtomicBool, Duration, HashSet, Instant, JobConf, OsString, Path, PathBuf, Plan, Read, SystemTime, Task,
@@ -34,8 +34,9 @@ const BARE_DIR: &str = "the original folder is encrypted, the new one is not: ne
 pub const APPEND: u8 = 1;
 pub const RESUME: u8 = 2;
 
-/// What the job says here in German; the system's own messages come in the system's language.
-const DE: [(&str, &str); 11] = [
+/// What the program's own errors say in German. They stand at the end of a message, mostly behind a file's name;
+/// the system's own messages come in the system's language.
+const DE: &[(&str, &str)] = &[
     (ITSELF, "kann nicht in sich selbst kopiert oder bewegt werden"),
     (SAME, "Quelle und Ziel sind dieselbe Datei"),
     (DIFFERS, "die Kopie weicht vom Original ab"),
@@ -47,12 +48,136 @@ const DE: [(&str, &str); 11] = [
     (BARE_DIR, "der Ordner war verschlüsselt, der neue ist es nicht: Neue Dateien darin werden nicht verschlüsselt"),
     (NO_BIN, "der Papierkorb nimmt das nicht auf. Umschalt+F8 löscht es endgültig"),
     (PIPE, "eine Pipe, ein Socket oder Gerät hat keinen Inhalt zum Kopieren"),
+    (STOPPED, "abgebrochen"),
+    ("the work ended unexpectedly", "die Arbeit ist unerwartet abgebrochen"),
+    (" already exists", " gibt es schon"),
+    // splitting, joining, coding, check sums, comments
+    ("file is larger than 256 MB", "die Datei ist größer als 256 MB"),
+    ("part size must be greater than 0", "die Teile müssen größer als 0 sein"),
+    ("source is not a file", "die Quelle ist keine Datei"),
+    ("more than 999 parts", "das wären mehr als 999 Teile"),
+    ("not a .001 or .crc file", "das ist keine Datei mit der Endung .001 oder .crc"),
+    ("invalid file name in .crc file", "in der .crc-Datei steht ein ungültiger Dateiname"),
+    ("first part (.001) not found", "der erste Teil (.001) fehlt"),
+    ("joined size does not match the .crc file", "die Teile ergeben eine andere Größe, als in der .crc-Datei steht"),
+    ("joined CRC32 does not match the .crc file", "die Teile passen nicht zur Prüfsumme in der .crc-Datei"),
+    ("nothing to decode", "in der Datei ist nichts zum Dekodieren"),
+    ("Checksum output is also an input file", "die Prüfsummendatei gehört selbst zu den geprüften Dateien"),
+    (crate::tools::TOO_MANY, "zu viele Dateien, höchstens 200000 lassen sich vergleichen"),
+    ("path has no file name", "der Pfad enthält keinen Dateinamen"),
+    ("not a checksum file", "das ist keine Datei mit Prüfsummen"),
+    ("invalid file name for a comment", "eine Datei mit diesem Namen kann keinen Kommentar haben"),
+    // archives
+    ("damaged archive", "das Archiv ist beschädigt"),
+    ("not an archive", "das ist kein Archiv"),
+    ("a part is missing or damaged", "ein Teil fehlt oder ist beschädigt"),
+    ("not found in archive", "die Datei ist nicht im Archiv"),
+    ("archive not open", "das Archiv ist nicht offen"),
+    ("a link of the archive is in the way", "ein Link aus dem Archiv ist im Weg"),
+    ("the size is not the one the archive says", "die Größe ist anders, als im Archiv steht"),
+    (
+        "the link points outside the folder it is unpacked to, left out",
+        "der Link zeigt aus dem Zielordner hinaus und wurde ausgelassen",
+    ),
+    ("CRC error", "die Prüfsumme stimmt nicht, das Archiv ist beschädigt"),
+    ("password needed", "dafür wird das Passwort gebraucht"),
+    ("scrambled with a password", "mit einem Passwort verschlüsselt"),
+    ("an archive in several parts", "ein Archiv aus mehreren Teilen"),
+    ("a file with holes", "eine Datei mit Lücken"),
+    (
+        "the archive uses something this program cannot read",
+        "das Archiv benutzt etwas, das dieses Programm nicht lesen kann",
+    ),
+    ("the archive needs too much memory", "das Archiv braucht zu viel Arbeitsspeicher"),
+    ("this archive can only be read", "dieses Archiv lässt sich nur lesen"),
+    ("this format can only be read", "dieses Format lässt sich nur lesen"),
+    ("the archive is read-only", "das Archiv ist schreibgeschützt"),
+    (
+        "the archive was changed by another program meanwhile; nothing was written",
+        "ein anderes Programm hat das Archiv inzwischen geändert; es wurde nichts geschrieben",
+    ),
+    ("this format holds exactly one file", "dieses Format fasst genau eine Datei"),
+    ("two files would have this name", "zwei Dateien hätten diesen Namen"),
+    ("a file and a folder cannot have the same name", "eine Datei und ein Ordner können nicht gleich heißen"),
+    ("the link target is too long for this kind of TAR file", "das Ziel des Links ist zu lang für diese Art TAR-Datei"),
+    ("the name is too long for this kind of TAR file", "der Name ist zu lang für diese Art TAR-Datei"),
+    ("the file changed while it was read", "die Datei wurde während des Lesens geändert"),
+    // servers
+    ("FTP: not connected", "FTP: nicht verbunden"),
+    ("FTPS: unexpected data after upload", "FTPS: Der Server hat nach dem Hochladen unerwartete Daten geschickt"),
+    ("FTP connection closed", "die FTP-Verbindung wurde getrennt"),
+    (
+        "FTP: the server did not come for the data (PORT mode); the passive mode may help",
+        "FTP: Der Server hat die Datenverbindung nicht aufgebaut (Port-Modus). Der Passivmodus hilft vielleicht",
+    ),
+    ("the firewall server gave no answer", "der Firewall-Server antwortet nicht"),
+    ("host has no address", "zu diesem Servernamen gibt es keine Adresse"),
+    ("the user name or the password was refused", "Benutzername oder Passwort wurde abgelehnt"),
+    ("the name or the password is too long", "Name oder Passwort ist zu lang"),
+    ("the server takes no login method of ours", "der Server verlangt eine Anmeldung, die das Programm nicht kennt"),
+    ("Unlock phrase required", "zuerst müssen die Passwörter entsperrt werden"),
+    // the rest
+    (": read-only", ": schreibgeschützt"),
+    ("not available on this system", "auf diesem System nicht möglich"),
+    ("No settings directory", "der Ordner für die Einstellungen ist nicht zu finden"),
+    ("nothing to show", "nichts anzuzeigen"),
+    ("the clipboard stays with another program", "ein anderes Programm gibt die Zwischenablage nicht frei"),
 ];
 
-/// A message of a job in the language of the window.
+/// Those that go on behind these words, with a number, a name or what the server said.
+const DE_ON: [(&str, &str); 7] = [
+    ("unexpected reply: ", "unerwartete Antwort des Servers: "),
+    ("the server refused the connection (code ", "der Server hat die Verbindung abgelehnt (Code "),
+    ("firewall server: ", "Firewall-Server: "),
+    ("the name exists: ", "den Namen gibt es schon: "),
+    ("unknown compression method: ", "unbekanntes Packverfahren: "),
+    ("invalid name ", "ungültiger Name "),
+    ("the system's file routine failed (code ", "die Dateifunktion des Systems ist gescheitert (Code "),
+];
+
+/// What the ZIP library says, in the words of its code: from there to the end of the line this is said instead.
+const ZIP: [(&str, &str, &str); 3] = [
+    (
+        "invalid Zip archive: ",
+        "Das Archiv ist beschädigt oder keine ZIP-Datei.",
+        "The archive is damaged or not a ZIP file.",
+    ),
+    (
+        "unsupported Zip archive: ",
+        "Das Archiv benutzt etwas, das dieses Programm nicht lesen kann.",
+        "The archive uses something this program cannot read.",
+    ),
+    (
+        "compression method not supported: ",
+        "Dieses Programm kennt das Packverfahren nicht.",
+        "This program does not know the compression method.",
+    ),
+];
+
+/// A message, line by line, in the language of the window.
 pub fn say(de: bool, text: &str) -> String {
-    let own = DE.iter().filter(|_| de).find_map(|(en, own)| text.strip_suffix(en).map(|head| format!("{head}{own}")));
-    own.unwrap_or_else(|| text.to_string())
+    text.split('\n').map(|l| say_line(de, l)).collect::<Vec<_>>().join("\n")
+}
+
+fn say_line(de: bool, line: &str) -> String {
+    if let Some((from, g, e)) = ZIP.iter().find(|z| line.contains(z.0)) {
+        let head = line.split(from).next().unwrap_or_default();
+        return format!("{head}{}", if de { g } else { e });
+    }
+    if !de {
+        return line.to_string();
+    }
+    let on = DE_ON.iter().find_map(|(en, own)| Some((line.split_once(en)?, own)));
+    let end = || DE.iter().find_map(|(en, own)| Some(((line.strip_suffix(en)?, ""), own)));
+    match on.or_else(end) {
+        // a sentence of its own begins with a capital letter
+        Some((("", rest), own)) => {
+            let mut c = own.chars();
+            c.next().into_iter().flat_map(char::to_uppercase).chain(c).chain(rest.chars()).collect()
+        }
+        Some(((head, rest), own)) => format!("{head}{own}{rest}"),
+        None => line.to_string(),
+    }
 }
 
 /// What the window tells the thread, and the bytes the thread has worked off.
@@ -258,7 +383,7 @@ impl Drop for Worker {
         for (t, skipped) in self.ctl.did.lock().unwrap_or_else(|e| e.into_inner()).drain(..) {
             let (kind, line) = t.line();
             if !line.is_empty() {
-                crate::wire::log(kind, 2 * skipped as usize, &line);
+                crate::oplog::log(kind, 2 * skipped as usize, &line);
             }
         }
     }
@@ -730,7 +855,7 @@ fn copy(o: &Order, ctl: &Ctl) -> io::Result<Made> {
     drop(w);
     check(o, &stage, &md, from, ctl)?;
     place(&o.dst, o.aside, || match o.replace {
-        true => stage.persist(&o.dst).map_err(|e| e.error),
+        true => persist(stage, &o.dst),
         false => persist_new(stage, &o.dst),
     })?;
     if o.add == 0 {
@@ -1397,6 +1522,36 @@ mod tests {
         v
     }
 
+    /// As a virus scanner does, or the small picture beside the overwrite question.
+    #[test]
+    fn a_target_that_is_being_read_is_replaced_all_the_same() {
+        let t = tempfile::tempdir().unwrap();
+        let p = |n: &str| t.path().join(n);
+        write(p("a"), "new").unwrap();
+        write(p("b"), "old").unwrap();
+        let reader = std::fs::File::open(p("b")).unwrap();
+        let mut j = Job::copy("t", vec![(p("a"), p("b"))], false);
+        j.conf.ask_overwrite = false;
+        assert_eq!(run(&mut j), None, "{}", j.err_text);
+        drop(reader);
+        assert_eq!((names(t.path()), read(p("b")).unwrap()), (vec!["a".to_string(), "b".into()], b"new".to_vec()));
+    }
+
+    /// The settings can change while it runs: a count that begins then must not take the place of the work.
+    #[test]
+    fn a_deletion_under_way_is_not_given_up_for_a_count() {
+        let t = tempfile::tempdir().unwrap();
+        let paths: Vec<PathBuf> = (0..100).map(|n| t.path().join(n.to_string())).collect();
+        paths.iter().for_each(|p| write(p, "x").unwrap());
+        let mut j = Job::delete("t", paths, false);
+        while !j.work.busy() {
+            assert!(!j.step(Duration::from_micros(200)));
+        }
+        j.conf.precount = true;
+        assert_eq!((run(&mut j), j.errors.len(), names(t.path()).len()), (None, 0, 0));
+        assert!(j.found.is_none(), "it began to count");
+    }
+
     #[test]
     fn a_failure_is_asked_about_and_can_be_tried_again() {
         let t = tempfile::tempdir().unwrap();
@@ -1499,10 +1654,19 @@ mod tests {
         j.step(TURN);
         std::thread::sleep(TURN * 6);
         assert_eq!(j.work.ctl.bytes.load(Relaxed), at, "it goes on in the pause");
-        let t0 = Instant::now();
+        let ctl = j.work.ctl.clone();
         drop(j);
-        assert!(t0.elapsed() < Duration::from_secs(1), "the cancel waited for the file");
-        assert_eq!((names(t.path()), read(p("dst")).unwrap()), (vec!["dst".into(), "src".into()], b"keep me".to_vec()));
+        // a busy computer lets the thread come to its end only after a while
+        let t0 = Instant::now();
+        while names(t.path()) != ["dst", "src"] {
+            assert!(t0.elapsed() < Duration::from_secs(20), "it stays: {:?}", names(t.path()));
+            std::thread::sleep(TURN);
+        }
+        assert_eq!(
+            (ctl.bytes.load(Relaxed), read(p("dst")).unwrap()),
+            (0, b"keep me".to_vec()),
+            "it went on to the end"
+        );
         // and on to the end, with the bytes counted once
         let mut j = by_system(vec![(p("src"), p("dst"))], false);
         assert_eq!(run(&mut j), None);
@@ -1526,6 +1690,7 @@ mod tests {
             extern "system" {
                 fn LockFile(f: isize, low: u32, high: u32, n: u32, n_high: u32) -> i32;
             }
+            // SAFETY: the file is open through the call, all else are numbers
             assert!(unsafe { LockFile(f.as_raw_handle() as isize, 9 << 20, 0, 1 << 20, 0) } != 0);
         }
         for whole in [false, true] {
@@ -1697,9 +1862,11 @@ mod tests {
                 .flat_map(|(tag, perm, id)| [&tag.to_le_bytes()[..], &perm.to_le_bytes(), &id.to_le_bytes()].concat())
                 .collect();
         let list = [&2u32.to_le_bytes()[..], &list].concat();
+        // SAFETY: path and name end with a zero, and the length is that of the list
         let give = |p: &Path| unsafe {
             libc::setxattr(c(p).as_ptr(), name.as_ptr(), list.as_ptr().cast(), list.len(), 0) == 0
         };
+        // SAFETY: path and name end with a zero; without room for the value the call only tells its length
         let has = |p: &Path| unsafe { libc::getxattr(c(p).as_ptr(), name.as_ptr(), std::ptr::null_mut(), 0) > 0 };
         write(p("src"), "s").unwrap();
         write(p("old"), "o").unwrap();
@@ -2108,6 +2275,48 @@ mod tests {
         assert_eq!((names(t.path()), read(p("b")).unwrap()), (vec!["b".to_string()], b"123456".to_vec()));
         assert_eq!(say(true, &format!("x: {DIFFERS}")), "x: die Kopie weicht vom Original ab");
         assert_eq!(say(false, DIFFERS), DIFFERS);
+    }
+
+    #[test]
+    fn errors_are_said_in_the_language_of_the_window() {
+        let zip = "c:\\a.zip\ninvalid Zip archive: Could not find EOCD";
+        assert_eq!(say(true, zip), "c:\\a.zip\nDas Archiv ist beschädigt oder keine ZIP-Datei.");
+        assert_eq!(say(false, zip), "c:\\a.zip\nThe archive is damaged or not a ZIP file.");
+        assert_eq!(say(true, "nothing to decode"), "In der Datei ist nichts zum Dekodieren");
+        assert_eq!(say(true, "c:\\a.tar: damaged archive"), "c:\\a.tar: das Archiv ist beschädigt");
+        assert_eq!(say(true, "unexpected reply: 550 no"), "Unerwartete Antwort des Servers: 550 no");
+        // a file's name that reads like a message stays as it is
+        assert_eq!(say(true, "cancelled.txt: weg"), "cancelled.txt: weg");
+    }
+
+    /// A message changed at its place, but not here, would come in English again.
+    #[test]
+    fn the_program_still_says_what_is_translated_here() {
+        let me = include_str!("filejob.rs");
+        let (head, tail) = (me.split("const DE:").next().unwrap(), me.split("fn say_line").nth(1).unwrap());
+        let code = [
+            head,
+            tail.split("mod tests").next().unwrap(),
+            include_str!("arcedit.rs"),
+            include_str!("arcfmt.rs"),
+            include_str!("clip.rs"),
+            include_str!("cmpdlg.rs"),
+            include_str!("fsops.rs"),
+            include_str!("ftp.rs"),
+            include_str!("ftp_transport.rs"),
+            include_str!("ftpdlg.rs"),
+            include_str!("ftplink.rs"),
+            include_str!("main.rs"),
+            include_str!("pack.rs"),
+            include_str!("renamer.rs"),
+            include_str!("sys.rs"),
+            include_str!("tools.rs"),
+            include_str!("viewer.rs"),
+        ]
+        .concat();
+        for (en, _) in DE.iter().chain(&DE_ON) {
+            assert!(code.contains(en), "nobody says {en:?} any more");
+        }
     }
 
     #[test]

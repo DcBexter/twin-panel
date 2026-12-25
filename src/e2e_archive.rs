@@ -477,7 +477,7 @@ fn a_branch_view_in_an_archive() {
         r.mark(&["d/a.txt", "d/deep/a.txt"]);
         r.key(Key::F6, NONE);
         r.wait();
-        assert!(r.said().1.contains("two files would have this name"), "{arc}");
+        assert!(r.said().1.contains("zwei Dateien hätten diesen Namen"), "{arc}");
         r.mark(&[]);
         // a new name stays in the folder
         r.on("d/deep/b.txt");
@@ -536,7 +536,8 @@ fn packing_in_several_runs_behind_the_panels() {
     r.mark(&["c.txt"]);
     r.app.bg_pause = false;
     behind(&mut r);
-    assert!(r.has("out/a.zip") && r.has("out/b.zip") && !r.has("a.txt") && !r.has("b.txt"));
+    let left = ["a.txt", "b.txt", "out/a.zip", "out/b.zip"].map(|n| r.has(n));
+    assert_eq!(left, [false, false, true, true]);
     assert_eq!(r.app.panels[0].targets(), ["c.txt"], "the marks stay");
     assert!(r.app.x.behind.is_none() && !r.app.x.free);
 
@@ -560,7 +561,12 @@ fn packing_in_several_runs_behind_the_panels() {
     let busy = arcedit::hold(&r.p("out/a.zip"), &stop).unwrap();
     pack_each(&mut r, ALT | SHIFT, "OK");
     r.click(Role::Button, "Hintergrund", 0);
-    std::thread::sleep(Duration::from_millis(300));
+    // it says the name of the archive once it has looked at the files
+    let t = Instant::now();
+    while r.app.x.checks_bg[0].note.lock().unwrap().is_empty() {
+        assert!(t.elapsed() < Duration::from_secs(20), "the run does not begin");
+        std::thread::sleep(Duration::from_millis(5));
+    }
     std::fs::write(r.p("a.txt"), "newer text").unwrap();
     drop(busy);
     behind(&mut r);
@@ -647,13 +653,13 @@ fn an_archive_changed_meanwhile_keeps_what_was_moved_out() {
     r.go(1, "out");
     enter(&mut r, 0, "x.zip");
     let gone = |r: &Rig, was| (r.p("x.zip"), String::new(), vec!["a.txt".to_string()], was);
-    let old = extra::stamp(&r.p("b.txt"));
+    let old = watch::stamp(&r.p("b.txt"));
     r.app.arc_leave(gone(&r, old));
     r.settle();
     assert!(r.said().1.contains("inzwischen geändert"));
     assert_eq!(r.names(0), ["..", "a.txt", "b.txt"]);
     // the question of a run was closed: what waited for it does not come up with the next work
-    r.app.x.arc_gone = Some(gone(&r, extra::stamp(&r.p("x.zip"))));
+    r.app.x.arc_gone = Some(gone(&r, watch::stamp(&r.p("x.zip"))));
     r.run(vec![], NONE);
     assert!(r.app.x.arc_gone.is_none());
     // unchanged, the move goes through in the queue as well

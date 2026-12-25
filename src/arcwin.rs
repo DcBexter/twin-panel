@@ -1,6 +1,6 @@
 //! Working inside archives: opening and editing files in them, archives in archives, renaming, new
 //! folders, moving, and copying from one archive to another or to a server.
-use super::{egui, extra, fsops, ftptemp, pack, tools, tr, watch, App, Dlg, Job, Out, Path, PathBuf};
+use super::{egui, fsops, ftptemp, names, pack, tools, tr, watch, work, App, Dlg, Job, Out, Path, PathBuf};
 use crate::arcedit::{self, Change, Clash};
 use crate::fsops::ZipOpt;
 use crate::raw::{At, Raw};
@@ -16,7 +16,7 @@ struct Edit {
     local: PathBuf,
     arc: PathBuf,
     name: String,
-    seen: extra::Stamp,
+    seen: watch::Stamp,
 }
 
 thread_local! {
@@ -87,7 +87,7 @@ pub fn write_up(
         let c = Change { add: vec![(at.clone(), name.clone(), false)], clash: Clash::Replace, ..Default::default() };
         // the outer archive's own password locks the entry
         let how = ZipOpt { prefix: String::new(), pass: String::new(), ..how.clone() };
-        let sent = extra::stamp(&at);
+        let sent = watch::stamp(&at);
         arcedit::change((&o, pack::Kind::Zip), conf, &c, &how, stop, note)?;
         pack::prepare(&o, conf, stop, note)?;
         let mark = fsops::entry_mark(&o, &name);
@@ -186,7 +186,7 @@ impl App {
                 Err(e) if pack::wants_pass(&e) => {
                     super::arch::ask_pass(arc.clone(), "", Box::new(move |app| app.arc_change(arc, c, land, done)))
                 }
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => extra::fail(e),
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => work::fail(e),
                 Err(e) => Out::Err(change_err(de, &arc, &e)),
             }
         });
@@ -196,12 +196,12 @@ impl App {
     fn arc_fetch(&mut self, arc: PathBuf, name: String, then: impl FnOnce(&mut App, PathBuf) + Send + 'static) {
         let (de, conf) = (self.de, self.pack_conf());
         self.spawn(tr(de, "Entpacken", "Unpack"), move |stop, note| {
-            extra::say(note, &name);
+            work::say(note, &name);
             let got = edit_dir(&conf)
                 .and_then(|dir| fsops::take_out(&arc, &name, &dir, stop).inspect_err(|_| ftptemp::arc_clear(&dir)));
             match got {
                 Ok(local) => Out::Then(Box::new(move |app: &mut App| then(app, local))),
-                Err(e) => extra::fail(e),
+                Err(e) => work::fail(e),
             }
         });
     }
@@ -234,7 +234,7 @@ impl App {
         }
         self.arc_fetch(arc.clone(), name.clone(), move |app, copy| {
             // unless this is written down, a change that never got into the outer archive would go in the end
-            if let Err(e) = ftptemp::arc_safe(&copy, extra::stamp(&copy)) {
+            if let Err(e) = ftptemp::arc_safe(&copy, watch::stamp(&copy)) {
                 return app.error(e);
             }
             let mark = fsops::entry_mark(&arc, &name);
@@ -248,7 +248,7 @@ impl App {
 
     /// Starts the program for the copy of a file (or the editor), and watches it for changes.
     fn arc_run(&mut self, local: PathBuf, arc: PathBuf, name: String, edit: bool) {
-        let seen = extra::stamp(&local);
+        let seen = watch::stamp(&local);
         if let Err(e) = ftptemp::arc_safe(&local, seen) {
             return self.error(e);
         }
@@ -303,7 +303,7 @@ impl App {
         let changed = EDITS.with_borrow_mut(|v| {
             v.iter_mut().find_map(|e| {
                 // an editor that saves takes the file away for a moment
-                let now = extra::stamp(&e.local).filter(|t| Some(*t) != e.seen)?;
+                let now = watch::stamp(&e.local).filter(|t| Some(*t) != e.seen)?;
                 e.seen = Some(now);
                 Some(e.clone())
             })
@@ -340,7 +340,7 @@ impl App {
             return self.error(tr(self.de, "Ungültiger Name", "Invalid name"));
         };
         // the branch view shows the folder in front of the name: the file stays in it
-        let land = format!("{}{name}", &old[..old.len() - extra::leaf(old).len()]);
+        let land = format!("{}{name}", &old[..old.len() - names::leaf(old).len()]);
         let c = Change { rename: vec![(format!("{pre}{old}"), format!("{pre}{land}"))], ..Default::default() };
         self.arc_change(arc, c, Some(land), |_| {});
     }
@@ -355,7 +355,7 @@ impl App {
         let de = self.de;
         let title = if dir { tr(de, "Neuer Ordner", "New folder") } else { tr(de, "Neue Datei", "New file") };
         let text = self.panels[a].cur().filter(|e| e.name != ".." && !dir);
-        let text = text.map(|e| extra::leaf(&e.name).to_string()).unwrap_or_default();
+        let text = text.map(|e| names::leaf(&e.name).to_string()).unwrap_or_default();
         let label = tr(de, "Name im Archiv:", "Name in the archive:");
         self.input(super::Ask::ArcNew(dir), title, label.into(), text);
     }
@@ -403,8 +403,8 @@ impl App {
     }
 
     /// The end of a move out of an archive. Changed since the names were read, it keeps them: they may be newer now.
-    pub fn arc_leave(&mut self, (arc, pre, names, was): (PathBuf, String, Vec<String>, extra::Stamp)) {
-        if extra::stamp(&arc) == was {
+    pub fn arc_leave(&mut self, (arc, pre, names, was): (PathBuf, String, Vec<String>, watch::Stamp)) {
+        if watch::stamp(&arc) == was {
             return self.arc_remove(arc, &pre, &names);
         }
         let text = tr(
@@ -484,7 +484,7 @@ impl App {
         }
         let pairs: Vec<(String, String)> = names
             .iter()
-            .map(|n| (format!("{pre}{n}"), format!("{into}{}", extra::leaf(n))))
+            .map(|n| (format!("{pre}{n}"), format!("{into}{}", names::leaf(n))))
             .filter(|p| p.0 != p.1)
             .collect();
         if pairs.iter().any(|p| into.starts_with(&format!("{}/", p.0))) {

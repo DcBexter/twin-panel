@@ -1,5 +1,6 @@
 #![windows_subsystem = "windows"]
 //! Twin Panel: a two-panel file manager. Window, keys, menus and dialogs live here.
+mod address;
 mod admin;
 #[cfg(all(unix, not(target_os = "macos")))]
 mod apps;
@@ -10,27 +11,30 @@ mod arcwin;
 mod assoc;
 mod attrdlg;
 mod bars;
+mod branch;
 #[cfg(all(unix, not(target_os = "macos")))]
 mod bus;
 mod clip;
 mod cmds;
 mod cmpdlg;
 mod codec;
+mod complete;
 mod conf;
 #[rustfmt::skip]
 mod conf_data;
-mod confx;
+mod confpages;
 mod copydlg;
 mod dialogs;
 #[cfg(all(unix, not(target_os = "macos")))]
 mod disks;
 mod dnd;
 mod drivelist;
-mod extra;
+mod fastsearch;
 mod favs;
 mod filter;
 mod find;
 mod folder;
+mod foldersizes;
 mod form;
 mod fsops;
 mod ftp;
@@ -38,33 +42,38 @@ mod ftpcopy;
 mod ftpdlg;
 mod ftpget;
 mod ftplink;
+mod ftppanel;
 mod ftptemp;
-mod ftpx;
 mod hash;
+mod history;
 mod icons;
 mod import;
+mod jobsound;
 #[cfg(all(unix, not(target_os = "macos")))]
 mod keyring;
+mod keys;
 mod listing;
 mod lists;
 #[cfg(all(unix, not(target_os = "macos")))]
 mod lnx;
+mod locale;
 mod marks;
 mod mech;
+mod menucmds;
 mod menus;
 mod modes;
 mod more;
+mod names;
 #[cfg(all(unix, not(target_os = "macos")))]
 mod net;
 mod newnames;
-mod ops;
+mod oplog;
 mod osdrag;
 mod overask;
 mod pack;
 mod panes;
 mod params;
 mod picks;
-mod places;
 #[rustfmt::skip]
 mod picks_data;
 mod place;
@@ -74,24 +83,27 @@ mod renamer;
 #[cfg(all(unix, not(target_os = "macos")))]
 mod rights;
 mod runas;
+mod saved;
 mod sound;
 mod startargs;
 mod syncdlg;
 mod sys;
+mod tabs;
 mod theme;
 mod thumbs;
 mod tools;
 #[cfg(all(unix, not(target_os = "macos")))]
 mod trashwin;
 mod tray;
+mod tree;
 mod update;
+mod usermenu;
 mod viewer;
 mod views;
 mod watch;
-mod wire;
-mod wired;
 #[cfg(all(unix, not(target_os = "macos")))]
 mod wldrag;
+mod work;
 #[cfg(all(unix, not(target_os = "macos")))]
 mod xdnd;
 
@@ -112,7 +124,8 @@ use std::time::{Duration, Instant};
 const fn rgb(r: u8, g: u8, b: u8) -> Color32 {
     Color32::from_rgb(r, g, b)
 }
-const RED: Color32 = rgb(255, 0, 0);
+/// Marked files on white: as red as it can be and still 5 : 1 against the paper.
+const RED: Color32 = rgb(215, 0, 0);
 const ROW: f32 = 17.0;
 const DIGIT_GAP: f32 = -0.45;
 const VIEW_MAX: u64 = 16 << 20;
@@ -601,8 +614,8 @@ struct Opts {
     quick_begin: bool,
     quick_end: bool,
     /// operation log: file, what to write (copy, delete, folders, archives; done, failed, skipped), rotation
-    log: Option<wire::LogConf>,
-    /// the settings wired last
+    log: Option<oplog::LogConf>,
+    /// how the program looks
     m: more::More,
 }
 
@@ -638,12 +651,17 @@ struct ListOpts {
     looks: filter::Looks,
 }
 
+/// What `Panel` keeps in `dir`, `zip` and `remote`.
+type Place = (PathBuf, Option<(PathBuf, String)>, Option<(String, String)>);
+
 #[derive(Clone, Default)]
 struct Panel {
     dir: PathBuf,
     /// archive file and the folder inside it ("" or "a/b/") while browsing a ZIP
     zip: Option<(PathBuf, String)>,
     entries: listing::Entries,
+    /// where the rows are from: folder, archive, server. None: they may be long out of date
+    rows_of: Option<Place>,
     cursor: usize,
     top: usize,
     rows: usize,
@@ -682,9 +700,43 @@ impl Panel {
         Panel { dir: dir.clone(), hist: vec![dir], ..Default::default() }
     }
 
-    fn load(&mut self, hidden: bool, focus: Option<&str>) -> std::io::Result<()> {
-        self.x.read_at = Some(std::time::SystemTime::now());
+    /// Whether the rows are those of the place shown.
+    fn rows_fit(&self) -> bool {
+        matches!(&self.rows_of, Some((d, z, r)) if *d == self.dir && *z == self.zip && *r == self.remote)
+    }
+
+    /// Rows of another place go: with this folder in front, their names are other files or none. While a slow folder is
+    /// read the list is empty instead.
+    fn own_rows(&mut self) {
+        if !self.rows_fit() && !self.entries.is_empty() {
+            self.x.under = self.cur().map(|e| e.name.clone());
+            (self.entries, self.x.all) = (Default::default(), None);
+            (self.cursor, self.top) = (0, 0);
+        }
+    }
+
+    /// Puts the place shown now into the history, which keeps `most`.
+    fn note_spot(&mut self, most: usize) {
+        let spot = self.spot();
+        if let Some(n) = self.x.step.take().filter(|n| self.hist.get(*n) == Some(&spot)) {
+            self.hist_pos = n;
+        }
+        if self.hist.get(self.hist_pos) != Some(&spot) {
+            self.hist.truncate(self.hist_pos + 1);
+            self.hist.push(spot);
+            if self.hist.len() > most {
+                self.hist.remove(0);
+            }
+            self.hist_pos = self.hist.len() - 1;
+        }
+    }
+
+    /// `list`: the files of the folder, when a thread has read them already. A failure leaves everything as it was: a
+    /// list that is on its way for this side is still the right one.
+    fn load(&mut self, hidden: bool, focus: Option<&str>, list: Option<fsops::Listed>) -> std::io::Result<()> {
+        let at = Some(list.as_ref().map_or_else(std::time::SystemTime::now, |l| l.0));
         if self.tree.is_some() {
+            self.x.read_at = at;
             // ponytail: the tree is rebuilt down to the folder; other opened branches close on a reread
             self.tree = Some(Tree::new(&self.dir, hidden));
             self.entries.clear();
@@ -693,19 +745,15 @@ impl Panel {
             return Ok(());
         }
         let plain = self.remote.is_none() && self.zip.is_none();
-        self.x.part = false;
-        let mut v = match self.x.full.take().filter(|_| self.branch && plain) {
-            Some(v) => v,
-            None => {
-                let (v, cut) = self.read_source(hidden)?;
-                (self.x.cut, self.x.part) = (cut, cut);
-                // names with a path: the rows are those of this view. They stay until all of it is read again
-                if cut && self.entries.iter().any(|e| e.name.contains(std::path::MAIN_SEPARATOR)) {
-                    return Ok(());
-                }
-                v
-            }
+        let (mut v, cut) = match list {
+            Some((_, v)) => (v?, false),
+            None => self.read_source(hidden)?,
         };
+        (self.x.read_at, self.x.cut, self.x.part) = (at, cut, cut);
+        // names with a path: the rows are those of this view. They stay until all of it is read again
+        if cut && self.rows_fit() && self.entries.iter().any(|e| e.name.contains(std::path::MAIN_SEPARATOR)) {
+            return Ok(());
+        }
         let (list, dir) = (self.list.clone(), self.dir.clone());
         self.filter_visible(&mut v, &list, &dir, plain);
         let local = plain.then_some(dir.as_path());
@@ -722,8 +770,10 @@ impl Panel {
         if !self.at_root() {
             v.push(Entry { name: "..".into(), is_dir: true, ..Default::default() });
         }
-        let keep = focus.map(str::to_string).or_else(|| self.cur().map(|e| e.name.clone()));
+        let under = self.x.under.take();
+        let keep = focus.map(str::to_string).or_else(|| self.cur().map(|e| e.name.clone())).or(under);
         self.entries = v.into();
+        self.rows_of = Some((dir, self.zip.clone(), self.remote.clone()));
         self.x.times.clear();
         self.x.dims.clear();
         self.x.versions.clear();
@@ -753,7 +803,7 @@ impl Panel {
         let use_ignore = plain && !list.ignore.is_empty();
         v.retain(|e| {
             (!e.sys || list.system)
-                && !(use_ignore && wire::ignored(&list.ignore, dir, &e.name))
+                && !(use_ignore && filter::ignored(&list.ignore, dir, &e.name))
                 && (e.name == ".." || visible(e))
         });
     }
@@ -947,8 +997,10 @@ enum Ask {
 /// A long-running tool in its own thread; the window shows `note` and offers to stop it.
 struct Busy {
     can_background: bool,
+    /// it only finds out something to show: the program may end meanwhile without a question
+    reads: bool,
     /// what follows it, once it runs behind the panels
-    chain: Option<Box<extra::Chain>>,
+    chain: Option<Box<work::Chain>>,
     title: String,
     note: Arc<Mutex<String>>,
     stop: tools::Stop,
@@ -958,7 +1010,7 @@ struct Busy {
 /// A message with the errors of the system in the window's language, and without their numbers.
 fn own_words(text: &str, de: bool) -> String {
     const MARK: &str = " (os error ";
-    let mut out = text.to_string();
+    let mut out = fsops::say(de, text);
     while let Some((at, code)) = out.find(MARK).and_then(|at| Some((at, out[at + MARK.len()..].split(')').next()?))) {
         let end = at + MARK.len() + code.len() + 1;
         let code = code.parse().unwrap_or(0);
@@ -1373,6 +1425,15 @@ impl App {
 
     fn error(&mut self, e: impl ToString) {
         let title = tr(self.de, "Fehler", "Error");
+        let mut e = e.to_string();
+        // a second error before the first one was read (both folders of a start) does not take its place
+        if let Dlg::Info { title: t, text } = &self.dlg {
+            let new = own_words(&e, self.de);
+            if t == title {
+                let told = text.split("\n\n").any(|t| t == new);
+                e = if told { text.clone() } else { format!("{text}\n\n{e}") };
+            }
+        }
         self.info(title, e);
     }
 
@@ -1390,22 +1451,58 @@ impl App {
     }
 
     fn reload(&mut self) {
+        self.read_sides(false);
+    }
+
+    /// Reads both sides again. `later`: nobody needs the new rows at once, so a slow folder on the network may bring
+    /// them later. A side without any rows can always wait.
+    fn read_sides(&mut self, later: bool) {
         self.drives = fsops::drives();
-        let hidden = self.hidden;
+        let under = self.under();
         for i in 0..2 {
-            while self.answers(i) && self.panels[i].load(hidden, None).is_err() {
-                let p = &mut self.panels[i];
-                // the connection is gone: back to the local folder
-                if p.remote.take().is_some() {
-                    continue;
+            self.read_side(i, later);
+            self.panels[i].own_rows();
+        }
+        self.rename_stays(under);
+    }
+
+    /// The file under the cursor of the active side and where it is: what a new name typed into the list is for.
+    fn under(&self) -> Option<(PathBuf, String)> {
+        let p = &self.panels[self.active];
+        p.cur().map(|e| (p.spot(), e.name.clone()))
+    }
+
+    /// The side was read again, before that the cursor was on `under`. If it is elsewhere now, that file is gone, and
+    /// a new name being typed must not go to its neighbour, or to its namesake in the folder above.
+    fn rename_stays(&mut self, under: Option<(PathBuf, String)>) {
+        if self.under() != under {
+            self.rename = None;
+        }
+    }
+
+    fn read_side(&mut self, i: usize, later: bool) {
+        while self.answers(i) {
+            let mut list = None;
+            if later || self.panels[i].entries.is_empty() {
+                match self.list_side(i, false) {
+                    Some(l) => list = l,
+                    None => return,
                 }
-                // the folder is gone: climb up until one can be read
-                p.zip = None;
-                p.branch = false;
-                match p.dir.parent() {
-                    Some(up) => p.dir = up.to_path_buf(),
-                    None => break,
-                }
+            }
+            let p = &mut self.panels[i];
+            if p.load(self.hidden, None, list).is_ok() {
+                return;
+            }
+            // the connection is gone: back to the local folder
+            if p.remote.take().is_some() {
+                continue;
+            }
+            // the folder is gone: climb up until one can be read
+            p.zip = None;
+            p.branch = false;
+            match p.dir.parent() {
+                Some(up) => p.dir = up.to_path_buf(),
+                None => return,
             }
         }
     }
@@ -1425,12 +1522,14 @@ impl App {
     ) {
         if remote.is_none() {
             let (d, z, f) = (dir.clone(), zip.clone(), focus.map(str::to_string));
-            if self.waits_for(&dir, move |app| app.goto(i, d, z, f.as_deref())) {
+            let lists = zip.is_none() && self.panels[i].tree.is_none();
+            if self.waits(&dir, lists, move |app| app.goto(i, d, z, f.as_deref())) {
                 return;
             }
         }
         self.goto_hook(i, &dir);
         let hidden = self.hidden;
+        let list = self.x.watch.listed(&dir, hidden).filter(|_| zip.is_none() && remote.is_none());
         let p = &mut self.panels[i];
         p.x.live = false;
         if p.zip != zip || p.remote != remote {
@@ -1445,22 +1544,15 @@ impl App {
             std::mem::take(&mut p.entries),
         );
         let old_more = (std::mem::replace(&mut p.remote, remote), std::mem::replace(&mut p.branch, false));
+        let old_under = p.x.under.take();
         p.cursor = 0;
-        match p.load(hidden, focus) {
+        match p.load(hidden, focus, list) {
             Ok(()) => {
                 p.top = 0;
                 p.reveal();
                 p.x.far = None;
                 let local = p.zip.is_none() && p.remote.is_none();
-                let spot = p.spot();
-                if p.hist.get(p.hist_pos) != Some(&spot) {
-                    p.hist.truncate(p.hist_pos + 1);
-                    p.hist.push(spot);
-                    if p.hist.len() > self.opts.hist_max {
-                        p.hist.remove(0);
-                    }
-                    p.hist_pos = p.hist.len() - 1;
-                }
+                p.note_spot(self.opts.hist_max);
                 if local {
                     self.last_dir.insert(current_drive(&p.dir, &self.drives), p.dir.clone());
                 }
@@ -1471,6 +1563,7 @@ impl App {
                 let shown = p.shown();
                 (p.dir, p.zip, p.cursor, p.entries) = old;
                 (p.remote, p.branch) = old_more;
+                p.x.under = old_under;
                 self.error(format!("{shown}\n{e}"));
             }
         }
@@ -1741,7 +1834,7 @@ impl App {
     }
 
     fn keys(&mut self, ctx: &egui::Context) {
-        let star = wired::num_star();
+        let star = keys::num_star();
         if !self.idle(ctx)
             || self.rename.is_some()
             || self.x.update.updater.is_open()
@@ -1811,7 +1904,7 @@ impl App {
 
     fn key(&mut self, ctx: &egui::Context, key: Key, m: egui::Modifiers) {
         let c = m.ctrl || m.command;
-        let m = wired::with_super(ctx, m);
+        let m = keys::with_super(ctx, m);
         if (m.is_none() && self.comp_key(key)) || self.own_key(None, key, m) {
             return;
         }
@@ -2130,21 +2223,17 @@ impl App {
     /// Back or forward in the folder history of a panel; a folder that does not open leaves the history where it was.
     fn history_step(&mut self, a: usize, back: bool) {
         let p = &mut self.panels[a];
-        // a server or an archive that did not open after all left the position at its entry
+        // the side may have come to another folder by itself, up from one that is gone
         let here = p.spot();
         if p.hist.get(p.hist_pos) != Some(&here) {
             p.hist_pos = p.hist.iter().rposition(|h| *h == here).unwrap_or(p.hist_pos);
         }
         let pos = if back { p.hist_pos.checked_sub(1) } else { Some(p.hist_pos + 1).filter(|n| *n < p.hist.len()) };
         if let Some(pos) = pos {
-            let previous = p.hist_pos;
-            p.hist_pos = pos;
+            // the position moves once the folder is open: a slow one can be given up, an archive ask for its password
+            p.x.step = Some(pos);
             let d = p.hist[pos].clone();
             self.go_spot(a, &d);
-            // an archive may still be read, or ask for its password
-            if self.busy.is_none() && self.panels[a].spot() != d {
-                self.panels[a].hist_pos = previous;
-            }
         }
     }
 
@@ -2286,10 +2375,10 @@ impl App {
         let (de, fmt) = (self.de, self.opts.fmt);
         let title = tr(de, "Speicherbedarf", "Occupied space");
         let paths: Vec<PathBuf> = names.iter().map(|n| dir.at(n)).collect();
-        self.spawn(title, move |stop, note| {
+        self.spawn_reading(title, move |stop, note| {
             let mut all = (0, 0, 0);
             for p in &paths {
-                extra::say(note, p.display());
+                work::say(note, p.display());
                 let Some(c) = fsops::count_until(p, stop) else {
                     return Out::Msg(title.into(), String::new(), false);
                 };
@@ -2313,7 +2402,7 @@ impl App {
         if let [one] = names {
             if self.panels[self.active].zip.is_some() || !self.in_zip() {
                 // in a branch view the file stays in its folder: only the name itself is written anew
-                self.rename = Some((extra::leaf(one).to_string(), true));
+                self.rename = Some((names::leaf(one).to_string(), true));
             }
         }
     }
@@ -2496,7 +2585,7 @@ impl App {
                     let items = names
                         .iter()
                         .map(|n| {
-                            let to = if into { dst.at(extra::leaf(n)) } else { dst.clone() };
+                            let to = if into { dst.at(names::leaf(n)) } else { dst.clone() };
                             (dir.at(n), to)
                         })
                         .collect();
@@ -2516,7 +2605,7 @@ impl App {
             return;
         };
         let new = new.trim();
-        if new.is_empty() || new == extra::leaf(&old) {
+        if new.is_empty() || new == names::leaf(&old) {
             return;
         }
         if p.remote.is_some() {
@@ -2549,10 +2638,15 @@ impl App {
 
     /// File operations and searches advance a little every frame.
     fn work(&mut self, ctx: &egui::Context) {
-        if self.job.is_none() && self.bg.is_empty() {
-            self.work_more(ctx);
-            return;
+        if self.job.is_some() {
+            self.conf_jobs();
+            self.step_job(ctx);
         }
+        self.work_more(ctx);
+    }
+
+    /// Tells the jobs the settings as they are now. No job takes a step without them.
+    pub(crate) fn conf_jobs(&mut self) {
         let conf = self.job_conf();
         let pics = self.opts.th.store.as_ref().filter(|s| s.1).map(|s| (s.0.clone(), thumbs::size(&self.opts)));
         for j in self.job.iter_mut().chain(self.bg.iter_mut()) {
@@ -2562,10 +2656,6 @@ impl App {
             }
             j.thumbs = pics.clone();
         }
-        if self.job.is_some() {
-            self.step_job(ctx);
-        }
-        self.work_more(ctx);
     }
 
     /// The settings a copy job runs with: the copy method, the buffer sizes, the drive groups, the questions and the rate.
@@ -2650,17 +2740,20 @@ impl App {
         let Some(path) = &self.shot else { return };
         self.frames += 1;
         if self.frames == 120 {
-            let (path, state) = (path.clone(), self.shot_state.clone());
+            let (path, state, de) = (path.clone(), self.shot_state.clone(), self.de);
             ctx.request_screenshot(move |img: Arc<egui::ColorImage>| {
-                let ok = image::save_buffer(
+                let done = image::save_buffer(
                     &path,
                     img.as_raw(),
                     img.resolution()[0] as u32,
                     img.resolution()[1] as u32,
                     image::ExtendedColorType::Rgba8,
-                )
-                .is_ok();
-                state.store(if ok { 1 } else { 2 }, Ordering::SeqCst);
+                );
+                if let Err(e) = &done {
+                    let what = tr(de, "Das Bild ließ sich nicht speichern", "The picture could not be saved");
+                    startargs::print(&own_words(&format!("{what}: {}\n{e}", path.display()), de), true);
+                }
+                state.store(if done.is_ok() { 1 } else { 2 }, Ordering::SeqCst);
             });
         }
         match self.shot_state.load(Ordering::SeqCst) {
@@ -2695,7 +2788,7 @@ impl App {
             if let Some(own) = self.x.own_menu.clone() {
                 let mut run = None;
                 let lists = [favs::menu(&self.starts, None), favs::menu(&self.hot, None)];
-                self.x.menu = wired::menu_bar(ui, &own, &lists, self.de, &mut run);
+                self.x.menu = usermenu::menu_bar(ui, &own, &lists, self.de, &mut run);
                 if let Some(line) = run {
                     self.menu_run(&line);
                 }
@@ -2724,7 +2817,7 @@ impl App {
         // the start menu lists the person's own entries first
         if items.iter().any(|it| it.3 == Some(Cmd::EditStart)) && !self.starts.is_empty() {
             let mut run = None;
-            wired::menu_rows(ui, &favs::menu(&self.starts, None), &Default::default(), &mut run);
+            usermenu::menu_rows(ui, &favs::menu(&self.starts, None), &Default::default(), &mut run);
             self.todo.extend(run.and_then(|n| n.parse().ok()).map(Cmd::Start));
             ui.separator();
         }
@@ -2845,15 +2938,13 @@ impl App {
             pos2(r - 1.0, bottom + 26.0 + self.opts.m.tall),
         );
         let prompt = self.panels[self.active].shown() + ">";
-        ctl(
-            ui,
-            Rect::from_min_max(pos2(l + 1.0, cmd.top()), pos2(cmd.left() - 2.0, cmd.bottom())),
-            "prompt",
-            Sense::hover(),
-            egui::Role::Label,
-            &prompt,
-        );
-        p.text(pos2(cmd.left() - 3.0, cmd.center().y), Align2::RIGHT_CENTER, prompt, more::font(), more::pal().ink);
+        let room = Rect::from_min_max(pos2(l + 1.0, cmd.top()), pos2(cmd.left() - 3.0, cmd.bottom()));
+        let resp = ctl(ui, room, "prompt", Sense::hover(), egui::Role::Label, &prompt);
+        let shown = path_end(&p, &prompt, room.width());
+        p.text(room.right_center(), Align2::RIGHT_CENTER, &shown, more::font(), more::pal().ink);
+        if shown != prompt {
+            more::Tip::tip(resp, prompt);
+        }
         p.rect(cmd, 0.0, more::pal().paper, Stroke::new(1.0, more::pal().edge), StrokeKind::Inside);
         let edit = Rect::from_min_max(cmd.min + vec2(3.0, 2.0), pos2(cmd.right() - 20.0, cmd.bottom() - 2.0));
         // keys of the line that the field does not know by itself
@@ -3008,12 +3099,7 @@ impl App {
         more::list_font(true);
         let (mut hit, name_rect) = self.list_body(ui, &pass, &geo, &mut todo);
         more::list_font(false);
-        if self.x.watch.is_away(i) && self.panels[i].entries.is_empty() {
-            let text = tr(
-                pass.de,
-                "Kein Zugriff auf den Netzwerkordner. Er wird gelesen, sobald er erreichbar ist.",
-                "No access to the network folder. It is read as soon as it can be reached.",
-            );
+        if let Some(text) = self.x.watch.hint(i, pass.de).filter(|_| self.panels[i].entries.is_empty()) {
             ui.put(geo.list.shrink(24.0), egui::Label::new(text).wrap());
         }
         // Shift+click marks the rows from the cursor to the clicked row, and does nothing else
@@ -3277,24 +3363,25 @@ impl App {
         let (i, o, p, de, black) = (pass.i, &pass.o, &pass.p, pass.de, pass.black);
         let pan = &self.panels[i];
         let label = if pan.vol.0.is_empty() { tr(de, "_ohne_", "_none_") } else { pan.vol.0.as_str() };
+        let k = |bytes: u64| mech::thousands(bytes / 1024, &o.fmt);
+        let of = format!("{} k {} {} k", k(pan.vol.1), tr(de, "frei von", "free of"), k(pan.vol.2));
         // estimated: the volume name switch is taken to mean the name in front of the free space
-        let free = format!(
-            "{}{} k {} {} k",
-            if o.vol_names { format!("[{label}]  ") } else { String::new() },
-            mech::thousands(pan.vol.1 / 1024, &o.fmt),
-            tr(de, "frei von", "free of"),
-            mech::thousands(pan.vol.2 / 1024, &o.fmt)
-        );
+        let free = if o.vol_names { format!("[{label}]  {of}") } else { of.clone() };
         let free_rect = Rect::from_min_max(pos2(combo_right + 1.0, b.top()), pos2(b.right() - 48.0, b.bottom()));
-        ctl(ui, free_rect, ("free", i), Sense::hover(), egui::Role::Label, &free);
-        text(
-            &p.with_clip_rect(free_rect),
-            free_rect.left() + 2.0,
-            b.center().y - 1.0,
-            Align2::LEFT_CENTER,
-            &free,
-            black,
-        );
+        let resp = ctl(ui, free_rect, ("free", i), Sense::hover(), egui::Role::Label, &free);
+        let (x, y) = (free_rect.left() + 2.0, b.center().y - 1.0);
+        let fits = |s: &String| p.layout_job(list_text(s, black)).size().x <= free_rect.right() - x;
+        if fits(&free) {
+            return text(p, x, y, Align2::LEFT_CENTER, &free, black);
+        }
+        // half a number would be a wrong one: less is said instead
+        let word = tr(de, "frei", "free");
+        let less =
+            [of, format!("{} k {word}", k(pan.vol.1)), format!("{} {word}", mech::size_text(pan.vol.1, 7, &o.fmt))];
+        if let Some(s) = less.iter().find(|s| fits(s)) {
+            text(p, x, y, Align2::LEFT_CENTER, s, black);
+        }
+        more::Tip::tip(resp, free);
     }
 
     /// The folder tabs: a click switches, a double or middle click closes; a tab's menu gives commands.
@@ -3360,7 +3447,7 @@ impl App {
         let shown = path_text(pan);
         let crumbs_on = o.crumbs && pan.zip.is_none() && pan.remote.is_none();
         let inner = p.with_clip_rect(bar.shrink(1.0));
-        text(&inner, bar.left() + 14.0, bar.center().y - 1.0, Align2::LEFT_CENTER, &shown, bar_ink);
+        text_cut(p, bar.shrink(1.0), (bar.left() + 14.0, bar.center().y - 1.0), &shown, bar_ink);
         let resp = ctl(ui, bar, ("path", i), Sense::click(), egui::Role::Label, &shown);
         if pan.zip.is_none() && pan.remote.is_none() {
             dnd::path_zones(p, bar, &pan.dir);
@@ -3437,8 +3524,8 @@ impl App {
             look::menu_rows(ui, Some(resp.rect), |ui| {
                 let thin = self.set.on("verlauf.verzeichnisverlauf_ausduenne");
                 let pan = &self.panels[i];
-                let rows = wired::hist_rows(&pan.hist, pan.hist_pos, &self.x.often, &self.set, thin);
-                if let Some(d) = wired::hist_menu(ui, &rows, &self.set, &mut self.x.hist_scroll) {
+                let rows = history::hist_rows(&pan.hist, pan.hist_pos, &self.x.often, &self.set, thin);
+                if let Some(d) = history::hist_menu(ui, &rows, &self.set, &mut self.x.hist_scroll) {
                     self.go = Some((i, d));
                 }
                 ui.separator();
@@ -3726,8 +3813,7 @@ impl App {
         (hit, Some(name))
     }
 
-    /// `had`: a dialog was already open when this frame began (so Enter is meant for it).
-    fn dialogs(&mut self, ctx: &egui::Context, had: bool) {
+    fn dialogs(&mut self, ctx: &egui::Context) {
         if self.job.is_some() {
             self.job_window(ctx);
             return;
@@ -3737,7 +3823,8 @@ impl App {
         }
         self.pop_back_window();
         let mut dlg = std::mem::replace(&mut self.dlg, Dlg::None);
-        let enter = had && ctx.input(|i| i.key_pressed(Key::Enter));
+        // the question whether to quit stands before all others
+        let enter = self.x.had_dlg && !self.x.quit && dialogs::enter(ctx);
         let mut keep = true;
         match &mut dlg {
             Dlg::None => {}
@@ -3781,7 +3868,7 @@ impl App {
             more::head(ui, job.title.as_str());
             ui.add(egui::Label::new(job.current.as_str()).truncate());
             ui.add(egui::ProgressBar::new(job.progress()).show_percentage().corner_radius(3.0));
-            if let Some(s) = ops::job_scope(de, job) {
+            if let Some(s) = work::job_scope(de, job) {
                 ui.label(s);
             }
             overask::show(ui, de, job, &self.opts.th, &self.opts.fmt);
@@ -4090,7 +4177,7 @@ fn full_row(cx: &views::ListCx, pan: &Panel, g: &FullGeo, n: usize, e: &Entry, y
     let sw = p.layout_no_wrap(size.clone(), g.font.clone(), color).size().x;
     let size_edge = (g.size_end - 4.0 - sw).max(g.ext_x - 3.0);
     let (label, clip) = row_name(g, opts, e, size_edge);
-    text(&p.with_clip_rect(clip), g.name_x, cy, Align2::LEFT_CENTER, &label, color);
+    text_cut(p, clip, (g.name_x, cy), &label, color);
     if resp.hovered() {
         let cut = p.layout_no_wrap(label.clone(), g.font.clone(), color).size().x > clip.right() - g.name_x;
         if let Some(t) = more::tip(e, pan, opts, cut) {
@@ -4286,8 +4373,37 @@ fn ctl(
     resp
 }
 
+/// List text at the left of `room`, its middle at `y`; what does not fit ends with "…".
+fn text_cut(p: &egui::Painter, room: Rect, (x, y): (f32, f32), s: &str, c: Color32) {
+    let mut job = list_text(s, c);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(room.right() - x);
+    let g = p.layout_job(job);
+    p.with_clip_rect(room).galley(Align2::LEFT_CENTER.anchor_size(pos2(x, y), g.size()).min, g, c);
+}
+
+/// The end of a path that is wider than `room`, behind "…" and from a whole folder name on.
+fn path_end(p: &egui::Painter, path: &str, room: f32) -> String {
+    let wide = |s: &str| p.layout_no_wrap(s.to_string(), more::font(), Color32::PLACEHOLDER);
+    let whole = wide(path);
+    let over = whole.size().x - room;
+    if over <= 0.0 {
+        return path.to_string();
+    }
+    // the place found is the nearest one between two letters, it can be the one before
+    let at = whole.cursor_from_pos(vec2(over + wide("…").size().x, 0.0)).index.0 + 1;
+    let end: String = path.chars().skip(at).collect();
+    // the last name is shown even when only its end fits
+    let name = end.find(['/', '\\']).filter(|n| end[n + 1..].len() > 1).unwrap_or(0);
+    format!("…{}", &end[name..])
+}
+
 /// List text: the digits sit a little closer together.
 fn text(p: &egui::Painter, x: f32, y: f32, a: Align2, s: &str, c: Color32) {
+    let g = p.layout_job(list_text(s, c));
+    p.galley(a.anchor_size(pos2(x, y), g.size()).min, g, c);
+}
+
+fn list_text(s: &str, c: Color32) -> egui::text::LayoutJob {
     let mut job = egui::text::LayoutJob::default();
     let mut rest = s;
     while !rest.is_empty() {
@@ -4302,8 +4418,7 @@ fn text(p: &egui::Painter, x: f32, y: f32, a: Align2, s: &str, c: Color32) {
         job.append(&rest[..n], 0.0, format);
         rest = &rest[n..];
     }
-    let g = p.layout_job(job);
-    p.galley(a.anchor_size(pos2(x, y), g.size()).min, g, c);
+    job
 }
 
 fn triangle(p: &egui::Painter, c: Pos2, s: f32, color: Color32) {
@@ -4347,10 +4462,13 @@ impl eframe::App for App {
         if !files.is_empty() {
             self.dropped(files);
         }
+        if raw.viewport_id == egui::ViewportId::ROOT && self.x.typed.after_tab(&mut raw.events) {
+            ctx.request_repaint();
+        }
     }
 
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        if self.shot.is_some() {
+        if self.shot.is_some() && !cfg!(test) {
             // the window sits behind the others; keep drawing anyway
             ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaintWhileHidden);
             ctx.request_repaint();
@@ -4359,32 +4477,39 @@ impl eframe::App for App {
                 std::process::exit(2);
             }
         }
+        // While the window is minimized or hidden only this runs, not `ui`: what goes on without being looked at belongs
+        // here, and nothing here may draw.
+        self.panels.iter_mut().for_each(Panel::own_rows);
+        #[cfg(all(unix, not(target_os = "macos")))]
+        self.bus_frame(ctx);
+        self.work(ctx);
+        self.ftp_frame(ctx);
+        overask::hold(self, ctx);
+        startargs::frame(self, ctx);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
-        let had = !matches!(self.dlg, Dlg::None);
+        self.x.typed.before = 0;
         self.look(&ctx);
         self.place_window(&ctx);
         self.screenshot(&ctx);
         self.clip_frame(&ctx);
-        #[cfg(all(unix, not(target_os = "macos")))]
-        self.bus_frame(&ctx);
         self.drag_escape(&ctx);
         self.keys(&ctx);
-        self.work(&ctx);
         self.watch_frame(&ctx, ctx.input(|i| i.focused));
         self.looks_frame(&ctx);
         self.update_start(&ctx);
         self.import_frame();
-        self.ftp_frame(&ctx);
         self.arc_frame(&ctx);
         self.layout(ui);
         self.drag_frame(ui.ctx());
-        self.ops_frame(ui.ctx());
+        self.touch_frame(ui.ctx());
+        self.sizes_frame(ui.ctx());
+        self.branch_frame();
         // the dialogs have a font and a size of their own
         more::style(&ctx, &self.opts.m, true);
-        self.dialogs(&ctx, had);
+        self.dialogs(&ctx);
         self.transfers_ui(&ctx);
         self.update_window(&ctx);
         overask::leave(self, &ctx);
@@ -4392,7 +4517,6 @@ impl eframe::App for App {
         self.view_wins(&ctx);
         more::style(&ctx, &self.opts.m, false);
         // a command may queue further ones
-        startargs::frame(self, &ctx);
         self.x.mods = ctx.input(|i| i.modifiers);
         for _ in 0..8 {
             self.chain_next(&ctx);
@@ -4423,6 +4547,8 @@ impl eframe::App for App {
                 ctx.memory_mut(|m| m.surrender_focus(f));
             }
         }
+        // not in `logic`: what opens there may wait long to be drawn, and an Enter meanwhile is not meant for it
+        self.x.had_dlg = !matches!(self.dlg, Dlg::None);
     }
 }
 
@@ -4462,20 +4588,18 @@ fn main() -> eframe::Result {
     }
     let args: Vec<String> = std::env::args_os().map(|a| a.text()).collect();
     // a window of its own that starts with the search in this folder
-    let search = args
-        .iter()
-        .position(|a| a == "--search")
-        .and_then(|i| args.get(i + 1))
-        .map(|d| raw::path(d))
-        .filter(|d| d.is_dir());
+    let search = startargs::value(&args, "--search").map(|d| raw::path(d)).filter(|d| d.is_dir());
     let cwd = std::env::current_dir().unwrap_or_default();
     let start = startargs::parse(&args, &cwd);
     let _ = start.settings.clone().map(|p| startargs::SETTINGS.set(p));
     let _ = start.servers.clone().map(|p| startargs::SERVERS.set(p));
+    if startargs::answered(&args) {
+        return Ok(());
+    }
     std::thread::sleep(Duration::from_secs(start.wait));
-    let shot = args.iter().position(|a| a == "--screenshot").and_then(|i| args.get(i + 1)).map(PathBuf::from);
+    let shot = startargs::value(&args, "--screenshot").map(PathBuf::from);
     // for pictures of the settings window: opens it on this page
-    let page = args.iter().position(|a| a == "--settings").and_then(|i| args.get(i + 1)).cloned();
+    let page = startargs::value(&args, "--settings").cloned();
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("Twin Panel")
         .with_inner_size([1084.0, 761.0])
@@ -4489,21 +4613,12 @@ fn main() -> eframe::Result {
     // "save position": the window comes back where and as big as it was
     let conf = conf_path().filter(|_| shot.is_none()).map(|p| folder::peek(&p)).unwrap_or_default();
     // only one copy at a time, when the settings say so: the running one comes to the front
-    let lock = (shot.is_none() && !start.new_copy && start.alone.is_none()).then(wire::only_copy);
+    let lock = (shot.is_none() && !start.new_copy && start.alone.is_none()).then(startargs::only_copy);
     let first = matches!(lock, Some(Ok(_)));
     let updated = args.iter().any(|a| a == update::FLAG);
-    if matches!(lock, Some(Err(true)))
-        && !updated
-        && search.is_none()
-        && (start.old_copy.is_some() || conf.lines().any(|l| l == "set.operation.nur_1_kopie=1"))
-    {
-        startargs::send(&args, &cwd);
-        #[cfg(any(windows, target_os = "macos"))]
-        wire::show_other();
+    let other = matches!(lock, Some(Err(true))) && !updated && search.is_none();
+    if startargs::left_to_other(&args, &cwd, &start, &conf, (first, other)) {
         return Ok(());
-    }
-    if start.old_copy == Some(false) && first {
-        return Ok(()); // "only a copy that runs already", and there is none
     }
     if shot.is_none() {
         ftptemp::sweep(&std::env::temp_dir(), ftptemp::DAY);
@@ -4513,27 +4628,13 @@ fn main() -> eframe::Result {
         make_shot_dir(path);
     }
     let picture = shot.is_some();
-    let options = || {
-        let (mut viewport, mut options) = (viewport.clone(), eframe::NativeOptions::default());
-        #[cfg(windows)]
-        wired::watch_num_star(&mut options);
-        if picture {
-            (viewport, options) = picture_mode(viewport, options);
-        }
-        options.viewport = viewport;
-        options
-    };
     let done = run_window(
-        options,
+        || window_options(viewport.clone(), picture),
         Box::new(move |cc| {
             setup(&cc.egui_ctx);
             let mut app = App::new(shot);
             if app.shot.is_none() {
-                #[cfg(all(unix, not(target_os = "macos")))]
-                bus::serve(&mut app, &cc.egui_ctx);
-                #[cfg(all(unix, not(target_os = "macos")))]
-                tray::window(cc);
-                app.x.osdrag = osdrag::Sys::new(cc);
+                join_desktop(&mut app, cc);
             }
             apply_args(&mut app, &args, page, search);
             app.look(&cc.egui_ctx);
@@ -4550,9 +4651,29 @@ fn main() -> eframe::Result {
     // without a console the error would stay unseen
     #[cfg(windows)]
     if let Err(e) = &done {
-        sys::message("Twin Panel startet nicht", &e.to_string());
+        sys::message("Twin Panel startet nicht", &e.to_string(), true);
     }
     done
+}
+
+/// What other programs can do with the window: call it, find it in the tray, drag files out of it and into it.
+fn join_desktop(app: &mut App, cc: &eframe::CreationContext<'_>) {
+    #[cfg(all(unix, not(target_os = "macos")))]
+    bus::serve(app, &cc.egui_ctx);
+    #[cfg(all(unix, not(target_os = "macos")))]
+    tray::window(cc);
+    app.x.osdrag = osdrag::Sys::new(cc);
+}
+
+fn window_options(mut viewport: egui::ViewportBuilder, picture: bool) -> eframe::NativeOptions {
+    let mut options = eframe::NativeOptions::default();
+    #[cfg(windows)]
+    keys::watch_num_star(&mut options);
+    if picture {
+        (viewport, options) = picture_mode(viewport, options);
+    }
+    options.viewport = viewport;
+    options
 }
 
 fn run_window(options: impl Fn() -> eframe::NativeOptions, app: eframe::AppCreator<'_>) -> eframe::Result {
@@ -4566,7 +4687,7 @@ fn run_window(options: impl Fn() -> eframe::NativeOptions, app: eframe::AppCreat
 /// The window comes back at the size and place it had when the settings were saved (a place is not known everywhere).
 fn saved_position(viewport: egui::ViewportBuilder, conf: &str) -> egui::ViewportBuilder {
     let viewport = viewport.with_maximized(conf.lines().any(|l| l == "maxed=1"));
-    let Some([x, y, w, h]) = conf.lines().find_map(|l| extra::parse_pos(l.strip_prefix("pos=")?)) else {
+    let Some([x, y, w, h]) = conf.lines().find_map(|l| saved::parse_pos(l.strip_prefix("pos=")?)) else {
         return viewport;
     };
     // the screen it was on can be gone: `place_window` looks in the first frame, when the scale is known
@@ -4646,6 +4767,8 @@ mod e2e_ftp;
 #[cfg(all(test, unix, not(target_os = "macos")))]
 mod e2e_linux;
 #[cfg(test)]
+mod e2e_netz;
+#[cfg(test)]
 mod e2e_panels;
 #[cfg(test)]
 mod e2e_tools;
@@ -4664,6 +4787,29 @@ mod tests {
         assert_eq!(own_words(&text, true), format!("a.txt: {lost}\nb.txt: {lost}\nc.txt: strange"));
         assert_eq!(own_words("cut off (os error 5", false), "cut off");
         assert_eq!(own_words("nothing to do", true), "nothing to do");
+    }
+
+    #[test]
+    fn a_long_path_keeps_its_end_and_two_errors_stay_both() {
+        let mut r = e2e::Rig::new("path-end", &[]);
+        let p = r.ctx.layer_painter(egui::LayerId::background());
+        let wide = |s: &str| p.layout_no_wrap(s.to_string(), more::font(), RED).size().x;
+        let path = "f:\\Programme\\Zeug mit Äpfeln\\Quelle\\Letzter Ordner>";
+        assert_eq!(path_end(&p, path, wide(path) + 1.0), path);
+        for room in (20..wide(path) as usize).step_by(7) {
+            let end = path_end(&p, path, room as f32);
+            assert!(end.starts_with('…') && wide(&end) <= room as f32, "{room}: {end}");
+            assert!(path.ends_with(end.trim_start_matches('…')), "{room}: {end}");
+            // whole names, but for the last one
+            assert!(
+                end.starts_with("…\\") || "…Letzter Ordner>".ends_with(end.trim_start_matches('…')),
+                "{room}: {end}"
+            );
+        }
+        r.app.error("left");
+        r.app.error("right (os error 5)");
+        r.app.error("right (os error 5)");
+        assert_eq!(r.info().1, "left\n\nright");
     }
 
     /// Runs the real window code without a window: keys go in, files on disk come out.
@@ -4687,7 +4833,7 @@ mod tests {
                 focused: true,
                 ..Default::default()
             };
-            ctx.run_ui(input, |ui| eframe::App::ui(app, ui, &mut frame)).textures_delta.clear();
+            ctx.run_ui(input, |ui| e2e::frame(app, ui, &mut frame)).textures_delta.clear();
         };
         let key = |key: Key, shift: bool| {
             let modifiers = egui::Modifiers { shift, ..Default::default() };
@@ -4777,7 +4923,7 @@ mod tests {
                 focused: true,
                 ..Default::default()
             };
-            let mut out = ctx.run_ui(input, |ui| eframe::App::ui(app, ui, &mut frame));
+            let mut out = ctx.run_ui(input, |ui| e2e::frame(app, ui, &mut frame));
             out.textures_delta.clear();
             out.platform_output.accesskit_update.unwrap()
         };

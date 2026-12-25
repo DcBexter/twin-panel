@@ -1,8 +1,8 @@
 //! Archives in the window: the pack dialog, passwords, entering, testing and changing archives,
 //! and what the three packer pages of the settings mean for `pack`.
 use super::{
-    arcwin, cmds, conf, conf_data, egui, extra, fsops, mech, more, pack, preselect, tr, wire, App, Dlg, Job, Out, Path,
-    PathBuf, Tree, RED,
+    address, arcwin, cmds, conf, conf_data, egui, fsops, mech, more, names, pack, preselect, tr, watch, work, App, Dlg,
+    Job, Out, Path, PathBuf, Tree,
 };
 use crate::arcedit::Clash;
 use crate::raw::{self, At, Raw};
@@ -174,7 +174,7 @@ const PROGS: [&str; 8] = [
 
 /// What the settings say about archives. `rig`: see `pack::Conf::rig`.
 pub fn conf_of(s: &conf::Settings, rig: bool) -> pack::Conf {
-    let prog = |k: &str| wire::expand(s.get(k).trim());
+    let prog = |k: &str| address::expand(s.get(k).trim());
     let other_temp = s.get("zip.verzeichnis_fuer_temporaere") == "1";
     pack::Conf {
         progs: PROGS.map(prog),
@@ -515,9 +515,7 @@ fn pass_field(ui: &mut egui::Ui, de: bool, (arc, bad): (&Path, &str), text: &mut
     ui.set_width(420.0);
     more::title(ui, tr(de, "Passwort", "Password"));
     ui.add(egui::Label::new(arc.display().to_string()).truncate());
-    if !bad.is_empty() {
-        ui.colored_label(RED, bad);
-    }
+    more::wrong(ui, de, bad);
     ui.label(tr(de, "Passwort für dieses Archiv:", "Password for this archive:"));
     let te = ui.add(egui::TextEdit::singleline(text).password(true).desired_width(f32::INFINITY));
     if ui.memory(|m| m.focused().is_none()) {
@@ -534,7 +532,7 @@ fn pass_warning(ui: &mut egui::Ui, de: bool) {
         "The packer takes the password in its command line only. While it runs, other programs on this computer can \
          read it.",
     );
-    ui.colored_label(RED, text);
+    ui.colored_label(ui.visuals().error_fg_color, text);
 }
 
 /// The right column of the pack window: the compression level and the packer choice.
@@ -560,7 +558,7 @@ fn pack_right(ui: &mut egui::Ui, d: &mut Draft, de: bool, picked: &mut Option<us
             }
         });
         ui.label(tr(de, "* braucht externen Packer", "* needs external packer"));
-        *conf = ui.button(tr(de, "konfigurieren", "configure")).clicked();
+        *conf = ui.button(tr(de, "Konfigurieren", "Configure")).clicked();
     });
 }
 
@@ -603,7 +601,7 @@ fn unlisted(de: bool, conf: &pack::Conf, arc: PathBuf, typed: bool, e: io::Error
     let wrong = tr(de, "Das Passwort stimmt nicht.", "The password is wrong.");
     match e {
         e if pack::wants_pass(&e) => ask_pass(arc, if typed { wrong } else { "" }, f),
-        e if e.kind() == io::ErrorKind::Interrupted => extra::fail(e),
+        e if e.kind() == io::ErrorKind::Interrupted => work::fail(e),
         e if e.kind() == io::ErrorKind::NotFound => Out::Err(no_prog(de, package(conf.kind_at(&arc)), &e)),
         // a packer program does not say why it failed: with a password typed, that is the first guess
         e if typed => ask_pass(arc, &format!("{wrong}\n{e}"), f),
@@ -665,7 +663,7 @@ fn leaving(de: bool, mut gone: Gone, q: &[pack::Req]) -> Result<Gone, String> {
 }
 
 /// Entries that leave an archive: the archive, the folder in it, their names; and its state when they were read.
-pub type Gone = Option<(PathBuf, String, Vec<String>, extra::Stamp)>;
+pub type Gone = Option<(PathBuf, String, Vec<String>, watch::Stamp)>;
 
 impl App {
     pub fn pack_conf(&self) -> pack::Conf {
@@ -690,7 +688,7 @@ impl App {
         if pw.is_none() && pack::ready(&arc, &conf) {
             return self.arc_listed(arc, f);
         }
-        self.spawn(tr(de, "Archiv lesen", "Reading archive"), move |stop, note| {
+        self.spawn_reading(tr(de, "Archiv lesen", "Reading archive"), move |stop, note| {
             let wrong = tr(de, "Das Passwort stimmt nicht.", "The password is wrong.");
             if let Some(pw) = &pw {
                 if pack::ready(&arc, &conf) {
@@ -742,7 +740,7 @@ impl App {
             return;
         }
         // out of an archive: by way of the temp folder
-        let gone = (arc.clone(), pre, names.clone(), extra::stamp(&arc));
+        let gone = (arc.clone(), pre, names.clone(), watch::stamp(&arc));
         let list = names.clone();
         self.arc_carry(&names, move |app, tmp| app.pack_from(tmp, list, false, mv.then_some(gone)));
     }
@@ -756,7 +754,7 @@ impl App {
                 let here = &self.panels[self.active];
                 let from = here.zip.as_ref().map_or(&here.dir, |z| &z.0);
                 let stem = match names.as_slice() {
-                    [one] => mech::split_name(extra::leaf(one)).0.to_string(),
+                    [one] => mech::split_name(names::leaf(one)).0.to_string(),
                     _ => from.file_name().map(|n| n.text()).unwrap_or("archive".into()),
                 };
                 (self.panels[o].dir.at(stem_of(&stem).to_string() + ".zip"), None)
@@ -1049,7 +1047,7 @@ impl App {
         let conf = self.pack_conf();
         self.x.free = true;
         self.spawn(title, move |stop, note| {
-            extra::say(note, z.display());
+            work::say(note, z.display());
             let name = arcwin::shown(&z);
             let line = match pack::prepare(&z, &conf, stop, note).and_then(|_| fsops::test_zip(&z, stop)) {
                 Ok((n, bad)) if bad.is_empty() => {
@@ -1058,7 +1056,7 @@ impl App {
                 Ok((_, bad)) => {
                     format!("{name}: {} {}\n  {}\n", bad.len(), tr(de, "fehlerhaft:", "damaged:"), bad.join("\n  "))
                 }
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => return extra::fail(e),
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => return work::fail(e),
                 Err(e) if pack::wants_pass(&e) => {
                     let again = z.clone();
                     let go = move |app: &mut App| {
@@ -1136,7 +1134,7 @@ impl App {
             d.tree = None;
             if let Some(dir) = pick {
                 let (k, rest) = split_target(&d.target);
-                let to = dir.at(extra::leaf(rest));
+                let to = dir.at(names::leaf(rest));
                 d.target = format!("{}:{}", KINDS[k.unwrap_or(d.kind)].1, to.display());
             }
         }

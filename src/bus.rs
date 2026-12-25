@@ -64,7 +64,7 @@ pub fn serve(app: &mut App, ctx: &egui::Context) {
             Ok(())
         };
         if let Err(e) = open() {
-            super::wire::log(0, 1, &format!("D-Bus: {e}"));
+            super::oplog::log(0, 1, &format!("D-Bus: {e}"));
         }
     });
 }

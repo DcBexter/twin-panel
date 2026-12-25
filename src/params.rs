@@ -1,7 +1,7 @@
 //! What may stand behind a `cm_` command: a number, a name or switches such as `/T="d:\x\"G`, and several commands
 //! in a row, which run one after the other without holding up the window.
 use super::cmds::{self, Row, X};
-use super::{arcedit::Clash, arch, attrdlg, copydlg, extra, fsops, fsops::home, modes, sys, viewer};
+use super::{arcedit::Clash, arch, attrdlg, copydlg, fsops, fsops::home, modes, sys, tabs, viewer};
 use super::{egui, tr, App, Cmd, Dlg, HashMap, Path, PathBuf};
 use crate::raw::{self, At, Raw};
 use std::iter::Peekable;
@@ -339,7 +339,7 @@ impl App {
             if n > 1 {
                 app.tabs[i].iter_mut().for_each(|p| p.x.lock = 0);
             }
-            extra::close_other_tabs(app, i);
+            tabs::close_other_tabs(app, i);
         };
         if n < 3 {
             return close(self);
@@ -600,7 +600,7 @@ impl App {
             list = self.panels[self.active].cur().filter(|e| !e.is_dir).map(|e| e.name.clone()).into_iter().collect();
         }
         let Some(list) = self.made_names(list) else { return };
-        let like = sw(&s, 'T').map(|t| super::wire::expand(t.trim()));
+        let like = sw(&s, 'T').map(|t| super::address::expand(t.trim()));
         let make = like.is_some() || sw(&s, 'C').is_some();
         let verb = sw(&s, 'V').unwrap_or_default();
         let how = sw(&s, 'L').unwrap_or(if make && list.len() > 1 { "0" } else { "1" });
@@ -732,14 +732,24 @@ impl App {
         }
     }
 
-    /// The next waiting command, once the one before is through: no job, no window, no pause, no folder change left.
+    /// The next waiting command, once the one before is through: no job, no window, no pause, no folder change left, and
+    /// no list of the active side on its way.
     pub fn chain_next(&mut self, ctx: &egui::Context) {
         if self.x.chain.is_empty() {
-            self.x.chain_n = 0;
+            (self.x.chain_n, self.x.chain_at) = (0, None);
             return;
         }
         let busy = self.job.is_some() || self.busy.is_some() || self.go.is_some() || self.drive_to.is_some();
         if busy || !self.todo.is_empty() || !matches!(self.dlg, Dlg::None) {
+            return;
+        }
+        // the person went elsewhere, or the folder is gone: the rest was not meant for what is shown now
+        let here = (self.active, self.panels[self.active].spot());
+        if self.x.chain_at.take().is_some_and(|at| at != here) {
+            return self.x.chain.clear();
+        }
+        if self.x.watch.reads(self.active) {
+            self.x.chain_at = Some(here);
             return;
         }
         if let Some(rest) = self.x.wake.map(|w| w.saturating_duration_since(Instant::now())).filter(|d| !d.is_zero()) {

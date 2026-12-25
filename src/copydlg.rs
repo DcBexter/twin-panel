@@ -1,8 +1,8 @@
 //! The windows for copying, moving, linking, unpacking and deleting, and the background transfers.
 use super::{
-    conf, egui, extra, form, fsops, mech, more, overask,
+    conf, egui, form, fsops, mech, more, names, overask,
     params::{sw, sw_on},
-    preselect, sys, tr, App, Dlg, Out, Path, PathBuf,
+    preselect, sys, tr, watch, work, App, Dlg, Out, Path, PathBuf,
 };
 use crate::more::Tip as _;
 use crate::raw::{At, Raw};
@@ -255,7 +255,7 @@ impl CopyWin {
     pub fn heading(&self, de: bool) -> String {
         let one = self.names.len() == 1;
         let n = self.names.len();
-        let name = self.names.first().map(|s| extra::leaf(s)).unwrap_or_default();
+        let name = self.names.first().map(|s| names::leaf(s)).unwrap_or_default();
         match (self.kind, one) {
             (Kind::Copy, true) => format!("{} \"{name}\" {}", tr(de, "Kopieren von", "Copy"), tr(de, "nach", "to")),
             (Kind::Copy, false) => format!(
@@ -289,9 +289,9 @@ impl CopyWin {
     fn own_target(&self) -> String {
         let one = self.names.len() == 1;
         let to = if one && self.kind == Kind::Link {
-            lnk(self.to.at(extra::leaf(&self.names[0])))
+            lnk(self.to.at(names::leaf(&self.names[0])))
         } else if one && !self.single_dir {
-            self.to.at(extra::leaf(&self.names[0]))
+            self.to.at(names::leaf(&self.names[0]))
         } else {
             self.to.join("*.*")
         };
@@ -443,7 +443,7 @@ fn initial_target(app: &App, win: &CopyWin, a: usize, remote: Option<(String, St
             format!("{}{host}{}/", if host.starts_with("ftps://") { "" } else { "ftp://" }, path.trim_end_matches('/'))
         }
         None if win.kind == Kind::Link => win.targets(&app.set).first().cloned().unwrap_or_default(),
-        None if win.names.len() == 1 && !win.single_dir && !folder_only => win.to.at(extra::leaf(&win.names[0])).text(),
+        None if win.names.len() == 1 && !win.single_dir && !folder_only => win.to.at(names::leaf(&win.names[0])).text(),
         // a download from a server: the folder itself, as it always was
         None if app.panels[a].remote.is_some() => format!("{}{}", win.to.display(), std::path::MAIN_SEPARATOR),
         None => win.to.join("*.*").text(),
@@ -505,7 +505,7 @@ impl CopyWin {
     /// A mask in the last name ("*.bak") renames each copy; its folder part is the target. The name itself is
     /// no mask, whatever letters it has.
     fn split_mask(&self, t: String) -> (String, Option<String>) {
-        let own = self.names.len() == 1 && Path::new(&t).ends_with(extra::leaf(&self.names[0]));
+        let own = self.names.len() == 1 && Path::new(&t).ends_with(names::leaf(&self.names[0]));
         match target_mask(&t).filter(|_| !own) {
             Some((base, m)) => (base.to_string(), Some(m.to_string())),
             None => (t, None),
@@ -533,7 +533,7 @@ impl CopyWin {
         let mut items = Vec::new();
         for f in &folders {
             for n in &self.names {
-                let leaf = extra::leaf(n);
+                let leaf = names::leaf(n);
                 let name = mask.map_or_else(|| leaf.to_string(), |m| apply_mask(m, leaf));
                 let to = f.at(if relative { n.as_str() } else { name.as_str() });
                 items.push((self.from.at(n), to));
@@ -549,7 +549,7 @@ impl CopyWin {
         let paths = !self.branch || self.relative;
         let plan = fsops::Plan { over: self.over as u8, only: only_of(&self.only), paths, ..Default::default() };
         let title = tr(app.de, "Kopieren", "Copy");
-        let was = extra::stamp(zip);
+        let was = watch::stamp(zip);
         match fsops::Job::unpack_plan(title, zip, pre, Some(self.names.as_slice()), &dst, plan) {
             Ok(j) if self.kind == Kind::Move => {
                 // what came out whole leaves the archive
@@ -662,7 +662,7 @@ impl form::Tool for CopyWin {
                 tr(de, "Datei(en)", "file(s)"),
                 tr(de, "Ordner", "folder(s)")
             ),
-            None => tr(de, "wird gezählt ...", "counting ...").into(),
+            None => tr(de, "wird gezählt...", "counting...").into(),
         };
         let view = CopyView {
             de,
@@ -1457,7 +1457,7 @@ fn transfer_controls(ui: &mut egui::Ui, de: bool, q: &mut Queues, pick: &mut Pic
             pick.move_to = Some(1);
         }
         let label = if *q.pause { tr(de, "Fortsetzen", "Resume") } else { tr(de, "Pause", "Pause") };
-        let pausable = queue_controls || q.checks.iter().any(extra::queued);
+        let pausable = queue_controls || q.checks.iter().any(work::queued);
         if ui.add_enabled(pausable, egui::Button::new(label)).clicked() {
             *q.pause ^= true;
         }
@@ -1796,6 +1796,8 @@ mod tests {
             // the name is taken as it is, without an ending
             assert_eq!(w.target, r.base.join("to/a.txt").display().to_string());
             (w.how, w.target) = (how, r.base.join("to").join(name).display().to_string());
+            // Enter counts once the window has been drawn
+            r.settle();
             r.key(egui::Key::Enter, NONE);
             r.wait();
             assert_eq!(r.read(&format!("to/{name}")), "a");

@@ -243,9 +243,9 @@ fn small_pictures_and_fast_lists_come_from_the_desktop() {
     assert!(thumbs::system(&r.p("sub/b.txt"), 64).is_none());
     // the list of plocate: what lies below the folder; a name that would be a pattern goes the usual way
     let list = script(&r, "xdg/bin/plocate", "#!/bin/sh\n[ \"$1\" = -- ] && echo \"${2}b.txt\"\n");
-    let found = ops::located(Path::new(&list), &r.p("sub")).unwrap();
+    let found = fastsearch::located(Path::new(&list), &r.p("sub")).unwrap();
     assert_eq!(String::from_utf8(found).unwrap().trim(), r.p("sub/b.txt").display().to_string());
-    assert!(ops::located(Path::new(&list), Path::new("/a[b]")).is_err());
+    assert!(fastsearch::located(Path::new(&list), Path::new("/a[b]")).is_err());
     r.settle();
 }
 

@@ -1,7 +1,7 @@
 //! The built-in viewer: text, bytes, hex, pictures and HTML as text; search, marking, code pages.
 use super::{
-    conf, egui, fsops, more, sys, tools, tr, vec2, views, App, Color32, Dlg, FontId, Key, Path, PathBuf, Rect, Sense,
-    Stroke, VIEW_MAX,
+    conf, egui, fsops, ftptemp, more, sys, tools, tr, vec2, views, App, Color32, Dlg, FontId, Key, Path, PathBuf, Rect,
+    Sense, Stroke, VIEW_MAX,
 };
 use crate::more::Tip as _;
 use crate::raw::{At, Raw};
@@ -1397,7 +1397,7 @@ impl Viewer {
             let (tx, rx) = mpsc::channel();
             std::thread::spawn(move || tx.send(src.write_to(&to)));
             self.saving = Some(rx);
-            self.note = tr(de, "Wird gespeichert …", "Saving …").into();
+            self.note = tr(de, "Wird gespeichert...", "Saving...").into();
         }
     }
 
@@ -1406,7 +1406,7 @@ impl Viewer {
         match &self.list[self.at] {
             Src::File(p) => Ok(p.clone()),
             src => {
-                let p = temp_file(&self.title, b"")?;
+                let p = ftptemp::hand_out(&file_name(Path::new(&self.title)), b"")?;
                 src.write_to(&p).map(|_| p)
             }
         }
@@ -1598,7 +1598,7 @@ impl Viewer {
             self.menu_entry(ui, de, acts, &label, "", Act::Cp(cp));
         }
         ui.separator();
-        self.menu_entry(ui, de, acts, tr(de, "Nummer eingeben …", "Type a number …"), "", Act::CpAsk);
+        self.menu_entry(ui, de, acts, tr(de, "Nummer eingeben...", "Type a number..."), "", Act::CpAsk);
     }
 
     /// The short help of the keys.
@@ -1935,7 +1935,7 @@ impl App {
                 // the mark in front tells every program that the letters are UTF-8
                 let text = format!("\u{feff}{}", v.selected(false));
                 v.note = told(
-                    temp_file("text.txt", text.as_bytes()).and_then(|p| fsops::print(&p)),
+                    ftptemp::hand_out("text.txt", text.as_bytes()).and_then(|p| fsops::print(&p)),
                     tr(de, "An den Drucker gegeben.", "Sent to the printer."),
                 )
             }
@@ -2008,14 +2008,6 @@ fn mode_asked(v: &mut Viewer, m: u8, de: bool) {
     }
 }
 
-/// A new file in the temp folder that ends in `name`, with `content`. It stays there: a printer reads it later.
-fn temp_file(name: &str, content: &[u8]) -> io::Result<PathBuf> {
-    let end = format!("-{}", file_name(Path::new(name)));
-    let mut f = tempfile::Builder::new().prefix("twin-panel-").suffix(&end).tempfile()?;
-    io::Write::write_all(&mut f, content)?;
-    f.keep().map(|k| k.1).map_err(|e| e.error)
-}
-
 impl Src {
     fn name(&self) -> String {
         match self {
@@ -2042,7 +2034,7 @@ impl Src {
             Src::Zip(z, n) => io::Write::write_all(&mut f, &fsops::read_head(z, Some(n.as_str()), u64::MAX)?)?,
             Src::Mem(_, b, _) => io::Write::write_all(&mut f, b)?,
         }
-        f.persist(to).map(|_| ()).map_err(|e| e.error)
+        fsops::persist(f.into_temp_path(), to)
     }
 }
 
@@ -2345,9 +2337,12 @@ mod tests {
         v.save(p.clone(), true);
         assert_eq!(std::fs::read(&p).unwrap(), b"eins");
         assert_eq!(v.on_disk().unwrap(), p);
-        let t = temp_file("x/../../c.txt", b"zwei").unwrap();
-        assert_eq!((t.parent(), std::fs::read(&t).unwrap()), (Some(std::env::temp_dir().as_path()), b"zwei".to_vec()));
-        std::fs::remove_file(t).unwrap();
+        // what is no file on the disk lies in a folder of its own, which a later start takes away
+        (v.list[0], v.title) = (Src::Mem("c.txt".into(), b"zwei".to_vec(), false), "x/../../c.txt".into());
+        let t = v.on_disk().unwrap();
+        assert_eq!((t.file_name(), std::fs::read(&t).unwrap()), (Some("c.txt".as_ref()), b"zwei".to_vec()));
+        assert_eq!(t.parent().and_then(Path::parent), Some(std::env::temp_dir().as_path()));
+        std::fs::remove_dir_all(t.parent().unwrap()).unwrap();
         assert_eq!(std::fs::read_dir(d.path()).unwrap().count(), 2);
     }
 

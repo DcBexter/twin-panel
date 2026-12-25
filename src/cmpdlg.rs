@@ -1,6 +1,6 @@
 //! The window that compares two files by content ("Inhalte vergleichen"): the lines side by side with
 //! the differences marked, a binary view, editing with a safe save, and a set of options.
-use super::{find, form, ftpdlg, pack, sys, tr, App, Dlg, Path, PathBuf};
+use super::{find, form, fsops, ftpdlg, own_words, pack, sys, tr, App, Dlg, Path, PathBuf};
 use crate::more;
 use crate::more::Tip as _;
 use crate::place::{at, Place};
@@ -197,7 +197,7 @@ fn write_safe(path: &Path, bytes: &[u8]) -> io::Result<()> {
     tmp.as_file().sync_all()?;
     let tmp = tmp.into_temp_path();
     sys::copy_acl(&path, &tmp)?;
-    tmp.persist(&path).map_err(|e| e.error)
+    fsops::persist(tmp, &path)
 }
 
 /// Whether two rows differ under the options.
@@ -460,7 +460,7 @@ fn pal(ui: &egui::Ui) -> Pal {
         same_back: more::other(14),
         diff: more::other(9).unwrap_or(ui.visuals().error_fg_color),
         // look: stands out from the lines that are equal
-        diff_back: more::other(15).unwrap_or(if dark { Color32::from_gray(70) } else { Color32::from_gray(222) }),
+        diff_back: more::other(15).unwrap_or(if dark { Color32::from_gray(50) } else { Color32::from_gray(222) }),
     }
 }
 
@@ -944,7 +944,7 @@ impl Cmp {
         self.typing = None;
         self.fresh = true;
         self.dirty = [false; 2];
-        self.status = tr(de, "Vergleiche ...", "Comparing ...").into();
+        self.status = tr(de, "Vergleiche...", "Comparing...").into();
         self.spawn(Src::Disk(self.src.clone(), self.enc, bin));
     }
 
@@ -2026,7 +2026,11 @@ impl Cmp {
         let idle = self.work.is_none();
         let (mut copy_from, mut undo, mut stop, mut close) = (None, false, false, false);
         ui.horizontal(|ui| {
-            ui.label(if self.status.is_empty() { tr(de, "Bereit", "Ready").to_string() } else { self.status.clone() });
+            ui.label(if self.status.is_empty() {
+                tr(de, "Bereit", "Ready").into()
+            } else {
+                own_words(&self.status, de)
+            });
             if !idle {
                 ui.add(egui::ProgressBar::new(0.0).animate(true).corner_radius(3.0).desired_width(160.0));
                 stop = more::push(ui, tr(de, "Abbrechen", "Cancel"));

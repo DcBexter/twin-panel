@@ -1,11 +1,11 @@
 //! What a person may type as a place: folders with variables, "~" or a file pattern, archives and folders in them,
 //! network and server addresses.
-use super::{fsops, ftpdlg, wire, App, Panel, Path, PathBuf};
+use super::{fsops, ftpdlg, App, Panel, Path, PathBuf};
 use crate::raw::{self, At, Raw};
 
 /// A typed folder: variables and a leading ~ (the home folder) are expanded; a relative one is taken from `dir`.
 pub fn typed_path(dir: &Path, text: &str) -> PathBuf {
-    let t = wire::expand(text.trim().trim_matches('"'));
+    let t = expand(text.trim().trim_matches('"'));
     // a share as other programs write it
     let t = match t.strip_prefix("smb://").filter(|_| cfg!(windows)) {
         Some(share) => format!("\\\\{}", share.replace('/', "\\")),
@@ -111,10 +111,14 @@ impl App {
 
     /// Side `i` shows the files of the folder `up` that fit the pattern `name`.
     fn open_pattern(&mut self, i: usize, up: PathBuf, name: String) {
+        let again = (up.clone(), name.clone());
+        if self.waits_for(&up, move |app| app.open_pattern(i, again.0, again.1)) {
+            return;
+        }
         self.goto(i, up.clone(), None, None);
         if self.panels[i].dir == up {
             self.panels[i].x.filter = if matches!(name.as_str(), "*" | "*.*") { String::new() } else { name };
-            self.reload();
+            self.reread(i, false);
         }
     }
 }
@@ -134,6 +138,34 @@ fn plain(p: &Path) -> PathBuf {
     out
 }
 
+/// "%NAME%" becomes the environment variable of that name; unknown names stay as they are.
+pub fn expand(s: &str) -> String {
+    let (mut out, mut rest) = (String::new(), s);
+    while let Some((head, tail)) = rest.split_once('%') {
+        out += head;
+        let var = tail.split_once('%').and_then(|(name, after)| {
+            let temp = name.eq_ignore_ascii_case("TEMP") || name.eq_ignore_ascii_case("TMP");
+            std::env::var(name)
+                .ok()
+                .or_else(|| {
+                    temp.then(|| std::env::temp_dir().to_string_lossy().trim_end_matches(['\\', '/']).to_string())
+                })
+                .map(|v| (v, after))
+        });
+        match var {
+            Some((v, after)) => {
+                out += &v;
+                rest = after;
+            }
+            None => {
+                out.push('%');
+                rest = tail;
+            }
+        }
+    }
+    out + rest
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -146,5 +178,13 @@ mod tests {
         assert_eq!(typed_path(&dir, "~x"), dir.join("~x"), "a name that begins with ~ is a name");
         assert!(is_address("FTP://host/x") && !is_address("c:\\ftp"));
         assert_eq!(plain(Path::new("/a/z.zip/x/../y")), Path::new("/a/z.zip/y"));
+    }
+
+    #[test]
+    fn variables_in_paths() {
+        std::env::set_var("TWIN_PANEL_T", "v");
+        assert_eq!(expand("a%TWIN_PANEL_T%b%"), "avb%");
+        assert_eq!(expand("100% %NO_SUCH_VAR_HERE%"), "100% %NO_SUCH_VAR_HERE%");
+        assert!(!expand("%TEMP%").contains('%'));
     }
 }

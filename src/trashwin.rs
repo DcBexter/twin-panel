@@ -141,9 +141,7 @@ impl form::Tool for Win {
             let ready = self.work.is_none();
             self.head(ui, ready, de);
             self.rows(ui);
-            if !self.note.is_empty() {
-                ui.colored_label(ui.visuals().error_fg_color, self.note.as_str());
-            }
+            more::wrong(ui, de, &self.note);
             if let Some(all) = self.ask {
                 return self.sure(ui, all, de);
             }
@@ -157,7 +155,7 @@ impl Win {
     /// Above the list: what is going on, or the box that ticks all.
     fn head(&mut self, ui: &mut egui::Ui, ready: bool, de: bool) {
         if !ready {
-            ui.label(tr(de, "Einen Moment …", "One moment …"));
+            ui.label(tr(de, "Einen Moment...", "One moment..."));
         } else if self.items.is_empty() {
             ui.label(tr(de, "Der Papierkorb ist leer.", "The trash is empty."));
         } else {
@@ -174,10 +172,10 @@ impl Win {
         if more::push_if(ui, some, tr(de, "Wiederherstellen", "Restore")) {
             self.start(Act::Restore, self.chosen(false));
         }
-        if more::push_if(ui, some, tr(de, "Löschen …", "Delete …")) {
+        if more::push_if(ui, some, tr(de, "Löschen...", "Delete...")) {
             self.ask = Some(false);
         }
-        if more::push_if(ui, ready && !self.items.is_empty(), tr(de, "Papierkorb leeren …", "Empty trash …")) {
+        if more::push_if(ui, ready && !self.items.is_empty(), tr(de, "Papierkorb leeren...", "Empty trash...")) {
             self.ask = Some(true);
         }
         more::push(ui, tr(de, "Schließen", "Close"))

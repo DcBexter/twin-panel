@@ -1,9 +1,9 @@
 //! The settings: the store behind them, and the window that lays out the tables of conf_data.rs.
 use super::conf_data::{Ctl, Kind, Page, Place, COLORS_DE, DEFAULTS, PAGES};
 use super::{
-    arch, chevron, confx, ctl, egui, icon, mech, modes, more, rgb, thumbs, tools, tr, vec2, wire, wired, Align2, App,
-    Arc, Cmd, Color32, Dlg, FontId, HashMap, Key, ListOpts, Opts, Ordering, Panel, Rect, Sense, Stroke, StrokeKind,
-    UiBuilder, RED,
+    address, arch, chevron, confpages, ctl, egui, filter, icon, keys, locale, mech, modes, more, oplog, rgb, thumbs,
+    tools, tr, vec2, Align2, App, Arc, Cmd, Color32, Dlg, FontId, HashMap, Key, ListOpts, Opts, Ordering, Panel, Rect,
+    Sense, Stroke, StrokeKind, UiBuilder, RED,
 };
 use crate::more::Tip as _;
 use crate::raw::{At, Raw};
@@ -216,7 +216,7 @@ pub fn look(s: &Settings) -> Look {
 pub fn opts(s: &Settings) -> Opts {
     let editor = s.get("viewer.editor").trim();
     let viewer = s.get("viewer.extern").trim();
-    let sys = wire::sys_fmt();
+    let sys = locale::sys_fmt();
     // a separator field: its first character; empty or "<Standard>" = what the system uses
     let sep = |k: &str, d: char| s.get(k).trim().chars().next().filter(|c| *c != '<').unwrap_or(d);
     let num = |k: &str, lo: usize, hi: usize| s.num(k, lo, hi);
@@ -317,8 +317,8 @@ pub fn opts(s: &Settings) -> Opts {
         quick: num("schnellsuche.schnelle_suche_im", 0, 4) as u8,
         quick_begin: s.on("schnellsuche.am_anfang_name"),
         quick_end: s.on("schnellsuche.am_ende_letztes"),
-        log: s.on("log.erzeuge_eine_logdatei").then(|| wire::LogConf {
-            file: wire::expand(s.get("log.datei").trim()).into(),
+        log: s.on("log.erzeuge_eine_logdatei").then(|| oplog::LogConf {
+            file: address::expand(s.get("log.datei").trim()).into(),
             kinds: [
                 s.on("log.kopieren_verschieben_verknue"),
                 s.on("log.loeschen"),
@@ -343,7 +343,8 @@ pub fn opts(s: &Settings) -> Opts {
 /// thumbnails out of the person's own store.
 pub fn opts_of(s: &Settings, rig: bool) -> Opts {
     let mut o = opts(s);
-    if rig && !std::path::Path::new(&wire::expand(s.get("miniatur.datenbank").trim())).starts_with(std::env::temp_dir())
+    if rig
+        && !std::path::Path::new(&address::expand(s.get("miniatur.datenbank").trim())).starts_with(std::env::temp_dir())
     {
         o.th.store = None;
     }
@@ -359,7 +360,7 @@ pub fn list_opts(s: &Settings) -> ListOpts {
         root_parent: s.on("ansicht.zeige_vaterverzeichnis_auch"),
         method: s.num("ansicht.sortiermethode", 0, 3) as u8,
         dirs_like: s.get("ansicht.sortieren_von_verzeichnissen") == "1",
-        ignore: if s.on("ignorier.folgende_dateien_und") { wired::ignore_lines(s) } else { vec![] },
+        ignore: if s.on("ignorier.folgende_dateien_und") { filter::ignore_lines(s) } else { vec![] },
         margin: if s.on("operation.extra_zeilen_unterhalb") { s.num("operation.extra_zeilen", 0, 99) } else { 0 },
         views: modes::parse(s),
         saved: super::find::saved(s),
@@ -510,7 +511,7 @@ pub struct Win {
     /// the picked row in the lists of column sets, view modes and rules
     pub sel: [usize; 3],
     /// a small window in front of this one
-    pub front: Option<confx::Front>,
+    pub front: Option<confpages::Front>,
     /// what is searched for; empty = the list shows the pages
     find: String,
     /// the hit shown: its place among the hits, and the control its row on the page begins with
@@ -535,7 +536,7 @@ fn rows(pg: &'static Page) -> impl Iterator<Item = (usize, &'static [Ctl])> {
     pg.ctls.chunk_by(|_, c| c.place == Place::Next).filter_map(move |row| {
         let first = j;
         j += row.len();
-        (!row.iter().any(|c| wired::elsewhere(c.key))).then_some((first, row))
+        (!row.iter().any(|c| confpages::elsewhere(c.key))).then_some((first, row))
     })
 }
 
@@ -554,7 +555,7 @@ fn hits(find: &str, de: bool) -> Vec<Hit> {
         }
         let mut head = "";
         for (j, row) in rows(pg) {
-            // "Browse …" stands behind every file and folder
+            // "Browse..." stands behind every file and folder
             let own = || row.iter().filter(|c| !c.key.contains("pick_"));
             let texts: Vec<&str> = own().map(|c| tr(de, c.de, c.en)).filter(|t| !t.is_empty()).collect();
             if row[0].kind == Kind::Head {
@@ -616,9 +617,10 @@ fn head_row(ui: &mut egui::Ui, c: &Ctl, first: bool, de: bool) {
 fn page_row(ui: &mut egui::Ui, n: usize, name: &str, here: bool) -> bool {
     let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 18.0), Sense::hover());
     let resp = ctl(ui, row, ("page", n), Sense::click(), egui::Role::TreeItem, name);
-    let ink = if here { ui.visuals().selection.stroke.color } else { more::pal().ink };
+    let look = look::pal(ui);
+    let ink = if here { look.on_accent } else { more::pal().ink };
     if here || resp.hovered() {
-        let fill = if here { ui.visuals().selection.bg_fill } else { more::pal().hot };
+        let fill = if here { look.accent } else { more::pal().hot };
         ui.painter().rect_filled(row, 4.0, fill);
     }
     let text = egui::WidgetText::from(egui::RichText::new(name).font(small()).color(ink));
@@ -656,7 +658,7 @@ impl Win {
     }
 
     fn val(&self, key: &str) -> String {
-        if let Some(v) = self.own_val(key).or_else(|| self.wired_val(key)) {
+        if let Some(v) = self.own_val(key).or_else(|| self.form_val(key)) {
             v
         } else if key == OTHER {
             let n = self.set.get("farben.andere");
@@ -672,7 +674,7 @@ impl Win {
             return self.set.set_free(key, &v);
         }
         self.put_raw(key, v.clone());
-        self.wired_put(key, &v);
+        self.value_changed(key, &v);
     }
 
     fn put_raw(&mut self, key: &str, v: String) {
@@ -888,7 +890,7 @@ impl Win {
                 }
                 if self.hit.is_some_and(|h| h.1 == j) {
                     let r = Rect::from_min_max(from, egui::pos2(ui.max_rect().right(), ui.min_rect().bottom()));
-                    let fill = ui.visuals().selection.bg_fill.gamma_multiply(0.25);
+                    let fill = look::pal(ui).accent.gamma_multiply(0.25);
                     ui.painter().set(back, egui::Shape::rect_filled(r, 4.0, fill));
                     if std::mem::take(&mut self.jump) {
                         ui.scroll_to_rect(r, Some(egui::Align::Center));
@@ -942,7 +944,7 @@ impl Win {
                 let w = wide[n].unwrap_or(share.clamp(SHARE, if tall(c) { 2000.0 } else { 420.0 })).min(room);
                 let (r, _) = ui.allocate_exact_size(vec2(w, self.height(ui, c, w, de)), Sense::hover());
                 // a setting that cannot work here is greyed and says why under the mouse
-                let why = wired::limit(c.key, de);
+                let why = confpages::limit(c.key, de);
                 let on = why.is_none() && self.usable_in(row, n);
                 let name = row[..n].iter().rev().map(|k| tr(de, k.de, k.en)).find(|t| !t.is_empty()).unwrap_or("");
                 self.draw_kind(ui, cv, c, &Slot { r, id: (self.page, j + n), on, de, name }, act);
@@ -1021,7 +1023,7 @@ impl Win {
         // text field with a list of ready-made values; kept as the German entry, shown in the window's language
         let (from, to) = if sl.de { (c.items_de, c.items_de) } else { (c.items_de, c.items_en) };
         let mut s = swap(&self.val(c.key), from, to).to_string();
-        let own = self.wired_items(c.key);
+        let own = self.form_items(c.key);
         let list: Vec<&str> = own.as_ref().map_or(to.split('|').collect(), |o| o.iter().map(String::as_str).collect());
         let mut ui = cell(ui, sl.r, sl.id, sl.on);
         let field = egui::TextEdit::singleline(&mut s).char_limit(2000).align(egui::Align2::LEFT_CENTER);
@@ -1119,7 +1121,7 @@ impl Win {
         let field = egui::TextEdit::singleline(&mut s)
             .char_limit(2000)
             .align(egui::Align2::LEFT_CENTER)
-            .hint_text(Win::wired_hint(c.key, sl.de));
+            .hint_text(Win::form_hint(c.key, sl.de));
         let field = cell(ui, sl.r, sl.id, sl.on).add_sized(sl.r.size(), field);
         more::describe(&field, sl.name);
         if field.changed() {
@@ -1177,15 +1179,20 @@ impl Win {
             b = b.disabled();
         }
         let mut ui = ui.new_child(b);
-        let mut changed = false;
+        let (mut changed, mut focus) = (false, false);
         egui::ScrollArea::vertical().show(&mut ui, |ui| {
             let field = egui::TextEdit::multiline(&mut s)
                 .char_limit(8000)
                 .frame(egui::Frame::NONE)
                 .desired_width(r.width() - 20.0)
                 .desired_rows(21);
-            changed = ui.add(field).changed();
+            let te = ui.add(field);
+            (changed, focus) = (te.changed(), te.has_focus());
         });
+        if focus {
+            // the frame is drawn here, not by the field
+            cv.p.rect_stroke(r, 0.0, ui.visuals().selection.stroke, StrokeKind::Inside);
+        }
         if changed {
             self.set.set(c.key, s);
         }
@@ -1327,15 +1334,12 @@ struct Slot {
     name: &'static str,
 }
 
-/// The toolkit's look for the window: white fields with a thin edge, blue under the mouse.
+/// The toolkit's look for the window: white fields with a thin edge.
 fn toolkit_look(ui: &mut egui::Ui, white: Color32) {
     for f in ui.style_mut().text_styles.values_mut() {
         *f = small();
     }
-    let v = ui.visuals_mut();
-    v.text_edit_bg_color = Some(white);
-    let look = look::pal_of(egui::Theme::from_dark_mode(v.dark_mode));
-    (v.selection.bg_fill, v.selection.stroke) = (look.accent, Stroke::new(1.0, look.on_accent));
+    ui.visuals_mut().text_edit_bg_color = Some(white);
 }
 
 /// Background and text colour of list row `n`.
@@ -1356,11 +1360,11 @@ impl App {
         let mut s = self.set.clone();
         s.set(LANG, if self.de { "1" } else { "0" });
         s.set(HIDDEN, if self.hidden { "1" } else { "0" });
-        wired::form_clear(&mut s);
+        keys::form_clear(&mut s);
         let mut win = Win::new(s, page_of(page));
         // the ignore list shows what its file holds
         let file = win.set.get("ignorier.datei").to_string();
-        win.wired_put("ignorier.datei", &file);
+        win.value_changed("ignorier.datei", &file);
         win.applied();
         let px = &self.panels[self.active].x;
         (win.sel[0], win.sel[1]) = (px.cols, px.vmode);
@@ -1370,7 +1374,7 @@ impl App {
     /// OK or Apply: the window's copy becomes what the program works with.
     pub fn conf_apply(&mut self, set: &Settings) {
         let mut s = set.clone();
-        self.wired_apply(&mut s);
+        self.settings_apply(&mut s);
         self.de = s.get(LANG) == "1";
         super::update::set_german(self.de);
         self.hidden = s.on(HIDDEN);
@@ -1387,11 +1391,11 @@ impl App {
     /// The settings were read or changed: everything that works from them gets the new values.
     pub fn opts_changed(&mut self) {
         self.opts = opts_of(&self.set, self.shot.is_some());
-        wire::log_set(self.opts.log.clone());
+        oplog::log_set(self.opts.log.clone());
         #[cfg(all(unix, not(target_os = "macos")))]
         super::lnx::set_terminal(self.set.get("viewer.terminal"));
         tools::HOUR_OFF.store(self.opts.hour_diff, Ordering::Relaxed);
-        self.wired_changed();
+        self.settings_changed();
         let mut list = list_opts(&self.set);
         // what was found in files stays known
         list.looks = self.panels[0].list.looks.clone();
@@ -1415,7 +1419,7 @@ impl App {
         let (group, name) = key.split_once('.').unwrap_or((key, ""));
         let field = name.strip_prefix("pick_").map(|f| format!("{group}.{f}"));
         win.note.clear();
-        if let Some(close) = self.wired_conf_push(win, key) {
+        if let Some(close) = self.push_in_program(win, key) {
             return close;
         }
         let pan = &self.panels[self.active];
@@ -1455,7 +1459,7 @@ impl App {
             }
             _ => match field.filter(|f| slot(f).is_some()) {
                 // the file chooser starts where the field points, or in the folder of the active panel
-                Some(f) => win.front = Some(confx::Front::file(&f, win.set.get(&f), &pan.dir)),
+                Some(f) => win.front = Some(confpages::Front::file(&f, win.set.get(&f), &pan.dir)),
                 None => {
                     win.note = tr(
                         de,
@@ -1530,7 +1534,7 @@ mod tests {
         assert!(!s.on("layout.buttonbar"));
         assert_eq!(s.num("format.groesse_liste", 0, 9), 9);
         assert_eq!(s.color("farben.text"), Some(rgb(16, 32, 48)));
-        assert_eq!(s.color("farben.hinter"), Some(RED));
+        assert_eq!(s.color("farben.hinter"), Some(rgb(255, 0, 0)));
         assert_eq!(s.other(21), Some(rgb(0, 255, 0)));
         assert_eq!(s.other(1), Some(rgb(0, 128, 0)));
         assert_eq!(s.other(2), None);
@@ -1586,7 +1590,7 @@ mod tests {
     fn the_rows_end_within_a_narrow_window() {
         let mut r = Rig::plain("conf-narrow", &[]);
         r.size = vec2(700.0, 500.0);
-        for (page, last) in [("farben", "Mischen …"), ("diverses", "Vorhandene …")] {
+        for (page, last) in [("farben", "Mischen..."), ("diverses", "Vorhandene...")] {
             open(&mut r, page);
             let all = r.all(Role::Button, last);
             assert!(!all.is_empty(), "{page}");
@@ -1622,7 +1626,7 @@ mod tests {
     fn a_row_too_wide_for_the_window_goes_on_in_the_next_line() {
         let mut r = Rig::plain("conf-wrap", &[]);
         r.dpi("192");
-        for (page, last) in [("spalten", "Löschen"), ("modus", "Ansicht löschen …"), ("log", "Suchen …")] {
+        for (page, last) in [("spalten", "Löschen"), ("modus", "Ansicht löschen..."), ("log", "Suchen...")] {
             open(&mut r, page);
             let edge = r.ctx.memory(|m| m.area_rect(egui::Id::unique("options"))).unwrap().right();
             // greyed buttons count as well

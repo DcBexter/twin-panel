@@ -4,8 +4,8 @@
 //! `plan` only reads and sorts by area; `App::import_apply` saves a copy of the own settings first and then takes
 //! the areas ticked. What has no counterpart here is named in the report at the end.
 use super::{
-    bars, cmds, conf_path, drive_name, drivelist, egui, extra, favs, find, form, ftp, ftpdlg, more, props, renamer,
-    startargs, tools, tr, wire, wired, App, Dlg, HashMap, Out, Path, PathBuf,
+    address, bars, cmds, conf_path, drive_name, drivelist, egui, favs, find, form, ftp, ftpdlg, keys, more, props,
+    renamer, saved, startargs, tools, tr, App, Dlg, HashMap, Out, Path, PathBuf,
 };
 use crate::raw::At;
 use rust_bausteine::look::step;
@@ -165,7 +165,7 @@ impl Places {
     }
 
     fn file(&self, name: &str) -> PathBuf {
-        let p = PathBuf::from(wire::expand(&self.put(name.trim().trim_matches('"'))));
+        let p = PathBuf::from(address::expand(&self.put(name.trim().trim_matches('"'))));
         if p.is_absolute() {
             p
         } else {
@@ -233,9 +233,9 @@ fn places() -> Vec<PathBuf> {
     let env = |k: &str| std::env::var_os(k).map(PathBuf::from);
     let windir = env("WINDIR").unwrap_or_default();
     // a name without a folder lies in the folder of Windows
-    let named = registry("IniFileName").map(|f| windir.join(wire::expand(&f)));
+    let named = registry("IniFileName").map(|f| windir.join(address::expand(&f)));
     let roaming = env("APPDATA").map(|d| d.join("GHISLER").join("wincmd.ini"));
-    let beside = registry("InstallDir").map(|d| PathBuf::from(wire::expand(&d)).join("wincmd.ini"));
+    let beside = registry("InstallDir").map(|d| PathBuf::from(address::expand(&d)).join("wincmd.ini"));
     [env("COMMANDER_INI"), named, roaming, beside, Some(windir.join("wincmd.ini"))].into_iter().flatten().collect()
 }
 
@@ -456,6 +456,7 @@ fn rows<const N: usize>(table: &str) -> impl Iterator<Item = ([&str; N], &str)> 
     })
 }
 
+/// Settings that go over as they are.
 fn switches(ini: &Ini, plan: &mut Plan) {
     for ([sec, page], list) in rows(SAME) {
         for (theirs, ours) in pairs(list) {
@@ -466,6 +467,10 @@ fn switches(ini: &Ini, plan: &mut Plan) {
             }
         }
     }
+}
+
+/// Settings of which many stand in one number.
+fn bits(ini: &Ini, plan: &mut Plan) {
     for ([sec, page, theirs], list) in rows(BITS) {
         let Some(v) = ini.num(sec, theirs) else { continue };
         for (bit, ours) in pairs(list) {
@@ -748,6 +753,11 @@ fn toolbars(ini: &Ini, plan: &mut Plan, read: &dyn Fn(&Path) -> Option<String>) 
             plan.free(BARS, &format!("bar.size{k}"), (v - 5).clamp(16, 64));
         }
     }
+    user_commands(plan, read);
+}
+
+/// Commands of the user's own ("em_..."): the third list of buttons.
+fn user_commands(plan: &mut Plan, read: &dyn Fn(&Path) -> Option<String>) {
     let own = read(&plan.at.file("usercmd.ini")).map(|t| Ini::parse(&t)).unwrap_or_default();
     let mut names: Vec<&String> = own.0.keys().filter(|n| n.starts_with("em_")).collect();
     names.sort();
@@ -800,12 +810,12 @@ fn key(name: &str, win: bool) -> Option<String> {
         k => match k.strip_prefix("OEM_") {
             // alone these keys type their sign
             Some(_) if !marks.contains(['C', 'A']) => return None,
-            Some(oem) => wired::sign_of(oem_number(oem)?)?,
+            Some(oem) => keys::sign_of(oem_number(oem)?)?,
             None => k,
         },
     };
     let on = |c: char| marks.contains(c);
-    wired::key_names().contains(&key).then(|| wired::combo(on('C'), on('A'), on('S'), win || on('W'), key))
+    keys::key_names().contains(&key).then(|| keys::combo(on('C'), on('A'), on('S'), win || on('W'), key))
 }
 
 /// The system's number of the key `OEM_name`: by its sign on a US keyboard (`US[{`) or by the name Windows has for it.
@@ -1153,7 +1163,7 @@ fn bare_dir(s: &str) -> &str {
 }
 
 fn folders(ini: &Ini, plan: &mut Plan, titles: &[String]) {
-    let dir = |plan: &Plan, s: &str| PathBuf::from(wire::expand(&plan.at.put(bare_dir(s))));
+    let dir = |plan: &Plan, s: &str| PathBuf::from(address::expand(&plan.at.put(bare_dir(s))));
     for (i, side) in ["left", "right"].into_iter().enumerate() {
         let open = ini.get(side, "path").map(|p| dir(plan, p));
         if let Some(d) = &open {
@@ -1228,7 +1238,7 @@ fn tabs(ini: &Ini, plan: &mut Plan, i: usize, side: &str, open: Option<PathBuf>)
     for n in nums {
         let g = |k: &str| ini.get(&sec, &format!("{n}_{k}")).unwrap_or_default();
         let lock = g("options").split('|').nth(5).unwrap_or_default();
-        list.push((PathBuf::from(wire::expand(&plan.at.put(g("path")))), extra(lock, g("caption"))));
+        list.push((PathBuf::from(address::expand(&plan.at.put(g("path")))), extra(lock, g("caption"))));
     }
     let g = |k: &str| ini.get(&sec, k).unwrap_or_default();
     let Some(open) = open.filter(|_| !list.is_empty()) else { return };
@@ -1396,6 +1406,7 @@ fn plan(ini_file: &Path, de: bool, fonts: &[(String, String)]) -> std::io::Resul
     plan.at.install = install;
     ini.follow(|name| Ini::read(&plan.at.file(name)).ok());
     switches(&ini, &mut plan);
+    bits(&ini, &mut plan);
     converted(&ini, &mut plan);
     viewer(&ini, &mut plan);
     colours(&ini, &mut plan);
@@ -1473,15 +1484,9 @@ impl App {
                 self.set.load(key, &all.join(","));
             }
             Put::Remember(field, v) => form::remember(&mut self.set, field, &v),
-            Put::Window(px, max) => {
-                // ponytail: the frame counts as part of the inside, a few points; "Save position" makes it exact
-                let k = if self.x.scale > 0.0 { self.x.scale } else { 1.0 };
-                let [x, y, w, h] = px.map(|n| (n / k).round());
-                let Some(pos) = extra::parse_pos(&format!("{x},{y},{w},{h}")) else { return false };
-                (self.pos, self.x.maxed) = (Some(pos), max);
-            }
+            Put::Window(px, max) => return self.import_window(px, max),
             Put::ModeColumns(title, mut rec) => {
-                if let Some(n) = self.set.recs("cols").iter().position(|r| r[0].eq_ignore_ascii_case(&title)) {
+                if let Some(n) = self.columns_named(&title) {
                     rec[1] = (n + 6).to_string();
                 }
                 return self.import_put(Put::Rec("modes", rec));
@@ -1522,12 +1527,24 @@ impl App {
             Put::View(i, mode) => self.panels[i].mode = mode,
             Put::Tree(i) => self.tree_set(i),
             Put::Columns(i, title) => {
-                let Some(n) = self.set.recs("cols").iter().position(|r| r[0].eq_ignore_ascii_case(&title)) else {
-                    return false;
-                };
+                let Some(n) = self.columns_named(&title) else { return false };
                 (self.panels[i].mode, self.panels[i].x.cols) = (4, n);
             }
         }
+        true
+    }
+
+    /// The place of a column view in the list of them.
+    fn columns_named(&self, title: &str) -> Option<usize> {
+        self.set.recs("cols").iter().position(|r| r[0].eq_ignore_ascii_case(title))
+    }
+
+    fn import_window(&mut self, px: [f32; 4], max: bool) -> bool {
+        // ponytail: the frame counts as part of the inside, a few points; "Save position" makes it exact
+        let k = if self.x.scale > 0.0 { self.x.scale } else { 1.0 };
+        let [x, y, w, h] = px.map(|n| (n / k).round());
+        let Some(pos) = saved::parse_pos(&format!("{x},{y},{w},{h}")) else { return false };
+        (self.pos, self.x.maxed) = (Some(pos), max);
         true
     }
 
@@ -1666,7 +1683,7 @@ impl App {
 
     fn import_read(&mut self, file: PathBuf, asked: bool) {
         let de = self.de;
-        self.spawn(tr(de, "Einstellungen lesen", "Reading the settings"), move |_, _| {
+        self.spawn_reading(tr(de, "Einstellungen lesen", "Reading the settings"), move |_, _| {
             let r = plan(&file, de, &more::font_files()).map_err(|e| e.to_string());
             Out::Then(Box::new(move |app| {
                 let mut t = Import::new(file.display().to_string(), None, asked);
@@ -1715,9 +1732,7 @@ impl Import {
             let r = ui.add(egui::TextEdit::singleline(&mut self.file).desired_width(280.0));
             *read = more::push(ui, tr(de, "Lesen", "Read")) || r.lost_focus() && r.changed();
         });
-        if !self.bad.is_empty() {
-            ui.colored_label(ui.visuals().error_fg_color, &self.bad);
-        }
+        more::wrong(ui, de, &self.bad);
         ui.separator();
         for (a, (d, e)) in AREAS.iter().enumerate() {
             let n = self.plan.as_ref().map_or(0, |p| p.parts[a].len());
@@ -1792,9 +1807,7 @@ impl form::Tool for Report {
             }
             ui.separator();
             ui.label(format!("{} {}", tr(de, "Vorherige Einstellungen:", "Settings before:"), self.copy.display()));
-            if !self.undone.is_empty() {
-                ui.colored_label(ui.visuals().error_fg_color, &self.undone);
-            }
+            more::wrong(ui, de, &self.undone);
             ui.separator();
             more::buttons(ui, |ui| {
                 ok |= more::push(ui, "OK");

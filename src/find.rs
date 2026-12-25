@@ -1,7 +1,7 @@
 //! The search window, saved searches, and the selection types built from them.
 use super::{
-    conf, copydlg, egui, extra, filter, form, fsops, hash, mech, more, ops, pack, place, preselect, props, sys, tools,
-    tr, vec2, viewer, App, Arc, AtomicU8, Dlg, Duration, Entry, HashMap, Key, Mutex, Ordering, Path, PathBuf,
+    conf, copydlg, egui, fastsearch, filter, form, fsops, hash, mech, more, names, pack, place, preselect, props, sys,
+    tools, tr, vec2, viewer, App, Arc, AtomicU8, Dlg, Duration, Entry, HashMap, Key, Mutex, Ordering, Path, PathBuf,
 };
 use crate::ftpcopy::Kit;
 use crate::more::Tip as _;
@@ -755,16 +755,16 @@ impl Walk {
 
     /// The files inside an archive, from the folder `pre` on ("" or "a/b/"), `depth` folders deep.
     fn archive(&mut self, zip: &Path, pre: String, depth: i32) {
-        // ponytail: the list is read once per folder in the archive (the text of its files needs it open only once), and
-        // other formats than ZIP are copied first; sort one list into folders if archives with many folders get slow
+        *self.sh.at.lock().unwrap() = zip.join(&pre).text();
+        // ponytail: other formats than ZIP are copied first
+        let Ok(tree) = fsops::ZipTree::read(zip) else { return };
         let mut stack = vec![(pre, 0)];
         while let Some((pre, level)) = stack.pop() {
             if self.stopped() {
                 return;
             }
             *self.sh.at.lock().unwrap() = zip.join(&pre).text();
-            let Ok(list) = fsops::list_zip(zip, &pre) else { continue };
-            for e in list {
+            for e in tree.list(&pre) {
                 if e.is_dir && (depth < 0 || level < depth) {
                     stack.push((format!("{pre}{}/", e.name), level + 1));
                 }
@@ -783,7 +783,7 @@ impl Walk {
     }
 
     /// One entry of an archive by name, size, time and text.
-    fn packed(&mut self, zip: &Path, pre: &str, e: Entry) {
+    fn packed(&mut self, zip: &Path, pre: &str, e: &Entry) {
         if !self.job.plain() || !self.job.light(&e.name, e.is_dir, e.size, e.mtime) {
             return;
         }
@@ -802,7 +802,7 @@ impl Walk {
         let up = if up.is_empty() { String::new() } else { format!("{up}/") };
         let own = fsops::list_zip(zip, &up).ok().and_then(|l| l.into_iter().find(|e| e.name == name));
         match own {
-            Some(e) if flat || !e.is_dir => self.packed(zip, &up, e),
+            Some(e) if flat || !e.is_dir => self.packed(zip, &up, &e),
             None if !inner.is_empty() => {}
             _ => {
                 let pre = if inner.is_empty() { String::new() } else { format!("{inner}/") };
@@ -823,7 +823,7 @@ impl Walk {
         c.arg("-path").arg(root).arg("-export-txt").arg(&out);
         *self.sh.at.lock().unwrap() = root.text();
         #[cfg(all(unix, not(target_os = "macos")))]
-        let text = ops::located(es, root);
+        let text = fastsearch::located(es, root);
         #[cfg(any(windows, target_os = "macos"))]
         let text = sys::output(&mut c).and_then(|_| fs::read(&out));
         let _ = fs::remove_file(&out);
@@ -863,7 +863,7 @@ impl Walk {
     }
 
     fn go(&mut self, roots: Vec<Hit>, flat: bool) {
-        let es = if self.job.q.everything { ops::es_exe() } else { None };
+        let es = if self.job.q.everything { fastsearch::es_exe() } else { None };
         let loc = if self.job.q.everything && es.is_none() { locate_exe() } else { None };
         for Hit { path: r, far, .. } in roots {
             if let Some(spot) = far {
@@ -1139,7 +1139,7 @@ impl Find {
                 Some((link, dir)) => p.marked_far().map(|it| far::hit(&link, &dir, it)).collect(),
                 None => p.entries.iter().filter(|e| e.selected).map(|e| Hit::at(at.text(&e.name).into())).collect(),
             },
-            es: ops::es_exe().is_some() || locate_exe().is_some(),
+            es: fastsearch::es_exe().is_some() || locate_exe().is_some(),
             fresh: true,
             ..Default::default()
         }
@@ -1391,7 +1391,7 @@ impl Find {
             ui.add_enabled(!self.marked.is_empty(), marked);
         });
         ui.horizontal(|ui| {
-            ui.add_enabled(self.es, egui::Checkbox::new(&mut q.everything, ops::FAST));
+            ui.add_enabled(self.es, egui::Checkbox::new(&mut q.everything, fastsearch::FAST));
             ui.checkbox(&mut q.archives, tr(de, "Auch in Archiven", "In archives too"));
         });
         ui.horizontal(|ui| {
@@ -1785,7 +1785,7 @@ fn hit_menu(ui: &mut egui::Ui, de: bool, act: &mut Act) {
         (Act::View, tr(de, "Anzeigen (F3)", "View (F3)")),
         (Act::Edit, tr(de, "Bearbeiten (F4)", "Edit (F4)")),
         (Act::Goto, tr(de, "Gehe zu", "Go to file")),
-        (Act::CopyTo, tr(de, "Kopieren nach ... (F5)", "Copy to ... (F5)")),
+        (Act::CopyTo, tr(de, "Kopieren nach... (F5)", "Copy to... (F5)")),
         (Act::CopyPaths, tr(de, "Pfade kopieren (Strg+C)", "Copy paths (Ctrl+C)")),
         (Act::CopyNames, tr(de, "Namen kopieren", "Copy names")),
         (Act::DelHits, tr(de, "Löschen (Entf)", "Delete (Del)")),
@@ -1973,7 +1973,7 @@ impl Find {
         } else {
             (tr(v.de, "Suche starten", "Start search"), Act::Start)
         };
-        if ui.add_enabled(!v.running, egui::Button::new(first.0).min_size(vec2(96.0, h))).clicked() {
+        if more::push_main(ui, !v.running, first.0, vec2(96.0, h)) {
             *act = first.1;
         }
         if ui.add_sized([96.0, h], egui::Button::new(tr(v.de, "Abbrechen", "Cancel"))).clicked() {
@@ -2447,9 +2447,9 @@ impl Filter {
     pub fn ok(&mut self, e: &Entry, dir: Option<&Path>) -> bool {
         match self {
             Filter::Wild(p) => mech::wild(p, &e.name),
-            Filter::Re(r) => r.is_match(extra::leaf(&e.name)),
+            Filter::Re(r) => r.is_match(names::leaf(&e.name)),
             Filter::Saved(j) => {
-                if !j.light(extra::leaf(&e.name), e.is_dir, e.size, e.mtime) {
+                if !j.light(names::leaf(&e.name), e.is_dir, e.size, e.mtime) {
                     return false; // the drive is asked only about files that can still fit
                 }
                 let file = dir.map(|d| d.at(&e.name));
@@ -2468,7 +2468,7 @@ impl Filter {
         if !j.has_text() {
             return Some(self.ok(e, dir));
         }
-        if !j.light(extra::leaf(&e.name), e.is_dir, e.size, e.mtime) {
+        if !j.light(names::leaf(&e.name), e.is_dir, e.size, e.mtime) {
             return Some(false);
         }
         let file = dir?.at(&e.name);

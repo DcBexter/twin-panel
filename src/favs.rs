@@ -2,11 +2,11 @@
 //!
 //! An entry is `[title, command, folder]`. The title alone says what it is: `-` a line, `-Name` opens a
 //! submenu, `--` closes it. A `&` marks the letter that picks the entry.
-use super::{egui, marks, more, places, runas, tr, wire, wired, App, Dlg, Path};
+use super::{address, egui, marks, more, runas, tr, usermenu, App, Dlg, Path};
 use crate::more::Tip as _;
 use crate::raw::{self, Raw};
 use rust_bausteine::look::step;
-use wired::MenuItem;
+use usermenu::MenuItem;
 
 pub type Fav = [String; 3];
 
@@ -97,7 +97,7 @@ fn is_cd(cmd: &str) -> bool {
 pub fn folder(cmd: &str) -> Option<&str> {
     let cd = is_cd(cmd);
     let path = if cd { &cmd[3..] } else { cmd }.trim().trim_matches('"');
-    (cd || Path::new(path).is_absolute() || places::is_address(path)).then_some(path)
+    (cd || Path::new(path).is_absolute() || address::is_address(path)).then_some(path)
 }
 
 /// The window that changes a list.
@@ -122,7 +122,7 @@ impl App {
             Ok(l) => l,
             Err(e) => return self.error(e),
         };
-        let dir = wire::expand(folder(&f[2]).unwrap_or(&f[2]));
+        let dir = address::expand(folder(&f[2]).unwrap_or(&f[2]));
         if hot && !dir.is_empty() {
             self.open_place(1 - a, &dir);
         }
@@ -162,7 +162,7 @@ impl App {
             ui.horizontal(|ui| {
                 let b = egui::Button::new(tr(de, "Aktuelles Verzeichnis hinzufügen", "Add current directory"));
                 add = ui.add_enabled(!known && self.hot.len() < MAX, b).clicked();
-                edit = ui.button(tr(de, "Bearbeiten …", "Edit …")).clicked();
+                edit = ui.button(tr(de, "Bearbeiten...", "Edit...")).clicked();
                 *keep &= !more::at_end(ui, |ui| more::push(ui, tr(de, "Schließen", "Close")));
             });
         });

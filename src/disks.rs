@@ -507,6 +507,7 @@ mod tests {
         assert_eq!(share("/run/user/1000/gvfs/sftp:host=box,user=me").as_deref(), Some("box"));
         assert_eq!(share("/home/me/gvfs/x"), None);
         assert_eq!(share_root(Path::new(nas)), Path::new("/run/user/1000/gvfs/smb-share:server=nas,share=my%20photos"));
+        assert!(fsops::on_net(Path::new(nas)) && !fsops::on_net(Path::new("/proc")));
         assert_eq!((unhex("My\\x20Stick"), bus_name("mapper/a-1")), ("My Stick".into(), "mapper_2fa_2d1".into()));
     }
 }

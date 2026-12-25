@@ -1,7 +1,7 @@
 //! The windows around server connections: the connection list with its folders, the connection details,
 //! the firewall servers, the quick connection and "Neue URL...". Saved connections and folders are one
 //! list of `Entry` records (settings key "ftp"); the firewall servers are the records "ftp.proxy.N".
-use super::{conf, egui, extra, form, ftp, ftpget, ftplink::Link, more, sys, tr, App, Dlg, Out};
+use super::{conf, egui, form, ftp, ftpget, ftplink::Link, more, sys, tr, work, App, Dlg, Out};
 use crate::more::Tip as _;
 use crate::raw::Raw;
 #[path = "ftp_vault.rs"]
@@ -46,7 +46,7 @@ pub const CODES: [(&str, &str, Option<u32>); 22] = [
     ("437 DOS, USA", "437 DOS, USA", Some(437)),
     ("850 DOS, Westeuropa", "850 DOS, Western Europe", Some(850)),
     ("20866 Kyrillisch, KOI8-R", "20866 Cyrillic, KOI8-R", Some(20866)),
-    ("Nummer eingeben …", "Type a number …", None),
+    ("Nummer eingeben...", "Type a number...", None),
 ];
 
 /// One record of the connection list: a saved connection, or a folder of the list (`dir`).
@@ -277,13 +277,13 @@ pub struct Address {
 }
 
 /// Reads "host", "host:port", "[v6]:port" or "ftp://user:pass@host:port/path" (the last "@" ends the login part).
-pub fn parse_address(s: &str) -> Result<Address, String> {
+pub fn parse_address(s: &str, de: bool) -> Result<Address, String> {
     let s = s.trim();
-    let bad = |m: &str| m.to_owned();
+    let bad = |g: &str, e: &str| tr(de, g, e).to_owned();
     let (ssl, rest) = match s.split_once("://") {
         Some((scheme, rest)) if scheme.eq_ignore_ascii_case("ftp") => (false, rest),
         Some((scheme, rest)) if scheme.eq_ignore_ascii_case("ftps") => (true, rest),
-        Some(_) => return Err(bad("Nur ftp:// und ftps:// Adressen")),
+        Some(_) => return Err(bad("Nur Adressen mit ftp:// oder ftps://", "Only addresses with ftp:// or ftps://")),
         None => (false, s),
     };
     let (auth, path) = match rest.split_once('/') {
@@ -300,7 +300,8 @@ pub fn parse_address(s: &str) -> Result<Address, String> {
     };
     let (host, port) = match hostport.strip_prefix('[') {
         Some(v6) => {
-            let (h, after) = v6.split_once(']').ok_or_else(|| bad("Die eckige Klammer fehlt"))?;
+            let (h, after) =
+                v6.split_once(']').ok_or_else(|| bad("Die eckige Klammer fehlt", "The square bracket is missing"))?;
             (h, after.strip_prefix(':'))
         }
         None => match hostport.split_once(':') {
@@ -310,12 +311,12 @@ pub fn parse_address(s: &str) -> Result<Address, String> {
     };
     let port = match port {
         None | Some("") => 21,
-        Some(p) => {
-            p.parse::<u16>().ok().filter(|p| *p > 0).ok_or_else(|| bad("Der Port ist keine Zahl von 1 bis 65535"))?
-        }
+        Some(p) => p.parse::<u16>().ok().filter(|p| *p > 0).ok_or_else(|| {
+            bad("Der Port ist keine Zahl von 1 bis 65535", "The port is not a number from 1 to 65535")
+        })?,
     };
     if !valid_host(host) {
-        return Err(bad("Der Servername ist ungültig"));
+        return Err(bad("Der Servername ist ungültig", "The server name is not valid"));
     }
     Ok(Address { host: host.into(), port, user, pass, path: pct(&path), ssl })
 }
@@ -404,20 +405,21 @@ fn firewall_names(set: &conf::Settings) -> Vec<String> {
 }
 
 /// The firewall server called `name` with its password opened; "" = none.
-fn firewall(set: &conf::Settings, name: &str) -> Result<Option<ftp::Proxy>, String> {
+fn firewall(set: &conf::Settings, name: &str, de: bool) -> Result<Option<ftp::Proxy>, String> {
     if name.is_empty() {
         return Ok(None);
     }
     let r = firewalls(set)
         .into_iter()
         .find(|r| r.first().is_some_and(|n| n == name))
-        .ok_or_else(|| format!("Firewall-Server nicht gefunden: {name}"))?;
+        .ok_or_else(|| format!("{}: {name}", tr(de, "Firewall-Server nicht gefunden", "Firewall server not found")))?;
     let f = |i: usize| r.get(i).cloned().unwrap_or_default();
-    let port = f(3)
-        .parse::<u16>()
-        .ok()
-        .filter(|p| *p > 0)
-        .ok_or_else(|| format!("Firewall-Server {name}: der Port ist keine Zahl"))?;
+    let port = f(3).parse::<u16>().ok().filter(|p| *p > 0).ok_or_else(|| {
+        format!(
+            "{name}: {}",
+            tr(de, "Der Port des Firewall-Servers ist keine Zahl", "The port of the firewall server is not a number")
+        )
+    })?;
     Ok(Some(ftp::Proxy {
         kind: ftp::ProxyKind::from_record(&f(1)),
         host: f(2),
@@ -651,7 +653,7 @@ fn list_buttons(ui: &mut egui::Ui, v: &mut ListView) {
 
 /// The buttons that open something new: connect, a new connection or URL, a copy, a new folder.
 fn list_new_buttons(ui: &mut egui::Ui, v: &mut ListView, de: bool, w: egui::Vec2) {
-    if ui.add_enabled(v.entry_sel.is_some(), egui::Button::new(tr(de, "Verbinden", "Connect")).min_size(w)).clicked() {
+    if more::push_main(ui, v.entry_sel.is_some(), tr(de, "Verbinden", "Connect"), w) {
         v.act = v.entry_sel.clone().map(Act::Connect);
     }
     if ui.add(egui::Button::new(tr(de, "Neue Verbindung...", "New connection...")).min_size(w)).clicked() {
@@ -887,9 +889,7 @@ impl form::Tool for FolderName {
             if self.old.is_none() && self.text.is_empty() {
                 te.request_focus();
             }
-            if !self.err.is_empty() {
-                ui.colored_label(ui.visuals().error_fg_color, self.err.as_str());
-            }
+            more::wrong(ui, de, &self.err);
             more::buttons(ui, |ui| {
                 ok |= more::push(ui, "OK");
                 cancel = more::push(ui, tr(de, "Abbrechen", "Cancel"));
@@ -1060,10 +1060,10 @@ fn label(ui: &mut egui::Ui, text: &str) {
     ui.add_sized([110.0, 20.0], egui::Label::new(text));
 }
 
-/// The firewall server drop-down with "Neuer Eintrag …" at its end, and "Ändern..." beside it.
+/// The firewall server drop-down with "Neuer Eintrag..." at its end, and "Ändern..." beside it.
 fn proxy_row(ui: &mut egui::Ui, de: bool, id: &str, names: &[String], cur: &mut String, enabled: bool, f: &mut Flags) {
     let mut items: Vec<&str> = names.iter().map(String::as_str).collect();
-    items.push(tr(de, "Neuer Eintrag …", "New entry …"));
+    items.push(tr(de, "Neuer Eintrag...", "New entry..."));
     let mut idx = names.iter().position(|n| n == cur.as_str()).unwrap_or(names.len());
     ui.add_enabled_ui(enabled, |ui| {
         if form::combo(ui, id, &mut idx, &items, 230.0) {
@@ -1647,9 +1647,7 @@ impl form::Tool for Details {
             } else {
                 self.advanced(ui, de, &mut f);
             }
-            if !self.err.is_empty() {
-                ui.colored_label(ui.visuals().error_fg_color, self.err.as_str());
-            }
+            more::wrong(ui, de, &self.err);
             ui.horizontal(|ui| {
                 f.ok = ui.add(egui::Button::new("OK").min_size(egui::vec2(90.0, 23.0))).clicked();
                 f.cancel =
@@ -1704,9 +1702,7 @@ impl form::Tool for Firewall {
                 label(ui, tr(de, "Passwort:", "Password:"));
                 ui.add(egui::TextEdit::singleline(&mut self.e.pass).password(true).desired_width(250.0));
             });
-            if !self.err.is_empty() {
-                ui.colored_label(ui.visuals().error_fg_color, self.err.as_str());
-            }
+            more::wrong(ui, de, &self.err);
             more::buttons(ui, |ui| {
                 ok |= more::push(ui, "OK");
                 cancel = more::push(ui, tr(de, "Abbrechen", "Cancel"));
@@ -1821,9 +1817,7 @@ impl form::Tool for Quick {
                 ui.add_space(step::XL);
                 proxy_row(ui, de, "ftp_quick_proxy", &names, &mut self.proxy, self.proxy_on, &mut f);
             });
-            if !self.err.is_empty() {
-                ui.colored_label(ui.visuals().error_fg_color, self.err.as_str());
-            }
+            more::wrong(ui, de, &self.err);
             more::buttons(ui, |ui| {
                 ok |= more::push(ui, "OK");
                 cancel = more::push(ui, tr(de, "Abbrechen", "Cancel"));
@@ -1867,7 +1861,7 @@ impl form::Tool for Quick {
 impl Quick {
     /// The typed address, with the firewall choice checked; a problem is said in the window.
     fn address(&mut self, de: bool) -> Option<Address> {
-        let a = match parse_address(&self.text) {
+        let a = match parse_address(&self.text, de) {
             Ok(a) => a,
             Err(m) => {
                 self.err = m;
@@ -2043,7 +2037,7 @@ impl App {
         if let Some(m) = refusal(e, de) {
             return Err(m);
         }
-        let proxy = firewall(&self.set, &e.proxy)?;
+        let proxy = firewall(&self.set, &e.proxy, self.de)?;
         if e.ssl && proxy.as_ref().is_some_and(|p| p.kind.by_login()) {
             return Err(tr(
                 de,
@@ -2099,7 +2093,7 @@ impl App {
     /// connection of the other panel stays as it is.
     pub fn ftp_open(&mut self, login: ftp::Login, cd: Option<String>, i: usize) {
         let de = self.de;
-        self.ftp_spawn(&format!("FTP: {}", login.host), move |stop, _| {
+        self.ftp_spawn_reading(&format!("FTP: {}", login.host), move |stop, _| {
             let link = Link::to(login.clone());
             let got = link.run(stop, |c| {
                 let (dir, note) = start_in(c, cd.as_deref(), de);
@@ -2113,7 +2107,7 @@ impl App {
                         app.info("FTP", note);
                     }
                 })),
-                Err(_) if stop.load(Relaxed) => extra::fail(super::ftpcopy::cancelled()),
+                Err(_) if stop.load(Relaxed) => work::fail(super::ftpcopy::cancelled()),
                 Err(e) => match ftp::BadCert::of(&e) {
                     Some(bad) => Out::Then(Box::new(move |app| app.tool(CertAsk { login, cd, side: i, bad }))),
                     None => Out::Err(e.to_string()),
@@ -2200,20 +2194,21 @@ mod tests {
 
     #[test]
     fn addresses_and_urls() {
-        let a = parse_address("ftp://me:s%20x@example.org:2121/pub/a%20b").unwrap();
+        let a = parse_address("ftp://me:s%20x@example.org:2121/pub/a%20b", true).unwrap();
         assert_eq!(
             (a.host.as_str(), a.port, a.user.as_str(), a.pass.as_str(), a.path.as_str()),
             ("example.org", 2121, "me", "s x", "/pub/a b")
         );
         // the last "@" ends the login part, so a password may hold one
-        let a = parse_address("ftp://me:p@ss@host").unwrap();
+        let a = parse_address("ftp://me:p@ss@host", true).unwrap();
         assert_eq!((a.user.as_str(), a.pass.as_str(), a.host.as_str(), a.port), ("me", "p@ss", "host", 21));
-        assert_eq!(parse_address("[::1]:2121").unwrap().host, "::1");
-        assert_eq!(parse_address("  example.org  ").unwrap().host, "example.org");
-        assert!(parse_address("ftps://secure.example").unwrap().ssl);
-        assert!(!parse_address("ftp://plain.example").unwrap().ssl);
+        assert_eq!(parse_address("[::1]:2121", true).unwrap().host, "::1");
+        assert_eq!(parse_address("  example.org  ", true).unwrap().host, "example.org");
+        assert!(parse_address("ftps://secure.example", true).unwrap().ssl);
+        assert!(!parse_address("ftp://plain.example", true).unwrap().ssl);
         for bad in ["", "ftp://", "ftp://host:0", "ftp://host:70000", "ftp://ho st", "http://x"] {
-            assert!(parse_address(bad).is_err(), "{bad}");
+            let (de, en) = (parse_address(bad, true).unwrap_err(), parse_address(bad, false).unwrap_err());
+            assert_ne!(de, en, "{bad}: each window in its language");
         }
         assert_eq!(split_host_port("example.org:2121"), Some(("example.org".into(), 2121)));
         assert_eq!(split_host_port("[::1]:21"), Some(("::1".into(), 21)));
@@ -2413,11 +2408,11 @@ mod tests {
             PROXY,
             &[vec!["fw".into(), "socks".into(), "proxy.example".into(), "1080".into(), "".into(), "".into()]],
         );
-        let fw = firewall(&set, "fw").unwrap().unwrap();
+        let fw = firewall(&set, "fw", true).unwrap().unwrap();
         assert_eq!((fw.kind, fw.host.as_str(), fw.port), (ftp::ProxyKind::Socks5, "proxy.example", 1080));
         assert_eq!(ftp::ProxyKind::from_record("socks4"), ftp::ProxyKind::Socks4);
-        assert!(firewall(&set, "missing").is_err());
-        assert!(firewall(&set, "").unwrap().is_none());
+        assert!(firewall(&set, "missing", true).is_err());
+        assert!(firewall(&set, "", true).unwrap().is_none());
         assert_eq!(firewall_names(&set), vec!["fw".to_string()]);
     }
 }

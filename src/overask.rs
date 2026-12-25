@@ -1,5 +1,5 @@
 //! The questions of a running job: a target that exists (with both files side by side), a failure, and the rest.
-use super::{attrdlg, dialogs, egui, fsops, mech, more, thumbs, tr, App, Dlg, Path, PathBuf};
+use super::{attrdlg, dialogs, egui, fsops, mech, more, own_words, thumbs, tr, App, Busy, Dlg, Path, PathBuf};
 use crate::raw::Raw;
 use rust_bausteine::look::step;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
@@ -118,10 +118,10 @@ impl Pair {
             c.end = c.rx.try_recv().ok();
         }
         ui.label(match &c.end {
-            None => tr(de, "wird verglichen ...", "comparing ..."),
-            Some(Ok(true)) => tr(de, "Der Inhalt ist gleich.", "The contents are the same."),
-            Some(Ok(false)) => tr(de, "Der Inhalt ist verschieden.", "The contents differ."),
-            Some(Err(e)) => e.as_str(),
+            None => tr(de, "wird verglichen...", "comparing...").into(),
+            Some(Ok(true)) => tr(de, "Der Inhalt ist gleich.", "The contents are the same.").into(),
+            Some(Ok(false)) => tr(de, "Der Inhalt ist verschieden.", "The contents differ.").into(),
+            Some(Err(e)) => own_words(e, de),
         });
     }
 }
@@ -211,7 +211,7 @@ pub fn show(ui: &mut egui::Ui, de: bool, job: &mut fsops::Job, th: &thumbs::Conf
 fn failed(ui: &mut egui::Ui, de: bool, job: &fsops::Job, path: &Path, got: &mut Option<Click>) {
     ui.label(tr(de, "Das ging nicht:", "This did not work:"));
     ui.add(egui::Label::new(path.text()).wrap());
-    ui.add(egui::Label::new(fsops::say(de, &job.err_text)).wrap());
+    ui.add(egui::Label::new(own_words(&job.err_text, de)).wrap());
     let items = vec![
         (tr(de, "Wiederholen", "Retry"), Click::Plain(true, false)),
         (tr(de, "Überspringen", "Skip"), Click::Plain(false, false)),
@@ -266,22 +266,31 @@ fn add_on(ui: &mut egui::Ui, de: bool, p: &mut Pair, got: &mut Option<Click>) {
     p.compare(ui, de);
 }
 
-/// Whether a job is under way, in front or in the background.
+/// Whether work is under way that would be lost, in front or in the background.
 pub fn working(app: &App) -> bool {
-    app.job.is_some() || !app.bg.is_empty() || app.x.checks_bg.iter().any(|b| b.chain.is_some())
+    let mut threads = app.busy.iter().chain(&app.x.checks_bg).chain(&app.x.ftp_bg);
+    app.job.is_some() || !app.bg.is_empty() || threads.any(|b| !b.reads)
+}
+
+/// The window is to close while jobs are under way: it stays, and `leave` asks. A minimized one comes back for that.
+pub fn hold(app: &mut App, ctx: &egui::Context) {
+    // the new version is starting and this one closes by itself: nothing asks and nothing is vetoed
+    if app.x.update.updater.replaced() || !working(app) {
+        return;
+    }
+    let (close, small) = ctx.input(|i| (i.viewport().close_requested(), i.viewport().minimized));
+    if close {
+        ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        app.x.quit = true;
+        if small == Some(true) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+        }
+    }
 }
 
 /// The program is to end while jobs are under way: that needs a yes, for it ends them as well.
 pub fn leave(app: &mut App, ctx: &egui::Context) {
-    // the new version is starting and this one closes by itself: nothing asks and nothing is vetoed
-    if app.x.update.updater.replaced() {
-        return;
-    }
-    if ctx.input(|i| i.viewport().close_requested()) && working(app) {
-        ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-        app.x.quit = true;
-    }
-    if !app.x.quit {
+    if !app.x.quit || app.x.update.updater.replaced() {
         return;
     }
     let de = app.de;
@@ -295,8 +304,8 @@ pub fn leave(app: &mut App, ctx: &egui::Context) {
         more::title(ui, tr(de, "Programm beenden", "Quit the program"));
         ui.label(tr(
             de,
-            "Es laufen noch Dateivorgänge. Wirklich abbrechen und beenden? Was fertig kopiert ist, bleibt.",
-            "File operations are still running. Really cancel them and quit? What is copied already stays.",
+            "Es laufen noch Dateivorgänge. Wirklich abbrechen und beenden? Was schon fertig ist, bleibt.",
+            "File operations are still running. Really cancel them and quit? What is done already stays.",
         ));
         ui.horizontal(|ui| {
             end |= more::push(ui, tr(de, "Beenden", "Quit"));
@@ -307,7 +316,8 @@ pub fn leave(app: &mut App, ctx: &egui::Context) {
     if end {
         app.job = None;
         app.bg.clear();
-        app.x.checks_bg.drain(..).for_each(|b| b.stop.store(true, std::sync::atomic::Ordering::Relaxed));
+        let behind = app.x.checks_bg.drain(..).chain(app.x.ftp_bg.drain(..));
+        Busy::end_all(app.busy.take().into_iter().chain(behind).collect());
         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
     }
 }

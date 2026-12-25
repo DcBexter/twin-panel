@@ -1,8 +1,9 @@
 //! Arguments the program takes when it starts: what the panels show, how, in which copy, and other settings files.
 //! The switches are those people know from Total Commander, with `/` or `--` in front, in any letter case.
-//! A copy that runs already gets them over a small file beside the settings.
-use super::{cmds, cmpdlg, conf_path, egui, folder, syncdlg, viewer, wire, App, Cmd, Dlg, Path, PathBuf};
+//! A copy that runs already gets them over a small file beside the settings, see `only_copy`.
+use super::{cmds, cmpdlg, conf_path, egui, folder, syncdlg, viewer, App, Cmd, Dlg, Path, PathBuf};
 use crate::raw::{self, At, Raw};
+use std::fs;
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
@@ -43,6 +44,11 @@ pub struct Start {
 
 /// The program's own switches with a value in the next argument: their value is not a folder.
 const OWN: [&str; 5] = ["--search", "--screenshot", "--settings", "--set", "--run"];
+
+/// The value of one of the program's own switches.
+pub fn value<'a>(args: &'a [String], switch: &str) -> Option<&'a String> {
+    args.iter().position(|a| a == switch).and_then(|i| args.get(i + 1))
+}
 
 /// What the arguments ask for, from the folder `cwd`. Arguments the program does not know are skipped.
 pub fn parse(args: &[String], cwd: &Path) -> Start {
@@ -124,6 +130,87 @@ impl Start {
             _ => return false,
         }
         true
+    }
+}
+
+/// Answers `--help` and `--version`: where the program was called from, or in a window when it was started from a
+/// shortcut. False = neither is among the arguments.
+pub fn answered(args: &[String]) -> bool {
+    let de = !conf_path().is_some_and(|p| folder::peek(&p).lines().any(|l| l == "lang=en"));
+    let Some(text) = answer(args, de) else { return false };
+    if !print(&text, false) {
+        #[cfg(windows)]
+        super::sys::message("Twin Panel", &text, false);
+    }
+    true
+}
+
+/// What `--help` or `--version` asks for; None = neither is among the arguments.
+fn answer(args: &[String], de: bool) -> Option<String> {
+    let asked = |a: &str| args.iter().skip(1).any(|x| x == a);
+    let version = concat!("Twin Panel ", env!("CARGO_PKG_VERSION"));
+    if asked("--help") || asked("-h") || (cfg!(windows) && asked("/?")) {
+        let all = if de { super::CMDS_DE } else { super::CMDS_EN };
+        // the last part of the help on the commands, without its heading
+        let start = all.find("\ntwin-panel ").map_or("", |at| &all[at..]);
+        return Some(format!("{version}\n{}", start.trim_end()));
+    }
+    asked("--version").then(|| version.to_string())
+}
+
+/// Writes a text to where the program was called from: its output or, on Windows, the console of the caller, which a
+/// program with a window has to ask for. False = there is nobody to read it.
+pub fn print(text: &str, error: bool) -> bool {
+    use std::io::Write;
+    #[cfg(windows)]
+    if !piped(error) {
+        return console(text);
+    }
+    match error {
+        true => writeln!(std::io::stderr(), "{text}").is_ok(),
+        false => writeln!(std::io::stdout(), "{text}").is_ok(),
+    }
+}
+
+/// The output goes to a file or another program.
+#[cfg(windows)]
+fn piped(error: bool) -> bool {
+    use std::os::windows::io::AsRawHandle;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetFileType(file: *mut std::ffi::c_void) -> u32;
+    }
+    const DISK: u32 = 1;
+    const PIPE: u32 = 3;
+    let to = if error { std::io::stderr().as_raw_handle() } else { std::io::stdout().as_raw_handle() };
+    // SAFETY: only asks what kind of handle this is; none at all is "unknown"
+    matches!(unsafe { GetFileType(to) }, DISK | PIPE)
+}
+
+#[cfg(windows)]
+fn console(text: &str) -> bool {
+    use std::os::windows::io::AsRawHandle;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn AttachConsole(process: u32) -> i32;
+        fn WriteConsoleW(
+            to: *mut std::ffi::c_void,
+            text: *const u16,
+            len: u32,
+            done: *mut u32,
+            none: *mut std::ffi::c_void,
+        ) -> i32;
+    }
+    const PARENT: u32 = u32::MAX;
+    // SAFETY: takes a number only. It fails where the caller has no console: then the next line fails, too
+    unsafe { AttachConsole(PARENT) };
+    let Ok(out) = std::fs::File::options().read(true).write(true).open("CONOUT$") else { return false };
+    // the prompt of the shell stands there already
+    let text: Vec<u16> = format!("\n{text}\n").replace('\n', "\r\n").encode_utf16().collect();
+    let mut done = 0;
+    // SAFETY: the text lives through the call and its length is right
+    unsafe {
+        WriteConsoleW(out.as_raw_handle(), text.as_ptr(), text.len() as u32, &mut done, std::ptr::null_mut()) != 0
     }
 }
 
@@ -223,8 +310,20 @@ fn letter() -> Option<PathBuf> {
     conf_path().map(|p| p.with_extension("open"))
 }
 
+/// Whether this start ends here: another copy runs (`other`) and takes the arguments, when they or the settings want
+/// that, or this copy is the `first` one and "only a copy that runs already" was asked for.
+pub fn left_to_other(args: &[String], cwd: &Path, s: &Start, conf: &str, (first, other): (bool, bool)) -> bool {
+    if other && (s.old_copy.is_some() || conf.lines().any(|l| l == "set.operation.nur_1_kopie=1")) {
+        send(args, cwd);
+        #[cfg(any(windows, target_os = "macos"))]
+        show_other();
+        return true;
+    }
+    first && s.old_copy == Some(false)
+}
+
 /// Hands the arguments to the copy that runs.
-pub fn send(args: &[String], cwd: &Path) {
+fn send(args: &[String], cwd: &Path) {
     let Some(file) = letter() else { return };
     let taken = || {
         (0..20).any(|n| {
@@ -249,7 +348,7 @@ pub fn listen(ctx: egui::Context, first: bool) {
     std::thread::spawn(move || {
         let mut lock = None;
         for _ in 0..if first { 0 } else { 60 } {
-            lock = wire::only_copy().ok();
+            lock = only_copy().ok();
             if lock.is_some() {
                 break;
             }
@@ -296,9 +395,69 @@ pub fn frame(app: &mut App, ctx: &egui::Context) {
     }
 }
 
+/// Takes the "one running copy" lock. `Err(true)`: another copy holds it; `Err(false)`: there is no lock
+/// to take here, which stands in nobody's way. The file must stay open.
+pub fn only_copy() -> Result<fs::File, bool> {
+    let f = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(std::env::temp_dir().join("twinpanel.lock"))
+        .map_err(|_| false)?;
+    match f.try_lock() {
+        Ok(()) => Ok(f),
+        Err(e) => Err(matches!(e, fs::TryLockError::WouldBlock)),
+    }
+}
+
+/// Brings the window of the copy that is already running to the front.
+#[cfg(any(windows, target_os = "macos"))]
+fn show_other() {
+    // ponytail: Windows only; on macOS the second copy just ends
+    #[cfg(windows)]
+    {
+        #[link(name = "user32")]
+        extern "system" {
+            fn FindWindowW(class: *const u16, title: *const u16) -> isize;
+            fn IsIconic(w: isize) -> i32;
+            fn ShowWindow(w: isize, how: i32) -> i32;
+            fn SetForegroundWindow(w: isize) -> i32;
+        }
+        let title: Vec<u16> = "Twin Panel\0".encode_utf16().collect();
+        // SAFETY: the title ends with 0; a window closed in between makes the calls after it fail, no more
+        unsafe {
+            let w = FindWindowW(std::ptr::null(), title.as_ptr());
+            if w != 0 {
+                if IsIconic(w) != 0 {
+                    ShowWindow(w, 9);
+                }
+                SetForegroundWindow(w);
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn help_and_version_are_answered_and_nothing_else() {
+        let ask = |a: &str, de| answer(&["twin-panel".into(), a.into()], de);
+        for de in [true, false] {
+            let help = ask("--help", de).unwrap();
+            for part in ["Twin Panel ", "\ntwin-panel ", "/L=", "/M=0", "--version"] {
+                assert!(help.contains(part), "{part}");
+            }
+            assert!(!help.contains("cm_"), "only what belongs to the start");
+            assert_eq!(ask("-h", de), Some(help));
+        }
+        assert_eq!(ask("/?", true).is_some(), cfg!(windows));
+        assert_eq!(ask("--version", true).unwrap().lines().count(), 1);
+        for a in ["--L=x", "/S", "folder", "--quatsch"] {
+            assert_eq!(ask(a, true), None);
+        }
+    }
 
     #[test]
     fn switches_and_folders_are_read_and_the_programs_own_values_are_not_folders() {

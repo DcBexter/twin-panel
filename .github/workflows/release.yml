@@ -44,7 +44,7 @@ jobs:
   release:
     needs: [version, test, pakete]
     permissions:
-      contents: write
+      contents: write # Tag und Release anlegen
     uses: DcBexter/rust-bausteine/.github/workflows/rust-release.yml@11a000904381c32b9431c609571d5e859f18a812 # v0.4.10
     with:
       name: Twin Panel
@@ -53,8 +53,8 @@ jobs:
   aufraeumen:
     needs: [version, release]
     permissions:
-      contents: write
-      pull-requests: write
+      contents: write # den Branch mit den zusammengeführten Neuerungen hochladen
+      pull-requests: write # dafür einen PR anlegen, main ist geschützt
     uses: DcBexter/rust-bausteine/.github/workflows/rust-aufraeumen.yml@11a000904381c32b9431c609571d5e859f18a812 # v0.4.10
     with:
       tag: ${{ needs.version.outputs.tag }}

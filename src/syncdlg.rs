@@ -2,8 +2,8 @@
 //! sides with a direction per row; "Synchronisieren..." asks what to copy and delete, then runs
 //! the job machinery (fsops::Job, or place::Haul beyond plain folders) and compares again.
 use super::{
-    cmpdlg, conf, egui, extra, form, fsops, mech, more, pack, place, tools, tr, viewer, App, Dlg, Job, Ordering, Path,
-    PathBuf,
+    cmpdlg, conf, egui, form, fsops, mech, more, names, pack, place, tools, tr, viewer, work, App, Dlg, Job, Ordering,
+    Path, PathBuf,
 };
 use crate::more::Tip as _;
 use crate::place::{at, Desk, Haul, Piece, Place};
@@ -27,7 +27,6 @@ const DEL_R: u8 = 4;
 /// delete the file on the left (only from the row menu: a file that is on the left side)
 const DEL_L: u8 = 5;
 
-const MAX_FILES: usize = 200_000;
 /// the saved settings of the window: name, left folder, right folder, mask, the five boxes as 0 or 1
 const SETS: &str = "syncsets";
 
@@ -142,8 +141,8 @@ fn walk(dir: &Path, rel: &str, o: &Opts, top: bool, stop: &tools::Stop, out: &mu
             return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
         }
         visit(&e?, rel, o, top, stop, out)?;
-        if out.len() > MAX_FILES {
-            return Err(io::Error::other(format!("more than {MAX_FILES} files")));
+        if out.len() > tools::MAX_FILES {
+            return Err(io::Error::other(tools::TOO_MANY));
         }
     }
     Ok(())
@@ -178,11 +177,10 @@ fn read(p: &Place, o: &Opts, tmp: &Path, desk: &mut Desk) -> io::Result<Vec<Item
         walk(d, "", o, true, desk.stop, &mut out)?;
         return Ok(out);
     }
-    // ponytail: the whole archive is gone through once per folder in it
-    let mut stack = vec![(String::new(), None)];
+    let (mut stack, mut tree) = (vec![(String::new(), None)], None);
     while let Some((dir, item)) = stack.pop() {
-        extra::say(desk.note, &dir);
-        let list = p.list(&dir, desk)?;
+        work::say(desk.note, &dir);
+        let list = p.list(&dir, &mut tree, desk)?;
         if let Some(i) = item {
             let up: &mut Item = &mut out[i];
             up.empty = list.is_empty();
@@ -193,8 +191,8 @@ fn read(p: &Place, o: &Opts, tmp: &Path, desk: &mut Desk) -> io::Result<Vec<Item
         for e in list {
             take(e, &dir, o, tmp, &mut out, &mut stack);
         }
-        if out.len() > MAX_FILES {
-            return Err(io::Error::other(format!("more than {MAX_FILES} files")));
+        if out.len() > tools::MAX_FILES {
+            return Err(io::Error::other(tools::TOO_MANY));
         }
     }
     Ok(out)
@@ -311,7 +309,7 @@ pub fn plan(l: &Place, r: &Place, o: &Opts, desk: &mut Desk) -> io::Result<Vec<R
     let lk: HashSet<(bool, String)> = lv.iter().map(key).collect();
     let mut rows = left_rows(&lv, &rm, o, desk.stop)?;
     rows.extend(right_rows(&rv, &lk, o));
-    rows.sort_by_cached_key(|x| (parent(&x.rel).to_lowercase(), extra::leaf(&x.rel).to_lowercase(), x.rel.clone()));
+    rows.sort_by_cached_key(|x| (parent(&x.rel).to_lowercase(), names::leaf(&x.rel).to_lowercase(), x.rel.clone()));
     Ok(rows)
 }
 
@@ -785,9 +783,7 @@ impl Run {
                 ),
             );
         }
-        if !self.err.is_empty() {
-            ui.colored_label(ui.visuals().error_fg_color, self.err.as_str());
-        }
+        more::wrong(ui, de, &self.err);
         more::buttons(ui, |ui| {
             c.go = more::push(ui, "OK");
             c.behind = more::push(ui, tr(de, "Hintergrund", "Background"));
@@ -1116,9 +1112,7 @@ impl SyncWin {
         });
         ui.separator();
         self.list_ui(ui, f.de, f.fmt);
-        if !self.err.is_empty() {
-            ui.colored_label(ui.visuals().error_fg_color, self.err.as_str());
-        }
+        more::wrong(ui, f.de, &self.err);
         ui.label(self.summary(f.de));
     }
 
@@ -1241,15 +1235,11 @@ impl SyncWin {
         )
     }
 
-    /// The header and the rows; a click changes the selection or the action of a row.
-    fn list_ui(&mut self, ui: &mut egui::Ui, de: bool, fmt: mech::Fmt) {
-        let vis: Vec<usize> = (0..self.rows.len()).filter(|&i| self.shown(i)).collect();
-        let asym = self.asym_run;
-        let modi = ui.input(|i| i.modifiers);
-        // folder titles and rows as one list of lines of equal height: only the visible ones are laid out
+    /// Folder titles and rows as one list of lines of equal height.
+    fn lines(&self, vis: &[usize]) -> Vec<Line> {
         let mut lines = vec![];
         let mut cur = "";
-        for &i in &vis {
+        for &i in vis {
             let p = parent(&self.rows[i].rel);
             if p != cur {
                 cur = p;
@@ -1259,6 +1249,15 @@ impl SyncWin {
             }
             lines.push(Line::Row(i));
         }
+        lines
+    }
+
+    /// The header and the rows; a click changes the selection or the action of a row.
+    fn list_ui(&mut self, ui: &mut egui::Ui, de: bool, fmt: mech::Fmt) {
+        let vis: Vec<usize> = (0..self.rows.len()).filter(|&i| self.shown(i)).collect();
+        let asym = self.asym_run;
+        let modi = ui.input(|i| i.modifiers);
+        let lines = self.lines(&vis);
         let mut out = ListOut::default();
         let mut area = egui::ScrollArea::vertical().max_height(300.0).auto_shrink([false, false]);
         let jump = self.jump.take().and_then(|j| lines.iter().position(|l| matches!(l, Line::Row(i) if *i == j)));
@@ -1273,7 +1272,7 @@ impl SyncWin {
             };
             let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::hover());
             more::heads(ui, head);
-            // the heads stand over the columns also beside a scroll bar
+            // only the visible lines are laid out; the heads stand over the columns also beside a scroll bar
             let w = area.show_rows(ui, h, lines.len(), |ui, range| {
                 let k = cols(ui.available_width());
                 for line in &lines[range] {
@@ -1294,7 +1293,7 @@ impl SyncWin {
         let x = &self.rows[i];
         let sel = self.sel.contains(&i);
         let col = row_color(x, ui);
-        let name = extra::leaf(&x.rel);
+        let name = names::leaf(&x.rel);
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
             let h = k.h;
@@ -1492,7 +1491,7 @@ impl SyncWin {
     }
 
     fn ask_name(&mut self) {
-        self.renaming = self.can_rename().map(|i| (i, extra::leaf(&self.rows[i].rel).to_string()));
+        self.renaming = self.can_rename().map(|i| (i, names::leaf(&self.rows[i].rel).to_string()));
     }
 
     /// Opens the file of row `i` in the viewer, or the two files in the comparison. The window of the
@@ -1963,17 +1962,54 @@ mod tests {
         (t, base.join("l"), base.join("r"))
     }
 
-    fn planned(l: &Path, r: &Path, o: &Opts, stop: &tools::Stop) -> io::Result<Vec<Row>> {
-        let mut desk = Desk {
+    fn desk(stop: &tools::Stop) -> Desk<'_> {
+        static NOTE: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+        Desk {
             kit: Default::default(),
             conf: Default::default(),
             how: Default::default(),
             seen: Default::default(),
             sent: false,
             stop,
-            note: &Default::default(),
+            note: &NOTE,
+        }
+    }
+
+    fn planned(l: &Path, r: &Path, o: &Opts, stop: &tools::Stop) -> io::Result<Vec<Row>> {
+        plan(&Place::Dir(l.into()), &Place::Dir(r.into()), o, &mut desk(stop))
+    }
+
+    /// Every folder of an archive comes from one look into it: the same rows as folder by folder, empty ones too.
+    #[test]
+    fn an_archive_lists_as_its_folders_do() {
+        let (t, _, _) = pair(&[]);
+        let zip = t.path().join("a.zip");
+        let mut w = zip::ZipWriter::new(fs::File::create(&zip).unwrap());
+        let how = zip::write::SimpleFileOptions::default();
+        w.start_file("d/deep/x.txt", how).unwrap();
+        w.add_directory("d", how).unwrap();
+        w.add_directory("d/none", how).unwrap();
+        w.start_file("d\\y.txt", how).unwrap();
+        w.start_file("d//odd.txt", how).unwrap();
+        w.start_file("top.txt", how).unwrap();
+        w.finish().unwrap();
+        let tree = fsops::ZipTree::read(&zip).unwrap();
+        let row = |e: &fsops::Entry| (e.name.clone(), e.is_dir, e.size, e.mtime, e.date.clone(), e.order);
+        for pre in ["", "d/", "d/deep/", "d/none/", "no/such/"] {
+            let old = fsops::list_zip(&zip, pre).unwrap();
+            assert_eq!(tree.list(pre).iter().map(row).collect::<Vec<_>>(), old.iter().map(row).collect::<Vec<_>>());
+        }
+        let stop = stop();
+        let mut desk = desk(&stop);
+        let o = Opts { empty: true, sub: true, ..opts() };
+        let mut items = |pre: &str| {
+            let v = read(&Place::Arc(zip.clone(), pre.into()), &o, t.path(), &mut desk).unwrap();
+            let mut v: Vec<_> = v.into_iter().map(|i| (i.rel, i.empty)).collect();
+            v.sort();
+            v.into_iter().map(|(rel, empty)| format!("{rel}{}", if empty { " leer" } else { "" })).collect::<Vec<_>>()
         };
-        plan(&Place::Dir(l.into()), &Place::Dir(r.into()), o, &mut desk)
+        assert_eq!(items(""), ["d", "d/deep", "d/deep/x.txt", "d/none leer", "d/y.txt", "top.txt"]);
+        assert_eq!(items("d/"), ["deep", "deep/x.txt", "none leer", "y.txt"]);
     }
 
     fn rows(l: &Path, r: &Path, o: &Opts) -> Vec<(String, u8)> {
@@ -2388,5 +2424,10 @@ mod tests {
         r.click(Role::Button, "Vergleichen", 0);
         r.settle();
         assert_eq!(win(&mut r).err, "Links und rechts ist derselbe Ordner.");
+        // what went wrong below the window is said in its language, too
+        win(&mut r).finish(Err(format!("a.txt: {}", tools::TOO_MANY)));
+        r.settle();
+        let said = "a.txt: zu viele Dateien, höchstens 200000 lassen sich vergleichen";
+        assert!(r.sees(egui::Role::Label, said), "{:?}", r.labels(egui::Role::Label));
     }
 }
