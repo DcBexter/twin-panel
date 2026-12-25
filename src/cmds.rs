@@ -1341,7 +1341,7 @@ impl App {
         if let Ok(c) = rx.recv_timeout(Duration::from_millis(60)) {
             return apply_sizes(self, a, &dir, c.map(|c| (n, c.2)).into_iter().collect());
         }
-        self.spawn(tr(self.de, "Speicherbedarf", "Occupied space"), move |stop, note| {
+        self.spawn_reading(tr(self.de, "Speicherbedarf", "Occupied space"), move |stop, note| {
             crate::work::say(note, &n);
             let count = loop {
                 match rx.recv_timeout(Duration::from_millis(50)) {
@@ -2443,7 +2443,7 @@ impl App {
     fn open_files_list(&mut self, de: bool) {
         let title = tr(de, "Über das Netz geöffnete Dateien", "Files opened over the network");
         let t = title.to_string();
-        self.spawn(title, move |_, _| match sys::open_files() {
+        self.spawn_reading(title, move |_, _| match sys::open_files() {
             Ok(text) => Out::Msg(t, text, false),
             Err(e) => work::fail(e),
         });
@@ -2691,7 +2691,7 @@ impl App {
         let (a, dir) = (h.a, h.dir.clone());
         let dirs: Vec<String> =
             self.panels[a].entries.iter().filter(|e| e.is_dir && e.name != "..").map(|e| e.name.clone()).collect();
-        self.spawn(tr(h.de, "Speicherbedarf", "Occupied space"), move |stop, note| {
+        self.spawn_reading(tr(h.de, "Speicherbedarf", "Occupied space"), move |stop, note| {
             let sizes = count_dirs(dirs, &dir, stop, note);
             Out::Then(Box::new(move |app: &mut App| apply_sizes(app, a, &dir, sizes)))
         });
@@ -2761,7 +2761,7 @@ impl App {
         if self.panels.iter().any(|p| p.remote.is_some() || p.zip.is_some()) {
             return;
         }
-        self.spawn(tr(self.de, "Verzeichnisse vergleichen", "Compare directories"), move |stop, _| {
+        self.spawn_reading(tr(self.de, "Verzeichnisse vergleichen", "Compare directories"), move |stop, _| {
             let rows = match tools::sync_plan(&l, &r, true, stop) {
                 Ok(rows) => rows,
                 Err(e) => return work::fail(e),

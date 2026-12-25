@@ -1,5 +1,5 @@
 //! The questions of a running job: a target that exists (with both files side by side), a failure, and the rest.
-use super::{attrdlg, dialogs, egui, fsops, mech, more, own_words, thumbs, tr, App, Dlg, Path, PathBuf};
+use super::{attrdlg, dialogs, egui, fsops, mech, more, own_words, thumbs, tr, App, Busy, Dlg, Path, PathBuf};
 use crate::raw::Raw;
 use rust_bausteine::look::step;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
@@ -266,9 +266,10 @@ fn add_on(ui: &mut egui::Ui, de: bool, p: &mut Pair, got: &mut Option<Click>) {
     p.compare(ui, de);
 }
 
-/// Whether a job is under way, in front or in the background.
+/// Whether work is under way that would be lost, in front or in the background.
 pub fn working(app: &App) -> bool {
-    app.job.is_some() || !app.bg.is_empty() || app.x.checks_bg.iter().any(|b| b.chain.is_some())
+    let mut threads = app.busy.iter().chain(&app.x.checks_bg).chain(&app.x.ftp_bg);
+    app.job.is_some() || !app.bg.is_empty() || threads.any(|b| !b.reads)
 }
 
 /// The window is to close while jobs are under way: it stays, and `leave` asks. A minimized one comes back for that.
@@ -303,8 +304,8 @@ pub fn leave(app: &mut App, ctx: &egui::Context) {
         more::title(ui, tr(de, "Programm beenden", "Quit the program"));
         ui.label(tr(
             de,
-            "Es laufen noch Dateivorgänge. Wirklich abbrechen und beenden? Was fertig kopiert ist, bleibt.",
-            "File operations are still running. Really cancel them and quit? What is copied already stays.",
+            "Es laufen noch Dateivorgänge. Wirklich abbrechen und beenden? Was schon fertig ist, bleibt.",
+            "File operations are still running. Really cancel them and quit? What is done already stays.",
         ));
         ui.horizontal(|ui| {
             end |= more::push(ui, tr(de, "Beenden", "Quit"));
@@ -315,7 +316,8 @@ pub fn leave(app: &mut App, ctx: &egui::Context) {
     if end {
         app.job = None;
         app.bg.clear();
-        app.x.checks_bg.drain(..).for_each(|b| b.stop.store(true, std::sync::atomic::Ordering::Relaxed));
+        let behind = app.x.checks_bg.drain(..).chain(app.x.ftp_bg.drain(..));
+        Busy::end_all(app.busy.take().into_iter().chain(behind).collect());
         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
     }
 }

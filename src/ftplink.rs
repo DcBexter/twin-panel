@@ -261,11 +261,12 @@ impl App {
     /// Shows the folder `path` of a server in panel `i`, once the server has listed it.
     pub fn ftp_show(&mut self, i: usize, link: Arc<Link>, path: &str, focus: Option<String>) {
         let (l, p) = (link.clone(), path.to_string());
-        self.ftp_spawn(&format!("FTP: {path}"), move |stop, _| match l.run(stop, |c| c.list(&p)) {
+        self.spawn_reading(&format!("FTP: {path}"), move |stop, _| match l.run(stop, |c| c.list(&p)) {
             Ok(items) => Out::Then(Box::new(move |app| app.ftp_shown(i, link, p, items, focus.as_deref()))),
             Err(e) if stop.load(Relaxed) => work::fail(io::Error::new(io::ErrorKind::Interrupted, e)),
             Err(e) => Out::Err(format!("{p}\n{e}")),
         });
+        self.x.ftp_since = Some(Instant::now());
     }
 
     /// The listing of a folder arrived: panel `i` shows it.

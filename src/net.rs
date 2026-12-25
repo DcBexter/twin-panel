@@ -283,7 +283,7 @@ impl App {
         let title = tr(self.de, "Netzlaufwerk verbinden", "Connect network drive");
         #[cfg(test)]
         let fake = FAKE.with(|f| f.borrow().clone());
-        self.spawn(title, move |stop, _| {
+        self.spawn_reading(title, move |stop, _| {
             #[cfg(test)]
             FAKE.with(|f| *f.borrow_mut() = fake);
             let res = connect(&l, &|| stop.load(Relaxed));
@@ -334,7 +334,7 @@ impl App {
         let title = tr(de, "Netzwerk durchsuchen", "Browse the network");
         #[cfg(test)]
         let fake = FAKE.with(|f| f.borrow().clone());
-        self.spawn(title, move |_, _| {
+        self.spawn_reading(title, move |_, _| {
             #[cfg(test)]
             FAKE.with(|f| *f.borrow_mut() = fake);
             match list(&addr) {

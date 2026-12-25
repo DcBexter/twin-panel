@@ -25,7 +25,7 @@ impl App {
         let Some(i) = (0..2).find(|i| self.panels[*i].x.cut) else { return };
         self.panels[i].x.cut = false;
         let (dir, hidden, de) = (self.panels[i].dir.clone(), self.hidden, self.de);
-        self.spawn(tr(de, "Zweigansicht", "Branch view"), move |stop, note| {
+        self.spawn_reading(tr(de, "Zweigansicht", "Branch view"), move |stop, note| {
             let seen = |n: usize| {
                 if let Ok(mut t) = note.lock() {
                     *t = format!("{n} {}", tr(de, "Dateien", "files"));

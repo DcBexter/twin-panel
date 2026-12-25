@@ -1683,7 +1683,7 @@ impl App {
 
     fn import_read(&mut self, file: PathBuf, asked: bool) {
         let de = self.de;
-        self.spawn(tr(de, "Einstellungen lesen", "Reading the settings"), move |_, _| {
+        self.spawn_reading(tr(de, "Einstellungen lesen", "Reading the settings"), move |_, _| {
             let r = plan(&file, de, &more::font_files()).map_err(|e| e.to_string());
             Out::Then(Box::new(move |app| {
                 let mut t = Import::new(file.display().to_string(), None, asked);

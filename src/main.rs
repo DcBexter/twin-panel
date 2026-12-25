@@ -960,6 +960,8 @@ enum Ask {
 /// A long-running tool in its own thread; the window shows `note` and offers to stop it.
 struct Busy {
     can_background: bool,
+    /// it only finds out something to show: the program may end meanwhile without a question
+    reads: bool,
     /// what follows it, once it runs behind the panels
     chain: Option<Box<work::Chain>>,
     title: String,
@@ -2308,7 +2310,7 @@ impl App {
         let (de, fmt) = (self.de, self.opts.fmt);
         let title = tr(de, "Speicherbedarf", "Occupied space");
         let paths: Vec<PathBuf> = names.iter().map(|n| dir.at(n)).collect();
-        self.spawn(title, move |stop, note| {
+        self.spawn_reading(title, move |stop, note| {
             let mut all = (0, 0, 0);
             for p in &paths {
                 work::say(note, p.display());

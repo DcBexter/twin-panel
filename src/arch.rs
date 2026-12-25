@@ -688,7 +688,7 @@ impl App {
         if pw.is_none() && pack::ready(&arc, &conf) {
             return self.arc_listed(arc, f);
         }
-        self.spawn(tr(de, "Archiv lesen", "Reading archive"), move |stop, note| {
+        self.spawn_reading(tr(de, "Archiv lesen", "Reading archive"), move |stop, note| {
             let wrong = tr(de, "Das Passwort stimmt nicht.", "The password is wrong.");
             if let Some(pw) = &pw {
                 if pack::ready(&arc, &conf) {

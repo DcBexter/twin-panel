@@ -1,6 +1,6 @@
 //! Work that takes longer than a moment: in front of the panels with a window that waits, or behind them in the queue,
 //! and what follows when it is done.
-use super::{egui, mpsc, tools, tr, App, Arc, Busy, Dlg, Duration, Job, Mutex, Out};
+use super::{egui, mpsc, tools, tr, App, Arc, Busy, Dlg, Duration, Instant, Job, Mutex, Ordering, Out};
 use std::collections::HashSet;
 use std::io;
 
@@ -45,7 +45,17 @@ impl Busy {
         std::thread::spawn(move || {
             let _ = tx.send(f(&s, &n));
         });
-        Busy { can_background: false, chain: None, title: title.into(), note, stop, rx }
+        Busy { can_background: false, reads: false, chain: None, title: title.into(), note, stop, rx }
+    }
+
+    /// Ends all this work, and gives it a moment to take away what it has not finished.
+    pub fn end_all(mut works: Vec<Busy>) {
+        works.retain(|b| !b.reads);
+        works.iter().for_each(|b| b.stop.store(true, Ordering::Relaxed));
+        let until = Instant::now() + Duration::from_secs(2);
+        for b in works {
+            let _ = b.rx.recv_timeout(until.saturating_duration_since(Instant::now()));
+        }
     }
 }
 
@@ -65,6 +75,14 @@ impl App {
     pub fn spawn(&mut self, title: &str, f: impl FnOnce(&tools::Stop, &Mutex<String>) -> Out + Send + 'static) {
         self.busy = Some(Busy { can_background: self.x.free, ..Busy::start(title, f) });
         self.x.ftp_since = None;
+    }
+
+    /// `spawn` for work that only finds out something to show.
+    pub fn spawn_reading(&mut self, title: &str, f: impl FnOnce(&tools::Stop, &Mutex<String>) -> Out + Send + 'static) {
+        self.spawn(title, f);
+        if let Some(b) = &mut self.busy {
+            b.reads = true;
+        }
     }
 
     /// Puts work of several steps into the queue; `f` begins it once its turn comes.
@@ -353,5 +371,49 @@ mod tests {
         assert_eq!(r.hidden_frame(&input), [V::CancelClose, V::Minimized(false)]);
         r.settle();
         assert!(r.find(egui::Role::Button, "Weiterarbeiten", 0).is_some());
+    }
+
+    /// Work in a thread is asked about, too, wherever it runs, and takes its unfinished file away before the program
+    /// ends. What only reads something for the panels holds nobody up.
+    #[test]
+    fn work_in_a_thread_is_asked_about_and_ends_clean() {
+        let mut input = egui::RawInput::default();
+        input.viewports.entry(egui::ViewportId::ROOT).or_default().events.push(egui::ViewportEvent::Close);
+        let wait = |stop: &tools::Stop| {
+            while !stop.load(Ordering::Relaxed) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        let mut r = crate::e2e::Rig::plain("quit-read", &[]);
+        r.app.spawn_reading("t", move |stop, _| {
+            wait(stop);
+            Out::Err(String::new())
+        });
+        assert!(r.hidden_frame(&input).is_empty());
+        r.app.busy.take().unwrap().stop.store(true, Ordering::Relaxed);
+
+        for place in 0..3 {
+            let mut r = crate::e2e::Rig::plain("quit-work", &[("part", "x")]);
+            let part = r.p("part");
+            let work = move |stop: &tools::Stop, _: &Mutex<String>| {
+                wait(stop);
+                std::thread::sleep(Duration::from_millis(100));
+                std::fs::remove_file(part).unwrap();
+                fail(io::ErrorKind::Interrupted.into())
+            };
+            match place {
+                0 => r.app.spawn("t", work),
+                1 => r.app.x.checks_bg.push(Busy::start("t", work)),
+                _ => r.app.ftp_beside("t", work),
+            }
+            assert_eq!(r.hidden_frame(&input), [egui::ViewportCommand::CancelClose], "{place}");
+            r.settle();
+            r.click(egui::Role::Button, "Weiterarbeiten", 0);
+            assert!(!r.closed && r.has("part"), "{place}");
+            r.hidden_frame(&input);
+            r.settle();
+            r.click(egui::Role::Button, "Beenden", 0);
+            assert!(r.closed && !r.has("part"), "{place}");
+        }
     }
 }
