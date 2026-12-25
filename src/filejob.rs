@@ -64,6 +64,7 @@ const DE: &[(&str, &str)] = &[
     ("nothing to decode", "in der Datei ist nichts zum Dekodieren"),
     ("Checksum output is also an input file", "die Prüfsummendatei gehört selbst zu den geprüften Dateien"),
     (crate::tools::TOO_MANY, "zu viele Dateien, höchstens 200000 lassen sich vergleichen"),
+    ("path has no file name", "der Pfad enthält keinen Dateinamen"),
     ("not a checksum file", "das ist keine Datei mit Prüfsummen"),
     ("invalid file name for a comment", "eine Datei mit diesem Namen kann keinen Kommentar haben"),
     // archives
@@ -103,6 +104,7 @@ const DE: &[(&str, &str)] = &[
     ("the file changed while it was read", "die Datei wurde während des Lesens geändert"),
     // servers
     ("FTP: not connected", "FTP: nicht verbunden"),
+    ("FTPS: unexpected data after upload", "FTPS: Der Server hat nach dem Hochladen unerwartete Daten geschickt"),
     ("FTP connection closed", "die FTP-Verbindung wurde getrennt"),
     (
         "FTP: the server did not come for the data (PORT mode); the passive mode may help",
@@ -123,12 +125,14 @@ const DE: &[(&str, &str)] = &[
 ];
 
 /// Those that go on behind these words, with a number, a name or what the server said.
-const DE_ON: [(&str, &str); 5] = [
+const DE_ON: [(&str, &str); 7] = [
     ("unexpected reply: ", "unerwartete Antwort des Servers: "),
     ("the server refused the connection (code ", "der Server hat die Verbindung abgelehnt (Code "),
     ("firewall server: ", "Firewall-Server: "),
     ("the name exists: ", "den Namen gibt es schon: "),
     ("unknown compression method: ", "unbekanntes Packverfahren: "),
+    ("invalid name ", "ungültiger Name "),
+    ("the system's file routine failed (code ", "die Dateifunktion des Systems ist gescheitert (Code "),
 ];
 
 /// What the ZIP library says, in the words of its code: from there to the end of the line this is said instead.
@@ -2299,6 +2303,7 @@ mod tests {
             include_str!("cmpdlg.rs"),
             include_str!("fsops.rs"),
             include_str!("ftp.rs"),
+            include_str!("ftp_transport.rs"),
             include_str!("ftpdlg.rs"),
             include_str!("ftplink.rs"),
             include_str!("main.rs"),
