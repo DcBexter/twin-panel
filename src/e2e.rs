@@ -30,6 +30,12 @@ pub struct Rig {
     pub closed: bool,
 }
 
+/// One frame, as eframe runs it for a window that can be seen.
+pub fn frame(app: &mut App, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+    eframe::App::logic(app, ui.ctx(), frame);
+    eframe::App::ui(app, ui, frame);
+}
+
 impl Drop for Rig {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.base);
@@ -95,7 +101,7 @@ impl Rig {
             ..Default::default()
         };
         let (app, frame) = (&mut self.app, &mut self.frame);
-        let mut out = self.ctx.run_ui(input, |ui| eframe::App::ui(app, ui, frame));
+        let mut out = self.ctx.run_ui(input, |ui| self::frame(app, ui, frame));
         out.textures_delta.clear();
         self.closed |=
             out.viewport_output.values().flat_map(|v| &v.commands).any(|c| matches!(c, egui::ViewportCommand::Close));
@@ -290,6 +296,23 @@ impl Rig {
             self.run(vec![], NONE);
         }
         self.settle();
+    }
+
+    /// Frames of a minimized window, for which eframe runs `logic` alone, until `done`.
+    pub fn hidden(&mut self, done: impl Fn(&App) -> bool) {
+        let t = Instant::now();
+        while !done(&self.app) {
+            assert!(t.elapsed() < Duration::from_secs(20), "it did not get there without the window");
+            self.hidden_frame(&Default::default());
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    /// One of them; what it told the window.
+    pub fn hidden_frame(&mut self, input: &egui::RawInput) -> Vec<egui::ViewportCommand> {
+        let (app, frame) = (&mut self.app, &mut self.frame);
+        let out = self.ctx.run_logic(input, |ctx| eframe::App::logic(app, ctx, frame));
+        out.viewport_commands.into_values().flatten().collect()
     }
 
     /// Lets a copy from or to a server run until it asks about a file that exists.

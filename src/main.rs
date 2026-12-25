@@ -3738,8 +3738,7 @@ impl App {
         (hit, Some(name))
     }
 
-    /// `had`: a dialog was already open when this frame began (so Enter is meant for it).
-    fn dialogs(&mut self, ctx: &egui::Context, had: bool) {
+    fn dialogs(&mut self, ctx: &egui::Context) {
         if self.job.is_some() {
             self.job_window(ctx);
             return;
@@ -3749,7 +3748,7 @@ impl App {
         }
         self.pop_back_window();
         let mut dlg = std::mem::replace(&mut self.dlg, Dlg::None);
-        let enter = had && dialogs::enter(ctx);
+        let enter = self.x.had_dlg && dialogs::enter(ctx);
         let mut keep = true;
         match &mut dlg {
             Dlg::None => {}
@@ -4393,7 +4392,7 @@ impl eframe::App for App {
     }
 
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        if self.shot.is_some() {
+        if self.shot.is_some() && !cfg!(test) {
             // the window sits behind the others; keep drawing anyway
             ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaintWhileHidden);
             ctx.request_repaint();
@@ -4402,32 +4401,36 @@ impl eframe::App for App {
                 std::process::exit(2);
             }
         }
+        // While the window is minimized or hidden only this runs, not `ui`: what goes on without being looked at belongs
+        // here, and nothing here may draw.
+        self.x.had_dlg = !matches!(self.dlg, Dlg::None);
+        #[cfg(all(unix, not(target_os = "macos")))]
+        self.bus_frame(ctx);
+        self.work(ctx);
+        self.ftp_frame(ctx);
+        overask::hold(self, ctx);
+        startargs::frame(self, ctx);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
-        let had = !matches!(self.dlg, Dlg::None);
         self.look(&ctx);
         self.place_window(&ctx);
         self.screenshot(&ctx);
         self.clip_frame(&ctx);
-        #[cfg(all(unix, not(target_os = "macos")))]
-        self.bus_frame(&ctx);
         self.drag_escape(&ctx);
         self.keys(&ctx);
-        self.work(&ctx);
         self.watch_frame(&ctx, ctx.input(|i| i.focused));
         self.looks_frame(&ctx);
         self.update_start(&ctx);
         self.import_frame();
-        self.ftp_frame(&ctx);
         self.arc_frame(&ctx);
         self.layout(ui);
         self.drag_frame(ui.ctx());
         self.ops_frame(ui.ctx());
         // the dialogs have a font and a size of their own
         more::style(&ctx, &self.opts.m, true);
-        self.dialogs(&ctx, had);
+        self.dialogs(&ctx);
         self.transfers_ui(&ctx);
         self.update_window(&ctx);
         overask::leave(self, &ctx);
@@ -4435,7 +4438,6 @@ impl eframe::App for App {
         self.view_wins(&ctx);
         more::style(&ctx, &self.opts.m, false);
         // a command may queue further ones
-        startargs::frame(self, &ctx);
         self.x.mods = ctx.input(|i| i.modifiers);
         for _ in 0..8 {
             self.chain_next(&ctx);
@@ -4763,7 +4765,7 @@ mod tests {
                 focused: true,
                 ..Default::default()
             };
-            ctx.run_ui(input, |ui| eframe::App::ui(app, ui, &mut frame)).textures_delta.clear();
+            ctx.run_ui(input, |ui| e2e::frame(app, ui, &mut frame)).textures_delta.clear();
         };
         let key = |key: Key, shift: bool| {
             let modifiers = egui::Modifiers { shift, ..Default::default() };
@@ -4853,7 +4855,7 @@ mod tests {
                 focused: true,
                 ..Default::default()
             };
-            let mut out = ctx.run_ui(input, |ui| eframe::App::ui(app, ui, &mut frame));
+            let mut out = ctx.run_ui(input, |ui| e2e::frame(app, ui, &mut frame));
             out.textures_delta.clear();
             out.platform_output.accesskit_update.unwrap()
         };

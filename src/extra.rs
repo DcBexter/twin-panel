@@ -1493,6 +1493,46 @@ mod tests {
         assert_eq!(moves(-90000.0), usize::from(cfg!(windows)));
     }
 
+    /// Work in front and behind the panels ends while the window is minimized, with the steps that follow it.
+    #[test]
+    fn work_goes_on_in_a_minimized_window() {
+        let names: Vec<String> = (0..200).map(|n| format!("in/{n}.txt")).collect();
+        let files: Vec<(&str, &str)> = names.iter().map(|n| (n.as_str(), "x")).chain([("a/", "")]).collect();
+        let mut r = crate::e2e::Rig::new("minimized", &files);
+        let copy = |r: &crate::e2e::Rig, to: &str| Job::copy("t", vec![(r.p("in"), r.p(to))], false);
+        // a thread, then a job of several runs, then what follows the job
+        let (from, to, next) = (r.p("in"), r.p("a/one"), copy(&r, "a/two"));
+        r.app.x.then = Some(Box::new(|app: &mut App, whole| {
+            assert!(whole);
+            app.start(next);
+        }));
+        let first = move |app: &mut App| app.start(Job::copy("t", vec![(from, to)], false));
+        r.app.spawn("t", |_, _| Out::Then(Box::new(first)));
+        r.app.bg.push(copy(&r, "a/three"));
+        r.hidden(|app| app.busy.is_none() && app.job.is_none() && app.bg.is_empty());
+        for to in ["a/one", "a/two", "a/three"] {
+            assert_eq!(std::fs::read_dir(r.p(to)).unwrap().count(), 200, "{to}");
+        }
+        assert!(r.calm());
+    }
+
+    /// Closing the minimized window does not break off a copy: it comes back and asks.
+    #[test]
+    fn a_minimized_window_asks_before_it_ends_a_copy() {
+        use egui::ViewportCommand as V;
+        let mut r = crate::e2e::Rig::new("minimized-end", &[("in/a.txt", "x"), ("a/", "")]);
+        let mut input = egui::RawInput::default();
+        let me = input.viewports.entry(egui::ViewportId::ROOT).or_default();
+        (me.minimized, me.events) = (Some(true), vec![egui::ViewportEvent::Close]);
+        assert!(r.hidden_frame(&input).is_empty(), "nothing runs: it may close");
+        let mut job = Job::copy("t", vec![(r.p("in"), r.p("a/in"))], false);
+        job.paused = true;
+        r.app.start(job);
+        assert_eq!(r.hidden_frame(&input), [V::CancelClose, V::Minimized(false)]);
+        r.settle();
+        assert!(r.find(egui::Role::Button, "Weiterarbeiten", 0).is_some());
+    }
+
     #[test]
     fn saved_window_positions() {
         assert_eq!(parse_pos("10,20,1024,768"), Some([10.0, 20.0, 1024.0, 768.0]));

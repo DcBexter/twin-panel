@@ -271,17 +271,25 @@ pub fn working(app: &App) -> bool {
     app.job.is_some() || !app.bg.is_empty() || app.x.checks_bg.iter().any(|b| b.chain.is_some())
 }
 
-/// The program is to end while jobs are under way: that needs a yes, for it ends them as well.
-pub fn leave(app: &mut App, ctx: &egui::Context) {
+/// The window is to close while jobs are under way: it stays, and `leave` asks. A minimized one comes back for that.
+pub fn hold(app: &mut App, ctx: &egui::Context) {
     // the new version is starting and this one closes by itself: nothing asks and nothing is vetoed
-    if app.x.update.updater.replaced() {
+    if app.x.update.updater.replaced() || !working(app) {
         return;
     }
-    if ctx.input(|i| i.viewport().close_requested()) && working(app) {
+    let (close, small) = ctx.input(|i| (i.viewport().close_requested(), i.viewport().minimized));
+    if close {
         ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         app.x.quit = true;
+        if small == Some(true) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+        }
     }
-    if !app.x.quit {
+}
+
+/// The program is to end while jobs are under way: that needs a yes, for it ends them as well.
+pub fn leave(app: &mut App, ctx: &egui::Context) {
+    if !app.x.quit || app.x.update.updater.replaced() {
         return;
     }
     let de = app.de;
