@@ -1,7 +1,7 @@
 //! Copying, moving and deleting beside the window: neither a big file nor a huge tree nor a slow drive stops it.
 //! The job (`fsops::Job`) decides and asks; what takes time runs here, one piece at a time, in a thread.
 #[cfg(windows)]
-use super::wide;
+use super::wide_path;
 use super::{
     copy_link, count_until, dir_mode, free_name, get_attrs, mech, oe, over, persist, persist_new, question, same_dev,
     set_attrs, set_mtime, special, through_link, vol_info, Over, Unpack, LINKED,
@@ -1046,7 +1046,7 @@ fn system_copy(src: &Path, dst: &Path, ctl: &Ctl) -> io::Result<()> {
         *t = Instant::now();
         end.is_err() as u32
     }
-    let (s, d) = (wide(src), wide(dst));
+    let (s, d) = (wide_path(src), wide_path(dst));
     let mut told: Told = (ctl, 0, Instant::now());
     // SAFETY: both names end with a zero, and `told` outlives the call
     let ok = unsafe { CopyFileExW(s.as_ptr(), d.as_ptr(), tell, (&raw mut told).cast(), std::ptr::null_mut(), 0) };
@@ -1430,7 +1430,7 @@ fn streams(p: &Path) -> Vec<OsString> {
         fn FindNextStreamW(find: isize, data: *mut Data) -> i32;
         fn FindClose(find: isize) -> i32;
     }
-    let (path, mut out) = (wide(p), Vec::new());
+    let (path, mut out) = (wide_path(p), Vec::new());
     let mut d = Data { size: 0, name: [0; 296] };
     // SAFETY: the path ends with a zero, `Data` is laid out as the system writes it, the handle is closed once
     unsafe {
@@ -2427,9 +2427,18 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn marks_streams_and_times_come_along() {
-        use std::os::windows::fs::{FileTimesExt, OpenOptionsExt};
         let t = tempfile::tempdir().unwrap();
-        let p = |n: &str| t.path().join(n);
+        come_along(t.path());
+        // a path longer than the 260 characters Windows takes as it is
+        let deep = t.path().join("deep\\".repeat(60));
+        std::fs::create_dir_all(&deep).unwrap();
+        come_along(&deep);
+    }
+
+    #[cfg(windows)]
+    fn come_along(dir: &Path) {
+        use std::os::windows::fs::{FileTimesExt, OpenOptionsExt};
+        let p = |n: &str| dir.join(n);
         std::fs::create_dir(p("d")).unwrap();
         write(p("d/a.txt"), "main").unwrap();
         write(p("d/a.txt:note"), "beside").unwrap();
