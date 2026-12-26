@@ -7,7 +7,7 @@ use crate::ftpcopy::Kit;
 use crate::more::Tip as _;
 use crate::place::Place;
 use crate::raw::{self, At, Raw};
-use chrono::Datelike;
+use jiff::{Span, ToSpan, ZonedDateTime};
 use regex::{Regex, RegexBuilder};
 use rust_bausteine::look::{self, step};
 use std::collections::BTreeSet;
@@ -223,14 +223,13 @@ fn prop_list(s: &str) -> Vec<usize> {
 
 /// The moment `n` units ago.
 fn ago(n: u64, unit: usize) -> i64 {
-    let now = chrono::Local::now();
-    let n = n.min(1_000_000);
-    let t = match unit {
-        4 => now.checked_sub_months(chrono::Months::new(n as u32)),
-        5 => now.checked_sub_months(chrono::Months::new(n as u32 * 12)),
-        _ => Some(now - chrono::Duration::seconds(n as i64 * [60, 3600, 86400, 604800][unit.min(3)])),
+    let n = n.min(1_000_000) as i64;
+    let back = match unit {
+        4 => Span::new().try_months(n),
+        5 => Span::new().try_years(n),
+        _ => Span::new().try_seconds(n * [60, 3600, 86400, 604800][unit.min(3)]),
     };
-    t.map_or(0, |t| t.timestamp())
+    back.and_then(|b| ZonedDateTime::now().checked_sub(b)).map_or(0, |t| t.timestamp().as_second())
 }
 
 pub fn parse_hex(s: &str) -> Option<Vec<u8>> {
@@ -458,8 +457,7 @@ impl Job {
         let Some((from, to)) = self.days else {
             return true;
         };
-        let day = chrono::DateTime::from_timestamp(mtime, 0)
-            .map(|d| d.with_timezone(&chrono::Local).num_days_from_ce() as i64);
+        let day = fsops::local(mtime).map(|d| props::day_number(d.date()));
         mtime != 0 && day.is_some_and(|d| (from..=to).contains(&d))
     }
 
@@ -481,7 +479,7 @@ impl Job {
     /// Everything but the text in the file.
     fn outside(&mut self, path: &Path, md: &fs::Metadata) -> bool {
         let name = path.file_name().unwrap_or_default().text();
-        let mtime = md.modified().ok().map_or(0, |t| chrono::DateTime::<chrono::Local>::from(t).timestamp());
+        let mtime = super::ftpcopy::unix(md.modified());
         if !self.light(&name, md.is_dir(), md.len(), mtime) {
             return false;
         }
@@ -1111,19 +1109,19 @@ fn prop_names(de: bool, list: &str) -> String {
 
 /// ">>" beside a date: the days asked for most.
 fn day_menu(ui: &mut egui::Ui, de: bool, s: &mut String) {
-    let today = chrono::Local::now().date_naive();
-    let back = |n: i64| today - chrono::Duration::days(n);
+    let today = ZonedDateTime::now().date();
+    let back = |n: i64| today - n.days();
     let days = [
         (tr(de, "Heute", "Today"), today),
         (tr(de, "Gestern", "Yesterday"), back(1)),
         (tr(de, "Vor 7 Tagen", "7 days ago"), back(7)),
-        (tr(de, "Monatsanfang", "Start of the month"), today.with_day(1).unwrap_or(today)),
-        (tr(de, "Jahresanfang", "Start of the year"), today.with_ordinal(1).unwrap_or(today)),
+        (tr(de, "Monatsanfang", "Start of the month"), today.first_of_month()),
+        (tr(de, "Jahresanfang", "Start of the year"), today.first_of_year()),
     ];
     look::menu_button(ui, ">>", |ui| {
         for (label, d) in days {
             if ui.button(label).clicked() {
-                *s = d.format("%d.%m.%Y").to_string();
+                *s = d.strftime("%d.%m.%Y").to_string();
                 ui.close();
             }
         }
@@ -1472,7 +1470,7 @@ impl Find {
                 && q.date_on
                 && q.to.is_empty()
             {
-                q.to = chrono::Local::now().format("%d.%m.%Y").to_string();
+                q.to = ZonedDateTime::now().strftime("%d.%m.%Y").to_string();
             }
             ui.add_enabled_ui(q.date_on, |ui| {
                 ui.horizontal(|ui| {
@@ -2745,7 +2743,7 @@ mod tests {
         assert!(found(&size(1, 1, 1), &root).is_empty());
 
         // the time: everything here is new
-        let today = chrono::Local::now().format("%d.%m.%Y").to_string();
+        let today = ZonedDateTime::now().strftime("%d.%m.%Y").to_string();
         assert_eq!(found(&Query { newer_on: true, ..q() }, &root).len(), 7);
         assert!(found(&Query { older_on: true, ..q() }, &root).is_empty());
         assert_eq!(found(&Query { newer_on: true, newer: 1, newer_unit: 5, ..pat("*.doc") }, &root), ["b.doc"]);

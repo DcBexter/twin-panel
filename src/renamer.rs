@@ -5,7 +5,9 @@ use super::{conf, ctl, egui, pos2, props, tr, App, Dlg, HashMap, Out, Panel, Pat
 use crate::more::Tip as _;
 use crate::raw::{self, At, Raw};
 use crate::{form, fsops, mech, more, tools, work};
-use chrono::TimeZone;
+use jiff::fmt::strtime::{BrokenDownTime, Config, PosixCustom};
+use jiff::tz::TimeZone;
+use jiff::{Span, Timestamp};
 use rust_bausteine::look::{self, step};
 use std::cell::RefCell;
 use std::collections::HashSet;
@@ -299,31 +301,22 @@ fn taken(path: &Path) -> Option<i64> {
     static STAMP: std::sync::LazyLock<Option<regex::bytes::Regex>> =
         std::sync::LazyLock::new(|| regex::bytes::Regex::new(r"[12]\d{3}:[01]\d:[0-3]\d [0-2]\d:[0-5]\d:[0-5]\d").ok());
     let first = STAMP.as_ref()?.find_iter(&head[start..]).map(|m| m.as_bytes()).min()?;
-    let t = chrono::NaiveDateTime::parse_from_str(std::str::from_utf8(first).ok()?, "%Y:%m:%d %H:%M:%S").ok()?;
-    Some(chrono::Local.from_local_datetime(&t).earliest()?.timestamp())
+    let t = jiff::civil::DateTime::strptime("%Y:%m:%d %H:%M:%S", first).ok()?;
+    Some(t.to_zoned_datetime(TimeZone::system()).ok()?.timestamp().as_second())
 }
 
 /// The time stamp `at`, `n` units later: s, m, h, D, M or Y.
 fn later(at: i64, n: i64, unit: &str) -> Option<i64> {
-    use chrono::{Months, TimeDelta};
-    let d = chrono::Local.timestamp_opt(at, 0).single()?;
-    let months = |n: i64| {
-        let m = Months::new(u32::try_from(n.unsigned_abs()).ok()?);
-        if n < 0 {
-            d.checked_sub_months(m)
-        } else {
-            d.checked_add_months(m)
-        }
+    let span = match unit {
+        "s" => Span::new().try_seconds(n),
+        "m" => Span::new().try_minutes(n),
+        "h" => Span::new().try_hours(n),
+        // always 24 hours, also when the clocks change
+        "D" => Span::new().try_hours(n.checked_mul(24)?),
+        "M" => Span::new().try_months(n),
+        _ => Span::new().try_years(n),
     };
-    let to = match unit {
-        "s" => d.checked_add_signed(TimeDelta::try_seconds(n)?),
-        "m" => d.checked_add_signed(TimeDelta::try_minutes(n)?),
-        "h" => d.checked_add_signed(TimeDelta::try_hours(n)?),
-        "D" => d.checked_add_signed(TimeDelta::try_days(n)?),
-        "M" => months(n),
-        _ => months(n.checked_mul(12)?),
-    };
-    Some(to?.timestamp())
+    Some(fsops::local(at)?.checked_add(span.ok()?).ok()?.timestamp().as_second())
 }
 
 /// `[T1]` the time stamp of the file, `[T2]` and `[T3]` now, `[T4]` when a photo was taken; `[T1+90m]` is
@@ -338,9 +331,9 @@ fn source(t: &str, src: &Src) -> Option<(Option<i64>, Option<u32>)> {
             Some(src.mtime)
         }
         "T2" | "T3" => {
-            let now = chrono::Local::now();
-            ms = Some(now.timestamp_subsec_millis());
-            Some(now.timestamp())
+            let now = Timestamp::now();
+            ms = Some(now.subsec_millisecond().unsigned_abs());
+            Some(now.as_second())
         }
         "T4" => {
             // the list is worked out again with every letter typed: the files are read once
@@ -366,12 +359,14 @@ fn source(t: &str, src: &Src) -> Option<(Option<i64>, Option<u32>)> {
 /// The code of the milliseconds, always three digits.
 const MILLIS: &str = "%3f";
 
-/// The time stamp in `fmt` (chrono's strftime codes); None when the format is invalid.
+/// The time stamp in `fmt` (jiff's strftime codes); None when the format is invalid.
 /// An unreadable time stamp gives an empty text.
 fn date_text(time: i64, ms: u32, fmt: &str) -> Option<String> {
     let mut s = String::new();
-    if let Some(d) = chrono::Local.timestamp_opt(time, ms * 1_000_000).single() {
-        write!(s, "{}", d.format(fmt)).ok()?;
+    if let Ok(t) = Timestamp::new(time, ms as i32 * 1_000_000) {
+        // without it %c and %x are no usual dates
+        let how = Config::new().custom(PosixCustom::new());
+        BrokenDownTime::from(&t.to_zoned_datetime(TimeZone::system())).format_with_config(&how, fmt, &mut s).ok()?;
     }
     Some(s)
 }
@@ -2280,11 +2275,7 @@ fn list_texts(it: &Item, row: &Row) -> [String; 6] {
     let new_ext = mech::split_name(&row.new).1;
     let ext = if old_ext == new_ext { String::new() } else { new_ext.to_string() };
     let size = if it.is_dir { "<DIR>".to_string() } else { it.size.to_string() };
-    let date = chrono::Local
-        .timestamp_opt(it.mtime, 0)
-        .single()
-        .map(|d| d.format("%d.%m.%Y %H:%M:%S").to_string())
-        .unwrap_or_default();
+    let date = fsops::local(it.mtime).map(|d| d.strftime("%d.%m.%Y %H:%M:%S").to_string()).unwrap_or_default();
     [it.name.clone(), ext, row.new.clone(), size, date, it.dir.text()]
 }
 
@@ -2400,7 +2391,7 @@ mod tests {
     use egui::Role;
 
     fn stamp() -> i64 {
-        chrono::Local.with_ymd_and_hms(2024, 3, 5, 14, 7, 9).unwrap().timestamp()
+        fsops::local_stamp(2024, 3, 5, 14, 7, 9)
     }
 
     /// The new name of `name` (in folder "", list position 0) with the rule.
@@ -2665,7 +2656,7 @@ mod tests {
         assert_eq!(ren(&mask("%TWIN_NO_SUCH_VAR_X%", ""), "a.txt"), "%TWIN_NO_SUCH_VAR_X%", "unknown stays as typed");
         assert_eq!(ren(&mask("50%%-[N]", "[E]"), "a.txt"), "50%%-a.txt");
         assert_eq!(ren(&mask("[T:%Y%m%d_%H%M]", ""), "a.txt"), "20240305_1407");
-        assert_eq!(ren(&mask("[T:%Q]", ""), "a.txt"), "[T:%Q]", "an invalid format stays as typed");
+        assert_eq!(ren(&mask("[T:%&]", ""), "a.txt"), "[T:%&]", "an invalid format stays as typed");
     }
 
     #[test]

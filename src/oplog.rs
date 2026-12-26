@@ -1,6 +1,7 @@
 //! The log of file operations, as the settings page "Protokoll" asks for it, and how logs are opened.
 use super::{Mutex, Path, PathBuf};
 use crate::raw::Raw;
+use jiff::{civil::DateTime, ZonedDateTime};
 use std::fs;
 use std::io::Write;
 
@@ -33,7 +34,7 @@ pub fn log(kind: usize, result: usize, text: &str) {
     let Ok(g) = LOG.lock() else { return };
     if let Some(c) = g.as_ref().filter(|c| c.kinds[kind] && c.results[result]) {
         // a log that cannot be written must not stop the copy
-        let _ = append(c, chrono::Local::now().naive_local(), result, text);
+        let _ = append(c, ZonedDateTime::now().datetime(), result, text);
     }
 }
 
@@ -58,11 +59,10 @@ fn rotated(file: &Path) -> Vec<PathBuf> {
 }
 
 // estimated: the line layout ("date time: text") and the names of rotated files are this program's own.
-fn append(c: &LogConf, now: chrono::NaiveDateTime, result: usize, text: &str) -> std::io::Result<()> {
+fn append(c: &LogConf, now: DateTime, result: usize, text: &str) -> std::io::Result<()> {
     if let Ok(m) = fs::metadata(&c.file) {
-        let day = |t: std::time::SystemTime| chrono::DateTime::<chrono::Local>::from(t).date_naive();
         let due = match c.rotate {
-            1 => m.modified().is_ok_and(|t| day(t) != now.date()),
+            1 => m.modified().is_ok_and(|t| ZonedDateTime::try_from(t).is_ok_and(|t| t.date() != now.date())),
             2 => m.len() > c.max_kb * 1024,
             _ => false,
         };
@@ -72,7 +72,7 @@ fn append(c: &LogConf, now: chrono::NaiveDateTime, result: usize, text: &str) ->
             to.set_file_name(format!(
                 "{}_{}{ext}",
                 c.file.file_stem().unwrap_or_default().to_string_lossy(),
-                now.format("%Y%m%d-%H%M%S")
+                now.strftime("%Y%m%d-%H%M%S")
             ));
             fs::rename(&c.file, to)?;
             let old = rotated(&c.file);
@@ -85,7 +85,7 @@ fn append(c: &LogConf, now: chrono::NaiveDateTime, result: usize, text: &str) ->
     }
     let mut f = open_log(&c.file)?;
     let mark = ["", "Error: ", "Skipped: "][result];
-    writeln!(f, "{}: {mark}{text}", now.format("%d.%m.%Y %H:%M:%S"))
+    writeln!(f, "{}: {mark}{text}", now.strftime("%d.%m.%Y %H:%M:%S"))
 }
 
 /// Opens a log to write at its end. A new one is for this user's eyes only. In a folder that belongs to everybody
@@ -159,7 +159,7 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         let c =
             LogConf { file: dir.join("ops.log"), kinds: [true; 5], results: [true; 3], rotate: 2, max_kb: 0, keep: 1 };
-        let at = |s: u32| chrono::NaiveDate::from_ymd_opt(2026, 1, 2).unwrap().and_hms_opt(3, 4, s).unwrap();
+        let at = |s: i8| jiff::civil::date(2026, 1, 2).at(3, 4, s, 0);
         append(&c, at(1), 0, "Copy: a -> b").unwrap();
         assert_eq!(fs::read_to_string(&c.file).unwrap(), "02.01.2026 03:04:01: Copy: a -> b\n");
         // every further line finds a file above the limit: it is moved away, and only one old file stays

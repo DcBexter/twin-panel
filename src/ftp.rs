@@ -310,7 +310,7 @@ fn log(conf: &Conf, line: &str) {
     if let Some(file) = &conf.log {
         // a log that cannot be written must not stop the transfer
         if let Ok(mut f) = crate::oplog::open_log(file) {
-            let _ = writeln!(f, "{} {line}", chrono::Local::now().format("%d.%m.%Y %H:%M:%S"));
+            let _ = writeln!(f, "{} {line}", jiff::ZonedDateTime::now().strftime("%d.%m.%Y %H:%M:%S"));
         }
     }
 }
@@ -1059,8 +1059,8 @@ impl Ftp {
 
     /// Gives a file on the server its time, where the server can: MFMT, or the older form of MDTM.
     pub fn set_time(&mut self, path: &str, secs: i64) {
-        let Some(t) = chrono::DateTime::from_timestamp(secs + self.conf.time_shift * 60, 0) else { return };
-        let t = t.format("%Y%m%d%H%M%S");
+        let Ok(t) = jiff::Timestamp::from_second(secs + self.conf.time_shift * 60) else { return };
+        let t = t.strftime("%Y%m%d%H%M%S");
         if self.no_time.1 {
             return;
         }
@@ -1274,8 +1274,8 @@ pub fn parse_mlsd(line: &str, shift: i64) -> Option<Item> {
 
 /// The Unix seconds of "YYYYMMDDhhmmss" (UTC), maybe with fractions of a second behind it.
 fn stamp14(s: &str) -> Option<i64> {
-    let t = chrono::NaiveDateTime::parse_from_str(s.get(..14)?, "%Y%m%d%H%M%S").ok()?;
-    Some(t.and_utc().timestamp())
+    let t = jiff::civil::DateTime::strptime("%Y%m%d%H%M%S", s.get(..14)?).ok()?;
+    Some(t.to_zoned_datetime(jiff::tz::TimeZone::UTC).ok()?.timestamp().as_second())
 }
 
 /// An entry with its Unix time (0 = not known); the date text is in this computer's zone.
@@ -1284,8 +1284,8 @@ fn at(name: &str, is_dir: bool, size: u64, secs: i64) -> Item {
 }
 
 pub fn date_text(secs: i64) -> String {
-    let t = chrono::DateTime::from_timestamp(secs, 0).filter(|_| secs != 0);
-    t.map_or(String::new(), |t| t.with_timezone(&chrono::Local).format("%d.%m.%Y %H:%M").to_string())
+    let t = crate::fsops::local(secs).filter(|_| secs != 0);
+    t.map_or(String::new(), |t| t.strftime("%d.%m.%Y %H:%M").to_string())
 }
 
 /// A LIST entry with the server's clock put right.

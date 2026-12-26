@@ -410,9 +410,7 @@ pub fn work(rows: &[Row]) -> Work {
 }
 
 fn stamp(t: i64, f: &mech::Fmt) -> String {
-    let plain = chrono::DateTime::from_timestamp(t, 0)
-        .map(|d| d.with_timezone(&chrono::Local).format("%d.%m.%Y %H:%M:%S").to_string())
-        .unwrap_or_default();
+    let plain = super::fsops::local(t).map(|d| d.strftime("%d.%m.%Y %H:%M:%S").to_string()).unwrap_or_default();
     mech::date_text(t, &plain, f)
 }
 

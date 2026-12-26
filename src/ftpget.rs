@@ -166,7 +166,7 @@ impl Web {
         let first = self.ask(None)?;
         let asked = Instant::now();
         let size = head(&first, "content-length").parse().unwrap_or(0);
-        let time = chrono::DateTime::parse_from_rfc2822(head(&first, "last-modified")).map_or(0, |t| t.timestamp());
+        let time = jiff::fmt::rfc2822::parse(head(&first, "last-modified")).map_or(0, |t| t.timestamp().as_second());
         let to = if into { to.join(name_of(&first)) } else { to };
         flow.begin(size);
         let mut first = Some(first);

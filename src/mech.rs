@@ -62,9 +62,8 @@ pub fn size_k(bytes: u64, f: &Fmt) -> String {
 /// Date and time of a list row. `date` is the listing's own text ("dd.mm.yyyy hh:mm"); it is shown
 /// as it is when the format asks for nothing else or the entry has no real time stamp.
 pub fn date_text(mtime: i64, date: &str, f: &Fmt) -> String {
-    use chrono::{Datelike, TimeZone, Timelike};
     let plain = Fmt { thousands: f.thousands, decimal: f.decimal, ..Fmt::default() };
-    let d = match chrono::Local.timestamp_opt(mtime, 0).single() {
+    let d = match crate::fsops::local(mtime) {
         Some(d) if mtime != 0 && *f != plain => d,
         _ => return date.to_string(),
     };
@@ -75,9 +74,9 @@ pub fn date_text(mtime: i64, date: &str, f: &Fmt) -> String {
         2 => [year, month, day],
         _ => [day, month, year],
     };
-    let (hour, tail) = match (f.h12, d.hour12()) {
-        (true, (pm, h)) => (h, if pm { " PM" } else { " AM" }),
-        _ => (d.hour(), ""),
+    let (hour, tail) = match (f.h12, d.hour()) {
+        (true, h) => ((h + 11) % 12 + 1, if h >= 12 { " PM" } else { " AM" }),
+        (_, h) => (h, ""),
     };
     let mut s = format!("{} {hour:02}{}{:02}", parts.join(&f.date_sep.to_string()), f.time_sep, d.minute());
     if f.secs {
@@ -500,14 +499,17 @@ mod tests {
 
     #[test]
     fn dates_follow_the_format() {
-        use chrono::TimeZone;
-        let t = chrono::Local.with_ymd_and_hms(2024, 3, 9, 15, 4, 5).unwrap().timestamp();
+        let t = crate::fsops::local_stamp(2024, 3, 9, 15, 4, 5);
         let f = Fmt::default();
         let d = |f: Fmt| date_text(t, "09.03.2024 15:04", &f);
         assert_eq!(d(f), "09.03.2024 15:04");
         assert_eq!(d(Fmt { order: 1, date_sep: '/', ..f }), "03/09/2024 15:04");
         assert_eq!(d(Fmt { order: 2, date_sep: '-', century: false, ..f }), "24-03-09 15:04");
         assert_eq!(d(Fmt { h12: true, secs: true, time_sep: '.', ..f }), "09.03.2024 03.04.05 PM");
+        for (hour, want) in [(0, "12:30 AM"), (11, "11:30 AM"), (12, "12:30 PM"), (23, "11:30 PM")] {
+            let t = crate::fsops::local_stamp(2024, 3, 9, hour, 30, 0);
+            assert_eq!(date_text(t, "", &Fmt { h12: true, ..f }), format!("09.03.2024 {want}"));
+        }
         // no time stamp (an archive's implied folder): the listing's text stays
         assert_eq!(date_text(0, "", &Fmt { order: 2, ..f }), "");
     }
