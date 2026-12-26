@@ -1,5 +1,7 @@
 //! What differs per system: special places, shortcuts, the system's own windows.
 use std::io;
+#[cfg(windows)]
+use std::path::{Component, Prefix};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -201,6 +203,32 @@ extern "system" {
 pub(crate) fn wide(s: impl AsRef<std::ffi::OsStr>) -> Vec<u16> {
     use std::os::windows::ffi::OsStrExt;
     s.as_ref().encode_wide().chain([0]).collect()
+}
+
+/// A path for calls that work on files. Without `\\?\` in front they end at 260 characters, unless both Windows and the
+/// program allow more; the standard library puts it there by itself. Not for the shell, which does not know it.
+#[cfg(windows)]
+pub(crate) fn long(p: &Path) -> PathBuf {
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    // as the standard library: a folder has to leave room for a file name of the form 8.3
+    if p.as_os_str().encode_wide().count() < 248 {
+        return p.to_path_buf();
+    }
+    // behind `\\?\` nothing is resolved any more, neither `/` nor `..`; a path that has it already stays as it is
+    let Ok(full) = std::path::absolute(p) else { return p.to_path_buf() };
+    let (front, skip) = match full.components().next() {
+        Some(Component::Prefix(x)) if matches!(x.kind(), Prefix::Disk(_)) => (r"\\?\", 0),
+        Some(Component::Prefix(x)) if matches!(x.kind(), Prefix::UNC(..)) => (r"\\?\UNC\", 2),
+        _ => return full,
+    };
+    let all: Vec<u16> = front.encode_utf16().chain(full.as_os_str().encode_wide().skip(skip)).collect();
+    std::ffi::OsString::from_wide(&all).into()
+}
+
+/// `long` as the system reads it.
+#[cfg(windows)]
+pub(crate) fn wide_path(p: &Path) -> Vec<u16> {
+    wide(long(p))
 }
 
 /// A window of Windows itself with an error or just a text, for when there is none of this program.
@@ -694,7 +722,7 @@ pub fn version_strings(path: &Path) -> Vec<(String, String)> {
 /// The version block of a program file; None where it carries none.
 #[cfg(windows)]
 fn ver_block(path: &Path) -> Option<Vec<u8>> {
-    let w = wide(path);
+    let w = wide_path(path);
     let mut h = 0u32;
     // SAFETY: the name ends with a zero
     let n = unsafe { GetFileVersionInfoSizeW(w.as_ptr(), &mut h) };
@@ -739,7 +767,7 @@ pub fn version_strings(path: &Path) -> Vec<(String, String)> {
 /// The bytes a file takes on its disk (compressed files take less than their size).
 #[cfg(windows)]
 pub fn size_on_disk(path: &Path) -> Option<u64> {
-    let w = wide(path);
+    let w = wide_path(path);
     let mut high = 0u32;
     // SAFETY: the name ends with a zero; the high part goes into `high`
     let low = unsafe { GetCompressedFileSizeW(w.as_ptr(), &mut high) };
@@ -1019,12 +1047,21 @@ pub fn short_path(p: &Path) -> PathBuf {
     #[cfg(windows)]
     {
         use std::os::windows::ffi::OsStringExt;
-        let w = wide(p);
-        let mut buf = vec![0u16; 1024];
+        let w = wide_path(p);
+        // no path is longer than 32767
+        let mut buf = vec![0u16; if w.len() < 260 { 1024 } else { 1 << 15 }];
         // SAFETY: the source ends with a zero; the target has room for the units named
         let n = unsafe { GetShortPathNameW(w.as_ptr(), buf.as_mut_ptr(), buf.len() as u32) } as usize;
         if n > 0 && n < buf.len() {
-            return std::ffi::OsString::from_wide(&buf[..n]).into();
+            let short = PathBuf::from(std::ffi::OsString::from_wide(&buf[..n]));
+            // what `wide_path` put in front goes again: other programs get this path
+            return match short.to_str().and_then(|s| s.strip_prefix(r"\\?\")) {
+                Some(s) if !p.starts_with(r"\\?\") => match s.strip_prefix(r"UNC\") {
+                    Some(share) => format!(r"\\{share}").into(),
+                    None => s.into(),
+                },
+                _ => short,
+            };
         }
     }
     p.to_path_buf()
@@ -1107,7 +1144,7 @@ pub fn copy_acl(src: &Path, dst: &Path) -> io::Result<()> {
     {
         use std::ffi::c_void;
         use std::ptr::null_mut;
-        let (s, d) = (wide(src), wide(dst));
+        let (s, d) = (wide_path(src), wide_path(dst));
         let (mut dacl, mut sd) = (null_mut::<c_void>(), null_mut::<c_void>());
         // SAFETY: both names end with a zero; SE_FILE_OBJECT = 1 and DACL_SECURITY_INFORMATION = 4; the
         // descriptor the first call returns owns the DACL, so it is freed only after the second call
@@ -1218,7 +1255,7 @@ pub fn ntfs_flag(path: &Path, kind: u8, on: bool) -> io::Result<()> {
     {
         use std::os::windows::fs::OpenOptionsExt;
         if kind == 1 {
-            let w = wide(path);
+            let w = wide_path(path);
             // SAFETY: the name ends with a zero
             let ok = unsafe {
                 if on {
@@ -2139,6 +2176,37 @@ mod tests {
         let build = |s: &str| s.split('.').nth(2).map(String::from);
         assert!(nums.split('.').count() == 4 && build(&nums) == build(&text), "{nums} {text}");
         assert!(version_strings(&file).contains(&("FileVersion".into(), text)));
+    }
+
+    /// Windows takes more than 260 characters only with `\\?\` in front.
+    #[cfg(windows)]
+    #[test]
+    fn long_paths_reach_the_system() {
+        let deep = "d\\".repeat(150);
+        let sent = |p: &str| String::from_utf16(&wide_path(Path::new(p))).unwrap();
+        assert_eq!(sent("C:/a/../b"), "C:/a/../b\0");
+        assert_eq!(sent(&format!("C:/a/../{deep}b")), format!("\\\\?\\C:\\{deep}b\0"));
+        assert_eq!(sent(&format!("//server/share/{deep}b")), format!("\\\\?\\UNC\\server\\share\\{deep}b\0"));
+        assert_eq!(sent(&format!("\\\\?\\C:\\{deep}b")), format!("\\\\?\\C:\\{deep}b\0"));
+
+        let t = tempfile::tempdir().unwrap();
+        let dir = t.path().join(&deep);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (file, other) = (dir.join("a long name.dll"), dir.join("other"));
+        let dll = Path::new(&std::env::var_os("SystemRoot").unwrap()).join("System32\\version.dll");
+        std::fs::write(&file, std::fs::read(dll).unwrap()).unwrap();
+        std::fs::write(&other, "x").unwrap();
+        copy_acl(&file, &other).unwrap();
+        assert!(size_on_disk(&file).is_some_and(|n| n > 0));
+        assert!(version_info(&file).is_some());
+        // whether the drive keeps short names or not, it is the same file, written as a user would
+        let short = short_path(&file);
+        assert!(!short.starts_with(r"\\?\") && std::fs::read(&short).unwrap() == std::fs::read(&file).unwrap());
+        // not every Windows encrypts, but each finds the file
+        for on in [true, false] {
+            let e = ntfs_flag(&other, 1, on).err();
+            assert!(e.as_ref().is_none_or(|e| e.kind() != io::ErrorKind::NotFound), "{e:?}");
+        }
     }
 
     /// The system's menu is built for a file and for a drive, without being shown.
