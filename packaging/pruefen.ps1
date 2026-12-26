@@ -4,7 +4,7 @@ if ($step -eq 'installiert') {
   # Startet es auch neben kaputten Bibliotheken? Sonst nähme es sie aus dem eigenen Ordner statt aus System32,
   # oder es bräuchte die Laufzeit von Visual C++, die auf einem frischen Windows fehlt.
   $probe = (New-Item -ItemType Directory (Join-Path ([IO.Path]::GetTempPath()) "twin-panel-$PID")).FullName
-  Copy-Item "$dir\twin-panel.exe" $probe
+  Copy-Item "$dir\Twin Panel.exe" "$probe\twin-panel.exe"
   foreach ($name in (Get-ChildItem "$env:SystemRoot\System32\*.dll").Name + 'vcruntime140.dll') { Set-Content "$probe\$name" 'kaputt' }
   $app = Start-Process "$probe\twin-panel.exe" '--version' -PassThru -WindowStyle Hidden
   $null = $app.Handle # sonst bleibt ExitCode leer
