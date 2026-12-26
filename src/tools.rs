@@ -352,7 +352,7 @@ pub fn checksum_create(
     if opt.overwrite {
         fsops::persist(temp.into_temp_path(), out)?;
     } else {
-        temp.persist_noclobber(out).map_err(|e| e.error)?;
+        fsops::persist_new(temp.into_temp_path(), out)?;
     }
     Ok(n)
 }

@@ -4,7 +4,7 @@ use crate::pack::oe;
 use crate::raw::{self, At, Raw};
 use crate::sys;
 #[cfg(windows)]
-use crate::sys::wide;
+use crate::sys::{wide, wide_path};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::OsString;
 use std::io::{self, Read, Write};
@@ -968,7 +968,7 @@ pub fn set_attrs(path: &Path, flags: [Option<bool>; 4]) -> io::Result<()> {
         }
         // writing them takes as long as making a small file, and most files of a copy have the right ones already
         // SAFETY: the name ends with a zero and lives until the call is over
-        if a != was && unsafe { SetFileAttributesW(wide(path).as_ptr(), if a == 0 { 0x80 } else { a }) } == 0 {
+        if a != was && unsafe { SetFileAttributesW(wide_path(path).as_ptr(), if a == 0 { 0x80 } else { a }) } == 0 {
             return Err(io::Error::last_os_error());
         }
     }
@@ -1485,16 +1485,28 @@ pub fn same_bytes_until(a: &Path, b: &Path, stop: &AtomicBool) -> io::Result<boo
     same_data(fs::File::open(a)?, fs::File::open(b)?, &mut go)
 }
 
+/// `tempfile` hands its paths to Windows as they are, so long ones need their long form.
+#[cfg(windows)]
+fn long_stage(mut stage: tempfile::TempPath) -> io::Result<tempfile::TempPath> {
+    let same = tempfile::TempPath::try_from_path(sys::long(&stage))?;
+    stage.disable_cleanup(true);
+    Ok(same)
+}
+
 /// Gives a finished file its name; what has that name is replaced. The way of `tempfile` fails under Windows while
 /// anything reads the old file; this one only when the reader does not let others delete it. Virus scanners and the
 /// small picture of the overwrite question do let them.
 pub fn persist(stage: tempfile::TempPath, dst: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    let stage = long_stage(stage)?;
     let from = stage.keep().map_err(|e| e.error)?;
     fs::rename(&from, dst).inspect_err(|_| _ = fs::remove_file(&from))
 }
 
 /// Gives a finished file its name, where nothing has that name yet.
 pub fn persist_new(stage: tempfile::TempPath, dst: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    let (stage, dst) = (long_stage(stage)?, &*sys::long(dst));
     let Err(e) = stage.persist_noclobber(dst) else { return Ok(()) };
     // some drives know no way to do both in one step: look first, then rename
     if fs::symlink_metadata(dst).is_ok() {
