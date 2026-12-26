@@ -1,3 +1,24 @@
+## Neu in 0.11.1
+
+- **Frisches Windows:** Das Programm startet jetzt auch dort, wo die Laufzeit von Visual C++ fehlt.
+- **Sicherheit in Windows:** Bibliotheken (DLLs), die im selben Ordner wie das Programm liegen, etwa unter „Downloads“, werden nicht mehr geladen.
+- **Sehr tiefe Ordner:** Zählen, Kopieren, Löschen, Packen und Abgleichen stürzen bei Hunderten ineinanderliegenden Ordnern nicht mehr ab.
+- **Alte Dateien:** In Windows stimmt die Uhrzeit von Dateien aus Sommern vor 1996 jetzt auch dann, wenn die Sommerzeit damals anders geregelt war.
+- **Lange Pfade in Windows:** Dateien, deren Pfad länger als 260 Zeichen ist, lassen sich jetzt kopieren, auch samt Attributen, Rechten und zusätzlichen Datenströmen. Größe auf dem Datenträger, Version und DOS-Name werden für sie ebenfalls angezeigt.
+
+## New in 0.11.1
+
+- **Fresh Windows:** The program now also starts where the Visual C++ runtime is missing.
+- **Security on Windows:** Libraries (DLLs) in the same folder as the program, for example in “Downloads”, are no longer loaded.
+- **Very deep folders:** Counting, copying, deleting, packing and synchronizing no longer crash with hundreds of nested folders.
+- **Old files:** On Windows, the time of files from summers before 1996 is now right even where daylight saving time had other rules back then.
+- **Long paths on Windows:** Files with a path longer than 260 characters can now be copied, including their attributes, permissions and additional data streams. Their size on disk, version and DOS name are shown as well.
+
+## Für Entwickler
+
+- `jiff` statt `chrono`, das nicht mehr gepflegt wird (RUSTSEC-2026-0543).
+- In `[T:…]` beim Umbenennen gelten die Formatzeichen von `jiff`: `%v` und `%+` gibt es nicht mehr, sie bleiben stehen.
+
 ## Neu in 0.11.0
 
 - Kleine Verbesserungen im Hintergrund
