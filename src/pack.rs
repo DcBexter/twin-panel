@@ -554,20 +554,25 @@ pub fn link_target(p: &Path) -> io::Result<String> {
 
 /// A folder with all it holds, as entries below `pre`. Links are kept as links, not followed.
 fn dir_to_zip(dir: &Path, pre: &str, out: &mut Out) -> io::Result<()> {
-    let mut all: Vec<_> = fs::read_dir(dir)?.filter_map(|e| e.ok()).collect();
-    all.sort_by_key(|e| e.file_name());
-    for e in all {
+    // the last name first: the list is worked off from its end
+    let list = |dir: &Path, pre: &str| -> io::Result<Vec<(PathBuf, String)>> {
+        let mut all: Vec<_> = fs::read_dir(dir)?.filter_map(|e| e.ok()).collect();
+        all.sort_by_key(|e| std::cmp::Reverse(e.file_name()));
+        Ok(all.iter().map(|e| (e.path(), format!("{pre}{}", e.file_name().text()))).collect())
+    };
+    // a list instead of a call per level: very deep folders would overflow the stack
+    let mut todo = list(dir, pre)?;
+    while let Some((path, name)) = todo.pop() {
         stopped(out.stop)?;
-        let md = fs::symlink_metadata(e.path())?;
-        let name = format!("{pre}{}", e.file_name().text());
+        let md = fs::symlink_metadata(&path)?;
         if md.is_symlink() {
-            out.link(&name, &link_target(&e.path())?, file_stamp(&md))?;
+            out.link(&name, &link_target(&path)?, file_stamp(&md))?;
         } else if md.is_dir() {
             out.dir(&name, file_stamp(&md), mode_of(&md))?;
-            dir_to_zip(&e.path(), &format!("{name}/"), out)?;
+            todo.extend(list(&path, &format!("{name}/"))?);
         } else if md.is_file() {
             out.file_m(&name, file_stamp(&md), mode_of(&md))?;
-            io::copy(&mut fs::File::open(e.path())?, out)?;
+            io::copy(&mut fs::File::open(&path)?, out)?;
         }
     }
     Ok(())
@@ -2165,6 +2170,24 @@ mod tests {
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn a_folder_becomes_a_zip_in_order_however_deep_it_is() {
+        let t = tempfile::tempdir().unwrap();
+        let (from, zip) = (t.path().join("from"), t.path().join("a.zip"));
+        crate::fsops::deep_folder(&from);
+        fs::create_dir(from.join("b")).unwrap();
+        fs::write(from.join("b/in"), "x").unwrap();
+        fs::write(from.join("e"), "y").unwrap();
+        let stop = AtomicBool::new(false);
+        let mut out = Out::new(&zip, &stop).unwrap();
+        dir_to_zip(&from, "", &mut out).unwrap();
+        out.finish().unwrap();
+        let names = crate::fsops::zip_names(&zip).unwrap();
+        let first: Vec<&str> = names.iter().take(5).map(|n| n.0.trim_end_matches('/')).collect();
+        assert_eq!(first, ["a", "b", "b/in", "d", "d/d"]);
+        assert_eq!((names.len() as u64, names.last().unwrap().0.as_str()), (crate::fsops::DEEP + 3, "e"));
     }
 
     fn done(d: &Path) {

@@ -56,6 +56,20 @@ extern "system" {
     fn MapVirtualKeyW(code: u32, kind: u32) -> u32;
 }
 
+/// Libraries (DLLs) come only from Windows itself, not from beside the program: in the folder for downloads anybody could
+/// have put one there. Call it first in `main`; `build.rs` does the same for those that are loaded before. Extensions of
+/// other programs in the context menu still find what lies beside them: COM loads those with a search path of their own.
+#[cfg(windows)]
+pub fn libraries_only_from_the_system() {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn SetDefaultDllDirectories(from: u32) -> i32;
+    }
+    const SYSTEM32: u32 = 0x800;
+    // SAFETY: takes only a number. Should it fail, everything goes on as without it
+    unsafe { SetDefaultDllDirectories(SYSTEM32) };
+}
+
 /// What the key with the virtual number `vk` types on the keyboard in use, and its place (scan code).
 #[cfg(windows)]
 pub fn key_place(vk: u32) -> (Option<char>, u32) {
