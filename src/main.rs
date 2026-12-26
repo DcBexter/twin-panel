@@ -4583,6 +4583,8 @@ fn app_icon() -> Arc<egui::IconData> {
 }
 
 fn main() -> eframe::Result {
+    #[cfg(windows)]
+    sys::libraries_only_from_the_system();
     if let Some(code) = admin::helper() {
         std::process::exit(code);
     }

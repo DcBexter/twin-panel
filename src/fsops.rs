@@ -575,23 +575,28 @@ fn place_of(ar: &Zip, cp: Option<u32>, name: &str) -> Option<usize> {
 pub fn walk(p: &Path, f: &mut dyn FnMut(&Path, bool)) -> io::Result<()> {
     // ponytail: links are not followed; a linked folder is treated as one file
     let is_dir = fs::symlink_metadata(p).map(|m| m.is_dir()).unwrap_or(false);
-    walk_from(p, is_dir, f)
+    // a list instead of a call per level: very deep folders would overflow the stack
+    let (mut res, mut todo) = (Ok(()), vec![(p.to_path_buf(), is_dir)]);
+    while let Some((p, is_dir)) = todo.pop() {
+        f(&p, is_dir);
+        if is_dir {
+            let at = todo.len();
+            let read = entries_into(&p, &mut todo);
+            res = res.and(read.map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", p.display()))));
+            todo[at..].reverse();
+        }
+    }
+    res
 }
 
 /// The entries of a listing already say whether they are folders; asking for each one again
 /// opens every file on Windows.
-fn walk_from(p: &Path, is_dir: bool, f: &mut dyn FnMut(&Path, bool)) -> io::Result<()> {
-    f(p, is_dir);
-    let mut res = Ok(());
-    if is_dir {
-        let named = |e: io::Error| io::Error::new(e.kind(), format!("{}: {e}", p.display()));
-        for e in fs::read_dir(p).map_err(named)? {
-            let e = e.map_err(named)?;
-            let sub = e.file_type().is_ok_and(|t| t.is_dir());
-            res = res.and(walk_from(&e.path(), sub, f));
-        }
+fn entries_into(dir: &Path, out: &mut Vec<(PathBuf, bool)>) -> io::Result<()> {
+    for e in fs::read_dir(dir)? {
+        let e = e?;
+        out.push((e.path(), e.file_type().is_ok_and(|t| t.is_dir())));
     }
-    res
+    Ok(())
 }
 
 /// (files, folders, bytes) below a path. Links are not followed.
@@ -599,25 +604,33 @@ pub fn count(p: &Path) -> (u64, u64, u64) {
     count_until(p, &AtomicBool::new(false)).unwrap_or_default()
 }
 
-/// Like `count`; None once `stop` is set.
+/// Like `count`; None once `stop` is set. The metadata of each entry comes with its listing: one system call per file,
+/// not two.
 pub fn count_until(p: &Path, stop: &AtomicBool) -> Option<(u64, u64, u64)> {
-    let mut c = (0, 0, 0);
-    count_into(p, fs::symlink_metadata(p).ok(), &mut c, stop).then_some(c)
-}
-
-/// The metadata of each entry comes with its listing: one system call per file, not two.
-fn count_into(p: &Path, md: Option<fs::Metadata>, c: &mut (u64, u64, u64), stop: &AtomicBool) -> bool {
-    if stop.load(Ordering::Relaxed) {
-        return false;
+    let go_on = || (!stop.load(Ordering::Relaxed)).then_some(());
+    let (mut c, mut todo) = ((0, 0, 0), vec![]);
+    let mut add = |md: Option<fs::Metadata>| {
+        let is_dir = md.as_ref().is_some_and(fs::Metadata::is_dir);
+        match is_dir {
+            true => c.1 += 1,
+            false => (c.0, c.2) = (c.0 + 1, c.2 + md.map_or(0, |m| m.len())),
+        }
+        is_dir
+    };
+    go_on()?;
+    if add(fs::symlink_metadata(p).ok()) {
+        todo.push(p.to_path_buf());
     }
-    if md.as_ref().is_some_and(fs::Metadata::is_dir) {
-        c.1 += 1;
-        return fs::read_dir(p)
-            .map_or(true, |rd| rd.flatten().all(|e| count_into(&e.path(), e.metadata().ok(), c, stop)));
+    // a list instead of a call per level: very deep folders would overflow the stack
+    while let Some(dir) = todo.pop() {
+        for e in fs::read_dir(dir).into_iter().flatten().flatten() {
+            go_on()?;
+            if add(e.metadata().ok()) {
+                todo.push(e.path());
+            }
+        }
     }
-    c.0 += 1;
-    c.2 += md.map_or(0, |m| m.len());
-    true
+    Some(c)
 }
 
 pub fn home() -> Option<PathBuf> {
@@ -2526,9 +2539,56 @@ pub fn on_net(dir: &Path) -> bool {
     s.starts_with("\\\\") || s.starts_with("//")
 }
 
+/// So many folders are in one another in `deep_folder`: with more, Linux takes no path to the last one.
+#[cfg(test)]
+pub const DEEP: u64 = 1000;
+
+/// Makes `top` with `DEEP - 1` folders in one another, and a file of three bytes beside the first of them.
+#[cfg(test)]
+pub fn deep_folder(top: &Path) {
+    let mut p = top.to_path_buf();
+    fs::create_dir(&p).unwrap();
+    fs::write(p.join("a"), "abc").unwrap();
+    for _ in 1..DEEP {
+        p.push("d");
+        fs::create_dir(&p).unwrap();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Threads have a stack of 2 MB: with a call per level it was full after fewer than 495 folders.
+    #[test]
+    fn very_deep_folders_do_not_overflow_the_stack() {
+        let t = tempfile::tempdir().unwrap();
+        let (a, b) = (t.path().join("a"), t.path().join("b"));
+        deep_folder(&a);
+        let stop = AtomicBool::new(false);
+        assert_eq!(count_until(&a, &stop), Some((1, DEEP, 3)));
+        let mut seen = vec![];
+        walk(&a, &mut |p, is_dir| seen.push((p.to_path_buf(), is_dir))).unwrap();
+        assert_eq!(seen.len() as u64, DEEP + 1);
+        let mut above = std::collections::HashSet::from([t.path()]);
+        for (p, _) in &seen {
+            assert!(above.contains(p.parent().unwrap()), "a folder comes before what is in it");
+            above.insert(p);
+        }
+        let run = |mut j: Job| {
+            j.conf.ask_nonempty = false;
+            while !j.step(Duration::from_millis(50)) {
+                assert!(j.ask.is_none(), "{}", j.err_text);
+            }
+            assert!(j.errors.is_empty(), "{:?}", j.errors);
+        };
+        run(Job::copy("copy", vec![(a.clone(), b.clone())], false));
+        assert_eq!(count(&b), (1, DEEP, 3));
+        run(Job::delete("delete", vec![a.clone(), b.clone()], false));
+        assert!(!a.exists() && !b.exists());
+        stop.store(true, Ordering::Relaxed);
+        assert_eq!(count_until(t.path(), &stop), None);
+    }
 
     #[cfg(unix)]
     #[test]
