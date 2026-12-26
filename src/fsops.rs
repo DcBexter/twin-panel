@@ -2570,7 +2570,11 @@ mod tests {
         let mut seen = vec![];
         walk(&a, &mut |p, is_dir| seen.push((p.to_path_buf(), is_dir))).unwrap();
         assert_eq!(seen.len() as u64, DEEP + 1);
-        assert!(seen.windows(2).all(|w| w[0].0 < w[1].0), "a folder comes before what is in it");
+        let mut above = std::collections::HashSet::from([t.path()]);
+        for (p, _) in &seen {
+            assert!(above.contains(p.parent().unwrap()), "a folder comes before what is in it");
+            above.insert(p);
+        }
         let run = |mut j: Job| {
             j.conf.ask_nonempty = false;
             while !j.step(Duration::from_millis(50)) {
