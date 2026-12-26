@@ -300,21 +300,24 @@ fn walk(
     out: &mut Vec<(String, PathBuf, fs::Metadata)>,
     max: usize,
 ) -> io::Result<()> {
-    for e in fs::read_dir(dir)? {
-        check(stop)?;
-        let e = e?;
-        let name = e.file_name().text();
-        let r = if rel.is_empty() { name } else { format!("{rel}/{name}") };
-        let p = e.path();
-        if e.file_type()?.is_dir() {
-            if deep {
-                walk(&p, &r, deep, stop, out, max)?;
+    // a list instead of a call per level: very deep folders would overflow the stack
+    let mut todo = vec![(dir.to_path_buf(), rel.to_string())];
+    while let Some((dir, rel)) = todo.pop() {
+        for e in fs::read_dir(dir)? {
+            check(stop)?;
+            let e = e?;
+            let name = e.file_name().text();
+            let r = if rel.is_empty() { name } else { format!("{rel}/{name}") };
+            if e.file_type()?.is_dir() {
+                if deep {
+                    todo.push((e.path(), r));
+                }
+            } else if let Some(m) = entry_file(&e).ok().filter(|m| m.is_file()) {
+                if out.len() >= max {
+                    return Err(io::Error::other(TOO_MANY));
+                }
+                out.push((r, e.path(), m));
             }
-        } else if let Some(m) = entry_file(&e).ok().filter(|m| m.is_file()) {
-            if out.len() >= max {
-                return Err(io::Error::other(TOO_MANY));
-            }
-            out.push((r, p, m));
         }
     }
     Ok(())
@@ -1083,6 +1086,13 @@ mod tests {
 
     fn stop() -> Stop {
         Arc::new(AtomicBool::new(false))
+    }
+
+    #[test]
+    fn very_deep_folders_do_not_overflow_the_stack() {
+        let t = tempfile::tempdir().unwrap();
+        fsops::deep_folder(&t.path().join("a"));
+        assert_eq!(files_of_name(t.path(), "a", &stop()).unwrap()[0].0, "a/a");
     }
 
     fn touch(p: &Path, s: u64) {

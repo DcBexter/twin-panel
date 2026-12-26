@@ -442,6 +442,12 @@ impl Filter {
     }
 }
 
+/// What a listing still has to do, the next at the end.
+enum Step {
+    Enter { src: PathBuf, dst: PathBuf, is_dir: bool, len: u64 },
+    Leave { src: PathBuf, dst: PathBuf, at: usize, new: bool, time: Option<SystemTime> },
+}
+
 struct Lister<'a> {
     ctl: &'a Ctl,
     way: Way,
@@ -570,48 +576,69 @@ impl Lister<'_> {
     }
 
     fn tree(&mut self, src: &Path, dst: &Path, is_dir: bool, len: u64) -> io::Result<()> {
+        // a list instead of a call per level: very deep folders would overflow the stack
+        let mut todo = vec![Step::Enter { src: src.to_path_buf(), dst: dst.to_path_buf(), is_dir, len }];
+        while let Some(step) = todo.pop() {
+            match step {
+                Step::Enter { src, dst, is_dir, len } => self.enter(src, dst, is_dir, len, &mut todo)?,
+                Step::Leave { src, dst, at, new, time } => self.leave(src, dst, at, new, time),
+            }
+        }
+        Ok(())
+    }
+
+    /// Takes a file, or opens a folder: what is in it goes on the `todo`, and below that its end.
+    fn enter(&mut self, src: PathBuf, dst: PathBuf, is_dir: bool, len: u64, todo: &mut Vec<Step>) -> io::Result<()> {
         self.ctl.go()?;
         let name = src.file_name().unwrap_or_default().to_string_lossy();
         if !is_dir {
-            self.file(src, dst, &name, len);
+            self.file(&src, &dst, &name, len);
             return Ok(());
         }
         if self.filter.dirs.iter().any(|d| mech::wild_one(d, &name)) {
             return Ok(());
         }
-        let Ok(entries) = fs::read_dir(src).and_then(|r| r.collect::<io::Result<Vec<_>>>()) else {
-            let items = vec![(src.to_path_buf(), dst.to_path_buf())];
-            self.found.tasks.push(Task::List { items, way: self.way });
+        let Ok(entries) = fs::read_dir(&src).and_then(|r| r.collect::<io::Result<Vec<_>>>()) else {
+            self.found.tasks.push(Task::List { items: vec![(src, dst)], way: self.way });
             return Ok(());
         };
         let at = self.found.tasks.len();
         // the time now: a move takes the files out, and that changes it. A folder that is there keeps its rights
-        let time = fs::metadata(src).and_then(|m| m.modified()).ok();
+        let time = fs::metadata(&src).and_then(|m| m.modified()).ok();
         let new = self.way != Way::Delete && !dst.exists();
         if self.way != Way::Delete {
             self.found.tasks.push(match new {
-                true => Task::DirLike { src: src.to_path_buf(), dst: dst.to_path_buf() },
-                false => Task::MkDir(dst.to_path_buf()),
+                true => Task::DirLike { src: src.clone(), dst: dst.clone() },
+                false => Task::MkDir(dst.clone()),
             });
         }
-        for e in entries {
-            // links are not followed: they are copied and deleted as links
-            let (dir, len) = (e.file_type().is_ok_and(|t| t.is_dir()), e.metadata().map_or(0, |m| m.len()));
-            self.tree(&e.path(), &dst.join(e.file_name()), dir, len)?;
-        }
+        // links are not followed: they are copied and deleted as links
+        let within = entries.iter().rev().map(|e| Step::Enter {
+            src: e.path(),
+            dst: dst.join(e.file_name()),
+            is_dir: e.file_type().is_ok_and(|t| t.is_dir()),
+            len: e.metadata().map_or(0, |m| m.len()),
+        });
+        let within: Vec<Step> = within.collect();
+        todo.push(Step::Leave { src, dst, at, new, time });
+        todo.extend(within);
+        Ok(())
+    }
+
+    /// The end of a folder whose tasks begin at `at`: everything in it is listed.
+    fn leave(&mut self, src: PathBuf, dst: PathBuf, at: usize, new: bool, time: Option<SystemTime>) {
         let some = |t: &Task| matches!(t, Task::Copy { .. } | Task::List { .. });
         if self.filter.no_empty && !self.found.tasks[at..].iter().any(some) {
             self.found.tasks.truncate(at);
-            return Ok(());
+            return;
         }
         // the time last: every file written into a folder changes it
         if self.way != Way::Delete {
-            self.found.tasks.push(Task::DirTime { src: src.to_path_buf(), dst: dst.to_path_buf(), new, time });
+            self.found.tasks.push(Task::DirTime { src: src.clone(), dst, new, time });
         }
         if self.way != Way::Copy {
-            self.found.tasks.push(Task::RmDir(src.to_path_buf()));
+            self.found.tasks.push(Task::RmDir(src));
         }
-        Ok(())
     }
 }
 

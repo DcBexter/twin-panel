@@ -114,10 +114,16 @@ fn key(it: &Item) -> (bool, String) {
     (it.dir, if cfg!(windows) { it.rel.to_lowercase() } else { it.rel.clone() })
 }
 
-/// Takes one entry of a listed folder, a subfolder with what is in it.
-fn visit(e: &fs::DirEntry, rel: &str, o: &Opts, top: bool, stop: &tools::Stop, out: &mut Vec<Item>) -> io::Result<()> {
+/// Takes one entry of a listed folder; a subfolder to look into goes on the `todo`.
+fn visit(
+    e: &fs::DirEntry,
+    rel: &str,
+    o: &Opts,
+    out: &mut Vec<Item>,
+    todo: &mut Vec<(PathBuf, String)>,
+) -> io::Result<()> {
     let name = e.file_name().text();
-    if top && o.only.as_ref().is_some_and(|s| !s.contains(&name.to_lowercase())) {
+    if rel.is_empty() && o.only.as_ref().is_some_and(|s| !s.contains(&name.to_lowercase())) {
         return Ok(());
     }
     // an entry that cannot be read is an error, not a file the other side does not have
@@ -126,7 +132,11 @@ fn visit(e: &fs::DirEntry, rel: &str, o: &Opts, top: bool, stop: &tools::Stop, o
     let r = if rel.is_empty() { name.clone() } else { format!("{rel}/{name}") };
     if m.is_dir() {
         if mech::wild(&o.dirs, &name) {
-            walk_folder(&path, r, &m, o, stop, out)?;
+            let empty = fs::read_dir(&path)?.next().is_none();
+            if o.sub {
+                todo.push((path.clone(), r.clone()));
+            }
+            out.push(Item { rel: r, dir: true, empty, size: 0, mtime: tools::secs(&m), path });
         }
     } else if mech::wild(&o.mask, &name) {
         out.push(Item { rel: r, dir: false, empty: false, size: m.len(), mtime: tools::secs(&m), path });
@@ -134,15 +144,19 @@ fn visit(e: &fs::DirEntry, rel: &str, o: &Opts, top: bool, stop: &tools::Stop, o
     Ok(())
 }
 
-/// Lists a folder. Subfolders are walked when `o.sub`; `top` is the first level, where the marks apply.
-fn walk(dir: &Path, rel: &str, o: &Opts, top: bool, stop: &tools::Stop, out: &mut Vec<Item>) -> io::Result<()> {
-    for e in fs::read_dir(dir)? {
-        if stop.load(Ordering::Relaxed) {
-            return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
-        }
-        visit(&e?, rel, o, top, stop, out)?;
-        if out.len() > tools::MAX_FILES {
-            return Err(io::Error::other(tools::TOO_MANY));
+/// Lists a folder, with its subfolders when `o.sub`. The marks apply to its first level.
+fn walk(dir: &Path, o: &Opts, stop: &tools::Stop, out: &mut Vec<Item>) -> io::Result<()> {
+    // a list instead of a call per level: very deep folders would overflow the stack
+    let mut todo = vec![(dir.to_path_buf(), String::new())];
+    while let Some((dir, rel)) = todo.pop() {
+        for e in fs::read_dir(dir)? {
+            if stop.load(Ordering::Relaxed) {
+                return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
+            }
+            visit(&e?, &rel, o, out, &mut todo)?;
+            if out.len() > tools::MAX_FILES {
+                return Err(io::Error::other(tools::TOO_MANY));
+            }
         }
     }
     Ok(())
@@ -174,7 +188,7 @@ fn take(
 fn read(p: &Place, o: &Opts, tmp: &Path, desk: &mut Desk) -> io::Result<Vec<Item>> {
     let mut out = Vec::new();
     if let Place::Dir(d) = p {
-        walk(d, "", o, true, desk.stop, &mut out)?;
+        walk(d, o, desk.stop, &mut out)?;
         return Ok(out);
     }
     let (mut stack, mut tree) = (vec![(String::new(), None)], None);
@@ -196,23 +210,6 @@ fn read(p: &Place, o: &Opts, tmp: &Path, desk: &mut Desk) -> io::Result<Vec<Item
         }
     }
     Ok(out)
-}
-
-/// Lists a folder entry and, when `o.sub`, the folder below it.
-fn walk_folder(
-    path: &Path,
-    rel: String,
-    m: &fs::Metadata,
-    o: &Opts,
-    stop: &tools::Stop,
-    out: &mut Vec<Item>,
-) -> io::Result<()> {
-    let empty = fs::read_dir(path)?.next().is_none();
-    out.push(Item { rel: rel.clone(), dir: true, empty, size: 0, mtime: tools::secs(m), path: path.to_path_buf() });
-    if o.sub {
-        walk(path, &rel, o, false, stop, out)?;
-    }
-    Ok(())
 }
 
 /// Runs the hauls behind the wait window, then the sides are compared again; or behind the panels.
@@ -1932,6 +1929,15 @@ mod tests {
 
     fn opts() -> Opts {
         Opts { mask: "*.*".into(), ..Default::default() }
+    }
+
+    #[test]
+    fn very_deep_folders_do_not_overflow_the_stack() {
+        let t = tempfile::tempdir().unwrap();
+        fsops::deep_folder(&t.path().join("a"));
+        let mut out = vec![];
+        walk(t.path(), &Opts { sub: true, ..opts() }, &stop(), &mut out).unwrap();
+        assert_eq!(out.len() as u64, fsops::DEEP + 1);
     }
 
     fn set_time(p: &Path, secs: u64) {
