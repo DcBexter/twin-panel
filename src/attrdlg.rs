@@ -7,6 +7,7 @@ use super::{
 };
 use crate::more::Tip as _;
 use crate::raw::{At, Raw};
+use jiff::ZonedDateTime;
 use std::{fs, io};
 
 /// The "±" button: keeps the text in the drop-down of the field `name`, or takes it out when it is there.
@@ -148,12 +149,12 @@ pub fn new_names(app: &App, text: &str, clip: &str, many: bool) -> Option<Vec<St
     let p = &app.panels[app.active];
     let cur = p.cur().filter(|e| e.name != "..");
     let name = cur.map(|e| if many { join_names(std::slice::from_ref(&e.name)) } else { e.name.clone() });
-    let now = chrono::Local::now();
+    let now = jiff::Timestamp::now();
     let from = newnames::From {
         dir: &p.dir,
         name: name.as_deref().unwrap_or_default(),
         mtime: cur.map_or(0, |e| e.mtime),
-        now: (now.timestamp(), now.timestamp_subsec_millis()),
+        now: (now.as_second(), now.subsec_millisecond().unsigned_abs()),
         clip,
     };
     let taken = |n: &str| {
@@ -1336,8 +1337,8 @@ pub fn open_attr(app: &mut App, paths: Vec<PathBuf>, arg: &str) {
 
 /// Date and time of a file as the window writes them.
 fn stamp_of(path: &Path) -> Option<(String, String)> {
-    let t: chrono::DateTime<chrono::Local> = fs::metadata(path).ok()?.modified().ok()?.into();
-    Some((t.format("%d.%m.%Y").to_string(), t.format("%H:%M:%S").to_string()))
+    let t = ZonedDateTime::try_from(fs::metadata(path).ok()?.modified().ok()?).ok()?;
+    Some((t.strftime("%d.%m.%Y").to_string(), t.strftime("%H:%M:%S").to_string()))
 }
 
 /// The file under the cursor of the active panel, or of the other one; None for folders and inside archives.
@@ -1442,9 +1443,9 @@ impl AttrWin {
                 "f" => self.sub = on,
                 "r" | "a" | "h" | "s" => self.flags["rahs".find(low.as_str()).unwrap_or(0)] = Some(on),
                 "c" if on => {
-                    let now = chrono::Local::now();
+                    let now = ZonedDateTime::now();
                     (self.date, self.time, self.set_date) =
-                        (now.format("%d.%m.%Y").to_string(), now.format("%H:%M:%S").to_string(), true);
+                        (now.strftime("%d.%m.%Y").to_string(), now.strftime("%H:%M:%S").to_string(), true);
                 }
                 "l" | "l2" if on => {
                     if let Some(p) = cursor_of(app, low == "l2") {
@@ -1924,9 +1925,9 @@ impl AttrWin {
                 }
             },
             Some(Act::Now) => {
-                let now = chrono::Local::now();
-                self.date = now.format("%d.%m.%Y").to_string();
-                self.time = now.format("%H:%M:%S").to_string();
+                let now = ZonedDateTime::now();
+                self.date = now.strftime("%d.%m.%Y").to_string();
+                self.time = now.strftime("%H:%M:%S").to_string();
                 self.set_date = true;
             }
             Some(Act::Stamp) => {

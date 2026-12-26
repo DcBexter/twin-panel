@@ -3,7 +3,8 @@
 //! their source is called "intern".
 use super::{mech, sound, sys, tools, tr, HashMap, Path, PathBuf};
 use crate::raw::Raw;
-use chrono::{Datelike, Timelike};
+use jiff::civil::{Date as Day, Time};
+use jiff::ZonedDateTime;
 use std::time::SystemTime;
 use std::{fs, io};
 
@@ -170,20 +171,25 @@ pub struct Cx {
     names: Option<(PathBuf, HashMap<String, Vec<String>>)>,
 }
 
-fn local(t: io::Result<SystemTime>) -> Option<chrono::DateTime<chrono::Local>> {
-    t.ok().map(Into::into)
+fn local(t: io::Result<SystemTime>) -> Option<ZonedDateTime> {
+    t.ok()?.try_into().ok()
+}
+
+/// Days since the year 0, to compare dates.
+pub fn day_number(d: Day) -> i64 {
+    d.duration_since(Day::ZERO).as_hours() / 24
+}
+
+fn day_secs(t: Time) -> i64 {
+    t.duration_since(Time::midnight()).as_secs()
 }
 
 fn date_val(t: io::Result<SystemTime>) -> Val {
-    local(t)
-        .map_or_else(Val::default, |d| Val { text: d.format("%d.%m.%Y").to_string(), num: d.num_days_from_ce() as i64 })
+    local(t).map_or_else(Val::default, |d| Val { text: d.strftime("%d.%m.%Y").to_string(), num: day_number(d.date()) })
 }
 
 fn time_val(t: io::Result<SystemTime>) -> Val {
-    local(t).map_or_else(Val::default, |d| Val {
-        text: d.format("%H:%M:%S").to_string(),
-        num: d.num_seconds_from_midnight() as i64,
-    })
+    local(t).map_or_else(Val::default, |d| Val { text: d.strftime("%H:%M:%S").to_string(), num: day_secs(d.time()) })
 }
 
 /// The Windows attribute bits; elsewhere only read-only, hidden (a dot in front) and folder are known.
@@ -451,16 +457,17 @@ fn tag_text(enc: u8, b: &[u8]) -> String {
 
 /// "dd.mm.yyyy" as the number of its day.
 pub fn parse_date(s: &str) -> Option<i64> {
-    chrono::NaiveDate::parse_from_str(s.trim(), "%d.%m.%Y").ok().map(|d| d.num_days_from_ce() as i64)
+    Day::strptime("%d.%m.%Y", s.trim()).ok().map(day_number)
 }
 
 /// "hh:mm" or "hh:mm:ss" as seconds of the day.
 pub fn parse_time(s: &str) -> Option<i64> {
+    time_of(s).map(day_secs)
+}
+
+fn time_of(s: &str) -> Option<Time> {
     let s = s.trim();
-    let t = chrono::NaiveTime::parse_from_str(s, "%H:%M:%S")
-        .or_else(|_| chrono::NaiveTime::parse_from_str(s, "%H:%M"))
-        .ok()?;
-    Some(t.num_seconds_from_midnight() as i64)
+    Time::strptime("%H:%M:%S", s).or_else(|_| Time::strptime("%H:%M", s)).ok()
 }
 
 fn truthy(s: &str) -> bool {
@@ -544,17 +551,18 @@ pub fn set(i: usize, path: &Path, value: &str) -> io::Result<()> {
         _ => 2,
     };
     let md = fs::metadata(path)?;
-    let old: chrono::DateTime<chrono::Local> = [md.created(), md.modified(), md.accessed()][which]
-        .as_ref()
-        .map_or_else(|_| chrono::Local::now(), |t| (*t).into());
-    let naive = if prop.kind == Date {
-        chrono::NaiveDate::parse_from_str(value.trim(), "%d.%m.%Y").map_err(|_| bad())?.and_time(old.time())
-    } else {
-        let secs = parse_time(value).ok_or_else(bad)?;
-        old.date_naive()
-            .and_time(chrono::NaiveTime::from_num_seconds_from_midnight_opt(secs as u32, 0).ok_or_else(bad)?)
+    let old = match which {
+        0 => md.created(),
+        1 => md.modified(),
+        _ => md.accessed(),
     };
-    let t: SystemTime = naive.and_local_timezone(chrono::Local).earliest().ok_or_else(bad)?.into();
+    let old = local(old).unwrap_or_else(ZonedDateTime::now);
+    let naive = if prop.kind == Date {
+        Day::strptime("%d.%m.%Y", value.trim()).map_err(|_| bad())?.to_datetime(old.time())
+    } else {
+        old.date().to_datetime(time_of(value).ok_or_else(bad)?)
+    };
+    let t = naive.to_zoned_datetime(jiff::tz::TimeZone::system()).and_then(SystemTime::try_from).map_err(|_| bad())?;
     let times = fs::FileTimes::new();
     let times = match which {
         0 => {

@@ -69,9 +69,8 @@ pub fn facts(path: &Path, link: &str, de: bool) -> String {
         let room = super::mech::thousands(m.blocks() * 512, &super::locale::sys_fmt());
         s += &format!("{} {room} Bytes\n", tr(de, "Belegt auf dem Datenträger:", "Room on the disk:"));
     }
-    if let Ok(t) = m.created() {
-        let t: chrono::DateTime<chrono::Local> = t.into();
-        s += &format!("{} {}", tr(de, "Angelegt:", "Created:"), t.format("%d.%m.%Y %H:%M"));
+    if let Some(t) = m.created().ok().and_then(|t| jiff::ZonedDateTime::try_from(t).ok()) {
+        s += &format!("{} {}", tr(de, "Angelegt:", "Created:"), t.strftime("%d.%m.%Y %H:%M"));
     }
     s.trim_end().to_string()
 }

@@ -138,7 +138,9 @@ fn facts(
         line += tr(de, " (größer)", " (bigger)");
     }
     if let Some(t) = time {
-        line += &format!(",  {}", chrono::DateTime::<chrono::Local>::from(t).format("%d.%m.%Y %H:%M:%S"));
+        if let Ok(t) = jiff::ZonedDateTime::try_from(t) {
+            line += &format!(",  {}", t.strftime("%d.%m.%Y %H:%M:%S"));
+        }
         if other.1.is_some_and(|o| t > o) {
             line += tr(de, " (neuer)", " (newer)");
         }

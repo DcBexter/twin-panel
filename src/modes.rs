@@ -301,11 +301,6 @@ fn load_fields(pan: &mut Panel, all: bool, asks: impl Fn(u8) -> bool) {
     }
 }
 
-fn local(t: i64) -> Option<chrono::DateTime<chrono::Local>> {
-    use chrono::TimeZone;
-    chrono::Local.timestamp_opt(t, 0).single()
-}
-
 /// The owner or the group of a file.
 fn owner(times: &Times, e: &Entry, f: u8) -> String {
     #[cfg(all(unix, not(target_os = "macos")))]
@@ -341,7 +336,7 @@ pub fn field_text(e: &Entry, f: u8, pan: &Panel, o: &Opts) -> String {
         3 => notes.get(&e.name).cloned().unwrap_or_default(),
         9 | 10 => {
             let t = times.get(&e.name).map_or(0, |t| t[f as usize - 9]);
-            let plain = local(t).map(|d| d.format("%d.%m.%Y %H:%M").to_string()).unwrap_or_default();
+            let plain = super::fsops::local(t).map(|d| d.strftime("%d.%m.%Y %H:%M").to_string()).unwrap_or_default();
             if t == 0 {
                 String::new()
             } else {
@@ -363,12 +358,11 @@ pub fn field_text(e: &Entry, f: u8, pan: &Panel, o: &Opts) -> String {
 
 /// Order by what a column shows; only the column's own value decides, so that further orders can break a tie.
 fn field_cmp(a: &Entry, b: &Entry, f: u8, notes: &HashMap<String, String>, x: &cmds::PanelX, method: u8) -> Ordering {
-    use chrono::Timelike;
     let (an, ae) = mech::split_name(&a.name);
     let (bn, be) = mech::split_name(&b.name);
     let note = |e: &Entry| notes.get(&e.name).map_or("", String::as_str);
     let time = |e: &Entry| x.times.get(&e.name).map_or(0, |t| t[(f as usize).saturating_sub(9).min(1)]);
-    let clock = |e: &Entry| local(e.mtime).map(|d| d.num_seconds_from_midnight());
+    let clock = |e: &Entry| super::fsops::local(e.mtime).map(|d| d.time());
     match f {
         0 | 4..=6 => a.size.cmp(&b.size),
         1 | 7 => a.mtime.cmp(&b.mtime),

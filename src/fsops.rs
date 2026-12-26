@@ -5,6 +5,7 @@ use crate::raw::{self, At, Raw};
 use crate::sys;
 #[cfg(windows)]
 use crate::sys::wide;
+use jiff::{civil::DateTime, tz::TimeZone, Timestamp, ZonedDateTime};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::OsString;
 use std::io::{self, Read, Write};
@@ -56,19 +57,27 @@ impl Entry {
 }
 
 pub(crate) fn stamp(t: SystemTime) -> (i64, String) {
-    use chrono::{Datelike, Timelike};
-    let d: chrono::DateTime<chrono::Local> = t.into();
-    // every file of a folder comes through here, and chrono reads its pattern anew each time
+    // no time for years beyond 9999
+    let Ok(d) = ZonedDateTime::try_from(t) else { return (0, String::new()) };
+    // every file of a folder comes through here, and jiff reads its pattern anew each time
     let text = format!("{:02}.{:02}.{:04} {:02}:{:02}", d.day(), d.month(), d.year(), d.hour(), d.minute());
-    (d.timestamp(), text)
+    (d.timestamp().as_second(), text)
 }
 
-/// Time stamp of a local date and time as archives and servers give it; 0 when there is no such moment.
+/// A moment in the time zone of this computer.
+pub fn local(secs: i64) -> Option<ZonedDateTime> {
+    Some(Timestamp::from_second(secs).ok()?.to_zoned_datetime(TimeZone::system()))
+}
+
+/// Time stamp of a local date and time as archives and servers give it; 0 when there is no such date.
+/// An hour that summer time skips counts from the time before the change.
 pub fn local_stamp(y: i64, mo: i64, d: i64, h: i64, mi: i64, s: i64) -> i64 {
-    chrono::NaiveDate::from_ymd_opt(y as i32, mo as u32, d as u32)
-        .and_then(|x| x.and_hms_opt(h as u32, mi as u32, s as u32))
-        .and_then(|x| x.and_local_timezone(chrono::Local).earliest())
-        .map_or(0, |x| x.timestamp())
+    let at = || {
+        let n = |v: i64| i8::try_from(v).ok();
+        let t = DateTime::new(y.try_into().ok()?, n(mo)?, n(d)?, n(h)?, n(mi)?, n(s)?, 0).ok()?;
+        Some(t.to_zoned_datetime(TimeZone::system()).ok()?.timestamp().as_second())
+    };
+    at().unwrap_or(0)
 }
 
 /// (hidden, system, the attribute column)
@@ -362,7 +371,7 @@ pub fn zip_dir<W: Write + io::Seek>(
 }
 
 fn zip_stamp(t: SystemTime) -> Option<zip::DateTime> {
-    zip::DateTime::try_from(chrono::DateTime::<chrono::Local>::from(t).naive_local()).ok()
+    ZonedDateTime::try_from(t).ok()?.datetime().try_into().ok()
 }
 
 /// Packs one file or link into a ZIP file.
@@ -997,12 +1006,9 @@ pub fn set_attrs(path: &Path, flags: [Option<bool>; 4]) -> io::Result<()> {
 
 /// "dd.mm.yyyy hh:mm" or "dd.mm.yyyy hh:mm:ss" in local time.
 pub fn parse_stamp(s: &str) -> Option<SystemTime> {
-    use chrono::TimeZone;
     let s = s.trim();
-    let t = chrono::NaiveDateTime::parse_from_str(s, "%d.%m.%Y %H:%M:%S")
-        .or_else(|_| chrono::NaiveDateTime::parse_from_str(s, "%d.%m.%Y %H:%M"))
-        .ok()?;
-    Some(chrono::Local.from_local_datetime(&t).single()?.into())
+    let t = DateTime::strptime("%d.%m.%Y %H:%M:%S", s).or_else(|_| DateTime::strptime("%d.%m.%Y %H:%M", s)).ok()?;
+    t.to_zoned_datetime(TimeZone::system()).ok()?.try_into().ok()
 }
 
 /// A file or folder, opened to change its times.

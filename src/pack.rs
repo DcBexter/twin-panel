@@ -342,8 +342,7 @@ fn dos_text(b: &[u8]) -> String {
 
 /// Seconds since 1970 as the local time a ZIP file keeps.
 pub fn stamp(secs: i64) -> Option<zip::DateTime> {
-    let t = chrono::DateTime::from_timestamp(secs, 0)?.with_timezone(&chrono::Local).naive_local();
-    zip::DateTime::try_from(t).ok()
+    crate::fsops::local(secs)?.datetime().try_into().ok()
 }
 
 fn file_stamp(md: &fs::Metadata) -> Option<zip::DateTime> {

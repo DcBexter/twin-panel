@@ -888,7 +888,8 @@ fn size_text(n: u64, de: bool) -> String {
 
 /// A time as "dd.mm.yyyy hh:mm:ss"; "–" when the system does not know it.
 fn stamp(t: Option<SystemTime>) -> String {
-    t.map_or("–".to_string(), |t| chrono::DateTime::<chrono::Local>::from(t).format("%d.%m.%Y %H:%M:%S").to_string())
+    let t = t.and_then(|t| jiff::ZonedDateTime::try_from(t).ok());
+    t.map_or("–".to_string(), |t| t.strftime("%d.%m.%Y %H:%M:%S").to_string())
 }
 
 /// A file the system hides: the hidden attribute on Windows, a dot in the name elsewhere.

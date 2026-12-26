@@ -142,7 +142,7 @@ fn len(p: &Path) -> u64 {
 }
 
 pub fn unix(t: io::Result<std::time::SystemTime>) -> i64 {
-    t.map_or(0, |t| chrono::DateTime::<chrono::Utc>::from(t).timestamp())
+    t.ok().and_then(|t| jiff::Timestamp::try_from(t).ok()).map_or(0, |t| t.as_second())
 }
 
 /// One entry of the folder `path` (`rel` below the root of the walk): noted, and a folder is walked later.
